@@ -320,17 +320,18 @@ export const Reconnecting = meta.story({
 });
 
 /**
- * Offline is the kit's disabled rule applied to the send: dimmed, inert,
- * `aria-disabled`, out of the tab order, and still NAMED so what is missing is
- * announced. The reason sits in the hint row in gold mono, and the draft stays
+ * Offline is the kit's disabled rule applied to the send: dimmed, inert on
+ * activation, `aria-disabled`, focusable in tab order, and described by its
+ * reason. The reason sits in the hint row in gold mono, and the draft stays
  * in the field — ⏎ does not send it and nothing discards it.
  */
 export const Offline = meta.story({
   args: { state: "offline", value: "kept draft", onChange: fn(), onSend: fn() },
   play: async ({ canvas, userEvent, args }) => {
     const send = await canvas.findByRole("button", { name: "Send — unavailable" });
+    await expect(send.tagName).toBe("BUTTON");
     await expect(send).toHaveAttribute("aria-disabled", "true");
-    await expect(send).toHaveAttribute("tabindex", "-1");
+    await expect(send).not.toHaveAttribute("tabindex");
     await expect(send).toHaveStyle({ opacity: "0.45" });
     await expect(await canvas.findByText("needs the host · your draft is kept")).toBeTruthy();
 
@@ -338,6 +339,11 @@ export const Offline = meta.story({
     await expect(field).toHaveValue("kept draft");
     field.focus();
     await userEvent.keyboard("{Enter}");
+    await expect(args.onSend).not.toHaveBeenCalled();
+
+    send.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.keyboard(" ");
     await expect(args.onSend).not.toHaveBeenCalled();
   },
 });

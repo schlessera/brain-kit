@@ -339,7 +339,7 @@ async function ask(page: Page, kind: Kind): Promise<string> {
   const composer = page.locator("textarea.bk-composer");
   await composer.fill(kind);
   await page.waitForFunction(() => {
-    const send = document.querySelector<HTMLElement>('[role="button"][aria-label="Send"]');
+    const send = document.querySelector<HTMLElement>('button[aria-label="Send"]');
     return (
       send !== null &&
       send.getAttribute("aria-disabled") !== "true" &&

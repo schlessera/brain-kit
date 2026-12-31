@@ -333,6 +333,21 @@
   color: var(--hv-rest-fg);
 }
 
+/* Reset UA button styling for migrated native `<button type="button">` controls
+ * (#2586) without injecting inline shorthand properties that conflict with
+ * per-component longhands (such as Composer's conditional `marginBottom`). */
+.bk-native-btn {
+  appearance: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .bk-control:hover {
   background: var(--hv-bg);
   border-color: var(--hv-bd);
@@ -345,6 +360,7 @@
 }
 
 .bk-control:focus-visible,
+.bk-disabled-control:focus-visible,
 .bk-switch:focus-visible {
   outline: 2px solid var(--bk-focus-ring);
   outline-offset: 2px;

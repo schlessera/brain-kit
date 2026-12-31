@@ -428,7 +428,7 @@ async function ask(page: Page, kind: Kind, command: string = kind): Promise<stri
   await composer.fill(command);
   // Connected transport can precede the validated draft-profile response.
   await page.waitForFunction(() => {
-    const send = document.querySelector<HTMLElement>('[role="button"][aria-label="Send"]');
+    const send = document.querySelector<HTMLElement>('button[aria-label="Send"]');
     const ready =
       send !== null &&
       send.getAttribute("aria-disabled") !== "true" &&

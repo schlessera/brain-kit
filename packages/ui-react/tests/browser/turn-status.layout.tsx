@@ -97,10 +97,7 @@ for (const width of [320, 1280])
       const chat = root!.stores.chat.getState();
       expect(matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
       const row = () => host!.querySelector<HTMLElement>("[data-kit-streaming-answer]");
-      const stops = () =>
-        host!.querySelectorAll(
-          '[role="button"][aria-label="Stop generating"],button[aria-label="Stop generating"]',
-        );
+      const stops = () => host!.querySelectorAll('button[aria-label="Stop generating"]');
       expect(row()!.querySelector('[aria-live="polite"]')!.textContent).toBe("thinking");
       expect(row()!.querySelectorAll(".bk-ghost")).toHaveLength(2);
       expect(row()!.querySelectorAll('button,[role="button"]')).toHaveLength(0);

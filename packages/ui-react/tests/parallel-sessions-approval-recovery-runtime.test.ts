@@ -282,7 +282,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
                       .querySelector("textarea[data-composer]")
                       ?.getAttribute("placeholder"),
                     visibleText: document.body.innerText.slice(-4000),
-                    send: [...document.querySelectorAll('[role="button"][aria-label="Send"]')].map(
+                    send: [...document.querySelectorAll('button[aria-label="Send"]')].map(
                       (node) => ({ disabled: node.getAttribute("aria-disabled") }),
                     ),
                   }))

@@ -583,11 +583,11 @@ const newChat = async (cell: Cell, page: Page) => {
 async function send(page: Page, text: string) {
   await composer(page).fill(text);
   await page.waitForFunction(() => {
-    const send = document.querySelector('[role="button"][aria-label="Send"]');
+    const send = document.querySelector('button[aria-label="Send"]');
     // Streaming keeps Enter available while its visible action is Stop.
     return (
       (send !== null && send.getAttribute("aria-disabled") !== "true") ||
-      document.querySelector('[role="button"][aria-label="Stop generating"]') !== null
+      document.querySelector('button[aria-label="Stop generating"]') !== null
     );
   });
   await composer(page).press("Enter");

@@ -237,7 +237,7 @@ async function mount(
 
 const mic = (s: Scene) =>
   s.host.querySelector<HTMLElement>(
-    '[data-composer] :is(button,[role="button"])[aria-label="Record on this device"], [data-composer] :is(button,[role="button"])[aria-label="Stop and save"], [data-composer] :is(button,[role="button"])[aria-label^="Dictate"], [data-composer] :is(button,[role="button"])[aria-label="Stop dictation"]',
+    '[data-composer] button[aria-label="Record on this device"], [data-composer] button[aria-label="Stop and save"], [data-composer] button[aria-label^="Dictate"], [data-composer] button[aria-label="Stop dictation"]',
   );
 const field = (s: Scene) => s.host.querySelector<HTMLTextAreaElement>("[data-composer] textarea")!;
 const notice = (s: Scene) => s.host.querySelector<HTMLElement>("[data-capture-notice]");

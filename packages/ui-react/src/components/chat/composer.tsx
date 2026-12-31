@@ -347,10 +347,10 @@ export interface ComposerHandle {
 }
 
 /** The mic control: the kit's own mic, or the caller-supplied mic inside the kit's mic slot. */
-const MIC = '[data-composer-mic]:is([role="button"], button), [data-composer-mic] [data-voice-mic]';
+const MIC = "button[data-composer-mic], [data-composer-mic] [data-voice-mic]";
 
 /** The button that opens the attach menu. */
-const ATTACH = '[role="button"][aria-label^="Attach"]';
+const ATTACH = 'button[aria-label^="Attach"]';
 
 /**
  * Memoized: its parent re-renders with the transcript, and its own props are

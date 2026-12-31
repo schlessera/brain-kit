@@ -473,9 +473,7 @@ for (const width of [320, 1280])
         "no layout shift when the indicator appears",
       ).toBe(emptyHeight);
       const box = (el: Element) => el.getBoundingClientRect();
-      const attach = box(
-        s.host.querySelector('[data-composer] [role="button"][aria-label^="Attach"]')!,
-      );
+      const attach = box(s.host.querySelector('[data-composer] button[aria-label^="Attach"]')!);
       const indicator = box(s.trigger()!);
       const text = box(s.field());
       const send = box(s.host.querySelector('[data-composer] [aria-label^="Send"]')!);

@@ -199,9 +199,7 @@ const finish = (s: Scene) => s.host.querySelector<HTMLElement>('[aria-label="Fin
 const draft = (s: Scene) =>
   s.host.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value ?? null;
 const dictate = (s: Scene) =>
-  s.host.querySelector<HTMLElement>(
-    '[data-composer] :is(button,[role="button"])[aria-label^="Dictate"]',
-  );
+  s.host.querySelector<HTMLElement>('[data-composer] button[aria-label^="Dictate"]');
 
 async function startDictating(s: Scene): Promise<FaultSocket> {
   await expect.poll(() => dictate(s), { message: "the composer has a mic" }).not.toBe(null);

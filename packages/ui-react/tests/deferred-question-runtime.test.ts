@@ -335,7 +335,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         const composer = page.locator("textarea.bk-composer");
         await composer.fill("Ask me where to sail");
         await page.waitForFunction(() => {
-          const send = document.querySelector<HTMLElement>('[role="button"][aria-label="Send"]');
+          const send = document.querySelector<HTMLElement>('button[aria-label="Send"]');
           return send !== null && send.getAttribute("aria-disabled") !== "true";
         });
         const turnsBefore = prompts.length;
@@ -599,7 +599,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       const send = async (text: string) => {
         await composer.fill(text);
         await page.waitForFunction(() => {
-          const button = document.querySelector<HTMLElement>('[role="button"][aria-label="Send"]');
+          const button = document.querySelector<HTMLElement>('button[aria-label="Send"]');
           return button !== null && button.getAttribute("aria-disabled") !== "true";
         });
         await composer.press("Enter");
@@ -635,7 +635,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       expect(await awaiting.count()).toBe(0);
 
       // The owner stops that turn; the queued answer is dropped with it.
-      await page.locator('[role="button"][aria-label="Stop generating"]').click();
+      await page.locator('button[aria-label="Stop generating"]').click();
       await awaiting.waitFor({ timeout: 30_000 });
       expect(await awaiting.textContent(), "CARD_SAYS_IT_AWAITS").toContain(
         "Waiting for your answer",

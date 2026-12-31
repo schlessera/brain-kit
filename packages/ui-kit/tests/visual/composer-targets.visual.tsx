@@ -53,11 +53,11 @@ async function mount(props: ComposerProps) {
 }
 
 const control = (stage: HTMLElement, name: string) =>
-  stage.querySelector<HTMLElement>(`[role="button"][aria-label="${name}"]`)!;
+  stage.querySelector<HTMLElement>(`button[aria-label="${name}"]`)!;
 
 // Each scene names the control and the neighbour on its left, the side its
 // reach faces: the kit's 28px mic, a caller's 44px mic, or the textarea.
-const KIT_MIC = '[role="button"][data-composer-mic]';
+const KIT_MIC = "button[data-composer-mic]";
 const CALLER_MIC = "[data-composer-mic] > button";
 const TEXTAREA = "textarea[data-composer]";
 const SCENES: Array<[string, () => ComposerProps, string, string]> = [

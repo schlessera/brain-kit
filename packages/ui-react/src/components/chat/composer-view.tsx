@@ -234,7 +234,7 @@ export const ComposerView = memo(function ComposerView({
       const target =
         buttons?.[index] ??
         buttons?.[index - 1] ??
-        frame?.querySelector<HTMLElement>('[role="button"][aria-label^="Attach"]');
+        frame?.querySelector<HTMLElement>('button[aria-label^="Attach"]');
       target?.focus();
     }, 0);
   }
