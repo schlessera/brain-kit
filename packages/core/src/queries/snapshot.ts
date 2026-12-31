@@ -11,6 +11,7 @@ import {
 } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const columnRow = rowShape("column", { name: textColumn });
+const versionRow = rowShape("index version", { version: textColumn });
 const metadataRow = rowShape("index metadata", { key: textColumn, value: textColumn });
 const newestRow = rowShape("newest", { newest: nullable(textColumn) });
 /** Private control flow: native messages and input values never escape. */
@@ -45,12 +46,15 @@ function compatibility(
   schemaVersion: number;
 } {
   requireColumns(db, { index_metadata: ["key", "value"] });
-  const meta = new Map(
-    metadataRow
-      .all(db.query<unknown, []>("SELECT key, value FROM index_metadata").all())
-      .map((r) => [r.key, r.value]),
-  );
-  const version = meta.get("schema_version") ?? "";
+  // Before the other metadata: a version of any other type is malformed, not corrupt.
+  const version =
+    versionRow.maybe(
+      db
+        .query<unknown, []>(
+          "SELECT iif(typeof(value) = 'text', value, '') AS version FROM index_metadata WHERE key = 'schema_version'",
+        )
+        .get(),
+    )?.version ?? "";
   const schemaVersion = Number(version);
   if (
     !/^[1-9]\d*$/.test(version) ||
@@ -60,6 +64,11 @@ function compatibility(
   ) {
     throw new QueryFailure("incompatible_index");
   }
+  const meta = new Map(
+    metadataRow
+      .all(db.query<unknown, []>("SELECT key, value FROM index_metadata").all())
+      .map((r) => [r.key, r.value]),
+  );
   const documents = ["path", "indexed_at"];
   const tables: Record<string, string[]> = { documents };
   if (feature !== "find") documents.push("title", "type");

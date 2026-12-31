@@ -98,6 +98,27 @@ describe("a damaged index row", () => {
     });
   });
 
+  test("the queries API answers incompatible_index for a malformed version of any type", async () => {
+    const corrupt = "INSERT INTO index_metadata (key, value) VALUES ('odyssey', x'31')";
+    for (const [sql, code] of [
+      [
+        "UPDATE index_metadata SET value = CAST(value AS BLOB) WHERE key = 'schema_version'",
+        "incompatible_index",
+      ],
+      [
+        `UPDATE index_metadata SET value = '15junk' WHERE key = 'schema_version'; ${corrupt}`,
+        "incompatible_index",
+      ],
+      [corrupt, "corrupt_index"],
+    ] as const)
+      await damaged(sql, (_db, root) => {
+        expect(listIndexDocuments({ brainPath: root }), sql).toEqual({
+          ok: false,
+          error: { code, retryable: false },
+        });
+      });
+  });
+
   test("a derived graph table is refused, not read as absent", async () => {
     await damaged(
       "INSERT OR REPLACE INTO graph_communities (community, size, label) VALUES (0, 'many', 'crew')",
