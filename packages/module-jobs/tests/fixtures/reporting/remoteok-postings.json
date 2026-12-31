@@ -1,0 +1,28 @@
+[
+  { "legal": "RemoteOK API. Attribution required.", "last_updated": 1783836000 },
+  {
+    "id": "7001",
+    "slug": "principal-raft-engineer-phaeacian-harbour-7001",
+    "date": "2026-07-12T04:40:00+00:00",
+    "company": "Phaeacian Harbour",
+    "position": "Principal Raft Engineer",
+    "location": "Worldwide",
+    "tags": ["shipbuilding", "navigation"],
+    "description": "<p>Lead the hull review and keep the <strong>night watch</strong> rota honest.</p>",
+    "salary_min": 90000,
+    "salary_max": 120000,
+    "url": "https://remoteok.com/remote-jobs/principal-raft-engineer-phaeacian-harbour-7001",
+    "apply_url": "https://remoteok.com/l/7001"
+  },
+  {
+    "id": "7002",
+    "slug": "lead-signal-fire-operator-palace-of-pylos-7002",
+    "date": "2026-07-11T04:40:00+00:00",
+    "company": "Palace of Pylos",
+    "position": "Lead Signal Fire Operator",
+    "location": "Pylos",
+    "tags": ["operations"],
+    "description": "<p>Own the relay from hill to hill and staff the night watch.</p>",
+    "url": "https://remoteok.com/remote-jobs/lead-signal-fire-operator-palace-of-pylos-7002"
+  }
+]

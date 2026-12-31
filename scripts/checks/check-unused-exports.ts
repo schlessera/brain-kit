@@ -335,18 +335,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "asserted by board-fixtures and scheduled-scrape contract tests",
   },
   {
-    file: "packages/module-jobs/src/jsonld.ts",
-    name: "jobsFromJsonLd",
-    kind: "test-only",
-    reason: "exercised directly by jsonld-mapper and enrichment unit tests",
-  },
-  {
-    file: "packages/module-jobs/src/salary.ts",
-    name: "parseSalaryRange",
-    kind: "test-only",
-    reason: "exercised directly by jobs-salary.test.ts",
-  },
-  {
     file: "packages/ui-sdk/src/classification/catalogue.ts",
     name: "CANDIDATE_KINDS",
     kind: "test-only",

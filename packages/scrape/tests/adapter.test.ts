@@ -180,6 +180,33 @@ describe("parseRssItems", () => {
     ]);
   });
 
+  test("reads items whose tag carries attributes (#2497)", () => {
+    const xml = `<rss><channel>
+      <item xml:base="https://ithaca.example/"><title>Harbour master</title></item>
+      <item
+        rdf:about='https://ithaca.example/2'><title>Rigger</title></item >
+      <item title="depth > 2 fathoms"><title>Pilot</title></item>
+      <item><title>Oar fitter</title></item>
+    </channel></rss>`;
+    expect(parseRssItems(xml)).toEqual([
+      { title: "Harbour master" },
+      { title: "Rigger" },
+      { title: "Pilot" },
+      { title: "Oar fitter" },
+    ]);
+  });
+
+  test("does not read other elements, or an empty item, as an item (#2497)", () => {
+    const xml = `<channel>
+      <items><title>A list</title></items>
+      <itemfoo><title>Another element</title></itemfoo>
+      <item-foo a="1"><title>Another element</title></item-foo>
+      <item rdf:about="https://ithaca.example/empty"/>
+      <item><title>Rigger</title></item>
+    </channel>`;
+    expect(parseRssItems(xml)).toEqual([{ title: "Rigger" }]);
+  });
+
   test("keeps feed items separate and ignores channel and non-URL metadata", () => {
     const xml = `<channel><title>Voyage</title>
       <ITEM><title lang="el">  Ithaca  </title>
