@@ -9,8 +9,12 @@ import { runAdapters } from "../src/adapter/runner.js";
 import { extractCards, type SiteSelectors } from "../src/adapter/selectors.js";
 import { ok, partial, type SiteAdapter } from "../src/adapter/types.js";
 import { ScrapeClient } from "../src/fetch/http.js";
-import { parseHtml, stripHtml } from "../src/parse/html.js";
-import { parseRssItems, parseRssItemsWithHtmlDescription } from "../src/index.js";
+import {
+  parseHtml,
+  parseRssItems,
+  parseRssItemsWithHtmlDescription,
+  stripHtml,
+} from "../src/index.js";
 
 const LISTING = `
 <html><body>
@@ -161,9 +165,12 @@ describe("stripHtml", () => {
     ).toBe("A & B\n\n<port> \"row\" 'oar'/ship");
   });
 
-  test("an entity written as text is decoded once (#1816)", () => {
-    const written = "&amp; &lt; &gt; &quot; &#39; &nbsp; &#x27; &#x2F;";
-    expect(stripHtml(`<p>${written.replaceAll("&", "&amp;")}</p>`)).toBe(written);
+  test("callers keep what it returns: `&amp;` is decoded first, other entities stay (#1816)", () => {
+    const written =
+      "&amp;amp; &amp;lt; &amp;gt; &amp;quot; &amp;#39; [&amp;nbsp;] &amp;#x27; &amp;#x2F;";
+    expect(stripHtml(`<p>${written}</p>`)).toBe("&amp; < > \" ' [ ] ' /");
+    const other = "&#38; &#x26; &uuml; &#8217; &apos; &LT;";
+    expect(stripHtml(other)).toBe(other);
   });
 });
 

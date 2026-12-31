@@ -999,6 +999,20 @@ describe("a description that writes tags and entities as text (#1816)", () => {
     },
   );
 
+  test("simplyhired: a card's title and company are decoded once", async () => {
+    const listed = board("simplyhired");
+    const [row] = listed.rows;
+    const listing = page(Object.values(listed.listing)[0])
+      .replaceAll(row.title, "Rigger of &amp;lt;oars&amp;gt; &amp; sails")
+      .replaceAll(row.company, "Row &amp;amp; Sail");
+    expect(listing).not.toContain(row.title);
+    const { rows } = await auditRun(listed, answers(listed, { listing }), dbPath());
+
+    expect(rows.map(({ source_id, title, company }) => [source_id, title, company])).toEqual([
+      [row.source_id, "Rigger of &lt;oars&gt; & sails", "Row &amp; Sail"],
+    ]);
+  });
+
   const remotely = board("remotelyde");
   const [featured, ...plain] = remotely.rows;
   /** The board with `teaser` as the markup of its one featured card. */
