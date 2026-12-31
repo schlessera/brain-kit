@@ -19,9 +19,8 @@ blind readings covered them, 14, then 6, then 3, and matched every answer. Anoth
 review then found two repeats in how a case shows its answer, a mark in the header
 and a stage at the end of each line.
 
-**These 2 cases have not been read blind yet:** `held-03` and `held-23`, with 5 of
-the 313 answers. Only their author has labelled the new texts. Do not compare
-classifiers on the held-out split until they have been read blind.
+A last reading covered those two, `held-03` and `held-23`, and matched their 5 answers.
+Every case has now been read blind in its present wording.
 
 ## What is in it
 
@@ -83,6 +82,18 @@ It counts groups, not the 80 candidates: the two halves of a minimal pair are
 not independent. Read strictly, the callouts `held-50`, `62` and `64` are one item
 and so are the glossaries `held-78` and `80`. That leaves 65 groups, and the limits
 become 11.9, 16.1 and 19.0 points.
+
+The last reader named more likenesses: tables with the options as columns, two lists of
+stages, two tables that recommend bronze, two lists quoted in another language and two
+voyages to Pylos. None repeats a tuning case. They share a layout, a subject or what the
+question asks, so they stay separate. Joining all of them to those above leaves 60
+groups, and limits of 12.9, 17.2 and 20.1 points.
+
+`held-03` and `held-05` are the closest. `held-05` has a verdict row that ranks every
+option. `held-03` states a preference inside a cell about weight, and `held-04` is the
+same table without it. They are also the only held-out cases in which `recommended`
+names an option. Both name the bronze column and neither marks it in the header, as
+`tuning-03` does. So the split shows little about that question.
 
 Fewer than 6 one-sided flips is never a difference. This holds for outcomes per
 candidate, such as `shape` or the whole outcome. Questions asked of fewer
