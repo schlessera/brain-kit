@@ -257,6 +257,8 @@ export function createActivityRoutes(deps: {
     .get("/activity/inbox", ownerOnly, (c) => {
       // The inbox is the host's notification ledger: one acknowledgement per
       // intent, shared with push delivery. It is the host owner's (#5933).
+      // Newest first by creation or latest push; equal times list the newer
+      // row first (#6883).
       try {
         return c.json({ intents: notifier?.inbox() ?? [] });
       } catch (err) {

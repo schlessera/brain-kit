@@ -709,6 +709,36 @@ describe("activity inbox route", () => {
   });
 });
 
+test("the inbox lists the latest push first, and equal times newest row first (#6883)", async () => {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db, { writer: "test" });
+  const notifier = createActivityNotifier({ db, store, isWatched: () => false });
+  try {
+    const insert = db.query(
+      `INSERT INTO notification_intents (run_id, kind, tag, title, body, created_at, updated_at, last_pushed_at, acknowledged)
+       VALUES (?1, 'completion', 'completion:' || ?1, 'Voyage', 'Done.', ?2, ?2, ?3, ?4)`,
+    );
+    insert.run("argo", 1000, 5000, 0); // raised again after everything below
+    insert.run("raft", 3000, null, 0);
+    insert.run("loom", 3000, null, 0);
+    insert.run("bow", 2000, 3000, 0); // same effective time, newest of the three rows
+    insert.run("troy", 4000, null, 1); // dismissed
+    insert.run("scylla", 2500, null, 0);
+    const owner = asOwner(
+      db,
+      createActivityRoutes({ db, store, notifier, hostOwner: hostOwnerRule(db) }),
+    );
+    const res = await owner.request("/activity/inbox");
+    const { intents } = (await res.json()) as { intents: Array<{ runId: string }> };
+    expect(
+      intents.map((intent) => intent.runId),
+      "INBOX_ORDER",
+    ).toEqual(["argo", "bow", "loom", "raft", "scylla"]);
+  } finally {
+    db.close();
+  }
+});
+
 describe("activity query inbox scope", () => {
   test("returns the unacknowledged intents through the notifier", () => {
     const { db, store } = seeded();

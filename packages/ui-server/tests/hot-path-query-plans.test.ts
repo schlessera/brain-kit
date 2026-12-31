@@ -12,6 +12,8 @@ import { createPrincipal } from "../src/db/principals.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { createSafetyCollector } from "../src/governance/safety-collector.js";
 import { safetyEvidenceSequence, safetyProjection } from "../src/governance/safety-store.js";
+import { createActivityNotifier } from "../src/activity/notify.js";
+import { createActivityStore } from "../src/activity/store.js";
 import { reconcileInboxBudgets } from "../src/inbox/budget.js";
 
 const plan = (db: Database, sql: string, params: unknown[]) => {
@@ -216,6 +218,29 @@ test("the inbox drain's budget reconcile and the admission totals read only the 
       },
       "BUDGET_TOTALS_SEARCH_ROOT_SPANS",
     ).toEqual({ scans: [], indexed: true });
+  } finally {
+    db.close();
+  }
+});
+
+test("the polled Activity inbox reads only unacknowledged intents, already in order (#6883)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const notifier = createActivityNotifier({
+      db,
+      store: createActivityStore(db, { writer: "test" }),
+      isWatched: () => false,
+    });
+    const reads = recorded(db, () => {
+      notifier.inbox();
+    }).filter(({ sql }) => sql.includes("FROM notification_intents"));
+    expect(
+      reads.map(({ sql, params }) => plan(db, sql, params)),
+      "INBOX_READS_SEARCH_AN_INDEX",
+    ).toEqual([
+      ["SEARCH notification_intents USING INDEX idx_notification_intents_tag (tag>? AND tag<?)"],
+      ["SCAN notification_intents USING INDEX idx_notification_intents_inbox"],
+    ]);
   } finally {
     db.close();
   }

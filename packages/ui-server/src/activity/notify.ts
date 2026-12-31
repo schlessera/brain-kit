@@ -162,6 +162,8 @@ const JOB_ERROR_TAIL_CHARS = 500;
 const SCHEDULE_CHECK_MS = 15 * 60 * 1000;
 /** A missed job's item tag, and the synthetic run id it carries: it has no run to open. */
 const MISSED_TAG = "missed:";
+/** The first tag after every missed job's: `;` follows `:`. A range searches the tag index, a prefix test does not. */
+const MISSED_TAG_END = "missed;";
 /** A waiting question's tag, by the chat that asked (#6495): the chat keeps one live intent. */
 const QUESTION_TAG = "question:";
 /**
@@ -804,9 +806,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       db
         .query(
           `SELECT COUNT(*) AS n FROM notification_intents
-           WHERE acknowledged = 0 AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+           WHERE acknowledged = 0 AND tag >= ? AND tag < ?`,
         )
-        .get(MISSED_TAG) as { n: number }
+        .get(MISSED_TAG, MISSED_TAG_END) as { n: number }
     ).n;
     const rows = db.query(sql).all(...params, limit + extra) as IntentDbRow[];
     return rows.filter(confirmedMissed(rows)).slice(0, limit);
@@ -1202,8 +1204,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     inbox(limit = 50) {
       return shown(
         // An item raised again lists by its latest push, not its creation.
+        // Equal times list the newer row first (#6883).
         `SELECT * FROM notification_intents WHERE acknowledged = 0
-         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC LIMIT ?`,
+         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC, id DESC LIMIT ?`,
         [],
         limit,
       ).map(rowToIntent);
