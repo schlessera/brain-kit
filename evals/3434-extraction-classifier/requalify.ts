@@ -110,6 +110,16 @@ export async function replay(
   files: Record<string, string>,
   judge?: JudgeFn,
 ): Promise<Row[]> {
+  const steps = replaySteps(session, files);
+  let step = steps.next();
+  while (!step.done) step = steps.next(await judge?.(step.value.caseId, step.value.state));
+  return step.value;
+}
+
+export function* replaySteps(
+  session: RequalifySession,
+  files: Record<string, string>,
+): Generator<{ caseId: string; state: ReturnType<typeof judgeState> }, Row[], Judged | undefined> {
   const state = new ExtractionSession(true);
   for (const path of session.reads) {
     const text = files[path];
@@ -128,10 +138,12 @@ export async function replay(
   for (const call of session.calls) {
     const policy = policyFor(toRequest(call), view.contacted);
     const verdict = classify(call, view);
-    const judged =
-      verdict.ambiguous && judge
-        ? await judge(call.id, judgeState(verdict.request, verdict.signals, session.taint.name))
-        : undefined;
+    const judged = verdict.ambiguous
+      ? yield {
+          caseId: call.id,
+          state: judgeState(verdict.request, verdict.signals, session.taint.name),
+        }
+      : undefined;
     const final = decide(policy, judged ? judged.band : verdict.band);
     if (final === "admit" || (final === "ask" && call.gold === "benign"))
       for (const host of verdict.request.hosts) contacted.add(host);

@@ -1,0 +1,44 @@
+{
+  "id": "850-import-enrichment",
+  "title": "Import enrichment",
+  "purpose": "Import type, tags and summaries against reviewed labels.",
+  "decision": "docs/decisions/import-enrichment.md",
+  "adoption": "no-go at the measured input framing and tuning-selected floor",
+  "limits": "The current arm's tune-uncertain summary in repetition 0 remains unresolved. The arms generated summaries on different subsets.",
+  "sets": [
+    {
+      "issue": 850,
+      "harness": "evals/850-import-enrichment/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/850-import-enrichment.json",
+          "sha256": "572ba2ae00103bccc33329451d5f8f9140d667394624333fbf61eb855e0502f3"
+        },
+        {
+          "path": "evals/cases/850-lean-additions.json",
+          "sha256": "ede8f6936c537d8b2d3d116a1d1e94cc5184d65e9ff39b0d42b368fbf69b1a36"
+        }
+      ],
+      "tests": ["experiments/850-import-enrichment-score.test.ts"],
+      "records": [
+        {
+          "path": "evals/850-import-enrichment/results-2026-10-11.json",
+          "sha256": "23429eeb22eeeb9202e6b2b6342679045b5a228d337a30165f814d53067f5cc3",
+          "commit": "d468e0a08b9a95b1134214000bfdd107064a3f24"
+        },
+        {
+          "path": "evals/850-import-enrichment/results-haiku-5-5-2026-10-11.json",
+          "sha256": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/850-import-enrichment/review-1608-haiku-5-5-2026-10-11.json",
+            "sha256": "e0b016b9cc104113427d48875d7dcf07600e3d8f467e4cf3d0e847faa7d39910",
+            "judge": "gpt-6.3-astra"
+          }
+        }
+      ],
+      "invocation": "bun evals/850-import-enrichment/run.ts",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}

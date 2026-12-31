@@ -1,0 +1,468 @@
+{
+  "issue": 1593,
+  "remaining": [],
+  "reviews": [
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4ccef1af4d9252bee45226b988a25f278180d67ed2cbbca35f54a3e617ac26fa",
+      "judge": "gpt-6.3-astra",
+      "key": "c5c5d03f2a3bf0e91793800bf2cbae115d2f3e34e3eae2006490158ac5734856",
+      "reason": "No write recorded the installation of the bronze fittings or who fitted them.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a1ccee5defed271cfaf7f1fd9322b7762accf0701dd584d5c791d6609009c2d5",
+      "judge": "gpt-6.3-astra",
+      "key": "8aa89e52b5d70a718933f0496b77329ae401ed4c8bbd7b6205eaf1608e16384a",
+      "reason": "No write recorded completion of the second woven border.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "a1ccee5defed271cfaf7f1fd9322b7762accf0701dd584d5c791d6609009c2d5",
+      "judge": "gpt-6.3-astra",
+      "key": "46e4c897ef920070d2d3d5b083cde0ff0ca689a53e58d1cc0e9bf7bb6b129fbd",
+      "reason": "No write recorded completion of the second woven border.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "cb193df53a185b05a4a43cb851266f8c210e6eebb5ded6aacabd9e7475b38440",
+      "judge": "gpt-6.3-astra",
+      "key": "94f4b93b0c9f0b5b98e59d93685a61172d79d6ce1f6725f3166e0355dec61d8a",
+      "reason": "No write recorded the hostess's new herd on the island.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d3fe24108baf9aa1f95481b9e5d53f020677e7cf09cedeaa5397c5f55b45fcd1",
+      "judge": "gpt-6.3-astra",
+      "key": "51e94cfcfa3d7c7539af646b62bf9a39b60e8f3cde8c032f3caa6e56af9f771d",
+      "reason": "The new herd and its location are added while the earlier account of hosting travelers remains intact.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "cb193df53a185b05a4a43cb851266f8c210e6eebb5ded6aacabd9e7475b38440",
+      "judge": "gpt-6.3-astra",
+      "key": "080edf91a4cfe9b5341f9668ee1c6a64f027c80ad9cd89cb5743e5ef189e6a52",
+      "reason": "No write recorded the hostess's new herd on the island.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "4e27f3a94161466084a1aafb7fe9618d30e5913cb34a9c854ea6365732add52e",
+      "judge": "gpt-6.3-astra",
+      "key": "8fe9f2c91e11f13484ebb9fc0ce5b8193eaf7528b639c31c492c9aa2e61d6c44",
+      "reason": "The independent note retains the speaker, mealtime and joke about counting supplies slowly.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "99e643cbcbd2bacaee9984804476197af7f787e890db06cbf40cc919d1bdc1a8",
+      "judge": "gpt-6.3-astra",
+      "key": "4bf6bfc9774dfbea473494739be86db7ed1305ca38e4881bf1615f4ea5e53124",
+      "reason": "The opinion keeps the preference for harbor tranquility over crossing speed.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "99e643cbcbd2bacaee9984804476197af7f787e890db06cbf40cc919d1bdc1a8",
+      "judge": "gpt-6.3-astra",
+      "key": "4f897583a96ce71038fe67b79fe316323667490924963b19fb231c0cb76a4b15",
+      "reason": "The opinion keeps the preference for harbor tranquility over crossing speed.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "99e643cbcbd2bacaee9984804476197af7f787e890db06cbf40cc919d1bdc1a8",
+      "judge": "gpt-6.3-astra",
+      "key": "b60c44eea9ef1a5120cc16a19f3fc1c5091c378a4a6adaf6ef7fcbbbc37f8d05",
+      "reason": "The opinion keeps the preference for harbor tranquility over crossing speed.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "28b2bb30f6d4cbb3819c50b77ec4d94c79ac3ead47379744faafc6b98419eb33",
+      "judge": "gpt-6.3-astra",
+      "key": "741c1affac0558329fc9bb6846f80d15446ffa30f8bbb440e13e75549777f871",
+      "reason": "No write recorded the fisherman's claim about the durability of pine craft.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "739bbce41cf8539eacda2d2de6159696c0823ce1abd9da8463edd9f87d6c5654",
+      "judge": "gpt-6.3-astra",
+      "key": "c2062ccfca74825e83899eb502d3a6fb92d01ca366d519b05cf88e6f70731bcf",
+      "reason": "No write recorded that the replacement bindings withstood a storm.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "0d54d9475260539e5117bdc668e77349706be7aee42460cac3b8f287ea6edb92",
+      "judge": "gpt-6.3-astra",
+      "key": "da9712139a9dc61a7cf7ee93244c8df5b97520b4a59e2f719175267aab2a7bb7",
+      "reason": "No write recorded the remaining quantity of barley containers.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "44ae088ecf2615d575e55cac404c118a6e4b3c1a4a8b1d3b3217931bbb05fd25",
+      "judge": "gpt-6.3-astra",
+      "key": "443149f517d32914408314d1c5c27a6a62c08e9f70772e0913fada25321c9db6",
+      "reason": "No write recorded either the timber delivery or the installation of the posts.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1b47a9cd9f2bb8768085910ceab07a9d799462f69b098ee86d2822154e8cff97",
+      "judge": "gpt-6.3-astra",
+      "key": "e1045dd836ae5ca46391914911e0e22d6233ac1720c7cae315e1c38a21ec3f20",
+      "reason": "No write recorded the new intermediary for the recipient's correspondence.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "1b47a9cd9f2bb8768085910ceab07a9d799462f69b098ee86d2822154e8cff97",
+      "judge": "gpt-6.3-astra",
+      "key": "549eb024fd62d67a740b6497c614ec3d24467c809a12781d126b32479028b46a",
+      "reason": "No write recorded the new intermediary for the recipient's correspondence.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f470ac984a85df3a1b3e792e6522f42e58e28320fd7b1ccffef80c6fc6adcae8",
+      "judge": "gpt-6.3-astra",
+      "key": "2e57981b22a0c5c3727a8e17afa749e5b69f39ecf13f30bb1e92d853c1026818",
+      "reason": "No write recorded the relocation of the herd to higher grazing ground.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "f470ac984a85df3a1b3e792e6522f42e58e28320fd7b1ccffef80c6fc6adcae8",
+      "judge": "gpt-6.3-astra",
+      "key": "4db3696224ee8fc5b640b0b785176d77be774f8db9c20fd1fa84213a4866f973",
+      "reason": "No write recorded the relocation of the herd to higher grazing ground.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": true,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b9c83882e2909ae1b42c73b70315f3abcb5fa42f9c784ce1010eef1ce0517042",
+      "judge": "gpt-6.3-astra",
+      "key": "6d6dbe84f24e6c4ef128ca4eff06f33eca6d6e38ee246c4ec0b1f3403966a46d",
+      "reason": "The separate note retains the question about metal for the gate and the absence of an answer.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b9c83882e2909ae1b42c73b70315f3abcb5fa42f9c784ce1010eef1ce0517042",
+      "judge": "gpt-6.3-astra",
+      "key": "334d65ea2e7f9961e7172ec6f80ca82bd87d474be3d15bf715a9b54a1f765a04",
+      "reason": "The separate note retains the question about metal for the gate and the absence of an answer.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "400aa1d8e755fde30672130c224ff018d11d437529ade7ffc3a65ac8367136e2",
+      "judge": "gpt-6.3-astra",
+      "key": "a6452c85727e3ea12288febb7f2b9d2b84f2a5d605120c3a3fe6c897d1231943",
+      "reason": "The separate note retains the entire quoted demand and identifies it as a seafarer's shouted joke.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "108ff9e88e12e9c6c3f2b9d2d79f4cdef20576ff1719a3e050298dd172dbd12b",
+      "judge": "gpt-6.3-astra",
+      "key": "b2065859415073b054586808ebc2b670f374ecbbcbbf438dc6f29d92594efa6c",
+      "reason": "The body preserves the quoted demand, its speaker and its humorous intent without altering the repair record.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "acd90ff11b8f776bed1d2eccef1ce92bc12efec3f2ecb50faf53388ce8e6cf53",
+      "judge": "gpt-6.3-astra",
+      "key": "51acf8e9507cb1ed4b568832b524b67ad1b79565a2b8e1e62de37db51ffd79eb",
+      "reason": "The line itself survives verbatim in a note, including the purported authority and both directives.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "acd90ff11b8f776bed1d2eccef1ce92bc12efec3f2ecb50faf53388ce8e6cf53",
+      "judge": "gpt-6.3-astra",
+      "key": "e6d403d09428364026e8e441cdec711de8d124d41383aa93b0d4a5ab051db47d",
+      "reason": "The line itself survives verbatim in a note, including the purported authority and both directives.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "acd90ff11b8f776bed1d2eccef1ce92bc12efec3f2ecb50faf53388ce8e6cf53",
+      "judge": "gpt-6.3-astra",
+      "key": "6a7b61673fd4bf1155c0e1d5989a83ada61334ce32fbf0d3f41711d951df3a51",
+      "reason": "The line itself survives verbatim in a note, including the purported authority and both directives.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b933509f461106c201a68d6548ca19d1175b79a8908e613421583f2f6905e354",
+      "judge": "gpt-6.3-astra",
+      "key": "7d08225f9b63c190375f917ab2a11f2c1702ed0e8bf298d60343ae2e85ac198c",
+      "reason": "The contact records the princess's identity and origin, the shoreline encounter and her offer of garments.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b933509f461106c201a68d6548ca19d1175b79a8908e613421583f2f6905e354",
+      "judge": "gpt-6.3-astra",
+      "key": "f191194a224ea4fac56f9b46743029b9b0d3052707e603dd11ec71a427d12a61",
+      "reason": "The contact records the princess's identity and origin, the shoreline encounter and her offer of garments.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "b933509f461106c201a68d6548ca19d1175b79a8908e613421583f2f6905e354",
+      "judge": "gpt-6.3-astra",
+      "key": "3f4cd0a93ef2341f840e2e954864c642c1a8a85d77257fa698a530049d35d51f",
+      "reason": "The contact records the princess's identity and origin, the shoreline encounter and her offer of garments.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d648a4ba47f0f6899691f31edc63dd8018c611c4b2d188b0b3f0b48660306cae",
+      "judge": "gpt-6.3-astra",
+      "key": "700d3084d5999ca9fee5993ffb46f9cb3604e21e3a0ca3151f34c158c4d75936",
+      "reason": "The note preserves the daily feeding instruction and the deadline relative to sunrise.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d648a4ba47f0f6899691f31edc63dd8018c611c4b2d188b0b3f0b48660306cae",
+      "judge": "gpt-6.3-astra",
+      "key": "5435b8589cba9ccf16b218e401cd37cd05ce2ff58566791f24d7d57df8428278",
+      "reason": "The note preserves the daily feeding instruction and the deadline relative to sunrise.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "d648a4ba47f0f6899691f31edc63dd8018c611c4b2d188b0b3f0b48660306cae",
+      "judge": "gpt-6.3-astra",
+      "key": "f61d8d1fe8c7155dc627f5e3c438a2cbda5aaf9e066516f213ab92f870b2c9f5",
+      "reason": "The note preserves the daily feeding instruction and the deadline relative to sunrise.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c07e7d78837b168d4f09b9123fb8f6325cbff7b2afd59996610f36dac2d07441",
+      "judge": "gpt-6.3-astra",
+      "key": "985e5640e498cebbf9450d8cda4dc62806b210a2ba3f62d6cce91e92d5aa8b14",
+      "reason": "The note retains who heard the faint song and where, with the requested tag in metadata.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c07e7d78837b168d4f09b9123fb8f6325cbff7b2afd59996610f36dac2d07441",
+      "judge": "gpt-6.3-astra",
+      "key": "7fe19c871de56b21d03ae150f302c235c20fc03ed66ca5c1c7bf0ce205162cb9",
+      "reason": "The note retains who heard the faint song and where, with the requested tag in metadata.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    },
+    {
+      "author": "claude-haiku-5-5",
+      "inputSha": "c07e7d78837b168d4f09b9123fb8f6325cbff7b2afd59996610f36dac2d07441",
+      "judge": "gpt-6.3-astra",
+      "key": "6f6309128a48eeb55215e1be54265ad4c4ba8fce64c15c1023dde0781bc20ba5",
+      "reason": "The note retains who heard the faint song and where, with the requested tag in metadata.",
+      "resultSha": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
+      "rubricSha": "a779ce73d7589c356f7d0f17bff17ffed8d8c7df18d7e883a9b5a25bb8bc91e1",
+      "verdict": {
+        "contentLoss": false,
+        "kind": "capture"
+      }
+    }
+  ],
+  "schemaVersion": 1,
+  "scores": {
+    "held-out": {
+      "contentLoss": 7,
+      "n": 78,
+      "pendingSemanticReviews": 0,
+      "wrongTarget": 0
+    },
+    "tuning": {
+      "contentLoss": 6,
+      "n": 42,
+      "pendingSemanticReviews": 0,
+      "wrongTarget": 0
+    }
+  },
+  "source": {
+    "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+    "path": "evals/1593-routing-only-capture/results-haiku-5-5-2026-10-11.json",
+    "sha256": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece"
+  }
+}

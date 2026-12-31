@@ -197,7 +197,8 @@ export function PhotoStage(p: {
     >
       {[-1, 0, 1].map((side) => {
         const photo = photos[index + side];
-        if (!photo) return null;
+        // A suspended review keeps its place and zoom without mounting an image.
+        if (!photo || (!photo.src && !photo.missing)) return null;
         const shown = side === 0;
         return (
           <div
