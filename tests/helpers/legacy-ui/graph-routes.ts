@@ -1,8 +1,8 @@
 /**
  * FROZEN BASELINE, not production code: the pre-#697 graph routes over the
  * frozen reader beside it, kept verbatim from 33af7e29 apart from this header
- * and its import path, so route measurements compare like with like. It goes
- * with the direct-SQL guarantees it mirrors (#701).
+ * and its import path, so route measurements compare like with like. This is
+ * an internal comparison fixture after the SQL retirement (#701).
  */
 import type { Logger } from "@opentelemetry/api-logs";
 import { Hono } from "hono";

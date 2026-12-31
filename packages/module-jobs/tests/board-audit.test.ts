@@ -6,19 +6,32 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
+import { parseRssItems } from "@schlessera/brain-scrape";
+
 import { tempDirs } from "../../../tests/helpers/temp";
 import { getAdapterOptions } from "../src/boards";
 import { getLastCursor, openDatabase } from "../src/db";
-import { ADAPTERS, runScrape } from "../src/scrape";
+import { computeFingerprint } from "../src/dedup";
+import { ADAPTERS, ingestJobs, runScrape } from "../src/scrape";
 import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
   BROWSER_BOARDS,
+  ENTITY_HTML,
   HTTP_BOARDS,
+  LITERAL_HTML,
+  LITERAL_TEXT,
   UNKNOWN_PAY,
   answers,
   auditRun,
+  entityBoard,
+  entityRows,
   expectedRows,
   fixture,
+  jobPage,
+  keptEntities,
+  keptLiteral,
+  literalBoard,
+  literalRows,
   page,
   storedIdentity,
   undescribed,
@@ -923,6 +936,419 @@ describe("a feed posting with no description (#6864)", () => {
     expect(dry.result.jobs_found).toBe(2);
     expect(off.rows[0].description_text).toBeNull();
     expect([...dry.result.errors, ...off.result.errors]).toEqual([]);
+  });
+});
+
+describe("a description that writes tags and entities as text (#1816)", () => {
+  const board = (source: string) =>
+    literalBoard(HTTP_BOARDS.find((entry) => entry.source === source)!);
+
+  test.each(["remoteok", "remotive", "weworkremotely", "workingnomads"])(
+    "%s: a feed's description is decoded once",
+    async (source) => {
+      const feed = board(source);
+      const [url, path] = Object.entries(feed.listing)[0];
+      const listing = page(path).replace(/<p>Lead the hull review.*?<\/p>/, () => LITERAL_HTML);
+      expect(listing).toContain(LITERAL_HTML);
+      const db = dbPath();
+      const base = answers(feed);
+      const { rows } = await auditRun(feed, (asked) => (asked === url ? listing : base(asked)), db);
+
+      expect(literalRows(rows, db)[0]).toEqual(keptLiteral(feed.rows[0].source_id));
+    },
+  );
+
+  // One HTML fragment, in each way XML can carry it.
+  const numbered = (mark: (code: number) => string) =>
+    LITERAL_HTML.replace(/[&<>]/g, (sign) => mark(sign.charCodeAt(0)));
+  const half = LITERAL_HTML.indexOf(" on ");
+  test.each([
+    ["CDATA", `<![CDATA[${LITERAL_HTML}]]>`],
+    ["named references", Bun.escapeHTML(LITERAL_HTML)],
+    ["decimal references", numbered((code) => `&#${code};`)],
+    ["hexadecimal references", numbered((code) => `&#x${code.toString(16)};`)],
+    [
+      "two CDATA sections",
+      `<![CDATA[${LITERAL_HTML.slice(0, half)}]]><![CDATA[${LITERAL_HTML.slice(half)}]]>`,
+    ],
+    [
+      "CDATA and references",
+      `<![CDATA[${LITERAL_HTML.slice(0, half)}]]>${Bun.escapeHTML(LITERAL_HTML.slice(half))}`,
+    ],
+    ["markup with no escaping", LITERAL_HTML],
+  ])("weworkremotely: a description sent as %s is stored the same", async (_, sent) => {
+    const feed = board("weworkremotely");
+    const [url, path] = Object.entries(feed.listing)[0];
+    const listing = page(path).replace(/<!\[CDATA\[<p>Lead the hull review.*?\]\]>/, () => sent);
+    expect(listing).toContain(`<description>${sent}</description>`);
+    const db = dbPath();
+    const base = answers(feed);
+    const { rows, result } = await auditRun(
+      feed,
+      (asked) => (asked === url ? listing : base(asked)),
+      db,
+    );
+
+    expect(literalRows(rows, db)[0]).toEqual(keptLiteral(feed.rows[0].source_id));
+    expect(storedIdentity(rows)).toEqual(expectedRows(feed));
+    expect(result.errors).toEqual([]);
+  });
+
+  test.each(["simplyhired", "jobgether"])(
+    "%s: a job page's description is decoded once",
+    async (source) => {
+      const listed = board(source);
+      const db = dbPath();
+      const answer = answers(listed, { detail: jobPage(LITERAL_HTML) });
+      const { rows } = await auditRun(listed, answer, db);
+
+      expect(literalRows(rows, db)).toEqual(listed.rows.map((row) => keptLiteral(row.source_id)));
+    },
+  );
+
+  test("simplyhired: a card's title and company are decoded once", async () => {
+    const listed = board("simplyhired");
+    const [row] = listed.rows;
+    const listing = page(Object.values(listed.listing)[0])
+      .replaceAll(row.title, "Rigger of &amp;lt;oars&amp;gt; &amp; sails")
+      .replaceAll(row.company, "Row &amp;amp; Sail");
+    expect(listing).not.toContain(row.title);
+    const { rows } = await auditRun(listed, answers(listed, { listing }), dbPath());
+
+    expect(rows.map(({ source_id, title, company }) => [source_id, title, company])).toEqual([
+      [row.source_id, "Rigger of &lt;oars&gt; & sails", "Row &amp; Sail"],
+    ]);
+  });
+
+  const remotely = board("remotelyde");
+  const [featured, ...plain] = remotely.rows;
+  /** The board with `teaser` as the markup of its one featured card. */
+  const teased = (teaser: string, detail?: string) => {
+    const [url, path] = Object.entries(remotely.listing)[0];
+    const listing = page(path).replace(/Werden Sie Audio Transcriber[^<]*/, () => teaser);
+    expect(listing).toContain(teaser);
+    const base = answers(remotely, { detail });
+    return (asked: string) => (asked === url ? listing : base(asked));
+  };
+
+  test.each([
+    ["job pages answer", jobPage(LITERAL_HTML), undefined],
+    ["job pages carry no description", fixture("reporting/detail-no-description.html"), undefined],
+    ["enrichment is off", undefined, { maxDetailPages: 0 }],
+  ] as const)("remotelyde: a card's teaser is kept when %s", async (name, detail, enrichment) => {
+    const db = dbPath();
+    const answer = teased(Bun.escapeHTML(LITERAL_TEXT), detail);
+    const { rows, requests } = await auditRun(remotely, answer, db, { enrichment });
+
+    const [teaser, ...others] = literalRows(rows, db);
+    expect(teaser).toEqual(keptLiteral(featured.source_id));
+    // A card that has a teaser is described, so its own page is never asked for.
+    expect(requests).not.toContain(featured.url);
+    expect(others).toEqual(
+      name === "job pages answer"
+        ? plain.map((row) => keptLiteral(row.source_id))
+        : plain.map(({ source_id }) => ({ source_id, text: null, scored: false, found: false })),
+    );
+  });
+
+  const wrong = "Keep the lamp lit on the pier.";
+  test.each(["remoteok", "remotive", "weworkremotely", "workingnomads"])(
+    "%s: a feed's stored description is replaced when it is listed again",
+    async (source) => {
+      const feed = board(source);
+      const [url, path] = Object.entries(feed.listing)[0];
+      const listed = (html: string) => {
+        const base = answers(feed);
+        const body = page(path).replace(/<p>Lead the hull review.*?<\/p>/, () => html);
+        return (asked: string) => (asked === url ? body : base(asked));
+      };
+      const db = dbPath();
+      const before = await auditRun(feed, listed(`<p>${wrong}</p>`), db);
+      expect(before.rows[0].description_text).toBe(wrong);
+      const { rows } = await auditRun(feed, listed(LITERAL_HTML), db);
+
+      expect(literalRows(rows, db)[0]).toMatchObject({ text: LITERAL_TEXT, found: true });
+    },
+  );
+
+  test.each(["simplyhired", "jobgether", "remotelyde"])(
+    "%s: a description from a job page is kept when it is listed again",
+    async (source) => {
+      const listed = board(source);
+      const db = dbPath();
+      await auditRun(listed, answers(listed, { detail: jobPage(wrong) }), db);
+      const { rows, requests } = await auditRun(
+        listed,
+        answers(listed, { detail: jobPage(LITERAL_HTML) }),
+        db,
+      );
+
+      // The featured remotelyde card is described by its teaser.
+      const paged = rows.filter((row) => row.source_id !== featured.source_id);
+      expect(paged.length).toBeGreaterThan(0);
+      expect(paged.map((row) => row.description_text)).toEqual(paged.map(() => wrong));
+      expect(requests.filter((url) => listed.rows.some((row) => row.url === url))).toEqual([]);
+    },
+  );
+
+  test("remotelyde: a teaser stored wrongly is corrected when it is listed again", async () => {
+    const db = dbPath();
+    await auditRun(remotely, teased("Use on C&amp;C, escape &lt;oar&gt; as text &amp; row"), db);
+    const { rows } = await auditRun(remotely, teased(Bun.escapeHTML(LITERAL_TEXT)), db);
+
+    expect(literalRows(rows, db)[0]).toMatchObject({ text: LITERAL_TEXT, found: true });
+  });
+
+  test.each([
+    ["markup does not split a word", "Build <b>C</b><!-- -->++ ra<i>fts</i>", "Build C++ rafts"],
+    ["a no-break space is a space", "Rafts&nbsp;for K&uuml;sten", "Rafts for K\u00fcsten"],
+  ])("remotelyde: in a teaser, %s", async (_, teaser, text) => {
+    const { rows } = await auditRun(remotely, teased(teaser), dbPath());
+
+    expect(rows[0].description_text).toBe(text);
+  });
+});
+
+describe("a description with HTML entities (#6911)", () => {
+  test.each(HTTP_BOARDS.map((entry) => [entry.source, entry] as const))(
+    "%s: it is stored, scored and found as a reader sees it",
+    async (_, entry) => {
+      const board = entityBoard(entry);
+      const [url, path] = Object.entries(board.listing)[0];
+      const captured = page(path);
+      const listing = captured
+        .replace(/<p>Lead the hull review.*?<\/p>/, () => ENTITY_HTML)
+        .replace(/Werden Sie Audio Transcriber[^<]*/, () => ENTITY_HTML);
+      expect(listing.includes(ENTITY_HTML)).toBe(!board.detail || board.source === "remotelyde");
+      const base = answers(board, { detail: jobPage(ENTITY_HTML) });
+      const db = dbPath();
+      const { rows } = await auditRun(
+        board,
+        (asked) => (asked === url ? listing : base(asked)),
+        db,
+      );
+
+      // A feed's second posting keeps its own description.
+      const kept = board.detail ? board.rows : board.rows.slice(0, 1);
+      expect(entityRows(rows, db).slice(0, kept.length)).toEqual(
+        kept.map((row) => keptEntities(row.source_id)),
+      );
+    },
+  );
+
+  test("weworkremotely: escaped for XML, it is stored the same", async () => {
+    const board = entityBoard(HTTP_BOARDS.find((entry) => entry.source === "weworkremotely")!);
+    const [url, path] = Object.entries(board.listing)[0];
+    const listing = page(path).replace(/<!\[CDATA\[<p>Lead the hull review.*?\]\]>/, () =>
+      Bun.escapeHTML(ENTITY_HTML),
+    );
+    expect(listing).toContain("K&amp;uuml;ste");
+    const base = answers(board);
+    const db = dbPath();
+    const { rows } = await auditRun(board, (asked) => (asked === url ? listing : base(asked)), db);
+
+    expect(entityRows(rows, db)[0]).toEqual(keptEntities(board.rows[0].source_id));
+  });
+
+  test("a job page with only an entity space is no description", async () => {
+    const board = HTTP_BOARDS.find((entry) => entry.source === "simplyhired")!;
+    const { rows, result } = await auditRun(
+      board,
+      answers(board, { detail: jobPage("<p>&#160;&#xA0;</p>") }),
+      dbPath(),
+    );
+
+    expect(rows.map((row) => row.description_text)).toEqual([null]);
+    expect(result).toMatchObject({ jobs_enriched: 0, enrichment_failed: 1 });
+  });
+
+  test("simplyhired: a card's title and company are read the same way", async () => {
+    const board = HTTP_BOARDS.find((entry) => entry.source === "simplyhired")!;
+    const [row] = board.rows;
+    const listing = page(Object.values(board.listing)[0])
+      .replaceAll(row.title, "K&uuml;sten&shy;wache &#8211; Pylos")
+      .replaceAll(row.company, "Odysseus&rsquo; Crew");
+    const { rows } = await auditRun(board, answers(board, { listing }), dbPath());
+
+    expect(rows.map(({ source_id, title, company }) => [source_id, title, company])).toEqual([
+      [row.source_id, "K\u00fcstenwache \u2013 Pylos", "Odysseus\u2019 Crew"],
+    ]);
+  });
+});
+
+describe("weworkremotely: XML escaping in the other fields (#6912)", () => {
+  const board = HTTP_BOARDS.find((entry) => entry.source === "weworkremotely")!;
+  const [feedUrl] = Object.keys(board.listing);
+  const TEXT = {
+    title: "Row & Sail <Pylos>: R&D Rigger",
+    link: "https://weworkremotely.com/remote-jobs/rigger?a=1&b=2",
+    guid: "https://weworkremotely.com/remote-jobs/rigger?id=1&v=2",
+    region: "Pylos & Ithaca",
+    country: "Greece & Isles",
+    category: "Rigging & Sails",
+    skills: "R&D, Knots & Oars",
+  };
+  type Fields = Partial<Record<keyof typeof TEXT, string>>;
+  const cdata = (text: string) => `<![CDATA[${text}]]>`;
+  const numbered = (mark: (code: number) => string) => (text: string) =>
+    text.replace(/[&<>]/g, (sign) => mark(sign.charCodeAt(0)));
+  const fields = (write: (text: string) => string, of: Fields = TEXT): Fields =>
+    Object.fromEntries(Object.entries(of).map(([name, text]) => [name, write(text)]));
+  const feed = (...items: Fields[]) =>
+    `<rss><channel>${items
+      .map((item) => {
+        const tags = Object.entries(item).map(([name, value]) => `<${name}>${value}</${name}>`);
+        return `<item>${tags.join("")}<description>${cdata("<p>Mind the oars.</p>")}</description></item>`;
+      })
+      .join("")}</channel></rss>`;
+
+  async function stored(xml: string, path = dbPath()) {
+    const { result } = await auditRun(board, (url) => (url === feedUrl ? xml : undefined), path);
+    const db = openDatabase(path);
+    try {
+      const rows = db
+        .query(
+          `SELECT id, source_id, title, company, url, source_url, location, category, tags,
+                  fingerprint, title_normalized, is_duplicate FROM jobs ORDER BY id`,
+        )
+        .all() as Array<Record<string, string | number | null>>;
+      const search = db.query(
+        "SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'title:(r AND d AND rigger) AND company:pylos NOT amp'",
+      );
+      return { result, rows, found: search.all().length };
+    } finally {
+      db.close();
+    }
+  }
+
+  const read = {
+    title: "R&D Rigger",
+    company: "Row & Sail <Pylos>",
+    url: TEXT.link,
+    source_url: TEXT.guid,
+    location: "Pylos & Ithaca, Greece & Isles",
+    category: TEXT.category,
+    tags: JSON.stringify(["r&d", "knots & oars"]),
+    fingerprint: computeFingerprint("Row & Sail <Pylos>", "R&D Rigger"),
+    title_normalized: "rdrigger",
+  };
+
+  test.each([
+    ["CDATA", cdata],
+    ["named references", Bun.escapeHTML],
+    ["decimal references", numbered((code) => `&#${code};`)],
+    ["hexadecimal references", numbered((code) => `&#x${code.toString(16)};`)],
+    ["two CDATA sections", (text: string) => cdata(text.slice(0, 5)) + cdata(text.slice(5))],
+    [
+      "CDATA and references",
+      (text: string) => cdata(text.slice(0, 5)) + Bun.escapeHTML(text.slice(5)),
+    ],
+  ])("%s: every field is stored as a reader sees it, under the id as written", async (_, write) => {
+    const sent = fields(write);
+    const { rows, result, found } = await stored(feed(sent));
+
+    // `parseRssItems` is what gave the id before, so a stored job keeps it.
+    const [{ guid }] = parseRssItems(feed(sent));
+    expect(rows).toEqual([expect.objectContaining({ ...read, source_id: guid })]);
+    expect(result).toMatchObject({ status: "ok", jobs_found: 1, jobs_new: 1, errors: [] });
+    expect(found).toBe(1);
+  });
+
+  const { guid: _guid, ...unguided } = TEXT;
+  const { link: _link, ...untitled } = unguided;
+  const { guid, link, title } = fields(Bun.escapeHTML) as Record<string, string>;
+  const [company, role] = title.split(": ");
+  test.each([
+    ["guid, escaped", fields(Bun.escapeHTML), guid],
+    ["guid, in CDATA", fields(cdata), TEXT.guid],
+    ["link, escaped", fields(Bun.escapeHTML, unguided), link],
+    ["link, in CDATA", fields(cdata, unguided), TEXT.link],
+    ["link after an empty guid", { ...fields(Bun.escapeHTML), guid: "" }, link],
+    ["company and title, escaped", fields(Bun.escapeHTML, untitled), `${company}-${role}`],
+    ["company and title, in CDATA", fields(cdata, untitled), "Row & Sail <Pylos>-R&D Rigger"],
+  ])("a job stored before under its %s is updated, not added again", async (_, sent, id) => {
+    const path = dbPath();
+    const db = openDatabase(path);
+    try {
+      // The row as it was stored before: every field with the escaping it was sent with.
+      ingestJobs(db, [
+        {
+          source: "weworkremotely",
+          source_id: id,
+          title: role,
+          company,
+          url: sent.link && link,
+          source_url: sent.guid ? guid : sent.link && link,
+          location: "Pylos &amp; Ithaca",
+          category: "Rigging &amp; Sails",
+          tags: ["r&amp;d"],
+        },
+      ]);
+      db.run("UPDATE jobs SET review_status = 'shortlisted', reviewed_at = '2026-07-11'");
+    } finally {
+      db.close();
+    }
+    const { rows, result } = await stored(feed(sent), path);
+
+    expect(result).toMatchObject({ jobs_new: 0, jobs_updated: 1 });
+    const { title, company: employer, location, fingerprint } = read;
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: 1,
+        source_id: id,
+        title,
+        company: employer,
+        location,
+        fingerprint,
+      }),
+    ]);
+    // Ingestion never changes these two on a stored row.
+    expect(rows[0]).toMatchObject({ category: "Rigging &amp; Sails", tags: '["r&amp;d"]' });
+    expect(String(rows[0].url ?? "") + String(rows[0].source_url ?? "")).not.toContain("a=1&amp;");
+  });
+
+  test("the same job on another board is recognised as a duplicate", async () => {
+    const path = dbPath();
+    const db = openDatabase(path);
+    try {
+      ingestJobs(db, [
+        { source: "remotive", source_id: "7", title: read.title, company: read.company },
+      ]);
+    } finally {
+      db.close();
+    }
+    const { rows } = await stored(feed(fields(Bun.escapeHTML)), path);
+
+    expect(rows.map((row) => row.fingerprint)).toEqual([read.fingerprint, read.fingerprint]);
+    expect(rows.map((row) => row.is_duplicate).sort()).toEqual([0, 1]);
+  });
+
+  test("text that is escaped twice is decoded once", async () => {
+    const { rows } = await stored(feed(fields((text) => Bun.escapeHTML(Bun.escapeHTML(text)))));
+
+    expect(rows[0]).toMatchObject({
+      title: "R&amp;D Rigger",
+      company: "Row &amp; Sail &lt;Pylos&gt;",
+      url: Bun.escapeHTML(TEXT.link),
+    });
+  });
+
+  test("a malformed item keeps its text and does not shift the ones after it", async () => {
+    const { rows, result } = await stored(
+      feed(
+        { title: "Row & Sail: Oar <maker &amp; mender", guid: "a&amp;1" },
+        { title: "No company &amp; no job", guid: "a&amp;2" },
+        { title: "Ithaca &amp; Co: <![CDATA[Cook", guid: "a&amp;3" },
+        { title: "Pylos &amp; Sons: Cook &oar; &#0;", guid: "a&amp;4" },
+      ),
+    );
+
+    expect(rows.map((row) => [row.source_id, row.company, row.title, row.source_url])).toEqual([
+      ["a&amp;1", "Row & Sail", "Oar <maker &amp; mender", "a&1"],
+      ["a&amp;3", "Ithaca &amp; Co", "<![CDATA[Cook", "a&3"],
+      ["a&amp;4", "Pylos & Sons", "Cook &oar; &#0;", "a&4"],
+    ]);
+    expect(result.errors).toEqual([expect.stringContaining("1 posting(s) carried no company")]);
   });
 });
 

@@ -134,7 +134,54 @@ async function collectGarbage() {
   }
 }
 
+// Keep only labels across navigation. Retaining image nodes here could keep
+// their decoded pictures alive and change what Back has to fetch.
+let reviewHistory: () => { removed: string[]; mounted: string[]; changes: string[] };
 const photosPage = {
+  watchReview() {
+    const stage = document.querySelector(".bk-photo-stage")!;
+    const strip = document.querySelector(".bk-photo-strip")!;
+    const removed: string[] = [];
+    const mounted: string[] = [];
+    const changes: string[] = [];
+    const record = (nodes: NodeList, labels: string[]) => {
+      for (const node of nodes) {
+        if (!(node instanceof Element)) continue;
+        if (node.matches("[role=radio]")) changes.push(node.getAttribute("aria-label")!);
+        if (node.matches(".bk-photo-slot")) labels.push(node.querySelector("img")!.alt);
+      }
+    };
+    const observer = new MutationObserver((records) => {
+      for (const mutation of records) {
+        // Even a selection which changes back in the same task leaves records.
+        if (mutation.attributeName) {
+          const el = mutation.target as Element;
+          // React can write the same src again on mount.
+          if (mutation.oldValue !== el.getAttribute(mutation.attributeName))
+            changes.push(`${el.getAttribute("aria-label") ?? el.className} ${mutation.attributeName}`);
+        }
+        record(mutation.removedNodes, removed);
+        record(mutation.addedNodes, mounted);
+      }
+    });
+    observer.observe(stage, {
+      subtree: true,
+      childList: true,
+      attributeOldValue: true,
+      attributeFilter: ["inert", "src"],
+    });
+    observer.observe(strip, {
+      subtree: true,
+      childList: true,
+      attributeOldValue: true,
+      attributeFilter: ["aria-checked"],
+    });
+    reviewHistory = () => {
+      observer.disconnect();
+      return { removed, mounted, changes };
+    };
+  },
+  reviewHistory: () => reviewHistory(),
   ready: () =>
     root.stores.connection.getState().wsStatus === "connected" &&
     root.stores.drafts.getState().fileLimits?.maxPhotoSetBytes !== undefined,
