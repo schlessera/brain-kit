@@ -1110,3 +1110,122 @@ test("missing, null and blank status work on status, prep, focus and index while
     expect(snapshot()).toEqual(before);
   }
 });
+
+// --- F3: Conservative opportunity-only focus link matching ---
+
+test("unrelated paths, sibling docs and remote/scheme links ending with the slug survive scheduling and closure", async () => {
+  const closeEvent = {
+    id: "close-unrelated",
+    kind: "closed",
+    opportunity: "ithaca",
+    on,
+    reason: "Withdrew",
+  };
+  const unrelatedLines = [
+    "- [[people/ithaca]] — Check in with friend.",
+    "- [[other/roles/ithaca/status]] — Unrelated archive note.",
+    "- [[voyage/roles/ithaca-two]] — Different role.",
+    "- [[voyage/roles/ithaca/research]] — Read research note.",
+    "- [Example](https://example.com/ithaca) — External site.",
+    "- [Proto](//example.com/voyage/roles/ithaca) — Protocol-relative link.",
+    "- [Scheme](x:/../../voyage/roles/ithaca) — Custom URI scheme.",
+    "- [Anchor](#ithaca) — Local heading.",
+    "- [Person](people/ithaca.md) — Unrelated markdown link.",
+    "- [RelPerson](../people/ithaca.md) — Unrelated relative link.",
+  ];
+
+  // Next to a valid priority line: both scheduling and closure succeed and preserve every unrelated line verbatim.
+  for (const extraLine of unrelatedLines) {
+    cleanup(root);
+    brain();
+    write(focus, raw(focus) + extraLine + "\n");
+    await apply(scheduled);
+    expect(raw(focus), "scheduled keeps " + extraLine).toContain(extraLine);
+    await apply(closeEvent);
+    expect(raw(focus), "closed keeps " + extraLine).toContain(extraLine);
+    expect(raw(focus)).not.toContain(link);
+  }
+
+  // Alone (no opportunity link): closure leaves focus byte-identical, scheduling refuses unlinked-focus.
+  for (const extraLine of unrelatedLines) {
+    cleanup(root);
+    brain();
+    write(focus, raw(focus).replace(priority, extraLine));
+    const focusBefore = raw(focus);
+    const schedRefused = await cli(scheduled, undefined, 1);
+    expect(schedRefused, "scheduled alone " + extraLine).toMatchObject({
+      status: "refused",
+      reason: "unlinked-focus",
+      path: focus,
+      applied: [],
+    });
+    expect(raw(focus)).toBe(focusBefore);
+    await apply(closeEvent);
+    expect(raw(focus), "closed alone " + extraLine).toBe(focusBefore);
+  }
+});
+
+test("relative, root, short, display, heading, markdown and alias links to the opportunity refuse as unsupported or ambiguous", async () => {
+  const closeEvent = {
+    id: "close-unsupported",
+    kind: "closed",
+    opportunity: "ithaca",
+    on,
+    reason: "Withdrew",
+  };
+  const unsupportedLines: [string, string][] = [
+    ["bare slug", "- [[ithaca]] — Waiting."],
+    ["slug/status", "- [[ithaca/status]] — Waiting."],
+    ["roles/slug", "- [[roles/ithaca]] — Waiting."],
+    ["roles/slug/status", "- [[roles/ithaca/status]] — Waiting."],
+    ["display text", "- [[ithaca|Ithaca Role]] — Waiting."],
+    ["heading", "- [[ithaca#notes]] — Waiting."],
+    ["relative wiki dir", "- [[../voyage/roles/ithaca]] — Waiting."],
+    ["relative wiki status", "- [[../voyage/roles/ithaca/status.md]] — Waiting."],
+    ["status frontmatter alias", "- [[ithaca watch|Watch]] — Waiting."],
+    ["focus-relative markdown", "- [Ithaca](../voyage/roles/ithaca/status.md) — Waiting."],
+    ["root-relative markdown", "- [Ithaca](voyage/roles/ithaca/status.md#timeline) — Waiting."],
+    ["leading-slash markdown", "- [Ithaca](/voyage/roles/ithaca/status.md) — Waiting."],
+  ];
+
+  for (const [label, badLine] of unsupportedLines) {
+    for (const event of [scheduled, closeEvent]) {
+      // Alone -> unsupported-focus with recovery asking for full path.
+      cleanup(root);
+      brain();
+      write(
+        status,
+        raw(status).replace("stage: applied\n", 'stage: applied\naliases: ["Ithaca Watch"]\n'),
+      );
+      write(focus, raw(focus).replace(priority, badLine));
+      const beforeAlone = snapshot();
+      expect(await cli(event, undefined, 1), `${label} alone (${event.kind})`).toMatchObject({
+        status: "refused",
+        reason: "unsupported-focus",
+        path: focus,
+        applied: [],
+        recovery: expect.stringContaining(link),
+      });
+      expect(snapshot()).toEqual(beforeAlone);
+
+      // Alongside the valid priority -> ambiguous-focus.
+      cleanup(root);
+      brain();
+      write(
+        status,
+        raw(status).replace("stage: applied\n", 'stage: applied\naliases: ["Ithaca Watch"]\n'),
+      );
+      write(focus, raw(focus) + badLine + "\n");
+      const beforeBoth = snapshot();
+      expect(await cli(event, undefined, 1), `${label} beside valid (${event.kind})`).toMatchObject(
+        {
+          status: "refused",
+          reason: "ambiguous-focus",
+          path: focus,
+          applied: [],
+        },
+      );
+      expect(snapshot()).toEqual(beforeBoth);
+    }
+  }
+});

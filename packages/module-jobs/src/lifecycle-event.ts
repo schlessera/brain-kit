@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 import { z } from "zod";
 import {
   editFrontmatter,
@@ -260,10 +261,16 @@ function callsIn(prep: string, prepPath: string): Call[] {
   return calls;
 }
 
+function aliasKeys(aliases: unknown): string[] {
+  if (!Array.isArray(aliases)) return [];
+  return aliases.map((alias) => String(alias).toLowerCase().trim()).filter(Boolean);
+}
+
 function projectFocus(
   raw: string,
   link: string,
   slug: string,
+  statusAliases: readonly string[],
   previous: unknown,
   next: string | null,
   on: string,
@@ -271,37 +278,91 @@ function projectFocus(
 ) {
   const { frontmatter, body } = splitBlock(raw, focusPath);
   const directory = link.slice(2, -"/status]]".length);
-  const normalizeTarget = (rawTarget: string) =>
-    rawTarget
-      .trim()
-      .replace(/^<|>$/g, "")
-      .replace(/[?#].*$/, "")
-      .replace(/^(?:\.\/)+/, "")
-      .replace(/(?:\.md|\/)+$/g, "");
-  const matchesSlug = (target: string) =>
-    target === slug ||
-    target === slug + "/status" ||
-    target.endsWith("/" + slug) ||
-    target.endsWith("/" + slug + "/status");
-  const exactTargets = new Set([directory, directory + "/status"]);
-  // Count full-path wiki links, short wiki links and Markdown links before deciding
-  // whether the priority is absent, unambiguous or unsupported.
+  const directoryStatus = directory + "/status";
+  const focusDir = posix.dirname(focusPath) === "." ? "" : posix.dirname(focusPath);
+  const exactTargets = new Set([directory, directoryStatus]);
+  const aliasSet = new Set(statusAliases);
+  const stripMdSlash = (target: string) => target.replace(/(?:\.md|\/)+$/g, "");
+  const isOpportunitySuffix = (target: string) =>
+    (target === slug ||
+      target === slug + "/status" ||
+      target.endsWith("/" + slug) ||
+      target.endsWith("/" + slug + "/status")) &&
+    (directory === target ||
+      directory.endsWith("/" + target) ||
+      directoryStatus === target ||
+      directoryStatus.endsWith("/" + target));
+  const hasScheme = (target: string) =>
+    target.startsWith("//") || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(target);
+  const resolveRelative = (target: string) => {
+    const resolved = stripMdSlash(
+      posix.normalize(focusDir ? posix.join(focusDir, target) : target),
+    );
+    return resolved === ".." || resolved.startsWith("../") ? null : resolved;
+  };
+  const unsupportedRefusal = () =>
+    new Refusal(
+      "unsupported-focus",
+      focusPath,
+      `Use the full path \`- ${link} — Awaiting next steps\` for ${slug} (or full paths for unrelated links) in ${focusPath} and preview again.`,
+    );
+  // Match only links that can refer to this opportunity: exact full wiki links,
+  // segment suffixes of D or D/status containing the slug, focus-relative paths,
+  // status.md frontmatter aliases, and Markdown paths resolving from focusDir or root.
   const fullMatches: string[] = [];
   const unsupportedMatches: string[] = [];
   for (const line of body.split(/\r?\n/)) {
     for (const match of line.matchAll(/\[\[([^\]#|]+)(?:[#|][^\]]*)?\]\]/g)) {
-      const target = normalizeTarget(match[1]);
+      const rawTarget = match[1].trim();
+      if (!rawTarget || hasScheme(rawTarget)) continue;
+      if (rawTarget.startsWith("./") || rawTarget.startsWith("../")) {
+        const resolved = resolveRelative(rawTarget);
+        if (resolved !== null && exactTargets.has(resolved)) unsupportedMatches.push(line);
+        continue;
+      }
+      if (aliasSet.has(rawTarget.toLowerCase())) {
+        unsupportedMatches.push(line);
+        continue;
+      }
+      if (rawTarget.startsWith("/")) {
+        const fromRoot = stripMdSlash(posix.normalize(rawTarget.replace(/^\/+/, "")));
+        if (exactTargets.has(fromRoot)) unsupportedMatches.push(line);
+        continue;
+      }
+      const target = stripMdSlash(rawTarget);
       if (exactTargets.has(target)) fullMatches.push(line);
-      else if (matchesSlug(target)) unsupportedMatches.push(line);
+      else if (isOpportunitySuffix(target)) unsupportedMatches.push(line);
     }
-    for (const match of line.matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/g)) {
-      const target = normalizeTarget(match[1]);
-      if (exactTargets.has(target) || matchesSlug(target)) unsupportedMatches.push(line);
+    for (const match of line.matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+      let dest = match[1].trim();
+      if (dest.startsWith("<")) {
+        const end = dest.indexOf(">");
+        dest = end === -1 ? "" : dest.slice(1, end).trim();
+      } else {
+        dest = dest.split(/\s+/)[0] ?? "";
+      }
+      if (!dest || dest.startsWith("#") || hasScheme(dest)) continue;
+      const withoutQuery = dest.replace(/[?#].*$/, "");
+      if (!withoutQuery) continue;
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(withoutQuery);
+      } catch {
+        continue;
+      }
+      const fromFocus = resolveRelative(decoded);
+      const fromRoot = stripMdSlash(posix.normalize(decoded.replace(/^\/+/, "")));
+      const rootSafe = fromRoot !== ".." && !fromRoot.startsWith("../");
+      if (
+        (fromFocus !== null && exactTargets.has(fromFocus)) ||
+        (rootSafe && exactTargets.has(fromRoot))
+      )
+        unsupportedMatches.push(line);
     }
   }
   if (fullMatches.length > 1 || (fullMatches.length === 1 && unsupportedMatches.length > 0))
     throw new Refusal("ambiguous-focus", focusPath);
-  if (unsupportedMatches.length > 0) throw new Refusal("unsupported-focus", focusPath);
+  if (unsupportedMatches.length > 0) throw unsupportedRefusal();
   if (fullMatches.length === 0) {
     if (next === null) return raw;
     throw new Refusal(
@@ -317,16 +378,15 @@ function projectFocus(
   const inList = topLevelBlocks(body).some(
     (b) => b.type === "list" && b.start <= start && b.end >= start + line.length,
   );
-  requireFact(
+  if (!(
     inList &&
-      line.startsWith(prefix) &&
-      (old === previous ||
-        /^(?:waiting to hear back|awaiting next steps|offer received, next step unknown)\.?$/i.test(
-          old,
-        )),
-    "unsupported-focus",
-    focusPath,
-  );
+    line.startsWith(prefix) &&
+    (old === previous ||
+      /^(?:waiting to hear back|awaiting next steps|offer received, next step unknown)\.?$/i.test(
+        old,
+      ))
+  ))
+    throw unsupportedRefusal();
   const after =
     frontmatter +
     body.slice(0, start) +
@@ -514,6 +574,7 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
       focusDoc,
       statusLink,
       event.opportunity,
+      aliasKeys(before.aliases),
       before.next_step,
       kind === "offer" ? description : next,
       on,

@@ -58,9 +58,16 @@ the line, a subsequent closure or final cancellation leaves the focus file
 unchanged; a new booking, rebooking or offer refuses with `unlinked-focus`
 instead of inventing a priority — add
 `- [[career/opportunities/ithaca/status]] — Awaiting next steps` and preview
-again. Short wiki links and Markdown links to the opportunity refuse as
-`unsupported-focus`, and duplicate links refuse as `ambiguous-focus` (plain
-unlinked prose cannot be detected automatically). Bookings use the scaffold's
+again. Non-canonical links that can target the opportunity — short wiki suffixes of
+its path (`[[ithaca]]`, `[[ithaca/status]]`), focus-relative `./`/`../` wiki
+paths, `status.md` frontmatter `aliases`, and Markdown links resolving to the
+opportunity from the focus directory or brain root — refuse as
+`unsupported-focus` with recovery guidance to use full paths, and multiple
+links to the opportunity refuse as `ambiguous-focus`. Unrelated paths (such
+as `[[people/ithaca]]`), external/scheme URLs and fragment links are left
+untouched. Known limits: a bare `[[<slug>]]` refuses conservatively even when
+another note shares that basename (use full paths), bare `[[status]]` is not
+detected, and plain unlinked prose cannot be detected automatically. Bookings use the scaffold's
 four-column Contacts table. Preparation can contain owner prose. Its managed
 `## Upcoming calls` section holds one bullet per confirmed round, for
 example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.

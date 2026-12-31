@@ -2122,14 +2122,22 @@ offer or closure retires deadlines on every non-archived inventoried Markdown
 file under the opportunity's directory regardless of `type` (leaving null
 deadlines, archived files and files outside that directory untouched, and
 refusing generated content, invalid deadlines or files with `updated` later
-than `on`). Closure records `closed_reason` and historical relevance. When
-`currentFocus` has no link of any kind to the opportunity (strictly checking
-full wiki links, short wiki links and Markdown links), a closure or final
+than `on`). Closure records `closed_reason` and historical relevance. When `currentFocus` has no link to the opportunity, a closure or final
 cancellation leaves `currentFocus` byte-identical, while an event that needs a
 focus line refuses with `unlinked-focus`, `path` and recovery guidance to add
-`- [[<dir>/<slug>/status]] — Awaiting next steps`; short wiki links and
-Markdown links refuse as `unsupported-focus`, and duplicate links refuse as
-`ambiguous-focus`. The generated pipeline `_index.md` accepts an existing
+`- [[<dir>/<slug>/status]] — Awaiting next steps`. Focus link matching inspects
+only links that can refer to `<dir>/<slug>` or `<dir>/<slug>/status`: exact
+full-path wiki links (`[[<dir>/<slug>]]` or `[[<dir>/<slug>/status]]`), wiki
+segment suffixes of that path containing `<slug>`, focus-relative `./`/`../`
+wiki paths, `status.md` frontmatter `aliases`, and Markdown links resolving to
+that path from the focus directory or brain root. Non-canonical opportunity
+links refuse as `unsupported-focus` (with recovery asking for the full path),
+and multiple links to the opportunity refuse as `ambiguous-focus`. Unrelated
+paths (such as `[[people/<slug>]]` or sibling files), scheme URLs,
+protocol-relative URLs and fragment-only links are ignored and preserved
+byte-identical. Known limits: a bare `[[<slug>]]` wiki link is conservatively
+refused even if another document shares that basename (use full paths), bare
+`[[status]]` is not detected, and plain unlinked prose is not detected. The generated pipeline `_index.md` accepts an existing
 `updated` date later than `on` and preserves `max(updated, on)`, while
 authored files keep the `on` ceiling. See the
 [supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
