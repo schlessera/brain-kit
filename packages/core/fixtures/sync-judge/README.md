@@ -49,8 +49,11 @@ different model family then labelled every row without seeing the labels
 ([the record](https://github.com/schlessera/brain-kit/issues/921#issuecomment-8237547804)).
 All 80 scored pairs and the 58 scored files stand. The review made
 `held-file-03`, a backup copy, and `held-file-13`, a diff, ambiguous: nothing in
-them says that their text is kept anywhere else. A row that changes later needs
-a new blind reading before a comparison uses it.
+them says that their text is kept anywhere else. A
+[second blind reading](https://github.com/schlessera/brain-kit/issues/921#issuecomment-8239310839)
+found the backup ambiguous again and called the diff an artifact. Both stay out
+of every score, because the readings differ on what the text shows. A row that
+changes later needs a new blind reading before a comparison uses it.
 
 ## What the held-out split can show
 
