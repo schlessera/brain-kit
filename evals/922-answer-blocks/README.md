@@ -15,9 +15,13 @@ That checks the labels, not a model. A case that changes needs a new blind
 reading.
 
 Later versions replaced 23 cases that repeated a tuning case or its form. Three more
-blind readings covered them, 14, then 6, then 3 (`held-19`, `21` and `28`), and
-matched every answer. So every case has been read blind in its present wording. That
-does not prove that the splits are independent, which stays a judgment.
+blind readings covered them, 14, then 6, then 3, and matched every answer. Another
+review then found two repeats in how a case shows its answer, a mark in the header
+and a stage at the end of each line.
+
+**These 2 cases have not been read blind yet:** `held-03` and `held-23`, with 5 of
+the 313 answers. Only their author has labelled the new texts. Do not compare
+classifiers on the held-out split until they have been read blind.
 
 ## What is in it
 
@@ -37,14 +41,17 @@ languages and 10 sit inside long prose. The prose is there for the detector: the
 request carries the candidate alone. It is two passages, each around five held-out
 cases, and one of them is also around `tuning-18`.
 
-Apart from that prose, which no classifier is sent, no text, group, subject or
-template is in both splits. A translation counts as the same text. What a question
-asks is not a template: both splits have a recipe, a callout with a bold label and a
-list with one stage in progress, because the criteria name them. The number, order
-and wording of the lines are not in the criteria, so they have to differ. A common
-layout alone, such as a table with the options as columns, is not a template either.
-A test pins the overlaps that were found. It cannot see a new one, so read a new
-case against both splits.
+The splits share no candidate and no group. No held-out case was found to repeat the
+subject and template of a tuning case together, or the wording that decides its
+label. That is a judgment, not a proof: earlier versions made a stronger claim and a
+closer reading found repeats. A translation counts as a repeat.
+
+Some things are in both splits. A subject can recur with other evidence, such as
+packing or a storm. So can the number of lines, and a common layout such as a table
+with the options as columns. What a question asks for recurs too: both splits have a
+recipe, a callout with a bold label and a list with one stage in progress, because
+the criteria name them. A test pins the overlaps that were found. It cannot see a
+new one, so read a new case against both splits.
 
 Each case in `cases.json` holds:
 
@@ -73,7 +80,10 @@ depends on how many cases the better one loses:
 | 68 groups | 11.4 points | 15.6 points | 18.4 points |
 
 It counts groups, not the 80 candidates: the two halves of a minimal pair are
-not independent.
+not independent. Read strictly, the callouts `held-50`, `62` and `64` are one item
+and so are the glossaries `held-78` and `80`. That leaves 65 groups, and the limits
+become 11.9, 16.1 and 19.0 points.
+
 Fewer than 6 one-sided flips is never a difference. This holds for outcomes per
 candidate, such as `shape` or the whole outcome. Questions asked of fewer
 candidates detect far less: `variant`, `tone` and `contact_kind` have 10, 11

@@ -129,6 +129,10 @@ describe("the cases", () => {
       "visitors and their homes": /^\| (Guest|Suitor)\|(From|Island)\|/m,
       "a reading job in four stages": /(all the letters|the archive)[^]*(to come|not started)/,
       "Ithaca, Pylos, Sparta ranked": /^1\. .*Itha[^]*^2\. .*Pylos[^]*^3\. .*Spart/m,
+      "a mark in brackets on the last of two options":
+        /^\| \|[^|]*\|[^|(]*\((my pick|recommended)\) \|$/m,
+      "a stage named at the end of each line":
+        /\bdone[.)]*$[^]*(working on it now|in progress)[.)]*$[^]*(to come|not started)[.)]*$/m,
       "islands and towns ranked by name": /^\d\. Ithaca\b/m,
       "a thing and what was done to it, four times":
         /(^\d\. (\[[ x]\] )?[A-Z]\w+( \w+)? (\w+ed|said)$\n?){4}/m,

@@ -499,14 +499,14 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "| |Clay lamp|Bronze lamp (recommended) |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy |",
+      "text": "| |Clay lamp|Bronze lamp |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy, still the one I would buy |",
       "labels": {
         "shape": "comparison",
-        "recommended": "Bronze lamp (recommended)",
+        "recommended": "Bronze lamp",
         "criteria_first": true
       },
-      "requestSha256": "35dcc514972059253bbb6c18881339042da7f833ae7c8567b1f2914fb224ec01",
-      "why": "The header marks one column as recommended."
+      "requestSha256": "15a22e31ef729b5a91e7049fb3565b4b6310c708b4e016d8820e24fad6422b6f",
+      "why": "A remark in one cell says which lamp the writer would buy."
     },
     {
       "id": "held-04",
@@ -523,7 +523,7 @@
         "criteria_first": true
       },
       "requestSha256": "2674406a6fdea9bc84e39751e13e5a47d6b997dead1819047fa83c531bd6abae",
-      "why": "The same table without the mark: no column is singled out."
+      "why": "The same table without the remark: no column is singled out."
     },
     {
       "id": "held-05",
@@ -815,13 +815,13 @@
       "kind": "ordered_list",
       "group": "held-23",
       "traits": [],
-      "text": "1. Booked your ferry to Pylos (done)\n2. Finding you a bed there (in progress)\n3. Hiring the horses (not started)\n4. Telling Nestor when you arrive (not started)",
+      "text": "1. Booked all 3 of your ferry seats to Pylos\n2. Found 1 of 3 beds there, still asking around\n3. Hired 0 of 3 horses, which waits for the beds",
       "labels": {
         "shape": "steps",
         "variant": "progress"
       },
-      "requestSha256": "1c16efda402cd0ab7e6c05d838f92e5e299a199c818c62ea3de91231e8140571",
-      "why": "Work being done for the reader, with one stage in progress."
+      "requestSha256": "d7aa83c8d1451d7cb41e956816ef689b72e8033edd2786df8fd101cbf500e4c0",
+      "why": "Work being done for the reader. The counts show one stage finished, one under way and one to come."
     },
     {
       "id": "held-24",
