@@ -888,7 +888,7 @@ describe("a snapshot of many runs where one run's sequence is damaged", () => {
     turn(world, "aeolus");
     damageSeqs(db, "lifecycle:circe", 1);
     const read = store.snapshotLifecycles!;
-    store.snapshotLifecycles = ({ visible: _, ...scope }, damaged) => read(scope, damaged);
+    store.snapshotLifecycles = (scope, damaged) => read({ ...scope, visible: undefined }, damaged);
     for (const [reader, floors] of [
       [odysseus, { "lifecycle:aeolus": 1 }],
       [mentor, { "lifecycle:circe": 0 }],
