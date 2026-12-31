@@ -9,10 +9,17 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PROTOCOL_REV, type SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  handleAskUser,
+  handleAskUserForm,
+  handleAskUserList,
+  handleAskUserRank,
+} from "@schlessera/brain-ui-sdk/server";
 import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { buildSessionHistory } from "../../ui-backend-claude/src/history.js";
 import { normalizeMessages } from "../../ui-backend-pi/src/history.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
@@ -148,7 +155,8 @@ function voyage(backend: Backend) {
     /** A frame as the host sends it, for one no helper below sends. */
     frame: send,
     /** The answers this page has sent. */
-    answers: () => Socket.last.sent.filter((frame) => frame.type === "ask_user_response"),
+    answers: () =>
+      Socket.last.sent.filter((frame) => /^ask_user.*_response$/.test(`${frame.type}`)),
     buffer: () => chat().buffers[SESSION]!,
     cards: () => host.buffer().messages.flatMap((m) => m.askUserExchanges ?? []),
     /** The page's rows: prompts, text and calls in their order, then the cards. */
@@ -2784,3 +2792,463 @@ for (const backend of BACKENDS) {
     ]);
   });
 }
+
+/** One answer per kind as this page submits it, and another one. */
+const PAYLOADS: Record<Kind, [AnswerPayload, AnswerPayload]> = {
+  ask_user: [
+    { kind: "ask_user", answers: { "Which harbour first?": "Pylos" } },
+    { kind: "ask_user", answers: { "Which harbour first?": "Ithaca Ἰθάκη" } },
+  ],
+  ask_user_list: [
+    { kind: "ask_user_list", answers: { oars: "Aboard", wine: "Missing" } },
+    { kind: "ask_user_list", answers: { oars: "Missing" } },
+  ],
+  ask_user_rank: [
+    { kind: "ask_user_rank", order: ["scheria", "aeolia"], unchanged: false },
+    { kind: "ask_user_rank", order: ["aeolia", "scheria"], unchanged: true },
+  ],
+  ask_user_form: [
+    { kind: "ask_user_form", answers: { course: { value: "Coast" } }, visibleNodes: ["course"] },
+    { kind: "ask_user_form", answers: { course: { value: "Open sea" } }, visibleNodes: ["course"] },
+  ],
+};
+
+/** What the ask tool returns once the host takes this answer. */
+async function toolOutput(kind: Kind, answer: AnswerPayload): Promise<string> {
+  const { kind: _kind, ...result } = answer;
+  const host = {
+    askUser: async () => result,
+    askUserList: async () => result,
+    askUserRank: async () => result,
+    askUserForm: async () => result,
+  } as never;
+  const input = INPUT[kind] as never;
+  const run = {
+    ask_user: () => handleAskUser(input, host, "sail"),
+    ask_user_list: () => handleAskUserList(input, host, "sail"),
+    ask_user_rank: () => handleAskUserRank(input, host, "sail"),
+    ask_user_form: () => handleAskUserForm(input, host, "sail"),
+  }[kind];
+  return JSON.stringify(await run());
+}
+
+/** The answer a card shows, whatever its kind. */
+const shownAnswer = (card: ReturnType<ReturnType<typeof voyage>["cards"]>[number]) =>
+  card.answers ?? card.order ?? card.formAnswers;
+const answerIn = (payload: AnswerPayload) =>
+  payload.kind === "ask_user_rank" ? payload.order : payload.answers;
+
+/** Answer the question on this page, and return once the frame is out. */
+async function submitHere(h: ReturnType<typeof voyage>, id: string, payload: AnswerPayload) {
+  const { turnId } = h.cards().findLast((e) => e.requestId === id)!;
+  await h.root.answers.submit({ sessionId: SESSION, requestId: id, turnId: turnId!, payload });
+  const [sent] = h.answers();
+  expect(sent, "ANSWER_SENT").toMatchObject({ requestId: id, turnId, sessionId: SESSION });
+  h.receipt({ requestId: id, submissionId: sent!.submissionId, turnId, state: "accepted" });
+}
+
+/** Each state the page draws from here on, without repeats. */
+function everyState(h: ReturnType<typeof voyage>, state: () => unknown) {
+  const seen = new Set<string>();
+  const look = () => void seen.add(JSON.stringify(state()));
+  look();
+  const stop = h.root.stores.chat.subscribe(look);
+  return () => {
+    stop();
+    return [...seen].map((s) => JSON.parse(s));
+  };
+}
+
+/** What the first entry that history lacks is. */
+const LAGS = ["its prompt", "its first step", "the step that asks", "the call, below its text"];
+for (const backend of BACKENDS)
+  for (const kind of KINDS)
+    for (const from of ["this page", "another page"])
+      test(`#6950 an answered ${kind} stays when history lacks its step, answered on ${from}, ${backend}`, async () => {
+        const [payload] = PAYLOADS[kind];
+        const output = await toolOutput(kind, payload);
+        for (const unsaved of LAGS)
+          for (const alone of [true, false]) {
+            const h = voyage(backend);
+            h.prompt("zero", "Where?");
+            h.say("Ithaca. ");
+            await h.end();
+            await h.history();
+            // Another client starts the turn, and this page misses the call.
+            h.leave();
+            if (unsaved === "its prompt") h.lag();
+            h.prompt("one", "Set sail", "elsewhere");
+            if (unsaved === "its first step") h.lag();
+            if (unsaved === "the step that asks") {
+              h.call("mast");
+              h.finish("mast");
+              h.lag();
+            }
+            const text = unsaved === "the call, below its text" ? "Heave to. " : "";
+            h.say(text);
+            h.ask("sail", kind);
+            if (text) h.lag(1);
+            h.greet(alone);
+            h.request("sail", kind);
+            let sent = 0;
+            if (from === "this page") {
+              await submitHere(h, "sail", payload);
+              sent = h.answers().length;
+            }
+            h.finish("sail", output);
+            const stop = everyState(h, () => {
+              const rows = h.buffer().messages;
+              return [
+                rows.flatMap((m) =>
+                  (m.askUserExchanges ?? []).map((e) => [
+                    e.requestId,
+                    m.turnId ?? m.streamTurnId,
+                    shownAnswer(e),
+                  ]),
+                ),
+                rows.filter((m) => m.content === "Set sail").length > 1,
+              ];
+            });
+            const label = `${unsaved}, alone ${alone}`;
+            await h.history();
+            await h.history();
+            h.leave();
+            h.greet(alone);
+            await h.history();
+            h.say("Oars out. ");
+            await h.end();
+            expect(stop(), `ALWAYS_ONCE, ${label}`).toEqual([
+              [[["sail", "one", answerIn(payload)]], false],
+            ]);
+            expect(h.buffer().isStreaming, `ENDED, ${label}`).toBe(false);
+            const again = everyState(h, () => h.cards().map(shownAnswer));
+            await h.history();
+            expect(again(), `ONCE_WHEN_SAVED, ${label}`).toEqual([[answerIn(payload)]]);
+            const steps = [
+              ...(unsaved === "the step that asks" ? ["[mast]"] : []),
+              `${text}[sail]`,
+            ];
+            const reply =
+              backend === "pi"
+                ? [...steps.slice(0, -1), `${steps.at(-1)}{sail}`, "Oars out. "]
+                : [`${steps.join("")}Oars out. {sail}`];
+            expect(h.drawn(), `COMPLETE, ${label}`).toEqual([
+              "> Where?",
+              "Ithaca. ",
+              "> Set sail",
+              ...reply,
+            ]);
+            expect(sent, `SENT_ONCE, ${label}`).toBe(from === "this page" ? 1 : 0);
+          }
+      });
+
+/** A chat whose first turn ended, then one another client started. This page is
+ * away while that turn asks, and history lacks what the turn saved. */
+async function askedAway(backend: Backend, kind: Kind, earlier?: string) {
+  const h = voyage(backend);
+  h.prompt("zero", "Where?");
+  if (earlier) {
+    h.ask("sail", kind);
+    h.request("sail", kind);
+    h.finish("sail", earlier);
+  }
+  h.say("Ithaca. ");
+  await h.end();
+  await h.history();
+  h.leave();
+  h.lag();
+  h.prompt("one", "Set sail", "elsewhere");
+  h.ask("sail", kind);
+  h.greet();
+  h.request("sail", kind);
+  return h;
+}
+
+/** Each card with the turn and the answer it shows. */
+const cardsOf = (h: ReturnType<typeof voyage>) =>
+  h
+    .buffer()
+    .messages.flatMap((m) =>
+      (m.askUserExchanges ?? []).map((e) => [m.turnId ?? m.streamTurnId, shownAnswer(e)]),
+    );
+
+for (const backend of BACKENDS)
+  for (const kind of KINDS) {
+    const [payload, other] = PAYLOADS[kind];
+    const answer = answerIn(payload);
+
+    test(`#6950 an open or dismissed ${kind} keeps what it did when history lacks its step, ${backend}`, async () => {
+      for (const state of ["pending", "deferred"]) {
+        const h = await askedAway(backend, kind);
+        if (state === "deferred") h.defer("sail");
+        const isOpen = (when: string) => {
+          const label = `${when}, ${state}`;
+          expect(h.drawn(), label).toEqual(["> Where?", "Ithaca. ", "{sail}"]);
+          expect(cardsOf(h), label).toEqual([["one", undefined]]);
+          expect(h.cards()[0]!.awaiting ?? false, label).toBe(state === "deferred");
+          expect(h.buffer().askUser?.requestId, label).toBe("sail");
+          expect(h.buffer().isStreaming, label).toBe(false);
+        };
+        await h.history();
+        isOpen("STILL_OPEN");
+        h.leave();
+        h.greet();
+        await h.history();
+        isOpen("OPEN_AGAIN");
+      }
+      const h = await askedAway(backend, kind);
+      h.finish("sail", "User dismissed the question", true);
+      expect(h.cards(), "DISMISSED").toMatchObject([{ cancelled: true }]);
+      await h.history();
+      expect(h.drawn(), "NOT_KEPT").toEqual(["> Where?", "Ithaca. "]);
+      expect(h.buffer().isStreaming, "NO_REPLY").toBe(false);
+      await h.end();
+      await h.history();
+      expect(h.drawn().join(""), "COMPLETE").toBe("> Where?Ithaca. > Set sail[sail]{sail}");
+      expect(h.cards(), "SAVED_AS_DISMISSED").toMatchObject([{ cancelled: true }]);
+    });
+
+    test(`#6950 a ${kind} never takes the answer of an earlier turn's with its ID, ${backend}`, async () => {
+      for (const earlier of [payload, other]) {
+        const label = `same answer ${earlier === payload}`;
+        const h = await askedAway(backend, kind, await toolOutput(kind, earlier));
+        const own = () => cardsOf(h).filter(([turn]) => turn === "one");
+        await h.history();
+        expect(own(), `STILL_ASKED, ${label}`).toEqual([["one", undefined]]);
+        expect(h.buffer().askUser?.requestId, `STILL_ASKED, ${label}`).toBe("sail");
+        h.finish("sail", await toolOutput(kind, payload));
+        const stop = everyState(h, () => [h.cards().map(shownAnswer), own()]);
+        await h.history();
+        h.leave();
+        h.greet();
+        await h.history();
+        expect(stop(), `EACH_ITS_OWN, ${label}`).toEqual([
+          [[answerIn(earlier), answer], [["one", answer]]],
+        ]);
+        await h.end();
+        await h.history();
+        expect(own(), `COMPLETE, ${label}`).toEqual([["one", answer]]);
+        expect(h.drawn().join(""), `COMPLETE, ${label}`).toBe(
+          backend === "pi"
+            ? "> Where?[sail]{sail}Ithaca. > Set sail[sail]{sail}"
+            : "> Where?[sail]Ithaca. {sail}> Set sail[sail]{sail}",
+        );
+      }
+    });
+
+    test(`#6950 a later turn's ${kind} does not take the kept answer with its ID, ${backend}`, async () => {
+      const h = await askedAway(backend, kind);
+      h.finish("sail", await toolOutput(kind, payload));
+      await h.history();
+      await h.end();
+      h.lag();
+      h.prompt("two", "Row", "elsewhere");
+      h.leave();
+      h.ask("sail", kind);
+      h.greet();
+      h.request("sail", kind);
+      const asked = [
+        ["one", answer],
+        ["two", undefined],
+      ];
+      expect(cardsOf(h), "ASKED_AGAIN").toEqual(asked);
+      await h.history();
+      expect(cardsOf(h), "STILL_ASKED").toEqual(asked);
+      h.finish("sail", await toolOutput(kind, other));
+      await h.history();
+      expect(cardsOf(h), "EACH_ITS_OWN").toEqual([
+        ["one", answer],
+        ["two", answerIn(other)],
+      ]);
+    });
+
+    test(`#6950 an answered ${kind} and another chat's with its ID stay apart, ${backend}`, async () => {
+      const h = await askedAway(backend, kind);
+      const chat = h.root.stores.chat.getState;
+      const there = { sessionId: "aeolia" };
+      const cardsThere = () =>
+        chat().buffers[there.sessionId]!.messages.flatMap((m) =>
+          (m.askUserExchanges ?? []).map((e) => shownAnswer(e)),
+        );
+      chat().setActiveSession(there.sessionId);
+      h.frame({ ...there, type: "session_history", messages: [], totalMessages: 0 });
+      h.frame({ ...there, type: "status", status: "thinking", turnId: "one" });
+      h.frame({ ...requestFrame(kind, "sail", "one"), ...there });
+      chat().setActiveSession(SESSION);
+      h.finish("sail", await toolOutput(kind, payload));
+      await h.history();
+      expect(cardsThere(), "ASKED_THERE").toEqual([undefined]);
+      const output = await toolOutput(kind, other);
+      const result = { type: "tool_result", turnId: "one", toolUseId: "sail", isError: false };
+      h.frame({ ...there, ...result, output });
+      await h.history();
+      expect(cardsOf(h), "ANSWERED_HERE").toEqual([["one", answer]]);
+      expect(cardsThere(), "ANSWERED_THERE").toEqual([answerIn(other)]);
+    });
+
+    test(`#6950 a repeated frame or an early history leaves one answered ${kind}, ${backend}`, async () => {
+      const output = await toolOutput(kind, payload);
+      for (const saved of [true, false])
+        for (const early of [true, false]) {
+          const label = `step saved ${saved}, history first ${early}`;
+          const h = await askedAway(backend, kind);
+          if (saved) h.catchUp();
+          h.request("sail", kind);
+          if (early) await h.history();
+          await submitHere(h, "sail", payload);
+          const [{ submissionId, turnId }] = h.answers() as [Record<string, string>];
+          const again = { requestId: "sail", submissionId, turnId, state: "accepted" };
+          const result = { type: "tool_result", turnId, toolUseId: "sail", output, isError: false };
+          h.finish("sail", output);
+          const stop = everyState(h, () => h.cards().map(shownAnswer));
+          for (let i = 0; i < 2; i++) {
+            h.receipt(again);
+            h.frame(result);
+            await h.history();
+          }
+          expect(h.answers(), `SENT_ONCE, ${label}`).toHaveLength(1);
+          h.leave();
+          h.greet();
+          h.frame(result);
+          await h.history();
+          expect(h.answers(), `NOT_SENT_AGAIN, ${label}`).toEqual([]);
+          expect(stop(), `ALWAYS_ONCE, ${label}`).toEqual([[answer]]);
+          await h.end();
+          await h.history();
+          expect(h.drawn().join(""), `COMPLETE, ${label}`).toBe(
+            "> Where?Ithaca. > Set sail[sail]{sail}",
+          );
+          expect(cardsOf(h), `COMPLETE, ${label}`).toEqual([["one", answer]]);
+        }
+    });
+  }
+
+for (const backend of BACKENDS)
+  test(`#6950 an answered question stays beside the turn's next one, which stays open, ${backend}`, async () => {
+    const h = await askedAway(backend, "ask_user");
+    h.answer("sail");
+    h.leave();
+    h.ask("oars");
+    h.greet();
+    h.request("oars");
+    await h.history();
+    const pylos = ["one", { "Which harbour first?": "Pylos" }];
+    expect(cardsOf(h), "ONE_OPEN").toEqual([pylos, ["one", undefined]]);
+    expect(h.buffer().askUser?.requestId, "ONE_OPEN").toBe("oars");
+    h.answer("oars");
+    await h.history();
+    expect(cardsOf(h), "BOTH_ANSWERED").toEqual([pylos, pylos]);
+  });
+
+for (const backend of BACKENDS)
+  for (const first of ["question", "approval"])
+    for (const then of ["nothing", "a call"])
+      test(`#6950 an answered ${first} and ${then} join the step a read already began, ${backend}`, async () => {
+        const h = voyage(backend);
+        h.leave();
+        h.prompt("one", "Set sail", "elsewhere");
+        h.call("mast");
+        h.finish("mast");
+        h.greet();
+        await h.history();
+        h.leave();
+        h.lag();
+        const call = first === "question" ? h.ask("sail") : h.call("sail");
+        h.greet();
+        if (first === "question") {
+          h.request("sail");
+          h.answer("sail");
+        } else {
+          h.approval(call);
+          h.finish("sail");
+        }
+        await h.history();
+        if (then === "a call") {
+          h.call("oars");
+          h.finish("oars");
+        }
+        h.lag();
+        const card = first === "question" ? "{sail}" : "";
+        const oars = then === "a call" ? "[oars]" : "";
+        const steps =
+          backend === "pi"
+            ? ["[mast]", `[sail]${card}`, ...(oars ? [oars] : [])]
+            : [`[mast][sail]${oars}${card}`];
+        await h.history();
+        expect(h.drawn(), "ONCE").toEqual(["> Set sail", ...steps]);
+        h.say("Oars out. ");
+        await h.history();
+        expect(h.drawn().join("").split("[sail]"), "ONCE_BELOW_TEXT").toHaveLength(2);
+        expect(h.drawn().join("").split("[oars]"), "ONCE_BELOW_TEXT").toHaveLength(oars ? 2 : 1);
+        expect(h.cards(), "ONE_CARD").toHaveLength(card ? 1 : 0);
+      });
+
+for (const backend of BACKENDS)
+  test(`#6950 an answered question and an open one join the step a read already began, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.call("mast");
+    h.finish("mast");
+    h.greet();
+    await h.history();
+    h.leave();
+    h.lag();
+    h.ask("sail");
+    h.greet();
+    h.request("sail");
+    h.answer("sail");
+    h.leave();
+    h.ask("oars");
+    h.greet();
+    h.request("oars");
+    h.lag();
+    await h.history();
+    expect(h.drawn().join(""), "ONCE").toMatch(/^> Set sail\[mast\]\[sail\](\{sail\})?\[oars\]/);
+    expect(
+      h.drawn().filter((row) => !row),
+      "NO_EMPTY_ROW",
+    ).toEqual([]);
+    expect(h.cards(), "BOTH_CARDS").toHaveLength(2);
+    expect(h.buffer().askUser?.requestId, "STILL_OPEN").toBe("oars");
+  });
+
+for (const backend of BACKENDS)
+  test(`#6950 an answered question waits for its own step, not a further call of the one read, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.call("mast");
+    h.finish("mast");
+    h.greet();
+    await h.history();
+    h.leave();
+    h.call("oars");
+    h.finish("oars");
+    h.lag();
+    h.ask("sail");
+    h.greet();
+    h.request("sail");
+    h.answer("sail");
+    await h.history();
+    expect(cardsOf(h), "KEPT").toHaveLength(1);
+    h.lag();
+    await h.history();
+    expect(h.drawn().join(""), "COMPLETE").toBe("> Set sail[mast][oars][sail]{sail}");
+  });
+
+for (const backend of BACKENDS)
+  test(`#6950 text the step grew by is drawn once when its call is not saved, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.call("mast");
+    h.finish("mast");
+    h.greet();
+    await h.history();
+    h.say("Oars out. ");
+    h.call("oars");
+    h.lag(1);
+    await h.history();
+    expect(h.drawn().join(""), "ONCE").toBe("> Set sail[mast]Oars out. [oars]");
+  });

@@ -385,6 +385,9 @@ function joinShells<T extends Pick<SessionChat, "messages">>(drawn: T, next: Cha
   return rows.length === drawn.messages.length ? drawn : { ...drawn, messages: rows };
 }
 
+const holdsAsk = (saved: ChatMessage, asks: AskUserExchange[] = []) =>
+  asks.some((e) => saved.toolCalls.some((t) => t.id === e.requestId));
+
 /**
  * A page that joined a turn between two of its steps draws the reply below the
  * step it read. Claude saves the two as one message. Join them when history
@@ -398,12 +401,17 @@ function joinGrownStep<T extends Pick<SessionChat, "messages">>(drawn: T, next: 
   const reply = drawn.messages[at + 1]!;
   if (drawnTurnOf(step) || (saved.turnId && saved.turnId !== drawnTurnOf(reply))) return drawn;
   const since = grownStep(saved, step);
-  if (!savedLength(drawnText(reply), drawnText(since))) return drawn;
+  const grew =
+    savedLength(drawnText(reply), drawnText(since)) ||
+    holdsAnyCall(since, reply.toolCalls) ||
+    holdsAsk(since, reply.askUserExchanges);
+  if (!grew) return drawn;
   return { ...drawn, messages: drawn.messages.toSpliced(at, 2, joinShell(step, reply)) };
 }
 
 /** Whether the step drawn above a shell is saved with every call the shell
- * shows. A call that step already showed is an earlier use of the ID. */
+ * shows, or with a question asked on it. A call that step already showed
+ * is an earlier use of the ID. */
 function holdsShell(
   shell: ChatMessage,
   step: ChatMessage | undefined,
@@ -416,13 +424,11 @@ function holdsShell(
   if ([replyTurnAt([step], 0), replyTurnAt(next, at)].some((turn) => turn && turn !== own))
     return false;
   const { toolCalls } = shell;
-  return (
-    toolCalls.length > 0 &&
-    toolCalls.every(
-      (t) =>
-        !step.toolCalls.some((own) => own.id === t.id) &&
-        saved.toolCalls.some((own) => own.id === t.id && savedCallMatches(own, t.name, t.input)),
-    )
+  if (!toolCalls.length) return holdsAsk(grownStep(saved, step), shell.askUserExchanges);
+  return toolCalls.every(
+    (t) =>
+      !step.toolCalls.some((own) => own.id === t.id) &&
+      saved.toolCalls.some((own) => own.id === t.id && savedCallMatches(own, t.name, t.input)),
   );
 }
 
@@ -692,12 +698,15 @@ function placeLastPrompt(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[
   return [...rows.slice(0, at), next[at]!, ...reply];
 }
 
-/** A shell that got its call answered is the start of a running reply, and stands
- * for all that is drawn of it. History ends before that reply, or on an open step
- * of it, which can still lack the call. */
+/** A shell that got its call or its question answered is the start of a running
+ * reply, and stands for all that is drawn of it. History ends before that reply, or
+ * on an open step of it, which can still lack the call. The host does not send an
+ * answered question again, so until then only the page shows it (#6950). */
 function runLastShell(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
   const shell = rows.at(-1);
-  const answered = shell?.toolCalls.some((t) => t.status !== "pending_approval");
+  const answered =
+    shell?.toolCalls.some((t) => t.status !== "pending_approval") ||
+    shell?.askUserExchanges?.some((e) => isSettledExchange(e) && !e.cancelled);
   if (!shell?.turnShell || !answered) return rows;
   const last = next.at(-1);
   if (!last || !holdsAnyCall(last, shell.toolCalls)) {
