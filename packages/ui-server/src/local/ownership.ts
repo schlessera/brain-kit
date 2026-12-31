@@ -26,6 +26,10 @@ import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 export interface LocalOwnership {
   /** This server process, for reservations. */
   readonly instanceId: string;
+  /** This state directory: its database file, so never a copy of it. */
+  readonly origin: string;
+  /** Whether the server with this `instanceId` runs; null when that can't be told. */
+  alive(instance: string): boolean | null;
   /**
    * Record what this server just created at `path`; again after a rename.
    * It counts for this process at once, and durably when the promise settles.
@@ -159,6 +163,8 @@ export function createLocalOwnership(
 
   return {
     instanceId,
+    origin,
+    alive: (instance) => instanceAlive(instance, table),
     async claim(path) {
       const { id, durable } = identityOf(path);
       if (mine.has(id)) return;

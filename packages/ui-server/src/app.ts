@@ -1477,7 +1477,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           record: () => {},
           refresh: async () => local!.requireCode(),
         }
-      : createScratchPins(config.brainPath, registry);
+      : createScratchPins(config.brainPath, registry, localFiles);
     disposal.own("scratch-pins", () => scratchPins.close());
     const scratchPrune: ReturnType<typeof startScratchPrune> = untrusted
       ? {

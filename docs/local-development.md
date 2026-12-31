@@ -58,6 +58,23 @@ needs the hosted maintenance worker and is refused here. A `brain` command that
 prunes as part of its own work, such as `brain maintain` or a `--scratch` export,
 still does so when you or an agent runs it.
 
+A prune keeps every scratch file that a chat links to. Local servers on the same
+repository share that list, in `.brain/scratch-pins`. Each adds the links of its
+own chats and takes out only those of its own deleted ones, so it doesn't matter
+which server looked last. The limits:
+
+- While a running server has not read all its chats, the prune removes nothing
+  and says why. A server that stopped before it was done no longer counts. If it
+  ran in another container, that takes up to two hours after its last try, and
+  then another server's next hourly look.
+- A link stays when only a deleted or copied state directory, or an earlier
+  hosted server, could take it out. The file then stays too. `brain scratch clean`
+  removes all scratch files, linked or not.
+- Only servers that have this rule keep it. Don't run an older version, or a
+  hosted server, on the same repository at the same time.
+- An index of links can't protect a file from an agent or a command that deletes
+  it directly.
+
 Files you upload to a chat go into the repository, under `.brain-ui/attachments`,
 and what arrives in the Inbox under `.brain-ui/inbox`. Another local server can
 use the same repository with a state directory of its own, so the server records
