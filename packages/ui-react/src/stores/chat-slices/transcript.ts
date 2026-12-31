@@ -573,26 +573,6 @@ function splitLater(reply: ChatMessage, saved: ChatMessage[]): [ChatMessage, Cha
 }
 
 /**
- * The rows below an ended reply that held `later` of a later turn. If history
- * has the prompt right below, that turn has its rows here already: what is not
- * saved goes on the reply that runs. Other rows make way for it, because only
- * the last row is reconciled as the reply that runs.
- */
-function placeLater(
-  later: ChatMessage,
-  below: ChatMessage[],
-  next: ChatMessage[],
-  end: number,
-): ChatMessage[] {
-  const prompt = next[end + 1];
-  if (prompt?.role !== "user" || prompt.content !== below[0]?.content) return [later];
-  const rest = withoutCallsOf(later, next.slice(end + 1), []);
-  if (!rest.parts.length) return below;
-  const reply = below.at(-1)!;
-  return reply.isStreaming ? below.with(-1, joinShell(rest, reply)) : [...below, rest];
-}
-
-/**
  * History names a turn on its last row, once the turn has ended, so it then
  * holds all of that turn. The page can have drawn the turn in fewer rows (one
  * reply for several saved steps) or in more (a reply that went on below a
@@ -640,8 +620,9 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
       // The page can have drawn more of the running turn below it.
       const prompted = rows.findIndex((m, i) => i > to && m.role === "user");
       const below = rows.slice(to + 1, prompted < 0 ? undefined : prompted);
-      if (later && !below.length)
-        rows = [...rows.slice(0, to), own, ...placeLater(later, rows.slice(to + 1), next, end)];
+      // What stands below makes way: only the last row is reconciled as the
+      // reply that runs, and history brings the rest.
+      if (later && !below.length) rows = [...rows.slice(0, to), own, later];
       else if (below.length && (later || rows[to]!.isStreaming)) {
         const { turnShell: _shell, ...reply } = [...(later ? [later] : []), ...below].reduceRight(
           (reply, m) => joinShell(m, reply),
