@@ -951,6 +951,42 @@ describe("a description that writes tags and entities as text (#1816)", () => {
     },
   );
 
+  // One HTML fragment, in each way XML can carry it.
+  const numbered = (mark: (code: number) => string) =>
+    LITERAL_HTML.replace(/[&<>]/g, (sign) => mark(sign.charCodeAt(0)));
+  const half = LITERAL_HTML.indexOf(" on ");
+  test.each([
+    ["CDATA", `<![CDATA[${LITERAL_HTML}]]>`],
+    ["named references", Bun.escapeHTML(LITERAL_HTML)],
+    ["decimal references", numbered((code) => `&#${code};`)],
+    ["hexadecimal references", numbered((code) => `&#x${code.toString(16)};`)],
+    [
+      "two CDATA sections",
+      `<![CDATA[${LITERAL_HTML.slice(0, half)}]]><![CDATA[${LITERAL_HTML.slice(half)}]]>`,
+    ],
+    [
+      "CDATA and references",
+      `<![CDATA[${LITERAL_HTML.slice(0, half)}]]>${Bun.escapeHTML(LITERAL_HTML.slice(half))}`,
+    ],
+    ["markup with no escaping", LITERAL_HTML],
+  ])("weworkremotely: a description sent as %s is stored the same", async (_, sent) => {
+    const feed = board("weworkremotely");
+    const [url, path] = Object.entries(feed.listing)[0];
+    const listing = page(path).replace(/<!\[CDATA\[<p>Lead the hull review.*?\]\]>/, () => sent);
+    expect(listing).toContain(`<description>${sent}</description>`);
+    const db = dbPath();
+    const base = answers(feed);
+    const { rows, result } = await auditRun(
+      feed,
+      (asked) => (asked === url ? listing : base(asked)),
+      db,
+    );
+
+    expect(literalRows(rows, db)[0]).toEqual(keptLiteral(feed.rows[0].source_id));
+    expect(storedIdentity(rows)).toEqual(expectedRows(feed));
+    expect(result.errors).toEqual([]);
+  });
+
   test.each(["simplyhired", "jobgether"])(
     "%s: a job page's description is decoded once",
     async (source) => {

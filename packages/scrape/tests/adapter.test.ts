@@ -237,6 +237,53 @@ line & sea]]> </description>
   });
 });
 
+describe("parseRssItems: the description is the HTML that was sent (#1816)", () => {
+  const read = (description: string) =>
+    parseRssItems(`<item><description>${description}</description></item>`)[0].description;
+
+  test.each([
+    [
+      "each XML reference",
+      "&lt;b&gt; &amp; &quot;oar&quot; &apos;s &#8217; &#x1F6F6;",
+      '<b> & "oar" \'s \u2019 \u{1f6f6}',
+    ],
+    ["one level only", "&amp;lt;oar&amp;gt; &amp;amp; &amp;#60;", "&lt;oar&gt; &amp; &#60;"],
+    [
+      "CDATA as written",
+      "<![CDATA[<p>&lt;oar&gt; &amp;amp;</p>]]>",
+      "<p>&lt;oar&gt; &amp;amp;</p>",
+    ],
+    ["a split CDATA end", "<![CDATA[a]]]]><![CDATA[>b]]>", "a]]>b"],
+    ["inline markup as written", "<p>&lt;oar&gt; &amp;amp;</p>", "<p>&lt;oar&gt; &amp;amp;</p>"],
+    ["a bare ampersand", "Row & sail &lt;br&gt;", "Row & sail <br>"],
+    ["an HTML entity XML does not have", "Row&nbsp;on &hellip;", "Row&nbsp;on &hellip;"],
+    [
+      "numbers that are no character",
+      "&#0; &#xD800; &#x110000; &#99999999999;",
+      "&#0; &#xD800; &#x110000; &#99999999999;",
+    ],
+    ["an unclosed CDATA section", "&lt;b&gt; <![CDATA[oar", "&lt;b&gt; <![CDATA[oar"],
+    ["a CDATA start inside CDATA", "<![CDATA[a <![CDATA[ b &lt;]]>", "a <![CDATA[ b &lt;"],
+    ["nothing", "", ""],
+    ["an empty CDATA section", "<![CDATA[]]>", ""],
+  ])("%s", (_, sent, html) => {
+    expect(read(sent)).toBe(html);
+  });
+
+  test("every other field is returned as it was written", () => {
+    const xml = `<item><title>R&amp;D: Rigger</title><link>https://ithaca.example/?a=1&amp;b=2</link>
+      <guid>id&#38;1</guid><media:description>&lt;b&gt;</media:description></item>`;
+    expect(parseRssItems(xml)).toEqual([
+      {
+        title: "R&amp;D: Rigger",
+        link: "https://ithaca.example/?a=1&amp;b=2",
+        guid: "id&#38;1",
+        media_description: "&lt;b&gt;",
+      },
+    ]);
+  });
+});
+
 /** An adapter that records what context it was handed. */
 function probe(id: string, needsBrowser: boolean, seen: string[]): SiteAdapter<string> {
   return {

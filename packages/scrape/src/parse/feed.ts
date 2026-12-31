@@ -10,6 +10,10 @@
  *
  * Namespaced tags are flattened with an underscore (`dc:creator` →
  * `dc_creator`), so a caller reads one flat record per item.
+ *
+ * `description` is the HTML that was sent, whether the feed wrapped it in CDATA
+ * or escaped it for XML (#1816). Every other field keeps its XML escaping: a
+ * caller may already store a `guid` or a `link` as it is written.
  */
 
 /** One feed item, as a flat map of tag name to text content. */
@@ -19,6 +23,50 @@ export type FeedItem = Record<string, string>;
 function unwrapCdata(value: string): string {
   const match = value.match(/^<!\[CDATA\[([\s\S]*?)\]\]>$/);
   return match ? match[1] : value;
+}
+
+const XML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
+/** Undo XML escaping, once. A reference XML does not have stays as written. */
+function decodeXml(text: string): string {
+  return text.replace(
+    /&(?:#(\d+)|#x([\da-fA-F]+)|(amp|lt|gt|quot|apos));/g,
+    (ref, dec, hex, name) => {
+      if (name) return XML_ENTITIES[name];
+      const code = dec ? parseInt(dec, 10) : parseInt(hex, 16);
+      const isCharacter =
+        code === 9 ||
+        code === 10 ||
+        code === 13 ||
+        (code >= 0x20 && code <= 0xd7ff) ||
+        (code >= 0xe000 && code <= 0xfffd) ||
+        (code >= 0x10000 && code <= 0x10ffff);
+      return isCharacter ? String.fromCodePoint(code) : ref;
+    },
+  );
+}
+
+/**
+ * The HTML in a `description`. Text outside CDATA is unescaped, unless it holds
+ * a `<`: then the feed wrote its markup straight in, and it is HTML already.
+ */
+function descriptionHtml(value: string): string {
+  const [head, ...sections] = value.split("<![CDATA[");
+  if (head.includes("<")) return value;
+  let html = decodeXml(head);
+  for (const section of sections) {
+    const end = section.indexOf("]]>");
+    const after = section.slice(end + 3);
+    if (end === -1 || after.includes("<")) return unwrapCdata(value);
+    html += section.slice(0, end) + decodeXml(after);
+  }
+  return html;
 }
 
 /**
@@ -42,7 +90,9 @@ export function parseRssItems(xml: string): FeedItem[] {
     const tagRegex = /<(\w[\w:-]*?)(?:\s[^>]*)?>([\s\S]*?)<\/\1>/g;
     let tagMatch: RegExpExecArray | null;
     while ((tagMatch = tagRegex.exec(itemXml)) !== null) {
-      item[tagMatch[1].replace(":", "_")] = unwrapCdata(tagMatch[2].trim());
+      const name = tagMatch[1].replace(":", "_");
+      const value = tagMatch[2].trim();
+      item[name] = name === "description" ? descriptionHtml(value) : unwrapCdata(value);
     }
 
     const selfClosingRegex = /<([\w:-]+)\s+([^>]*?)\/>/g;
