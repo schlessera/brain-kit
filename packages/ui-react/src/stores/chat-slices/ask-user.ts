@@ -160,10 +160,7 @@ function addExchange(
     messages[i] = { ...message, askUserExchanges: exchanges };
     retireOthers(messages, merged);
     if (isSettledExchange(merged)) return { messages };
-    const slot = chat.askUser;
-    const askUser =
-      !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
-    return { messages, askUser };
+    return { messages, askUser: slotFor(chat.askUser, merged, awaiting) };
   }
   // Publishing just the prompt can replace the temporary answer at the
   // same index. Only the matching re-announcement can recover its draft.
@@ -181,7 +178,19 @@ function addExchange(
     drawAsk(msgs, exchange, runningTurn);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   retireOthers(msgs, exchange);
-  return { messages: msgs, askUser: exchange };
+  return { messages: msgs, askUser: slotFor(chat.askUser, exchange, awaiting) };
+}
+
+/** The question the composer answers. One the host asks takes the place of an
+ * older one, on whichever row its card is. One that only awaits its answer, sent
+ * again after a reconnect, does not take the place of a question still open (#6925). */
+function slotFor(
+  slot: AskUserExchange | null,
+  asked: AskUserExchange,
+  awaiting: boolean,
+): AskUserExchange {
+  const keeps = awaiting && slot && !isSettledExchange(slot);
+  return keeps ? slot : asked;
 }
 
 /** The same request as this page held it before the history that replaced it,

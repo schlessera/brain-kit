@@ -13,6 +13,7 @@ import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { buildSessionHistory } from "../../ui-backend-claude/src/history.js";
 import { normalizeMessages } from "../../ui-backend-pi/src/history.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 
@@ -98,7 +99,7 @@ function voyage(backend: Backend) {
     else step.push(text);
     block = "";
   };
-  const endStep = () => {
+  let endStep = () => {
     endBlock();
     if (step.length) save(step as object[]);
     step = [];
@@ -186,10 +187,19 @@ function voyage(backend: Backend) {
       return call;
     },
     ask: (id: string, kind: Kind = "ask_user") => host.call(id, TOOL[kind], INPUT[kind]),
+    /** One step that asks two questions. It is saved before the first one runs. */
+    askBoth(first: string, second: string, kind: Kind = "ask_user") {
+      const ends = endStep;
+      if (backend === "pi") endStep = () => {};
+      host.ask(first, kind);
+      endStep = ends;
+      host.ask(second);
+    },
     /** The host puts the question, or asks for the approval, to the page. */
     request(id: string, kind: Kind = "ask_user") {
       pending = requestFrame(kind, id, turn!);
-      awaiting = [];
+      // The turn that asks keeps the questions it deferred.
+      awaiting = awaiting.filter((request) => (request as { turnId?: string }).turnId === turn);
       send(pending);
     },
     approval(call: Call) {
@@ -216,6 +226,7 @@ function voyage(backend: Backend) {
           timestamp: 0,
         });
     },
+    receipt: (receipt: object) => send({ type: "ask_answer_receipt", ...receipt }),
     answer: (id: string) =>
       host.finish(id, JSON.stringify({ answers: { "Which harbour first?": "Pylos" } })),
     /** The turn goes on, and the question still waits for its answer. */
@@ -931,3 +942,151 @@ test("#6832 an ended reply drawn out of order keeps its own text above the next 
   for (const text of [/Oars out/g, /Mast up/g])
     expect(drawn.join("").match(text), "TEXT_ONCE").toHaveLength(1);
 });
+
+/** What the page sends for text typed in the composer: an answer, or nothing if
+ * the text is an ordinary message. */
+async function type(h: ReturnType<typeof voyage>, text: string) {
+  let sent: Promise<string> | undefined;
+  const { getState } = h.root.stores.chat;
+  const taken = takeComposerTextAsAnswer(getState(), SESSION, text, (answer) => {
+    sent = h.root.answers.submit(answer);
+  });
+  await sent;
+  return taken;
+}
+
+for (const backend of BACKENDS)
+  for (const kind of KINDS) {
+    test(`#6925 typed text answers the question asked after a waiting ${kind} on the same saved row, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.askBoth("harbour", "crew", kind);
+      h.request("harbour", kind);
+      h.defer("harbour");
+      h.leave();
+      h.greet();
+      await h.history();
+      expect(h.drawn(), "SAVED_ROW").toEqual(["> Set sail", "[harbour][crew]{harbour}{crew}"]);
+      expect(h.buffer().askUser, "WAITING").toMatchObject({ requestId: "harbour", awaiting: true });
+
+      h.request("crew");
+      expect(h.buffer().askUser?.requestId, "ASKED_LAST").toBe("crew");
+      expect(await type(h, "Forty rowers"), "TYPED_ANSWER").toBe(true);
+      expect(h.answers(), "ONE_ANSWER").toMatchObject([
+        {
+          requestId: "crew",
+          turnId: "one",
+          answers: { "Which harbour first?": "Forty rowers" },
+        },
+      ]);
+      expect(await type(h, "Fifty rowers"), "SENT_ONCE").toBe(false);
+      expect(h.answers()).toHaveLength(1);
+      expect(h.cards().find((e) => e.requestId === "crew")).toMatchObject({ typed: true });
+
+      const older = h.cards().find((e) => e.requestId === "harbour")!;
+      expect(older, "OLDER_OPEN").toMatchObject({ awaiting: true, turnId: "one" });
+      expect(older.cancelled ?? older.answers, "OLDER_OPEN").toBeUndefined();
+    });
+
+    for (const seen of [true, false])
+      test(`#6925 a waiting ${kind} the page has ${seen ? "" : "not "}seen does not take typed text from the open question, ${backend}`, async () => {
+        const h = voyage(backend);
+        h.prompt("one", "Set sail");
+        if (!seen) h.leave();
+        h.askBoth("harbour", "crew", kind);
+        h.request("harbour", kind);
+        h.defer("harbour");
+        if (seen) h.leave();
+        h.request("crew");
+        h.greet();
+        expect(h.buffer().askUser?.requestId, "OPEN_BEFORE_HISTORY").toBe("crew");
+        await h.history();
+        expect(h.buffer().askUser?.requestId, "OPEN_AFTER_HISTORY").toBe("crew");
+        expect(await type(h, "Forty rowers"), "TYPED_ANSWER").toBe(true);
+        expect(h.answers(), "ONE_ANSWER").toMatchObject([{ requestId: "crew", turnId: "one" }]);
+        expect(
+          Object.fromEntries(h.cards().map((e) => [e.requestId, !!e.awaiting])),
+          "BOTH_CARDS",
+        ).toEqual({ harbour: true, crew: false });
+        expect(h.cards()).toHaveLength(2);
+      });
+  }
+
+for (const backend of BACKENDS)
+  test(`#6925 the older question is answered on its card, with its own request and turn, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.askBoth("harbour", "crew");
+    h.request("harbour");
+    h.defer("harbour");
+    h.leave();
+    h.greet();
+    await h.history();
+    h.request("crew");
+    await h.root.answers.submit({
+      requestId: "harbour",
+      sessionId: SESSION,
+      turnId: "one",
+      payload: { kind: "ask_user", answers: { "Which harbour first?": "Pylos" } },
+    });
+    expect(await type(h, "Forty rowers"), "TYPED_ANSWER").toBe(true);
+    expect(
+      h.answers().map((a) => [a.requestId, a.turnId, a.answers]),
+      "OWN_ANSWERS",
+    ).toEqual([
+      ["harbour", "one", { "Which harbour first?": "Pylos" }],
+      ["crew", "one", { "Which harbour first?": "Forty rowers" }],
+    ]);
+  });
+
+for (const backend of BACKENDS)
+  test(`#6925 typed text stays a message while only a waiting question is left, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.askBoth("harbour", "crew");
+    h.request("harbour");
+    h.defer("harbour");
+    h.request("crew");
+    h.answer("crew");
+    h.leave();
+    h.greet();
+    await h.history();
+    expect(await type(h, "Row on"), "ORDINARY_MESSAGE").toBe(false);
+    expect(h.answers()).toEqual([]);
+    expect(h.cards().find((e) => e.requestId === "harbour")).toMatchObject({ awaiting: true });
+  });
+
+for (const backend of BACKENDS)
+  test(`#6925 typed text stays a message once the open question only waits, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.ask("harbour");
+    h.request("harbour");
+    h.leave();
+    h.defer("harbour");
+    h.greet();
+    expect(await type(h, "Row on"), "MESSAGE_BEFORE_HISTORY").toBe(false);
+    await h.history();
+    expect(await type(h, "Row on"), "MESSAGE_AFTER_HISTORY").toBe(false);
+    expect(h.answers()).toEqual([]);
+    expect(h.cards()).toMatchObject([{ requestId: "harbour", awaiting: true }]);
+  });
+
+for (const backend of BACKENDS)
+  test(`#6925 a waiting question takes the place of one the page has answered, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.askBoth("harbour", "crew");
+    h.request("harbour");
+    h.defer("harbour");
+    h.request("crew");
+    expect(await type(h, "Forty rowers")).toBe(true);
+    const { requestId, turnId, submissionId } = h.answers()[0]!;
+    h.receipt({ requestId, turnId, submissionId, state: "accepted" });
+    h.leave();
+    h.answer("crew");
+    h.greet();
+    expect(h.buffer().askUser?.requestId, "WAITS_BEFORE_HISTORY").toBe("harbour");
+    await h.history();
+    expect(h.buffer().askUser?.requestId, "WAITS_AFTER_HISTORY").toBe("harbour");
+  });
