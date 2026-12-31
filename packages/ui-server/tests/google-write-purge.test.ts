@@ -17,6 +17,7 @@
  * only.
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import type { GoogleUndoListing } from "@schlessera/brain-ui-sdk/protocol";
 import { Database } from "bun:sqlite";
 import {
   chmodSync,
@@ -30,7 +31,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import {
   GOOGLE_DISCONNECT_FILE,
   GOOGLE_GENERATION_FILE,
@@ -710,6 +711,61 @@ describe("disconnect purges G2's stores (#5128)", () => {
       account: "Odysseus@Example.com",
       stores: PURGES.slice(1).map((store) => ({ store, outcome: "purged" })),
       chats: { deleted: [], kept: [{ sessionId: "ithaca", holdsGoogleData: true }], failed: [] },
+    });
+  }, 60_000);
+
+  test("google disconnect: a chat's undo listing stays withheld for another account's change once the disconnected account's is deleted, and names neither (#5974)", async () => {
+    const h = await host();
+    const at = Date.now();
+    seedServingDb(h.app.db, (db) => {
+      for (const [id, account] of [
+        ["loom", ODYSSEUS],
+        ["web", PENELOPE],
+      ] as const)
+        insertInverse(db, {
+          session: "ithaca",
+          id,
+          account,
+          state: "confirmed",
+          json: {
+            kind: "gmail.modify",
+            changes: [
+              { message_id: `message-${id}`, add_label_ids: ["INBOX"], remove_label_ids: [] },
+            ],
+          },
+          createdAt: at,
+          expiresAt: at + WEEK,
+        });
+      // As the host's own writes name the brain, so its listing finds them.
+      db.query("UPDATE google_inverses SET brain_id=?").run(googleBrainId(h.brain));
+    });
+    const listed = async () => {
+      const answer = await h.app.fetch(
+        new Request("http://localhost/api/sessions/ithaca/google/inverses"),
+      );
+      expect(answer.status).toBe(200);
+      return (await answer.json()) as GoogleUndoListing;
+    };
+    const before = await listed();
+    expect(
+      before.inverses.filter((row) => row.undo.available).map((row) => row.inverseId),
+      "TWO_ACCOUNTS_CONTROL",
+    ).toEqual(expect.arrayContaining(["loom", "web"]));
+    expect(before.withheld, "TWO_ACCOUNTS_CONNECTED").toBeUndefined();
+    const answer = await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] });
+    expect(await answer.json(), "TWO_ACCOUNTS_PURGED").toMatchObject({ status: "complete" });
+    expect(
+      h.app.db
+        .query("SELECT inverse_id AS id FROM google_inverses WHERE session_id='ithaca'")
+        .all(),
+      "ONLY_OTHER_ACCOUNT_SURVIVES",
+    ).toEqual([{ id: "web" }]);
+    // The same answer as with both held back: it cannot say which of the two is deleted.
+    expect(await listed(), "WITHHELD_NAMES_NO_CHANGE").toEqual({
+      inverses: [],
+      truncated: false,
+      unknown: { count: 0, changes: [] },
+      withheld: true,
     });
   }, 60_000);
 

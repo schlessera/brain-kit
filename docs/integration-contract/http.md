@@ -2860,7 +2860,9 @@ left. A Calendar change whose [separate review](#calendar-compensation-additive-
 it would offer stays listed as confirmed, with `compensation: false`. Used and
 unknown changes stay listed. `withheld: true` (additive, 0.47.0, #5974) is
 present only while an undo or a review is held back this way; a later read
-offers it again once Google can be checked and is not disconnected. Additively since #5604, `setAside: { reason, at }` is present only on a
+offers it again once Google can be checked and is not disconnected. It speaks
+for the listing, never for one change: a disconnect deletes only its own
+account's changes, so a change missing beside it may be held back or deleted. Additively since #5604, `setAside: { reason, at }` is present only on a
 change host start set aside: the record a stopped host left could not be read
 or settled, so the row became unknown with its record kept as stored.
 `reason` is `write_record_unreadable` (the write's record) or

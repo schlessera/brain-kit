@@ -81,26 +81,18 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
   );
 
   const byCall = new Map(view.listing?.inverses.map((entry) => [entry.callId, entry]) ?? []);
-  // Undo was pressed for it here, and the listing since leaves it out (#5974). Undo is held while the host holds the
-  // change back, and there is none once its record is gone; either way the row says how the press was answered.
+  // Undo was pressed for it here, and the listing since leaves it out (#5974). The row says how the press was answered,
+  // and that there is no undo now: not that one is held, since the listing never says whether this change survives.
   const unlistedFor = (callId: string): GoogleCallUndo | undefined => {
     const undo = unlistedUndo(root, view, callId);
     if (!undo) return undefined;
-    const { inverseId, running, gone } = undo;
+    const { inverseId, running } = undo;
     if (running)
       return inverseId === mine
         ? { inverseId, available: true, reason: null }
         : { inverseId, available: false, reason: "undo_running" };
     const refusal = view.refusals[inverseId];
-    const reads = view.reads[inverseId];
-    return {
-      inverseId,
-      ...(gone
-        ? { available: false, reason: null }
-        : { available: true, reason: null, unverified: true }),
-      ...(refusal ? { refusal } : {}),
-      ...(reads?.length ? { reads } : {}),
-    };
+    return { inverseId, available: false, reason: null, ...(refusal ? { refusal } : {}) };
   };
   const undoFor = (callId: string, operation: string): GoogleCallUndo | undefined => {
     if (typeof operation !== "string" || !operation.startsWith("gmail.")) return undefined;

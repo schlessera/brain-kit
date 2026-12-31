@@ -206,14 +206,15 @@ type CalendarAnswer = CalendarSubmission & {
 
 /**
  * One Undo pressed on this screen, kept so its answer still has a row when the listing leaves the change out (#5974):
- * its ids and how the listing last named it, nothing else. `pressed`: no listing has settled it yet. `gone`: a listing
- * that holds nothing back has no such change, so its record is deleted.
+ * its ids and how the listing last named it, nothing else. `pressed`: no listing has settled it yet. `unlisted`: left
+ * out of a listing that holds something back, which does not say what, so whether its record survives is unknown.
+ * `gone`: left out of a listing that holds nothing back, so its record is deleted.
  */
 interface PressedUndo {
   inverseId: string;
   /** The sign-in it was pressed under: it is drawn under no other. */
   signIn: number;
-  row: "pressed" | "listed" | "withheld" | "gone";
+  row: "pressed" | "listed" | "unlisted" | "gone";
 }
 
 export interface GoogleUndoView {
@@ -444,9 +445,11 @@ function reconcileCalendarAnswers(
 }
 
 /**
- * What a listing says of each undo pressed on this screen (#5974). One the host holds back keeps its answer until the
- * host lists it again. One whose record is deleted keeps only the refusal, and only until the next listing, so a press
- * is answered and nothing of the change outlives its deletion here. One still running waits for its answer.
+ * What a listing says of each undo pressed on this screen (#5974). One it leaves out keeps only its refusal: the reads
+ * its answer named go at once, since its record may be deleted. `withheld` is the whole listing's word, and a purge of
+ * one account keeps another's changes, so it never says that this one survives. The refusal, the host's own words for
+ * the press, stays while the listing cannot tell, and ends at the next listing once the record is known to be deleted.
+ * One still running waits for its answer.
  */
 function reconcilePressed(
   chat: ChatUndo,
@@ -458,38 +461,36 @@ function reconcilePressed(
   for (const [callId, undo] of pressed) {
     const { inverseId, row } = undo;
     if (chat.undos.has(inverseId)) continue;
-    if (listing.inverses.some((entry) => entry.inverseId === inverseId))
+    if (listing.inverses.some((entry) => entry.inverseId === inverseId)) {
       pressed.set(callId, { ...undo, row: "listed" });
-    else if (listing.withheld) pressed.set(callId, { ...undo, row: "withheld" });
+      continue;
+    }
+    delete reads[inverseId];
+    if (listing.withheld) pressed.set(callId, { ...undo, row: "unlisted" });
+    else if (inverseId in refusals && (row === "pressed" || row === "unlisted"))
+      pressed.set(callId, { ...undo, row: "gone" });
     else {
-      delete reads[inverseId];
-      if (inverseId in refusals && (row === "pressed" || row === "withheld"))
-        pressed.set(callId, { ...undo, row: "gone" });
-      else {
-        delete refusals[inverseId];
-        pressed.delete(callId);
-      }
+      delete refusals[inverseId];
+      pressed.delete(callId);
     }
   }
   return pressed;
 }
 
 /**
- * The undo pressed on this screen for a call the listing leaves out (#5974), or null: running, or refused and either
- * held back by the host or `gone` with its record. A change nobody pressed Undo for here stays left out.
+ * The undo pressed on this screen for a call the listing leaves out (#5974), or null: running, or refused. It does not
+ * say whether the change's record survives. A change nobody pressed Undo for here stays left out.
  */
 export function unlistedUndo(
   root: BrainUiRoot,
   view: GoogleUndoView,
   callId: string,
-): { inverseId: string; running: boolean; gone: boolean } | null {
+): { inverseId: string; running: boolean } | null {
   const undo = view.pressed.get(callId);
   if (!undo || undo.signIn !== root.authLock.epoch()) return null;
-  const { inverseId, row } = undo;
+  const { inverseId } = undo;
   const running = view.running.includes(inverseId);
-  return running || inverseId in view.refusals
-    ? { inverseId, running, gone: row === "gone" }
-    : null;
+  return running || inverseId in view.refusals ? { inverseId, running } : null;
 }
 
 /**

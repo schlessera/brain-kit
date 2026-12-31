@@ -270,6 +270,14 @@ for (const width of [320, 1280])
               ok: false,
               inverseId: "inv-41",
               error: { code: "unavailable", reason: "disconnected", message: refusal },
+              reads: [
+                {
+                  tool: "get_message",
+                  target: "19a0c3d2e4f50601",
+                  answer: "declined",
+                  reason: "undo_reads_closed",
+                },
+              ],
             });
           }
           if (path.endsWith("/journal"))
@@ -311,7 +319,11 @@ for (const width of [320, 1280])
         .poll(() => host!.querySelector("[data-google-undo-refusal]")?.textContent)
         .toBe(refusal);
       const state = host.querySelector<HTMLElement>("[data-google-undo-state]")!;
-      expect(state.textContent).toBe("Undo is held until Brain can check this change again.");
+      expect(state.textContent).toBe("No undo.");
+      expect(
+        host.querySelector("[data-google-undo-reads]"),
+        "no read outlives the listing",
+      ).toBeNull();
       expect(document.activeElement, "focus stays on the row").toBe(state);
       expect(host.querySelector("[aria-label^='Undo this']"), "no Undo is offered").toBeNull();
       expect(undos, "the undo is posted once").toBe(1);
@@ -325,7 +337,7 @@ for (const width of [320, 1280])
       );
       await page.screenshot({
         element: host,
-        path: `../../.vitest-attachments/turn-journal-google/undo-held-${theme}-${width}.png`,
+        path: `../../.vitest-attachments/turn-journal-google/undo-left-out-${theme}-${width}.png`,
       });
     });
     test(`${theme} ${width}: reversible Google calls sit ahead of the outward receipts and fit`, async () => {
