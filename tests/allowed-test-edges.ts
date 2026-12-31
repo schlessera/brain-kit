@@ -385,6 +385,12 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
     },
   },
+  "module-jobs -> scripts": {
+    direction: "shared",
+    imports: {
+      "packages/module-jobs/tests/salary-padding.test.ts": ["scripts/test-deadlines.ts"],
+    },
+  },
   "module-jobs -> tests": {
     direction: "shared",
     imports: {
