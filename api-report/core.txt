@@ -117,6 +117,7 @@ export "./host" (./src/host.ts)
   createHostedComputeOps
   hygieneReviewRank
   indexBrain
+  indexBrainKeepingCaches
   planCapture
   relevanceOnArchive
   selectHygieneNext
@@ -2611,6 +2612,8 @@ signatures (every public export and the types it is made of)
     ];
   indexBrain (packages/core/src/host.ts)
     export function indexBrain(root: string, paths?: readonly string[]): Promise<void>;
+  indexBrainKeepingCaches (packages/core/src/host.ts)
+    export function indexBrainKeepingCaches(root: string, paths?: readonly string[]): Promise<void>;
   inertGeneratedText (packages/core/src/lib/generated-regions.ts)
     export function inertGeneratedText(text: string): string;
   inspectStorageAttachment (packages/core/src/lib/storage-attachments.ts)

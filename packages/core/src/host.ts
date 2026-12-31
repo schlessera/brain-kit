@@ -54,8 +54,11 @@ export async function planCapture(
   }
 }
 
-/** Refresh committed Markdown, falling back to a full scan when required. */
-export async function indexBrain(root: string, paths?: readonly string[]): Promise<void> {
+async function refreshIndex(
+  root: string,
+  paths: readonly string[] | undefined,
+  pruneCaches: boolean,
+): Promise<void> {
   const { dbPath, taxonomy } = await initContext({ root });
   const db = openDatabase(dbPath);
   try {
@@ -64,11 +67,30 @@ export async function indexBrain(root: string, paths?: readonly string[]): Promi
       taxonomy,
       quiet: true,
       force: false,
+      pruneCaches,
       ...(paths ? { paths: [...paths] } : {}),
     });
   } finally {
     db.close();
   }
+}
+
+/** Refresh committed Markdown, falling back to a full scan when required. */
+export async function indexBrain(root: string, paths?: readonly string[]): Promise<void> {
+  await refreshIndex(root, paths, true);
+}
+
+/**
+ * `indexBrain` for a root whose generated-text caches are not the host's to
+ * change: it moves none out of the root and drops no line from any of them.
+ * A name of its own, because a release that lacks it can be refused, while an
+ * option to `indexBrain` would be ignored there.
+ */
+export async function indexBrainKeepingCaches(
+  root: string,
+  paths?: readonly string[],
+): Promise<void> {
+  await refreshIndex(root, paths, false);
 }
 
 export { canonicalFindings } from "./lib/hygiene.js";

@@ -129,6 +129,14 @@ there, it starts no command that would index:
 - `brain sync` also indexes. The **Sync** button, or an agent you let run a
   `brain` command, therefore moves them too.
 
+An approved proposal is indexed by an operation of the installed
+`@schlessera/brain` that keeps these files. If that package is older than the
+server and lacks the operation, the edit is saved but not indexed, whether or
+not such a file is there. The server then refuses searches instead of answering
+without the edit, and the refusal names the installed version. Install the
+matching release, restart the server and run `brain index`, which moves the
+files as above.
+
 An ordinary index also drops lines from `.brain-cache/` that no document can use
 any more. That is the same in a local repository.
 

@@ -15,20 +15,30 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hono } from "hono";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { PROVIDER_CACHE_FILES } from "@schlessera/brain-host-runtime/internal";
 
 import { BRAIN_BIN, cleanup, makeTempBrain, runCli } from "../../core/tests/cli-harness";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until";
 import { createApp } from "../src/app";
-import { boundaryPlanner } from "../src/brain/application";
+import {
+  boundaryPlanner,
+  createBrainApplication,
+  type BrainApplicationIndexOutcome,
+} from "../src/brain/application";
 import { createBrainClient } from "../src/brain/client";
 import type { HostBoundary } from "../src/brain/host-boundary";
+import { createIndexBatch } from "../src/brain/index-batch";
+import { setCoreModuleLoaderForTesting } from "../src/core-peer";
 import { createUiDb } from "../src/db/client";
 import { createInboxAction } from "../src/inbox/actions";
 import { createInboxStore } from "../src/inbox/store";
+import { indexReadBarrier } from "../src/routes/index-barrier";
 import { createFixtureApp } from "./helpers/native-app-fixture";
 import { testServerConfig } from "./helpers/test-config";
 
@@ -51,6 +61,7 @@ beforeAll(() => {
   }
 });
 afterEach(async () => {
+  setCoreModuleLoaderForTesting(null);
   for (const clean of cleanups.splice(0).reverse()) await clean();
 });
 afterAll(() => {
@@ -121,6 +132,8 @@ async function start({ brain, db }: Repository, mode: "local" | "hosted" = "loca
   cleanups.push(close);
   return {
     lines,
+    /** What indexes an approved change on this server. */
+    planner: app.wsHost.applicationPlanner!,
     /** Ends after the boot's own index run, if there was one. */
     close,
     async ask(path: string, body?: unknown) {
@@ -286,7 +299,8 @@ test("an approved change is still indexed, without touching a cache", async () =
     "---\ntype: note\ntitle: Sailmaker\n---\n\nPolytropos mends the sails.\n",
   );
   const boundary = { isolated: () => false } as HostBoundary;
-  const planner = boundaryPlanner(boundary, { keepCaches: true });
+  // The one a trusted local server gives its turns.
+  const { planner } = await start(repo);
   // Both the changed path alone and the complete run it falls back to.
   for (const paths of [["notes/sailmaker.md"], undefined]) {
     await planner.index(repo.brain, undefined, paths);
@@ -296,6 +310,110 @@ test("an approved change is still indexed, without touching a cache", async () =
   expect(await repo.finds("Polytropos"), "APPLICATION_IS_INDEXED").toBe(true);
   await boundaryPlanner(boundary).index(repo.brain, undefined);
   expect(repo.held(), "HOSTED_APPLICATION_MIGRATES").toEqual([null, null]);
+});
+
+/**
+ * The installed core as a release without `indexBrainKeepingCaches` offers it.
+ * Its `indexBrain` is the real one: called, it would move the files.
+ */
+function olderCore() {
+  const require = createRequire(import.meta.url);
+  const { indexBrainKeepingCaches: _, ...entry } =
+    require("@schlessera/brain/host") as typeof import("@schlessera/brain/host");
+  const ran: string[] = [];
+  setCoreModuleLoaderForTesting(() => ({
+    resolve: (specifier) => realpathSync(require.resolve(specifier)),
+    load: (specifier) =>
+      specifier === "@schlessera/brain/host"
+        ? {
+            ...entry,
+            indexBrain: (...args: Parameters<typeof entry.indexBrain>) => {
+              ran.push("indexBrain");
+              return entry.indexBrain(...args);
+            },
+          }
+        : require(specifier),
+  }));
+  return ran;
+}
+
+test("a core that cannot keep the caches saves an approved change, indexes nothing and says why", async () => {
+  const repo = await repository(),
+    boundary = { isolated: () => false } as HostBoundary,
+    planner = boundaryPlanner(boundary, { keepCaches: true }),
+    indexBatch = createIndexBatch({
+      index: (paths) => planner.index(repo.brain, undefined, paths),
+    }),
+    outcomes: BrainApplicationIndexOutcome[] = [],
+    path = "notes/sailmaker.md";
+  const apply = createBrainApplication({
+    root: repo.brain,
+    planner,
+    indexBatch,
+    principalId: "odysseus",
+    turnId: "turn-aeaea",
+    signal: new AbortController().signal,
+    isAuthorized: () => true,
+    policy: { autoAllowed: ["write"], available: ["write"], lock: createKeyedLock() },
+    approve: async () => true,
+    record: () => "record-aeaea",
+    recordIndex: (outcome) => outcomes.push(outcome),
+  });
+  const ran = olderCore();
+  const saved = await apply({
+    principalId: "odysseus",
+    turnId: "turn-aeaea",
+    input: {
+      operation: "write",
+      path,
+      content: "---\ntype: note\ntitle: Sailmaker\n---\n\nPolytropos mends the sails.\n",
+      expectedBaseHash: null,
+    },
+  });
+  expect(saved.ok, "CHANGE_IS_SAVED").toBe(true);
+  expect(readFileSync(join(repo.brain, path), "utf8")).toContain("Polytropos");
+
+  // Every index reader waits for the change, so the owner's search says why it cannot.
+  const app = new Hono().use(indexReadBarrier(indexBatch)).get("/", (c) => c.text("stale"));
+  const search = await app.request("/");
+  expect(search.status, "NO_STALE_SEARCH").toBe(503);
+  const { version } = createRequire(import.meta.url)("@schlessera/brain/package.json");
+  const cause =
+    `index update not run: @schlessera/brain/host >=0.46.0 <1.0.0 unavailable (operation_missing: ${version} is installed); ` +
+    "install the matching @schlessera/brain and restart the server";
+  expect(((await search.json()) as { error: string }).error, "SEARCH_NAMES_THE_CAUSE").toContain(
+    cause,
+  );
+  expect(outcomes, "RECORD_NAMES_THE_CAUSE").toMatchObject([
+    { applicationId: "record-aeaea", indexed: false, indexError: cause },
+  ]);
+  await expect(planner.index(repo.brain, undefined), "COMPLETE_RUN_REFUSED").rejects.toThrow(
+    "operation_missing",
+  );
+  expect(ran, "NEVER_FALLS_BACK").toEqual([]);
+  expect(repo.held(), "OLDER_CORE_KEEPS_CACHES").toEqual(KEPT);
+  expect(repo.migrated()).toBe(false);
+
+  // The same core still serves what it has: a plan here, and a hosted server's own index.
+  const plan = await planner.planAdd(
+    repo.brain,
+    { content: "Elpenor counts the oars", type: "note", title: "Oars" },
+    () => null,
+    new AbortController().signal,
+  );
+  expect(plan.content, "PLANNING_STAYS").toContain("Elpenor");
+  expect(repo.held(), "PLANNING_KEEPS_CACHES").toEqual(KEPT);
+
+  // With a core that has the operation, the waiting change is indexed, and the files stay.
+  setCoreModuleLoaderForTesting(null);
+  await indexBatch.barrier();
+  expect(await repo.finds("Polytropos"), "THEN_IT_IS_INDEXED").toBe(true);
+  expect(repo.held(), "THEN_STILL_KEPT").toEqual(KEPT);
+
+  const hosted = olderCore();
+  await boundaryPlanner(boundary).index(repo.brain, undefined);
+  expect(hosted, "HOSTED_USES_INDEX_BRAIN").toEqual(["indexBrain"]);
+  expect(repo.held(), "HOSTED_STILL_MIGRATES").toEqual([null, null]);
 });
 
 test("without such a file a trusted local server indexes as before", async () => {

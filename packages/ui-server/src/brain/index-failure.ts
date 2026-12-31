@@ -83,6 +83,18 @@ export class LegacyCachesKeptError extends Error {
   }
 }
 
+/**
+ * A trusted local server found no index operation in the installed core that
+ * leaves those caches in place (#3138). `refusal` is `coreFailureText`: the
+ * package, the failed check and the installed version, never a native error.
+ */
+export class KeepingIndexUnavailableError extends Error {
+  constructor(refusal: string) {
+    super(`not run: ${refusal}; install the matching @schlessera/brain and restart the server`);
+    this.name = "KeepingIndexUnavailableError";
+  }
+}
+
 interface IndexFailure {
   outcome: "failed" | "index_capacity" | "cancelled";
   cause: string;
@@ -99,7 +111,7 @@ export function indexFailure(
   ) {
     return { outcome: "cancelled", cause: "index update cancelled" };
   }
-  if (error instanceof LegacyCachesKeptError)
+  if (error instanceof LegacyCachesKeptError || error instanceof KeepingIndexUnavailableError)
     return { outcome: "failed", cause: `index update ${error.message}` };
   const fields = (error ?? {}) as { code?: unknown; errorClass?: unknown };
   const code = error instanceof IndexUnreadableError ? error.code : allowedCode(fields.code);

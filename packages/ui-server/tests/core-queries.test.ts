@@ -1,7 +1,8 @@
 import { requireCore, resolveCore } from "../src/core-peer";
 import { coreMetadata, storageReferences } from "../src/storage/process";
 import { tempDirs } from "../../../tests/helpers/temp";
-import { inProcessPlanner } from "../src/brain/application";
+import { boundaryPlanner, inProcessPlanner } from "../src/brain/application";
+import type { HostBoundary } from "../src/brain/host-boundary";
 import { resolveWorktreeHygieneCore } from "../src/brain/reference-worktree-hygiene";
 import { coreSitePermission } from "../src/apify/site-permission";
 import { computeFixture } from "./helpers/compute-host-fixture";
@@ -248,14 +249,29 @@ test("the index path checks identity, location, entry and operation before use",
     [{ manifest: { ...HOST_MANIFEST, name: "@odysseus/brain" } }, "identity_mismatch"],
     [{ manifest: HOST_MANIFEST, entryPath: "/opt/ithaca/host.ts" }, "identity_mismatch"],
     [{ manifest: HOST_MANIFEST, entryPath: new Error("not exported") }, "not_installed"],
-    [{ manifest: HOST_MANIFEST, entry: { indexBrain: null } }, "operation_missing"],
+    [{ manifest: HOST_MANIFEST, entry: {} }, "operation_missing"],
     [{ manifest: { ...HOST_MANIFEST, version: "1.0.0" } }, "version_unsupported"],
   ];
+  const keeping = boundaryPlanner({ isolated: () => false } as HostBoundary, { keepCaches: true });
   for (const [stage, reason] of cases) {
     let calls = 0;
-    access({ entry: { indexBrain: () => calls++ }, ...stage });
-    await expect(inProcessPlanner.index(root, undefined)).rejects.toThrow(reason);
+    const run = () => calls++;
+    access({ entry: { indexBrain: run, indexBrainKeepingCaches: run }, ...stage });
+    for (const planner of [inProcessPlanner, keeping])
+      await expect(planner.index(root, undefined)).rejects.toThrow(reason);
     expect(calls).toBe(0);
+  }
+  // Each needs its own operation, and neither stands in for the other.
+  for (const [planner, own, other] of [
+    [inProcessPlanner, "indexBrain", "indexBrainKeepingCaches"],
+    [keeping, "indexBrainKeepingCaches", "indexBrain"],
+  ] as const) {
+    const ran: string[] = [];
+    access({ manifest: HOST_MANIFEST, entry: { [other]: () => ran.push(other) } });
+    await expect(planner.index(root, undefined)).rejects.toThrow("operation_missing");
+    access({ manifest: HOST_MANIFEST, entry: { [own]: () => ran.push(own) } });
+    await planner.index(root, undefined);
+    expect(ran).toEqual([own]);
   }
 });
 

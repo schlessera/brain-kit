@@ -3840,7 +3840,11 @@ records the compatibility evidence.
   reader and an optional read-only index flag. It returns the destination,
   proposed content, base content (null for a new file) and ingest outcome
   without writing the document. `indexBrain` refreshes committed Markdown,
-  optionally limited to changed paths when the index permits. Both evaluate
+  optionally limited to changed paths when the index permits.
+  `indexBrainKeepingCaches` (#3138) takes the same arguments and does the same
+  work, but moves no generated-text cache out of the root and drops no line
+  from one. Check that it exists before relying on that: a release without it
+  has no other index that keeps them. All three evaluate
   brain configuration and close the database before returning. Governed
   hosts run them in credential-free maintenance workers. The caller still
   enforces masking, checks the base and authorizes the write.

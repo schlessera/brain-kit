@@ -100,7 +100,8 @@ integrations use the supported entries above and below.
 
 ### Host operations
 
-`@schlessera/brain/host` provides capture planning, index refresh, text edits,
+`@schlessera/brain/host` provides capture planning, index refresh (with or without
+changing the generated-text caches), text edits,
 review ordering, hosted compute and a site-permission checker. Planning and
 indexing evaluate configuration. Keep them inside the appropriate worker and
 authorize document access at the host. See the [host operation contract](../../docs/integration-contract/package-api.md#host-operations).
