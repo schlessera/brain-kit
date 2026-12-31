@@ -275,6 +275,10 @@ function contact(raw: string, c: Extract<Event, { kind: "scheduled" }>["contact"
   );
 }
 
+const callClockPattern =
+  /, (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})) \(([^()]+)\); /g;
+const callLooseClockPattern = /, (\S+) \(([^()]+)\); /g;
+
 type Call = { id: string; description: string; time: number; date: string };
 function callsIn(prep: string, prepPath: string): Call[] {
   const block = section(prep, "Upcoming calls", prepPath);
@@ -283,19 +287,36 @@ function callsIn(prep: string, prepPath: string): Call[] {
     .trim()
     .split(/\r?\n/)
     .map((line) => {
-      const match = /^- \[([a-z0-9-]+)\] ((.+) with (.+), (\S+) \(([^()]+)\); (.+))$/.exec(line);
+      const bullet = /^- \[([a-z0-9-]+)\] (.+)$/.exec(line);
+      requireFact(bullet && key.safeParse(bullet[1]).success, "invalid-calls", prepPath);
+      const [, id, description] = bullet;
+      const strict = [...description.matchAll(callClockPattern)];
+      let chosen: RegExpMatchArray | undefined;
+      if (strict.length === 1) {
+        chosen = strict[0];
+      } else if (strict.length === 0) {
+        const loose = [...description.matchAll(callLooseClockPattern)];
+        if (loose.length === 1) chosen = loose[0];
+      }
+      requireFact(chosen && chosen.index !== undefined, "invalid-calls", prepPath);
+      const before = description.slice(0, chosen.index);
+      const format = description.slice(chosen.index + chosen[0].length);
+      const withIdx = before.indexOf(" with ");
       requireFact(
-        match &&
-          key.safeParse(match[1]).success &&
-          match.slice(3).every((value) => text.safeParse(value).success),
+        withIdx > 0 &&
+          text.safeParse(before.slice(0, withIdx)).success &&
+          text.safeParse(before.slice(withIdx + " with ".length)).success &&
+          text.safeParse(chosen[1]).success &&
+          text.safeParse(chosen[2]).success &&
+          text.safeParse(format).success,
         "invalid-calls",
         prepPath,
       );
       return {
-        id: match[1],
-        description: match[2],
-        time: instant(match[5], match[6], prepPath),
-        date: match[5].slice(0, 10),
+        id,
+        description,
+        time: instant(chosen[1], chosen[2], prepPath),
+        date: chosen[1].slice(0, 10),
       };
     });
   requireFact(new Set(calls.map((c) => c.id)).size === calls.length, "ambiguous-round", prepPath);

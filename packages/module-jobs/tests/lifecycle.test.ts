@@ -2170,3 +2170,96 @@ test("pre-offer existing deadline refuses existing-deadline with recovery and no
     expect(raw(status)).toContain("Previous step: Send portfolio, deadline: 2026-07-14.");
   }
 });
+
+test("call lines with commas, parentheses and semicolons in format, round and contact round-trip while rejecting invalid clocks and ambiguous timestamps", async () => {
+  // 1. Booking and rebooking with comma/parenthesis/semicolon format strings round-trip cleanly.
+  brain();
+  const zoomBooking = {
+    ...scheduled,
+    id: "zoom-book",
+    format: "Video, Zoom (link to follow); 45 minutes",
+  };
+  await apply(zoomBooking);
+  expect(raw(prep)).toContain(
+    "- [watch] Watch with Penelope, 2026-07-16T19:30:00+03:00 (Europe/Athens); Video, Zoom (link to follow); 45 minutes",
+  );
+  const dialInRebook = {
+    ...scheduled,
+    id: "dialin-rebook",
+    kind: "rebooked",
+    startsAt: "2026-07-17T19:30:00+03:00",
+    format: "Phone, dial-in (code 1234); 30 minutes",
+  };
+  await apply(dialInRebook);
+  expect(raw(prep)).toContain(
+    "- [watch] Watch with Penelope, 2026-07-17T19:30:00+03:00 (Europe/Athens); Phone, dial-in (code 1234); 30 minutes",
+  );
+  await apply({
+    id: "dialin-cancel",
+    kind: "cancelled",
+    on,
+    opportunity: "ithaca",
+    roundId: "watch",
+    reason: "Rescheduled later",
+    resumeStage: "applied",
+  });
+  expect(raw(prep)).toContain("No scheduled calls.");
+
+  // 2. Adjacent allowed fields (round and contact.name) with commas, parentheses, semicolons and "with" round-trip too.
+  cleanup(root);
+  brain();
+  const richFields = {
+    ...scheduled,
+    id: "rich-book",
+    round: "Sync with Lead (Pt. 1), core; review",
+    contact: { name: "Penelope, Steward (Ithaca); lead", role: "Steward" },
+    format: "Video, Zoom (room 2); 45 minutes",
+  };
+  await apply(richFields);
+  await apply({
+    ...richFields,
+    id: "rich-rebook",
+    kind: "rebooked",
+    startsAt: "2026-07-18T19:30:00+03:00",
+    format: "Phone, bridge (pin 99); 20 minutes",
+  });
+  expect(raw(prep)).toContain(
+    "- [watch] Sync with Lead (Pt. 1), core; review with Penelope, Steward (Ithaca); lead, 2026-07-18T19:30:00+03:00 (Europe/Athens); Phone, bridge (pin 99); 20 minutes",
+  );
+
+  // 3. Invalid clocks in interview-prep.md (bad offset, unknown zone, non-ISO timestamp) still refuse invalid-clock.
+  for (const badLine of [
+    "- [watch] Watch with Penelope, 2026-07-16T19:30:00+02:00 (Europe/Athens); Video, Zoom (link to follow); 45 minutes",
+    "- [watch] Watch with Penelope, 2026-07-16T19:30:00+03:00 (Mars/Olympus); Video, Zoom (link to follow); 45 minutes",
+    "- [watch] Watch with Penelope, 2026-07-16 (UTC); Video, 25 minutes",
+  ]) {
+    cleanup(root);
+    brain();
+    write(prep, doc("opportunity", `## Upcoming calls\n\n${badLine}\n`, "deadline: 2026-07-16\n"));
+    const before = snapshot();
+    expect(await cli(scheduled, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: "invalid-clock",
+      path: prep,
+      applied: [],
+    });
+    expect(snapshot()).toEqual(before);
+  }
+
+  // 4. Genuinely ambiguous input containing two ISO timestamp+zone clauses refuses invalid-calls without guessing.
+  cleanup(root);
+  brain();
+  const ambiguousFormat = {
+    ...scheduled,
+    id: "ambiguous-format",
+    format: "Moved from, 2026-07-15T10:00:00Z (UTC); Video",
+  };
+  const beforeAmb = snapshot();
+  expect(await cli(ambiguousFormat, undefined, 1)).toMatchObject({
+    status: "refused",
+    reason: "invalid-calls",
+    path: prep,
+    applied: [],
+  });
+  expect(snapshot()).toEqual(beforeAmb);
+});

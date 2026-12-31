@@ -2115,7 +2115,11 @@ needed, interview preparation, focus and pipeline registry. In interview
 preparation, `## Related` always links `<dir>/<slug>/status` and adds
 `<dir>/<slug>/research` only when `<dir>/<slug>/research.md` is in the
 non-excluded inventory (never creating a stub or removing an owner-authored
-link; a later booking or rebooking adds it once the file exists). In Contacts,
+link; a later booking or rebooking adds it once the file exists), and tracked
+call lines under `## Upcoming calls` preserve commas, parentheses and
+semicolons in `round`, `contact.name` and `format` while refusing invalid
+clocks (`invalid-clock`) and genuinely ambiguous lines with more than one
+`, <ISO-timestamp> (<zone>); ` clause (`invalid-calls`). In Contacts,
 supplying `contact.details` for a unique existing same-role contact enriches
 only an empty or exact lowercase `unknown` Notes cell in place (preserving
 Relationship, cell spacing, line endings, other rows and identical rows outside
