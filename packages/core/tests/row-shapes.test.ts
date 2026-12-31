@@ -7,13 +7,14 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
+import { RowShapeError } from "@schlessera/brain-common/internal/sqlite-rows";
 import { cpSync } from "fs";
 import { join } from "path";
 
 import { upcomingDeadlines } from "../src/lib/briefing-reads";
 import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
-import { getGraphStats } from "../src/lib/graph/queries";
+import { getClusterGraph, getGraphStats } from "../src/lib/graph/queries";
 import { indexAll } from "../src/lib/indexer";
 import { classifyContent } from "../src/lib/ingestion";
 import { lineSearch } from "../src/lib/line-search";
@@ -98,6 +99,28 @@ describe("a damaged index row", () => {
       "INSERT OR REPLACE INTO graph_communities (community, size, label) VALUES (0, 'many', 'crew')",
       (db) => {
         expect(() => getGraphStats(db)).toThrow(refusal("community", "size", "a number", "text"));
+      },
+    );
+  });
+
+  test("a renamed nullable column is refused, not read as null", async () => {
+    await damaged(
+      "INSERT OR REPLACE INTO graph_metrics (document_id, component, community) SELECT MIN(id), 1, 7 FROM documents",
+      (db) => {
+        expect(getClusterGraph(db).nodes.map((node) => node.community)).toContain(7);
+        db.run("ALTER TABLE graph_metrics RENAME COLUMN community TO former_community");
+        let failure: unknown;
+        try {
+          getClusterGraph(db);
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure, "MISSING_METRIC_COLUMN").toBeInstanceOf(RowShapeError);
+        expect(failure).toMatchObject({
+          code: "ROW_SHAPE",
+          row: "graph metrics",
+          column: "community",
+        });
       },
     );
   });
