@@ -486,6 +486,41 @@ export function localTurnCases(
     );
 
     test.each(BACKENDS)(
+      "%s: refuses a policy change by name, with no card, and goes on (#3136)",
+      async (backend) => {
+        const place = repository("protect: []\n"),
+          policy = join(place.brain, "context/policies/governance.md"),
+          before = readFileSync(policy, "utf8");
+        const client = await start(place);
+        script = [
+          {
+            tool: "propose_policy_change",
+            input: {
+              content: `${before}Telemachus may read it.\n`,
+              rationale: "Let Telemachus read the policy.",
+            },
+          },
+          "echo 'Elpenor.' > projects/crew.md && echo recorded",
+        ];
+        // An approval card would hold the turn: nobody answers one here.
+        succeeded(await client.turn("Let Telemachus read it", piModel(backend), ["result"]));
+        const results = requests.map((request) => JSON.stringify(body(request).messages.at(-1)));
+        expect(results[1], "SAYS_WHAT_IS_MISSING").toContain("Nothing was proposed or written.");
+        expect(results[1]).toContain("Run this repository on a hosted server.");
+        expect(results[2]).toContain("recorded");
+        expect(
+          client.frames.filter((frame) => frame.type === "tool_approval_request"),
+          "NO_CARD_THAT_CANNOT_SUCCEED",
+        ).toEqual([]);
+        expect(
+          running.at(-1)!.app.db.query("SELECT request_id FROM policy_proposals").all(),
+        ).toEqual([]);
+        expect(readFileSync(policy, "utf8")).toBe(before);
+      },
+      120_000,
+    );
+
+    test.each(BACKENDS)(
       "%s: a turn keeps packages linked from outside scratch, and caches an index would move (#3138)",
       async (backend) => {
         const place = repository();

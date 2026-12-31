@@ -27,15 +27,24 @@ import type {
   CapabilityId,
   CapabilityReport,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until } from "../../../tests/helpers/until";
 import { CAPTURED, reportedFacts } from "../../ui-react/tests/fixtures/capability-reports";
+import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../src/app";
 import { createHostBoundary } from "../src/brain/host-boundary";
 import type { ServerConfig } from "../src/config/env";
 import { SCRATCH_PRUNE_INTERVAL_MS } from "../src/cron/scratch-prune";
+import { resolvePrincipal } from "../src/db/principals";
 import { resolveLocalMode } from "../src/local/mode";
+import { createBridgeContext } from "../src/ws/bridge-capabilities/context";
+import { createPolicyProposal } from "../src/ws/bridge-capabilities/policy-proposal";
+import type { RunningTurn } from "../src/ws/turns";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { createFixtureApp } from "./helpers/native-app-fixture";
+import { seedOwnerLogins } from "./helpers/principal";
 import { rawWebSocketPeer } from "./helpers/raw-websocket-peer";
 import { testServerConfig } from "./helpers/test-config";
 
@@ -722,4 +731,223 @@ test("an untrusted and a trusted server share a process without sharing trust", 
   await trusted.app.close();
   expect((await untrusted.get("/api/status")).status).toBe(200);
   expect(record(one.ran)).toBe("");
+});
+
+describe("the governance policy in a trusted repository", () => {
+  const POLICY = "context/policies/governance.md",
+    before = "---\nschema_version: 1\n---\nPenelope keeps the policy.\n",
+    TOOL = "mcp__brain-ui__propose_policy_change";
+
+  test("an agent is told that no policy change can be proposed, before anyone is asked to approve it", async () => {
+    const repository = hostileRepository("policy");
+    mkdirSync(join(repository.brain, POLICY, ".."), { recursive: true });
+    writeFileSync(join(repository.brain, POLICY), before);
+    const input = {
+      content: `${before}Telemachus may read it.\n`,
+      rationale: "Let Telemachus read the policy.",
+    };
+    const answers: string[] = [];
+    let offered = false;
+    const backend = makeFakeBackend({
+      id: "claude",
+      capabilities: { permissions: true },
+      startTurn: async ({ bridge }) => {
+        bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
+        offered = typeof bridge.proposePolicyChange === "function";
+        // The tool's own handler, then the native permission check that asks before it.
+        answers.push(
+          await bridge.proposePolicyChange!("policy-tool", input).then(
+            (review) => JSON.stringify(review),
+            (error: Error) => error.message,
+          ),
+          await bridge
+            .requestPermission({ toolUseId: "policy-check", toolName: TOOL, input })
+            .then((decision) =>
+              decision.behavior === "deny" ? decision.message : JSON.stringify(decision),
+            ),
+        );
+        bridge.emit(resultFrame(SESSION));
+      },
+    });
+    const { app, server } = await start(
+      repository,
+      { BRAIN_UI_LOCAL_TRUST: repository.brain },
+      { registry: createStaticBackendRegistry([backend], "claude") },
+    );
+    const peer = rawWebSocketPeer(server.port!, false);
+    const frames: Record<string, unknown>[] = [];
+    try {
+      await peer.upgrade();
+      peer.send({ type: "chat_message", text: "Let Telemachus read it", requestId: "policy" });
+      for (;;) {
+        const frame = JSON.parse((await peer.take()).json) as Record<string, unknown>;
+        frames.push(frame);
+        // As an owner who approves whatever is asked.
+        if (frame.type === "tool_approval_request")
+          peer.send({ type: "tool_approval", toolUseId: frame.toolUseId, turnId: frame.turnId });
+        if (frame.type === "result" || frame.type === "error") break;
+      }
+    } finally {
+      peer.socket.destroy();
+    }
+    expect(frames.at(-1), JSON.stringify(frames.at(-1))).toMatchObject({
+      type: "result",
+      outcome: "success",
+    });
+    expect(
+      frames.filter((frame) => frame.type === "tool_approval_request" || "policyChange" in frame),
+      "NO_CARD_THAT_CANNOT_SUCCEED",
+    ).toEqual([]);
+    expect(offered, "THE_TOOL_STAYS_LISTED").toBe(true);
+    expect(answers).toHaveLength(2);
+    for (const answer of answers) {
+      expect(answer, "SAYS_WHAT_IS_MISSING").toContain(
+        "This filesystem cannot take the checkpoints that Undo needs.",
+      );
+      expect(answer).toContain("Nothing was proposed or written.");
+      expect(answer, "SAYS_WHAT_HELPS").toContain(`The owner can edit ${POLICY}`);
+      expect(answer).toContain("Run this repository on a hosted server.");
+    }
+    expect(app.db.query("SELECT request_id FROM policy_proposals").all()).toEqual([]);
+    expect(readFileSync(join(repository.brain, POLICY), "utf8")).toBe(before);
+  }, 60_000);
+
+  test("a signed-in owner is offered no saved trust rule, since saving one edits the policy", async () => {
+    const repository = hostileRepository("rules");
+    const saved = {
+      id: "0b7f3c52-6d1e-4a55-9f0a-3a1d1d6f2c11",
+      label: "The harbor at Pylos",
+      selector: { kind: "web_origin", scheme: "https", host: "pylos.example", port: 443 },
+      incomingContent: false,
+      recipientWhileRestricted: true,
+    };
+    mkdirSync(join(repository.brain, POLICY, ".."), { recursive: true });
+    writeFileSync(
+      join(repository.brain, POLICY),
+      `---\nschema_version: 1\ntaint:\n  trusted_sources: ${JSON.stringify([saved])}\n---\n`,
+    );
+    const { app } = await start(repository, {
+      BRAIN_UI_LOCAL_TRUST: repository.brain,
+      AUTH_MODE: "password",
+      BRAIN_UI_PASSWORD_HASH: "unused",
+      COOKIE_SECRET: "x".repeat(40),
+    });
+    // The app's own handle only reads, and its boot may still be writing.
+    const db = new Database(repository.db);
+    db.run("PRAGMA busy_timeout = 10000");
+    seedOwnerLogins(db, "penelope");
+    db.close();
+    const owner = resolvePrincipal(app.db, "penelope")!;
+    const reviews = app.wsHost.ownerSafetyReviews!;
+    // The owner's authority is not what is missing: a review for this chat alone stays open.
+    expect(reviews.authorized(owner), "POSITIVE_CONTROL").toBe(true);
+    expect(
+      app.wsHost.networkRecipientRules!.available(owner.id),
+      "NO_RULE_FROM_A_NETWORK_CARD",
+    ).toBe(false);
+    expect(
+      [
+        reviews.futureRules(owner),
+        reviews.hostRules(owner),
+        reviews.domainRules(owner),
+        reviews.repositoryRules(owner),
+      ],
+      "NO_RULE_FROM_A_SAFETY_REVIEW",
+    ).toEqual([false, false, false, false]);
+    // The projection a turn's egress matches its requests against.
+    expect(app.wsHost.originTrust!.read().rules, "A_SAVED_RULE_STILL_APPLIES").toEqual([
+      saved as never,
+    ]);
+  });
+
+  test("a hosted server still asks, publishes what was approved, records it and offers saved rules", async () => {
+    const { brain, db } = hostileRepository("hosted-policy"),
+      turnId = "hosted-turn",
+      asked: (string | undefined)[] = [];
+    mkdirSync(join(brain, POLICY, ".."), { recursive: true });
+    writeFileSync(join(brain, POLICY), before);
+    const app = await createFixtureApp({
+      config: testServerConfig(
+        { brain, db },
+        {
+          AUTH_MODE: "password",
+          BRAIN_UI_PASSWORD_HASH: "unused",
+          COOKIE_SECRET: "x".repeat(40),
+        },
+      ),
+      registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
+    });
+    running.push({ app });
+    const writable = new Database(db);
+    writable.run("PRAGMA busy_timeout = 10000");
+    seedOwnerLogins(writable, "penelope");
+    writable.close();
+    const host = app.wsHost,
+      journal = host.journal!;
+    const authorization = host.coordinator.openAuthorization({
+      principalId: "penelope",
+      valid: true,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    });
+    try {
+      await journal.begin(
+        turnId,
+        {
+          sessionId: SESSION,
+          actor: "interactive",
+          model: null,
+          profile: "governed",
+          policyHash: null,
+        },
+        () => {},
+      );
+      const turn = {
+        turnId,
+        requestId: "hosted-request",
+        principalId: "penelope",
+        authorization,
+        startedAt: 1,
+        sessionId: SESSION,
+        abortController: new AbortController(),
+        queue: [],
+      } as unknown as RunningTurn;
+      const ctx = createBridgeContext(host, turn, {
+        promptText: "Let Telemachus read it",
+        backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
+      });
+      const { proposePolicyChange } = createPolicyProposal(
+        ctx,
+        () =>
+          ({
+            requestPermission: async (request: { kind?: string }) => {
+              asked.push(request.kind);
+              return { behavior: "allow" };
+            },
+          }) as unknown as BackendBridge,
+      );
+      const content = `${before}Telemachus may read it.\n`;
+      const review = await proposePolicyChange!("hosted-policy", {
+        content,
+        rationale: "Let Telemachus read the policy.",
+      });
+      expect(asked, "HOSTED_STILL_ASKS").toEqual(["policy"]);
+      expect(review, "HOSTED_STILL_PUBLISHES").toMatchObject({ state: "updated" });
+      expect(readFileSync(join(brain, POLICY), "utf8")).toBe(content);
+      await journal.finish(turnId);
+      expect(
+        journal.details(SESSION, turnId)?.changes.map((change) => [change.path, change.actor]),
+        "HOSTED_STILL_RECORDS_IT",
+      ).toEqual([[POLICY, "user"]]);
+      expect(
+        app.db.query("SELECT request_id, turn_id FROM policy_proposals").all(),
+        "HOSTED_KEEPS_THE_RECEIPT",
+      ).toEqual([{ request_id: "hosted-policy", turn_id: turnId }]);
+    } finally {
+      authorization.release();
+    }
+    const owner = resolvePrincipal(app.db, "penelope")!;
+    expect(host.networkRecipientRules!.available(owner.id), "HOSTED_STILL_OFFERS_RULES").toBe(true);
+    expect(host.ownerSafetyReviews!.futureRules(owner)).toBe(true);
+  }, 60_000);
 });

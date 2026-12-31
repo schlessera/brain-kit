@@ -30,6 +30,7 @@ export function createPolicyProposal(
   if (!host.policyProposals || work?.posture === "voice") return {};
   return {
     proposePolicyChange: async (requestId, input) => {
+      if (host.refusePolicyChange) throw host.refusePolicyChange();
       // The policy file is a document too: a policy masking its folder hides it here as well.
       maskGuard?.assert(toolName(PROPOSE_POLICY_CHANGE_TOOL_NAME), [GOVERNANCE_POLICY_PATH]);
       return host.policyProposals!.propose(

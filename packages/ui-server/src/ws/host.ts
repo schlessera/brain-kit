@@ -140,6 +140,8 @@ export interface WsHostOptions {
   journal?: import("../brain/turn-journal.js").TurnJournal;
   /** @internal Hosted worker admission/reconciliation, supplied by createApp. */
   policyProposals?: import("../brain/policy-proposal.js").PolicyProposals;
+  /** @internal A server that can never publish a policy change refuses each proposal itself, before its card (#3136). */
+  refusePolicyChange?: () => Error;
   governedTurns?: import("../brain/governed-turn.js").GovernedTurns;
   /**
    * @internal The host's Jev client for the extraction judge (#4089), shared by
@@ -427,6 +429,8 @@ export class WsHost {
   readonly indexBatch?: import("../brain/index-batch.js").IndexBatch;
   /** @internal Hosted worker admission/reconciliation. */
   readonly policyProposals?: import("../brain/policy-proposal.js").PolicyProposals;
+  /** @internal The answer to every new policy proposal on a server that cannot publish one (#3136). */
+  readonly refusePolicyChange?: WsHostOptions["refusePolicyChange"];
   readonly governedTurns?: import("../brain/governed-turn.js").GovernedTurns;
   /** @internal The extraction judge's Jev client (#4089). */
   readonly extractionJudge?: import("../classification/jev-client.js").JevClient;
@@ -583,6 +587,7 @@ export class WsHost {
     this.workerLock = options.workerLock ?? createKeyedLock();
     this.journal = options.journal;
     this.policyProposals = options.policyProposals;
+    this.refusePolicyChange = options.refusePolicyChange;
     this.scope = options.scope;
     this.brainPath = options.brainPath;
     this.refuseFrame = options.refuseFrame;

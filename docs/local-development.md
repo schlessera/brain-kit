@@ -265,7 +265,7 @@ path check.
 | Start a turn                           | Trust, policy that allows it, credentials        | No           | Yes     | `createGovernedTurns`, `packages/ui-server/src/brain/governed-turn.ts`          |
 | Launch a worker                        | Live worker host, or trusted reduced isolation   | No           | Yes     | `launchAgentWorkerAsync`, `packages/host-runtime/src/server/worker-launcher.ts` |
 | Record and undo a turn                 | Native checkpoint                                | No           | No      | `createTurnJournal`, `packages/ui-server/src/brain/turn-journal.ts`             |
-| Edit the governance policy in Settings | Native journal                                   | No           | No      | `createTrustSettings`, `packages/ui-server/src/brain/trust-settings.ts`         |
+| Edit the governance policy in the app  | Native journal                                   | No           | No      | `createTrustSettings`, `packages/ui-server/src/brain/trust-settings.ts`         |
 | Acquire a managed source or worktree   | Native reference pool                            | No           | No      | `createReferenceSources`, `packages/ui-server/src/brain/reference-source.ts`    |
 | Run unattended work                    | Hosted mode                                      | No           | No      | `runAutonomousTurn`, `packages/ui-server/src/inbox/autonomous-turn.ts`          |
 
@@ -279,6 +279,11 @@ path check.
   read your saved logins. The agent is told not to, but nothing stops it.
 - **Undo is not available** and no change is recorded for it. Commit before a
   larger task.
+- **The governance policy is not edited from the app.** An agent that proposes a
+  change is told so and no card appears. A saved trust rule is stored in the same
+  file, so chats do not offer one ("Always allow this host", "Save rule") and
+  Settings refuses to save one. Rules already in the file apply. Edit
+  `context/policies/governance.md` yourself.
 - **Permission cards, command rules, budgets, time limits and Stop** work as on
   a hosted server.
 - **Stop ends what the turn started.** Without isolation, a program that

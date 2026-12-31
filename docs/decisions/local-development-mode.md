@@ -128,7 +128,9 @@ conversation history.
 
 - After trust, owner-initiated edits that use the writer gate and the
   application's own validation work. Edits that depend on the native journal or
-  a native checkpoint are refused, governance-policy edits included.
+  a native checkpoint are refused, governance-policy edits included. An agent's
+  policy proposal is refused before its card, and a chat offers no saved trust
+  rule: an approval must never lead to a write that cannot happen.
 - Undo is unavailable, not empty. The product says that changes in this mode
   are not recorded for Undo and points to the repository's own Git history.
 - The chosen repository is the only repository local mode works with. Managed

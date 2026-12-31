@@ -5536,7 +5536,9 @@ instead offered as the additive boolean
 `server_hello.capabilities.sessionSafetyFutureRules`, which is true only when
 live owner review, host runtime origin/recipient enforcement, and protected
 Settings preparation are all available on the host (false, for example, on
-hosts where protected Settings preparation is unavailable). A refused combined
+hosts where protected Settings preparation is unavailable, and always in local
+mode, which cannot publish a policy edit: a Network card then offers no
+`recipientRule` either). A refused combined
 preparation leaves no prepared row in `safety_review_requests`. A new UI enables
 its local future source/recipient controls only when that offer and
 `safetyCapabilities.review` are both true. Old UIs ignore the boolean offer and

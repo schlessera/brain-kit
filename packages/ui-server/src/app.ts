@@ -365,6 +365,7 @@ import { createLocalTurns } from "./local/turns.js";
 import { resolveLocalMode, untrustedConfig } from "./local/mode.js";
 import { localNativeStandIn } from "./local/native.js";
 import { createLocalOwnership } from "./local/ownership.js";
+import { refusePolicyChange } from "./local/policy.js";
 import { refuseReference } from "./local/references.js";
 import { registerReferenceWrites } from "./brain/reference-writes.js";
 import { createReferenceSources } from "./brain/reference-source.js";
@@ -2351,7 +2352,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       governedTurns,
       ...(referenceWorktrees ? { referenceWorktrees, referenceWorktreeAccess: true } : {}),
       ...(referenceTools ? { referenceTools } : {}),
-      ...(local ? { refuseReference } : {}),
+      ...(local ? { refuseReference, refusePolicyChange } : {}),
       apify: apifyHost,
       githubTools,
       google,
@@ -3597,6 +3598,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       writer,
       lock: workerLock,
       originEnforcement: true,
+      // Saving a rule edits the policy, which is published only inside a journaled window (#3136).
+      ...(local ? { publication: false as const } : {}),
       ...(referenceTools ? { repositoryEnforcement: true as const } : {}),
       github: createTrustGitHubIdentity({ root: config.brainPath, access: githubReferenceAccess }),
       authority: trustSettingsAuthority(db, authMode),

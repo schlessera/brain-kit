@@ -3552,6 +3552,12 @@ characters. It is available only through an interactive hosted bridge,
 including ordinary interactive dictation. It is absent from genuine voice
 and autonomous rosters and excluded from bridge auto-allow lists.
 
+A server in local mode (`BRAIN_UI_MODE=local`, #3136) cannot publish a policy
+change, because publication needs the native journal. The tool stays listed
+there. Every call, and the native permission checkpoint before it, is refused
+with what is missing and what the owner can do instead. The refusal comes
+before validation, so no approval card is raised and no proposal is recorded.
+
 The server validates the governance schema before raising a per-use approval
 card. Invalid input returns errors and creates no card. The native permission
 checkpoint delegates to this validation/write route; the eventual tool handler
