@@ -392,7 +392,7 @@ the server's checks; it does not trust a repository or change the mode
 | `protection_unverified`           | This repository's protected files could not be checked, so an isolated agent cannot start. | The refusal names the file.                                                                      |
 | `pre_trust`                       | The server was not told to trust this repository, so its code does not run.                | `restart_with_trust`: Restart with `BRAIN_UI_LOCAL_TRUST`.                                       |
 | `identity_changed`                | The brain directory was replaced after the server started.                                 | `restart_with_trust`                                                                             |
-| `credentials_not_configured`      | No agent account is set up.                                                                | `configure_profile`: Set up an account in Settings.                                              |
+| `credentials_not_configured`      | No agent account is set up. This server never sends it (see below).                        | `configure_profile`: Set up an account in Settings.                                              |
 | `native_credentials`              | An agent can read its account's credentials.                                               | `see_isolation_guide`                                                                            |
 | `disabled_in_local_mode`          | Local mode does not run work without you.                                                  | —                                                                                                |
 | `turned_off`                      | Turned off in the server's settings.                                                       | —                                                                                                |
@@ -400,6 +400,11 @@ the server's checks; it does not trust a repository or change the mode
 | `mode_unsupported`                | This action is not available in local mode.                                                | —                                                                                                |
 | `probe_timeout`                   | The check did not finish in time.                                                          | `check_again`: Check again.                                                                      |
 | `probe_failed`                    | The check could not be completed.                                                          | `check_again`                                                                                    |
+
+`credentials_not_configured` is a reason the interface can explain and no check
+of this version answers. An agent account that was never set up is not a missing
+capability: the chat keeps its own prompt to set one up, in local mode as on a
+hosted server ([decision](decisions/system-capabilities-page.md)).
 
 A refused HTTP operation answers `503` with `error: "capability_unavailable"`,
 `capabilityId`, `reason`, `message` and, when there is one, `remedy`. Nothing has
