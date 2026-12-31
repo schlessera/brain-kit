@@ -141,17 +141,18 @@ for (const [name, before, after] of [
   });
 }
 
-/** Every pane and link the page showed from now until `stop`. */
-function watch(page: Awaited<ReturnType<typeof boot>>) {
+/** Every row and link the page shows from now on. The links settle within the
+ * hello, one store after another, so `links` starts once it was handled. */
+function watch({ root }: Awaited<ReturnType<typeof boot>>) {
   const shown: string[] = [];
-  const { sessions, handoff } = page.root.stores;
-  const stops = [
-    sessions.subscribe((s) => shown.push(...s.sessions.map((r) => r.id))),
-    handoff.subscribe((s) => shown.push(...Object.keys(s.from))),
-  ];
-  return () => {
-    for (const stop of stops) stop();
-    return shown;
+  const { sessions, handoff } = root.stores;
+  const stops = [sessions.subscribe((s) => shown.push(...s.sessions.map((r) => r.id)))];
+  return {
+    links: () => void stops.push(handoff.subscribe((s) => shown.push(...Object.keys(s.from)))),
+    stop() {
+      for (const stop of stops) stop();
+      return shown;
+    },
   };
 }
 
@@ -166,12 +167,13 @@ for (const [name, before, after, first, next] of [
   test(`another login's rows never stay, ${name}`, async () => {
     const page = await boot(before, first);
     page.host.list = down;
-    const stop = watch(page);
+    const seen = watch(page);
     page.reconnect(hello(next, after));
     expect([page.rows(), page.links()], "AT_THE_HELLO").toEqual([[], []]);
+    seen.links();
     await settle();
     await page.refresh();
-    expect(stop(), "a failed read brings nothing back").toEqual([]);
+    expect(seen.stop(), "a failed read brings nothing back").toEqual([]);
     expect(page.pane()).toEqual({ rows: [], loading: false, warning: RETRY });
     page.host.list = () => listing([{ id: "sparta", title: "Menelaus remembers" }]);
     await page.refresh();
@@ -184,7 +186,7 @@ for (const [name, before, after, first, next] of [
     page.host.list = () => slow.promise.then((r) => r.clone());
     void page.refresh();
     await settle();
-    const stop = watch(page);
+    const seen = watch(page);
     page.host.list = () => listing([]);
     page.reconnect(hello(next, after));
     expect(page.pane(), "not an empty account yet").toEqual({
@@ -192,10 +194,11 @@ for (const [name, before, after, first, next] of [
       loading: true,
       warning: null,
     });
+    seen.links();
     slow.resolve(listing([ithaca, pylos]));
     await settle();
     expect(page.pane()).toEqual({ rows: [], loading: false, warning: null });
-    expect(stop()).toEqual([]);
+    expect(seen.stop()).toEqual([]);
   });
 }
 

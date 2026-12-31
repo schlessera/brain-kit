@@ -77,3 +77,10 @@ The login that asked then holds its chat until that request is answered. Any
 other login, a new sign-in to the same account included, cannot look that
 request up. It sees the chat again only once its own list, asked for after its
 hello, names it, and a later retirement frame still closes it.
+
+Once a page has met a host that deletes chats, no session row or link of an
+earlier login stays when another login takes over. The hello that first brings
+chat deletion counts, and so does a change from or to a login the host did not
+name. A failed list then leaves the pane empty. The same login keeps its rows.
+A page that never met such a host still keeps the earlier rows until its next
+list, as it did before.
