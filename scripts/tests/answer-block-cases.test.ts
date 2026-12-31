@@ -129,7 +129,10 @@ describe("the cases", () => {
       "visitors and their homes": /^\| (Guest|Suitor)\|(From|Island)\|/m,
       "a reading job in four stages": /(all the letters|the archive)[^]*(to come|not started)/,
       "Ithaca, Pylos, Sparta ranked": /^1\. .*Itha[^]*^2\. .*Pylos[^]*^3\. .*Spart/m,
-      "six-hourly readings": /^- 1\d:00 — [\d.]+ (degrees|m)$/m,
+      "times, each with one figure": /^- [\d:]+ — [\d.]+ (degrees|m|guests|jars of oil)$/m,
+      "finished, finished, under way, waiting":
+        /^1\. .*(done|finished|fitted)\.?$[^]*^2\. .*(done|finished|fitted)\.?$/m,
+      "your own notes with their date": /— your (journal|note)[^,]*, \d/,
       "the voyage by year": /^- 2016 — /m,
       "a harbour office of Ithaca": /— Harbour \w+ of Ithaca/,
       "answer by a day or else": /(Send your answer|I need a yes)[^]*, letter of/,

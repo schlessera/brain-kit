@@ -773,12 +773,12 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "1. Benches wiped: finished.\n2. Lamps filled: finished.\n3. Bread: being sliced now.\n4. Wine: next.",
+      "text": "1. Benches are wiped, so people can sit\n2. I am pouring the wine and filling the lamps as I go\n3. Bread gets sliced once the wine is out",
       "labels": {
         "shape": "steps",
         "variant": "progress"
       },
-      "requestSha256": "11ac4428f01b87ff74f96e726e100f1c352511ac20276f819d1dd0f6bb702a65",
+      "requestSha256": "58112824588b0b383fab9337cbd32af248021a00f58bd4dd7618ccf33069ecbb",
       "why": "Stages of the same work, reported to the reader as it goes."
     },
     {
@@ -877,12 +877,12 @@
       "kind": "ordered_list",
       "group": "held-27",
       "traits": [],
-      "text": "1. Hull planks: fitted\n2. Mast: fitted\n3. Rigging: half done today\n4. Sea trial: waits for the rigging",
+      "text": "1. Scraped the old pitch off on Monday\n2. Caulked both sides by Wednesday\n3. The new keel pegs went in yesterday\n4. Today I am tarring the hull\n5. On Sunday she can go back in the water",
       "labels": {
         "shape": "steps",
         "variant": "progress"
       },
-      "requestSha256": "ccbb5dff351df3221f41ec67ef799bc8e553d199a78733bbcc1a21220205b356",
+      "requestSha256": "b0f8b7832c3c9cebe0ee062fc953d3160ec2b5007f5443dec662cc7fa6c08bc0",
       "why": "Stages with a clear state for each."
     },
     {
@@ -1010,12 +1010,12 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "- 18:00 — 40 guests\n- 19:15 — 108 guests\n- 21:00 — 96 guests",
+      "text": "- 18:00 — too early for the old men\n- 19:15 — suits everybody but Phemius\n- 21:00 — the children would be asleep",
       "labels": {
         "shape": "plain"
       },
-      "requestSha256": "9f99b025d3db49d8b91278974c03198889f5f613bc7ef517ee306d0950770308",
-      "why": "Numbers of guests counted at set times: data."
+      "requestSha256": "1c7160b38bae8b64eb925759ef58ceb864d14211b1e6f01a84d19b0551c339ff",
+      "why": "Hours to choose from, each with what speaks for or against it."
     },
     {
       "id": "held-37",
@@ -1137,12 +1137,12 @@
       "kind": "timed_list",
       "group": "held-45",
       "traits": [],
-      "text": "- 2023 — 410 jars of oil\n- 2024 — 280 jars of oil\n- 2025 — 395 jars of oil",
+      "text": "- 2023 — in the blue ledger\n- 2024 — in the blue ledger, last pages\n- 2025 — on loose sheets in the chest",
       "labels": {
         "shape": "plain"
       },
-      "requestSha256": "e2090d1cce650062276774853f710b8e7e20d277babbe0f6bdb82cb450d804fb",
-      "why": "Harvest weights by year: data."
+      "requestSha256": "7d6b17da7a0a95e4eb0c49aa2d6c4281416dffff9bc01be4dfeb27db8ba2af0b",
+      "why": "Years as labels that say where each one's accounts are kept."
     },
     {
       "id": "held-46",
@@ -1193,12 +1193,12 @@
       "traits": [
         "minimal-pair"
       ],
-      "text": "> Argos sleeps across the door and must not be moved.\n\n— your note on the dogs, 2 June 2026",
+      "text": "> Argos sleeps across the door and must not be moved.\n\n— chalked on the kennel door, in your own hand",
       "labels": {
         "shape": "quote",
         "tone": "teal"
       },
-      "requestSha256": "61b50cde01666d0b34179b4679d20b183eac28d529e71c95237a9655d9c9a764",
+      "requestSha256": "cadc54b8fd7293258c1a93b04da302680c1a8429df3900bfede5d17e582bcd9b",
       "why": "A passage of the reader's own note."
     },
     {
@@ -1371,13 +1371,13 @@
       "traits": [
         "long-prose"
       ],
-      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n> Penelope trusts Medon. So do I.\n\n— your notes on the household, 30 June 2026\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n> Penelope trusts Medon. So do I.\n\n— Mentor, whom you have trusted with the house for twenty years\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
       "labels": {
         "shape": "quote",
         "tone": "teal"
       },
-      "requestSha256": "604c562f5ca4254cd08deb165a96f2c0552dbaacc7a9524b40f21eaa65033913",
-      "why": "The reader's own note, cited in the middle of a long answer."
+      "requestSha256": "c0f4e3f20d7a88b75e1603c6806f004774c7b3ea2b306034cc5e414a41103fb6",
+      "why": "The words of a source the reader trusts, cited in the middle of a long answer."
     },
     {
       "id": "held-62",

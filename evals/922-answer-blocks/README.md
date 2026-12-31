@@ -14,11 +14,12 @@ matched
 That checks the labels, not a model. A case that changes needs a new blind
 reading.
 
-**14 cases have not been read blind yet**, with 41 of the 313 answers. They
-replaced cases that repeated a tuning case, two of them in translation, and only
-their author has labelled them: `held-03`, `04`, `12`, `23`, `26`, `44`, `47`,
-`51`, `54`, `57`, `60`, `70`, `76` and `77`. Do not compare classifiers on the
-held-out split until they have been read blind.
+14 cases that repeated a tuning case were then replaced, and another blind reading
+matched all 41 of their answers. An audit of both splits found further repeats.
+**The 6 cases replaced after it have not been read blind yet**: `held-20`, `27`,
+`36`, `45`, `49` and `61`, with 10 of the 313 answers. Only their author has
+labelled them. Do not compare classifiers on the held-out split until they have
+been read blind.
 
 ## What is in it
 
@@ -40,7 +41,8 @@ request carries the candidate alone.
 No text, group, subject or template is in both splits. A translation counts as
 the same text. What a question asks is not a template: both splits have a recipe, a
 callout with a bold label and a list with one stage in progress, because the
-criteria name them. A test pins the overlaps that were found. It cannot see a new
+criteria name them. The number, order and wording of those stages are not in the
+criteria, so they have to differ. A test pins the overlaps that were found. It cannot see a new
 translation, so read a new case against both splits.
 
 Each case in `cases.json` holds:
