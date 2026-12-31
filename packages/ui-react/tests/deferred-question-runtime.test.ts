@@ -1220,7 +1220,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           page.evaluate<{ turn: string | null; tools: string[]; asks: number; retry?: string }[]>(
             "window.__answers.activeReplies()",
           );
-        expect(await replies(), "NOT_SEEN_YET").toMatchObject([{ asks: 0 }]);
+        // The host has named the turn that took this prompt, whichever other turns run.
+        expect(await replies(), "NOT_SEEN_YET").toMatchObject([{ turn: own, asks: 0 }]);
         filter();
         for (let i = 0; i < 2; i++) {
           const settled = await page.evaluate<number>("window.__answers.historySettles()");

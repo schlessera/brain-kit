@@ -693,15 +693,18 @@ function placeLastPrompt(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[
 }
 
 /** A shell that got its call answered is the start of a running reply, and stands
- * for all that is drawn of it. History ends before that reply, or on its open step. */
+ * for all that is drawn of it. History ends before that reply, or on an open step
+ * of it, which can still lack the call. */
 function runLastShell(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
   const shell = rows.at(-1);
   const answered = shell?.toolCalls.some((t) => t.status !== "pending_approval");
   if (!shell?.turnShell || !answered) return rows;
   const last = next.at(-1);
-  const open = last?.role === "assistant" && holdsAnyCall(last, shell.toolCalls);
-  if (!open && (last?.role !== "user" || next.some((m) => holdsAnyCall(m, shell.toolCalls))))
-    return rows;
+  if (!last || !holdsAnyCall(last, shell.toolCalls)) {
+    // Another use of the ID is another step.
+    const other = last?.toolCalls.some((own) => shell.toolCalls.some((t) => t.id === own.id));
+    if (other || next.some((m) => holdsAnyCall(m, shell.toolCalls))) return rows;
+  }
   const { turnShell: _shell, ...reply } = shell;
   return [...rows.slice(0, -1), { ...reply, isStreaming: true }];
 }

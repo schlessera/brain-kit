@@ -241,11 +241,14 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         return changed ? { messages: msgs } : {};
       }),
 
-    stampTurn: (key, turnId) =>
+    stampTurn: (key, turnId, requestId) =>
       mutateLastAssistant(
         key,
         (last) =>
-          last.isStreaming && !last.turnId && !isLaterTurn(last, turnId)
+          last.isStreaming &&
+          !last.turnId &&
+          !isLaterTurn(last, turnId) &&
+          (!requestId || last.requestId === requestId)
             ? { ...last, turnId }
             : last,
         undefined,

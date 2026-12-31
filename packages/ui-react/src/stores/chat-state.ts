@@ -1080,9 +1080,11 @@ export interface ChatState {
   /**
    * Record the host-minted turn on the streaming assistant message, from
    * the first scoped frame. The composer opens the message optimistically
-   * before any turn exists, so the id arrives with the deltas.
+   * before any turn exists, so the id arrives with the deltas, or before them
+   * with the host's word that it took the prompt: then only the reply to that
+   * `requestId` is stamped.
    */
-  stampTurn: (key: ChatKey, turnId: string) => void;
+  stampTurn: (key: ChatKey, turnId: string, requestId?: string) => void;
   /** Stamp `turnId` on the streaming reply holding `toolUseId`, when it has none yet. */
   stampToolTurn: (key: ChatKey, toolUseId: string, turnId: string) => void;
   /** The host says `turnId` runs: join its waiting request shell with the unnamed streaming reply.
