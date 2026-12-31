@@ -124,21 +124,19 @@ test("a launch removes what a dead server left, and nothing of a live one", asyn
 
 test("the worker's end takes every process it started with it", async () => {
   // One in a session of its own, one that also dropped the environment.
-  const worker = await launch("setsid sleep 617 & setsid env -i /bin/sleep 617 & read line");
-  const sleeping = () =>
-    readdirSync("/proc").filter((name) => {
-      try {
-        return (
-          /^\d+$/u.test(name) &&
-          readFileSync(`/proc/${name}/stat`, "utf8").includes("(sleep)") &&
-          readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").includes("617")
-        );
-      } catch {
-        return false;
-      }
-    });
-  await until(() => sleeping().length === 2, "both sleeps");
-  const pids = sleeping().map(Number);
+  // The worker names them itself: `setsid` and `env` replace their program and keep the number.
+  const worker = await launch(
+    "setsid sleep 600 & echo $!; setsid env -i /bin/sleep 600 & echo $!; read line",
+  );
+  let named = "";
+  worker.stdout.on("data", (chunk) => (named += String(chunk)));
+  await until(() => named.split("\n").length === 3, "both numbers");
+  const pids = named.trim().split("\n").map(Number);
+  expect(new Set(pids).size).toBe(2);
+  await until(
+    () => pids.every((pid) => readFileSync(`/proc/${pid}/stat`, "utf8").includes(" (sleep) ")),
+    "both sleeps",
+  );
   worker.kill("SIGKILL");
   await worker.exited;
   expect(pids.filter(alive)).toEqual([]);

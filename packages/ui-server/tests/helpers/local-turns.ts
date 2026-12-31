@@ -13,7 +13,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -40,6 +39,7 @@ import {
 import { git } from "../../../core/tests/git-fixture";
 import { createApp, type BrainUiApp, type CreateAppOptions } from "../../src/app";
 import { fakeLiveProvider, SILENCE } from "./live-conversation";
+import { LEAVES_TWO_CHILDREN, liveChildren, localWorkerDirectories } from "./local-worker-traces";
 import { testServerConfig } from "./test-config";
 
 type Frame = Record<string, unknown> & { type: string };
@@ -300,15 +300,6 @@ export function localTurnCases(
     expect(frame, JSON.stringify(frame)).toMatchObject({ type: "result", isError: false });
   const sessionOf = (frame: Frame) => frame.sessionId as string;
   const piModel = (backend: Backend) => (backend === "pi" ? { providerId: "pi-anthropic" } : {});
-  const alive = (pid: number) => {
-    try {
-      return !/^\d+ \(.*\) [ZX]/su.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
-    } catch {
-      return false;
-    }
-  };
-  const localWorkerDirectories = () =>
-    readdirSync(tmpdir()).filter((name) => name.startsWith("brain-local-worker-"));
 
   describe("a trusted local turn", () => {
     test.each(BACKENDS)(
@@ -379,36 +370,25 @@ export function localTurnCases(
       async (backend) => {
         const place = repository();
         const client = await start(place);
-        // One child leaves the command's session, as a program that daemonises does.
-        script = [`setsid sleep 600 & sleep 601 & touch projects/started.md; wait`];
+        script = [LEAVES_TWO_CHILDREN];
         client.send({
           type: "chat_message",
           text: "Wait for a fair wind",
           requestId: "wind",
           ...piModel(backend),
         });
-        const waiting = () =>
-          readdirSync("/proc").filter((name) => {
-            if (!/^\d+$/u.test(name)) return false;
-            try {
-              return /^sleep\0(600|601)\0$/u.test(readFileSync(`/proc/${name}/cmdline`, "utf8"));
-            } catch {
-              return false;
-            }
-          });
         await until(
-          () => waiting().length === 2,
-          () => JSON.stringify(client.frames),
+          () => liveChildren(place.brain).length === 2,
+          () => `${liveChildren(place.brain).join(", ")} of ${JSON.stringify(client.frames)}`,
           watchdogMs(60_000),
         );
-        const pids = waiting().map(Number);
         const info = await client.next(["session_info"], 0);
         client.send({ type: "cancel", sessionId: info.sessionId });
         const result = await client.next(["result", "error"], 0);
         expect(result.outcome, JSON.stringify(result)).toBe("cancelled");
         await until(
-          () => !pids.some(alive),
-          () => `still running: ${pids.filter(alive).join(", ")}`,
+          () => liveChildren(place.brain).length === 0,
+          () => `still running: ${liveChildren(place.brain).join(", ")}`,
           watchdogMs(20_000),
         );
         await until(
