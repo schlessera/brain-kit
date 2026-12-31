@@ -9,7 +9,7 @@ import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
-import { joinRunningShell, unownedReplyIndex } from "./turn-reply.js";
+import { joinEndedShell, joinRunningShell, unownedReplyIndex } from "./turn-reply.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -238,7 +238,14 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
       ),
 
     joinRunningReply: (key, turnId) =>
-      mutateBuffer(key, (chat) => ({ messages: joinRunningShell(chat.messages, turnId) })),
+      mutateBuffer(key, (chat) => ({
+        messages: turnId
+          ? joinRunningShell(chat.messages, turnId)
+          : // A question of an older page has its own reply there.
+            chat.historyPage?.startIndex
+            ? chat.messages
+            : joinEndedShell(chat.messages),
+      })),
 
     stampToolTurn: (key, toolUseId, turnId) =>
       mutateToolHolder(key, toolUseId, (holder) =>

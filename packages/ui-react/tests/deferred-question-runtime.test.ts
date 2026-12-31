@@ -1236,6 +1236,94 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
     }, 120_000);
   }
 
+  for (const busy of [false, true]) {
+    test(`#6832 a turn that asked and ended while the page was away has one reply, another chat running=${busy}`, async () => {
+      finishReply = Promise.withResolvers();
+      deferOnly = true;
+      const ask = Promise.withResolvers<void>();
+      beforeAsking = ask.promise;
+      const { context, down, drop, filter, waitForQuestionTurn } = await newContext(390);
+      const peer = await newContext(390);
+      try {
+        const page = await openPage(context, "light");
+        await page.locator("textarea.bk-composer").fill(RUNS_ON);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        await until(
+          () => down.some((f) => f.type === "session_info" && !!f.turnId),
+          "the host to name the running turn",
+        );
+        await page.waitForFunction("!!window.__answers.activeSession()");
+        // The page hears nothing of the question, or of its turn's end.
+        filter(() => false);
+        const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+        const asked = settlements.size;
+        ask.resolve();
+        await until(() => settlements.size > asked, "the question to be deferred");
+        const { requestId, turnId } = await waitForQuestionTurn(page);
+        const input = { questions: QUESTIONS };
+        const output = JSON.stringify(ASK_DEFERRED_PAYLOAD);
+        histories.set(sessionId, [
+          { role: "user", content: RUNS_ON, toolCalls: [] },
+          {
+            role: "assistant",
+            content: "I will wait.",
+            toolCalls: [{ id: requestId, name: TOOL, input, output, isError: false }],
+            turnId,
+          },
+        ]);
+        if (busy) {
+          const other = await openPage(peer.context, "light");
+          await other.locator("textarea.bk-composer").fill(HOLD);
+          await other.getByRole("button", { name: "Send", exact: true }).press("Enter");
+          await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+        }
+        const reconnect = async () => {
+          const settled = await page.evaluate<number>("window.__answers.historySettles()");
+          const from = down.length;
+          drop();
+          await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
+          return down.slice(from).filter((f) => f.sessionId === sessionId);
+        };
+        const replies = () => page.evaluate<object[]>("window.__answers.activeReplies()");
+        // The page reads its history once more when it hears that nothing
+        // runs. The connection fails before that answer.
+        let cut = false;
+        filter((frame) => {
+          if (cut) return false;
+          cut = frame.type === "status" && frame.sessionId === sessionId;
+          return true;
+        });
+        const frames = await reconnect();
+        const place = (type: string) => frames.findIndex((f) => f.type === type);
+        expect(place("ask_user_request"), "ASKED_FIRST").toBeLessThan(place("session_history"));
+        expect(place("ask_user_request"), "ASKED").toBeGreaterThan(-1);
+        const reply = { turn: turnId, asks: 1 };
+        await page.locator("[data-ask-awaiting]").waitFor();
+        expect(await replies(), "ONE_REPLY").toMatchObject([reply]);
+        await page.locator("textarea.bk-composer").fill(ROW);
+        await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
+        await until(
+          () => histories.get(sessionId)!.some((row) => row.content === ROW),
+          "the host to run the next message",
+        );
+        filter();
+        for (let i = 0; i < 2; i++) {
+          await reconnect();
+          expect(await page.getByText(ROW, { exact: true }).count(), "PROMPT_ONCE").toBe(1);
+          expect((await replies())[0], "OWN_REPLY").toMatchObject(reply);
+        }
+        expect(await page.locator("[data-ask-awaiting]").count(), "STILL_OPEN").toBe(1);
+      } finally {
+        deferOnly = false;
+        beforeAsking = undefined;
+        ask.resolve();
+        finishReply.resolve();
+        await context.close();
+        await peer.context.close();
+      }
+    }, 120_000);
+  }
+
   test("#6832 a reply that follows a restored question stays one reply after a disconnect", async () => {
     finishReply = Promise.withResolvers();
     const { context, drop, filter } = await newContext(390);

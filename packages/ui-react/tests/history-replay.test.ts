@@ -3286,6 +3286,215 @@ test("#6832 a running status never moves a request to a reply that has a turn", 
   expect(h.buffer().messages, "NAMED_REPLY").toBe(rows);
 });
 
+const WAITED = "I will wait. ";
+/** The page sent "Set sail" and left before the host named its turn. That turn
+ * asked, deferred its question and ended. The host sends the question again
+ * before the history it belongs to. */
+function endedWhileAway(kind: Kind, greeting: "idle" | "other") {
+  const h = replayingCards();
+  h.history(EARLIER);
+  h.status("one", "idle");
+  const send = (text: string) => {
+    h.chat().addUserMessage(h.sessionId, text);
+    h.chat().startAssistantMessage(h.sessionId);
+  };
+  send("Set sail");
+  const waiting = { ...requestFrame(kind, "sail", "two"), awaiting: true };
+  const tool = { ...sailTool, name: TOOL[kind], input: INPUT[kind] };
+  const call = { ...tool, output: JSON.stringify(ASK_DEFERRED_PAYLOAD), isError: false };
+  const ended = { ...answer(WAITED, "two"), toolCalls: [call] };
+  const resume = (rows: SessionHistoryMessage[], running?: string, chunk = rows.length) => {
+    const socket = reconnect(h.root, hello({ capabilities: { askReceipts: true } }));
+    if (greeting === "idle") socket.deliver({ type: "status", status: "idle" });
+    else {
+      const other = { sessionId: "s9", turnId: "nine" };
+      socket.deliver({ type: "session_info", isNew: false, ...other });
+      socket.deliver({ type: "status", status: "thinking", ...other });
+    }
+    socket.deliver(waiting);
+    for (const raw of replyTo(socket.resumes().at(-1)!, rows)) {
+      const frame = JSON.parse(raw) as ServerSessionHistory;
+      const { messages } = frame;
+      socket.deliver({ ...frame, messages: messages.slice(0, chunk), done: chunk >= rows.length });
+      if (chunk < rows.length)
+        socket.deliver({ ...frame, messages: messages.slice(chunk), append: true });
+    }
+    socket.deliver(waiting);
+    const status = running ? { turnId: running, status: "thinking" } : { status: "idle" };
+    socket.deliver({ type: "status", sessionId: h.sessionId, ...status });
+    return socket;
+  };
+  /** Every row after the earlier exchange, a running one with "...". */
+  const drawn = () =>
+    h
+      .buffer()
+      .messages.slice(2)
+      .map(
+        (m) =>
+          `${m.role === "user" ? "> " : ""}${m.content}${(m.askUserExchanges ?? []).map((e) => `{${e.requestId}:${e.turnId}}`).join()}${m.isStreaming ? "..." : ""}`,
+      );
+  return { h, send, resume, ended, drawn };
+}
+
+const steps = (ended: SessionHistoryMessage) => [answer("Oars. "), ended];
+for (const kind of KINDS)
+  for (const greeting of ["idle", "other"] as const)
+    for (const [name, first, saved, want] of [
+      ["its reply", (e) => [e], (e) => [e], [`${WAITED}{sail:two}`]],
+      ["its reply in steps", steps, steps, ["Oars. ", `${WAITED}{sail:two}`]],
+      ["only its prompt", () => [], (e) => [e], ["{sail:two}"]],
+    ] as [
+      string,
+      (ended: SessionHistoryMessage) => SessionHistoryMessage[],
+      (ended: SessionHistoryMessage) => SessionHistoryMessage[],
+      string[],
+    ][])
+      test(`#6832 ${kind} of a turn that ended while the page was away has one reply, ${greeting}, saved ${name}`, () => {
+        const { h, send, resume, ended, drawn } = endedWhileAway(kind, greeting);
+        const rows = [...EARLIER, sailPrompt];
+        resume([...rows, ...first(ended)]);
+        expect(drawn(), "ONE_REPLY").toEqual(["> Set sail", ...want]);
+        expect(h.buffer().isStreaming, "NOTHING_RUNS").toBe(false);
+        rows.push(...saved(ended));
+        const reply = saved(ended).length > 1 ? want : [`${WAITED}{sail:two}`];
+        // The same words again are another prompt.
+        send("Set sail");
+        h.status("three");
+        const again = user("Set sail");
+        for (let i = 0; i < 2; i++) {
+          resume([...rows, again], "three");
+          expect(drawn().slice(0, reply.length + 2), "PROMPT_ONCE").toEqual([
+            "> Set sail",
+            ...reply,
+            "> Set sail",
+          ]);
+          expect(
+            drawn().filter((row) => row.startsWith(">")),
+            "TWO_PROMPTS",
+          ).toHaveLength(2);
+        }
+        resume([...rows, again, answer("Done.", "three")]);
+        expect(drawn(), "BOTH_TURNS").toEqual(["> Set sail", ...reply, "> Set sail", "Done."]);
+        expect(h.buffer().askUser, "STILL_OPEN").toMatchObject({
+          requestId: "sail",
+          turnId: "two",
+        });
+      });
+
+test("#6832 a question before its history keeps what the page drew of its reply", () => {
+  const { h, resume, ended, drawn } = endedWhileAway("ask_user", "idle");
+  const turn = turnFrames(h, h.socket);
+  turn.say("two", "I will ");
+  const id = h.buffer().messages.at(-1)!.id;
+  resume([...EARLIER, sailPrompt, ended], undefined, 3);
+  expect(drawn(), "ONE_REPLY").toEqual(["> Set sail", `${WAITED}{sail:two}`]);
+  expect(h.buffer().messages.at(-1)!.id, "SAME_ROW").toBe(id);
+});
+
+test("#6832 a question before its history keeps its draft and is answered on its own turn", async () => {
+  const { h, resume, ended } = endedWhileAway("ask_user", "idle");
+  resume([...EARLIER, sailPrompt]);
+  const draft = draftOwner(h.cards()[0]!);
+  const socket = resume([...EARLIER, sailPrompt, ended]);
+  expect(draftOwner(h.cards()[0]!), "SAME_DRAFT").toBe(draft);
+  expect(await h.submit(), "ANSWERABLE").toBe("admitted");
+  const sent = socket.sent.map((raw) => JSON.parse(raw) as { type: string });
+  expect(
+    sent.filter((frame) => frame.type === "ask_user_response"),
+    "OWN_TURN",
+  ).toMatchObject([{ requestId: "sail", turnId: "two" }]);
+});
+
+test("#6832 a later turn that runs after a joined reply gets a row of its own", () => {
+  const { h, resume, ended } = endedWhileAway("ask_user", "idle");
+  const socket = resume([...EARLIER, sailPrompt, ended], "three");
+  const turn = turnFrames(h, socket);
+  turn.say("three", "Oars");
+  turn.frame("three", succeeded);
+  turn.frame("three", { type: "status", status: "idle" });
+  expect(turn.replies(), "OWN_ROW").toEqual([
+    "one Ithaca.",
+    expect.stringMatching(/^two I will wait\. .*\{sail\}$/),
+    "three Oars",
+  ]);
+  expect(
+    h.buffer().messages.some((m) => m.isStreaming),
+    "ALL_ENDED",
+  ).toBe(false);
+});
+
+for (const sent of [true, false])
+  test(`#6832 an idle status joins a question that came after its history with its empty reply, prompt drawn=${sent}`, () => {
+    const h = replayingCards();
+    h.history(EARLIER);
+    if (sent) h.chat().addUserMessage(h.sessionId, "Set sail");
+    h.chat().startAssistantMessage(h.sessionId);
+    h.socket.deliver({ ...sailRequest, awaiting: true });
+    const rows = () =>
+      h.buffer().messages.map((m) => (m.askUserExchanges?.length ? "card" : m.content));
+    const prompt = sent ? ["Set sail"] : [];
+    expect(rows(), "ASKED_ABOVE").toEqual(["Where?", "Ithaca.", "card", ...prompt, ""]);
+    h.socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+    expect(rows(), "ONE_REPLY").toEqual(["Where?", "Ithaca.", ...prompt, "card"]);
+  });
+
+test("#6832 an idle status leaves a question that is not the empty reply's in its own row", () => {
+  const h = replayingCards();
+  const waiting = { ...sailRequest, awaiting: true };
+  const rows = () => h.buffer().messages;
+  const settle = () => h.socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+  // It stands right below the prompt it answers.
+  h.history([...EARLIER, sailPrompt]);
+  h.socket.deliver(waiting);
+  h.chat().addUserMessage(h.sessionId, "And then?");
+  h.chat().startAssistantMessage(h.sessionId);
+  settle();
+  expect(
+    rows().map((m) => (m.askUserExchanges?.length ? "card" : m.content)),
+    "OTHER_PROMPT",
+  ).toEqual(["Where?", "Ithaca.", "Set sail", "card", "And then?", ""]);
+});
+
+for (const [name, change] of [
+  ["has drawn text", (h) => h.chat().appendText(h.sessionId, "Oars")],
+  ["has a turn", (h) => h.chat().stampTurn(h.sessionId, "three")],
+  [
+    "stands on a page that starts later",
+    (h) =>
+      h.root.stores.chat.setState(({ buffers }) => ({
+        buffers: {
+          ...buffers,
+          s1: {
+            ...buffers.s1!,
+            historyPage: { startIndex: 4, totalMessages: 7, rangeDigest: "sails" },
+          },
+        },
+      })),
+  ],
+] as [string, (h: ReturnType<typeof replayingCards>) => void][])
+  test(`#6832 an idle status leaves a question beside a reply that ${name}`, () => {
+    const h = replayingCards();
+    h.history([...EARLIER, sailPrompt]);
+    h.chat().startAssistantMessage(h.sessionId);
+    h.socket.deliver({ ...sailRequest, awaiting: true });
+    change(h);
+    h.socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+    expect(
+      h.buffer().messages.filter((m) => m.role === "assistant" && m.askUserExchanges?.length),
+      "OWN_ROW",
+    ).toMatchObject([{ turnShell: true, turnId: "two" }]);
+    expect(h.buffer().messages, "BOTH_ROWS").toHaveLength(5);
+  });
+
+test("#6832 an idle status of another turn leaves a waiting question alone", () => {
+  const h = replayingCards();
+  h.history([...EARLIER, sailPrompt]);
+  h.chat().startAssistantMessage(h.sessionId);
+  h.socket.deliver({ ...sailRequest, awaiting: true });
+  h.status("three", "cancelled");
+  expect(h.buffer().messages, "BOTH_ROWS").toHaveLength(5);
+});
+
 test("#6832 a settled approval is not another turn's saved call", () => {
   const { h, resume, wax } = settledShell(true);
   resume([...EARLIER, sailPrompt, step("Oars first.", [STOWED, wax], "other")]);

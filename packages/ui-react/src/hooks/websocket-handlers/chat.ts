@@ -628,6 +628,7 @@ export const chatFrameHandlers = {
     }
     // Only finish streaming if this buffer actually started it
     if (ended && !unheard && context.buffer()?.isStreaming) {
+      context.state.joinRunningReply(context.key, context.frameTurnId);
       context.state.finishAssistantMessage(context.key);
     }
     // A session that finished while we were offline never delivers its

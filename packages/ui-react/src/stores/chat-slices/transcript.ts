@@ -14,6 +14,7 @@ import type {
 } from "../chat-state.js";
 import {
   insertRequestShell,
+  joinRunningShell,
   joinShell,
   promptIdAt,
   replyTurnAt,
@@ -434,7 +435,8 @@ function splitRequests(reply: ChatMessage, owner: string): ChatMessage[] {
  * A request awaiting an answer is drawn above the reply that runs. If history
  * holds that reply, or its prompt, in the request's place, the request's turn
  * is not saved yet. Move the request below, so the reply is reconciled with
- * its own saved copy and not kept beside it.
+ * its own saved copy and not kept beside it. If history says that an empty
+ * reply is the request's own, whose turn ended meanwhile, they are one row.
  */
 function placeRequests<T extends Pick<SessionChat, "messages">>(drawn: T, next: ChatMessage[]): T {
   const rows = drawn.messages;
@@ -452,7 +454,9 @@ function placeRequests<T extends Pick<SessionChat, "messages">>(drawn: T, next: 
   if (from < end && (next[start]?.role !== "user" || next[start]!.content !== rows[from]!.content))
     return drawn;
   if (answer) {
-    if (answer.role !== "assistant" || shells.some((shell) => shell.turnId === owner)) return drawn;
+    if (answer.role !== "assistant") return drawn;
+    if (shells.some((shell) => shell.turnId === owner))
+      return reply.parts.length ? drawn : { ...drawn, messages: joinRunningShell(rows, owner!) };
     if (owner && turn ? owner !== turn : !includesDrawnText(drawnText(answer), drawnText(reply)))
       return drawn;
   } else if (from === end || next.length !== at) return drawn;

@@ -192,3 +192,16 @@ export function joinRunningShell(rows: ChatMessage[], turnId: string): ChatMessa
   if (shell === -1 || !reply || reply.turnId || reply.streamTurnId) return rows;
   return rows.with(at, { ...joinShell(rows[shell]!, reply), turnId }).filter((_, i) => i !== shell);
 }
+
+/** The host says that nothing runs. A reply that names no turn and holds
+ * nothing, and a question beside it, whose turn ended, are one reply. A question right below another prompt
+ * answers that prompt. */
+export function joinEndedShell(rows: ChatMessage[]): ChatMessage[] {
+  const at = rows.findLastIndex((m) => m.isStreaming);
+  if (at === -1 || rows[at]!.parts.length) return rows;
+  const above = rows[at - 1]?.role === "user" ? at - 2 : at - 1;
+  const shell = [rows[at + 1], rows[above - 1]?.role === "user" ? undefined : rows[above]].find(
+    (m) => m?.turnShell && m.turnId && m.askUserExchanges?.some((e) => e.awaiting),
+  );
+  return shell ? joinRunningShell(rows, shell.turnId!) : rows;
+}
