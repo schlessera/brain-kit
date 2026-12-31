@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { canonical, discover, sha256, verifiedBytes } from "../evals/catalog";
 import { matrix, type Plan } from "../evals/matrix";
 import { current, importMeasurement, importResult } from "../evals/results";
+import { subscriptions } from "../evals/subscription";
 import { rowScorer, rowVerifier } from "../evals/subscription-score";
 import { recordedArm } from "./eval-fixtures";
 
@@ -54,7 +55,7 @@ async function registered(issue: number, repetitions = 3) {
 }
 const subscription = homes
   .map((h) => h.sets[0].issue)
-  .filter((issue) => issue < 3000)
+  .filter((issue) => subscriptions.includes(issue))
   .sort((a, b) => a - b);
 
 test("every archived current arm scores again to its recorded summary, agreement included", () => {
