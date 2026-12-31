@@ -85,9 +85,10 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
       label: actions.expandLabel,
       icon: "expand",
       tone: "ghost",
-      onClick: actions.expand,
-      disabled: actions.expandDisabled,
-      ariaDisabled: actions.expandLoading,
+      onClick: () => {
+        if (!actions.expandDisabled && !actions.expandLoading) actions.expand();
+      },
+      ariaDisabled: actions.expandDisabled || actions.expandLoading,
       loading: actions.expandLoading,
       ariaLabel: actions.expandName,
       ariaDescribedBy: actions.expandReason ? expansionReasonId : undefined,

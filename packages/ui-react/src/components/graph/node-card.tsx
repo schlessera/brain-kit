@@ -118,13 +118,20 @@ export function NodeCard(p: NodeCardProps) {
                 tone="ghost"
                 size="sm"
                 block={false}
-                style={p.expandLoading ? { padding: "6px 12px 6px 30px" } : undefined}
-                disabled={p.expandDisabled}
-                ariaDisabled={p.expandLoading}
+                style={
+                  p.expandLoading
+                    ? { padding: "6px 12px 6px 30px" }
+                    : p.expandDisabled
+                      ? { opacity: 0.45, cursor: "not-allowed" }
+                      : undefined
+                }
+                ariaDisabled={p.expandDisabled || p.expandLoading}
                 ariaLabel={p.expandName}
                 ariaDescribedBy={p.expandReason ? reasonId : undefined}
                 reach
-                onClick={p.onExpand}
+                onClick={() => {
+                  if (!p.expandDisabled && !p.expandLoading) p.onExpand();
+                }}
               />
               {p.expandLoading && (
                 <span

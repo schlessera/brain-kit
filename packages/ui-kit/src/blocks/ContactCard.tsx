@@ -251,7 +251,13 @@ export function ContactCard(p: ContactCardProps) {
                 ariaDisabled={a.ariaDisabled}
                 ariaLabel={a.ariaLabel}
                 ariaDescribedBy={a.ariaDescribedBy}
-                style={a.loading ? { padding: "6px 12px 6px 30px" } : undefined}
+                style={
+                  a.loading
+                    ? { padding: "6px 12px 6px 30px" }
+                    : a.ariaDisabled && !a.disabled
+                      ? { opacity: 0.45, cursor: "not-allowed" }
+                      : undefined
+                }
               />
               {a.loading ? (
                 <span

@@ -4,6 +4,7 @@ import type { ReactNode, RefObject } from "react";
 import { useId } from "react";
 import { Kbd } from "../layout/kbd.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
+import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 
 /**
  * The "Add to brain" form, rendered from props (S6). `AddPanel` is the
@@ -65,6 +66,7 @@ export function AddForm({
   onClose,
 }: AddFormProps) {
   const typesId = useId();
+  const retryFocus = useRestoreDisabledFocus(indexing);
   const saving = state === "saving";
   const canSave = draft.content.trim().length > 0 && !saving;
   const finePointer = useFinePointer();
@@ -102,7 +104,11 @@ export function AddForm({
                 size="sm"
                 block={false}
                 disabled={indexing}
-                onClick={onRetryIndex}
+                buttonRef={retryFocus.ref}
+                onClick={() => {
+                  retryFocus.arm();
+                  onRetryIndex();
+                }}
               />
             </div>
           )}

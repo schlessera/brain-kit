@@ -32,6 +32,7 @@ import {
 import { ChevronLeft } from "../icons.js";
 import type { BrainUiRoot } from "../../root.js";
 import { useBrainUiRoot } from "../../root-context.js";
+import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { watchSignIn } from "../../lib/auth-lock.js";
 
 interface MarkedBy {
@@ -561,6 +562,7 @@ function ConfirmDialog({
     [],
   );
   const busy = phase.kind === "busy" || phase.kind === "checking";
+  const actionFocus = useRestoreDisabledFocus(busy);
   const run = async () => {
     setPhase({ kind: "busy" });
     const result = await settle(root, intent, path, () => {
@@ -655,7 +657,11 @@ function ConfirmDialog({
               block={false}
               reach
               label={retry ? "Try again" : action}
-              onClick={() => void run()}
+              buttonRef={actionFocus.ref}
+              onClick={() => {
+                actionFocus.arm();
+                void run();
+              }}
               disabled={busy}
             />
           )}

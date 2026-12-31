@@ -1,4 +1,4 @@
-import { useId, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 
 import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
@@ -398,12 +398,54 @@ function Dialog({ entry }: { entry: GoogleReadAnsweredEntry }) {
 export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
+  const grant = p.answeredBy.kind === "grant" ? p.answeredBy.grant : null;
+  const ending = grant === "ending";
+  const endRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFocus = useRef(false);
+  const sawEnding = useRef(ending);
+  useEffect(() => {
+    const disarm = (event: Event) => {
+      if (!pendingFocus.current) return;
+      const target = endRef.current;
+      if (
+        event.target instanceof Node &&
+        (!target || (event.target !== target && !target.contains(event.target)))
+      ) {
+        pendingFocus.current = false;
+      }
+    };
+    document.addEventListener("focusin", disarm, true);
+    document.addEventListener("pointerdown", disarm, true);
+    return () => {
+      document.removeEventListener("focusin", disarm, true);
+      document.removeEventListener("pointerdown", disarm, true);
+    };
+  }, []);
+  useEffect(() => {
+    if (ending) {
+      sawEnding.current = true;
+      return;
+    }
+    const wasEnding = sawEnding.current;
+    sawEnding.current = false;
+    if (!wasEnding || !pendingFocus.current) return;
+    pendingFocus.current = false;
+    const button = endRef.current;
+    const active = document.activeElement;
+    if (
+      button &&
+      button.isConnected &&
+      !button.disabled &&
+      (!active || active === document.body || active === document.documentElement)
+    ) {
+      button.focus({ preventScroll: true });
+    }
+  }, [ending]);
   const first = p.entries[0];
   if (!first) return null;
   const operation = readOperation(first.request);
   const count = p.entries.length;
   const summary = count === 1 ? firstLine(first.request.message) : null;
-  const grant = p.answeredBy.kind === "grant" ? p.answeredBy.grant : null;
   const words = GRANT_WORDS[first.request.grantOperation ?? operation];
   const endable = grant === "live" || grant === "ending";
   const held = p.entries.filter((entry) => entry.withheld).length;
@@ -518,8 +560,14 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
             size="sm"
             block={false}
             reach
-            disabled={grant === "ending"}
-            onClick={p.onEndGrant}
+            disabled={ending}
+            buttonRef={endRef}
+            onClick={() => {
+              if (endRef.current && document.activeElement === endRef.current) {
+                pendingFocus.current = true;
+              }
+              p.onEndGrant?.();
+            }}
             style={{ flex: "none" }}
           />
         ) : grant === "ended" ? (

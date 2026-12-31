@@ -773,7 +773,10 @@ test("an unreadable Google approval with no turn says why its answer did not go,
     "Your answer wasn't sent: this request came without the turn it belongs to, so the host could not take it. Brain asked the host to send the request again. Press Don't allow again.",
   );
   expect(unsent()?.getAttribute("role"), "UNBOUND_SAID_AS_AN_ALERT").toBe("alert");
-  expect(deny().getAttribute("aria-disabled"), "UNBOUND_CARD_STAYS_ANSWERABLE").toBeNull();
+  expect(
+    deny().hasAttribute("disabled") || deny().getAttribute("aria-disabled") === "true",
+    "UNBOUND_CARD_STAYS_ANSWERABLE",
+  ).toBe(false);
   await act(async () => {});
   expect(resumes().slice(before), "UNBOUND_ASKS_HOST_AGAIN").toEqual([
     { type: "session_resume", sessionId: "ithaca" },

@@ -269,7 +269,9 @@ for (const theme of ["dark", "light"])
         ]);
         expect(retryValue(cards()[0]), "unknown retry observations are omitted").toBeUndefined();
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
+        const retryBtn = action(cards()[0], "Retry");
+        expect(retryBtn?.hasAttribute("disabled")).toBe(false);
+        expect(retryBtn?.getAttribute("aria-disabled")).not.toBe("true");
       });
 
     test(`${theme} ${width}: future reset gates Retry and expires in place without new alerts`, async () => {
@@ -482,8 +484,10 @@ for (const theme of ["dark", "light"])
             message: "Retry was not delivered.",
           }),
         );
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
-        await userEvent.click(action(cards()[0], "Retry")!);
+        const retryAfterRefusal = action(cards()[0], "Retry");
+        expect(retryAfterRefusal?.hasAttribute("disabled")).toBe(false);
+        expect(retryAfterRefusal?.getAttribute("aria-disabled")).not.toBe("true");
+        await userEvent.click(retryAfterRefusal!);
         expect(retryFrames()).toHaveLength(1);
       });
 
@@ -501,18 +505,18 @@ for (const theme of ["dark", "light"])
         expect(Date.now()).toBeLessThan(
           root!.stores.chat.getState().buffers[SESSION].messages.at(-1)!.failure!.resetsAt!,
         );
-        expect(action(cards()[0], "Check delivery")?.getAttribute("aria-disabled")).not.toBe(
-          "true",
-        );
-        await userEvent.click(action(cards()[0], "Check delivery")!);
+        const check = action(cards()[0], "Check delivery");
+        expect(check?.hasAttribute("disabled")).toBe(false);
+        expect(check?.getAttribute("aria-disabled")).not.toBe("true");
+        await userEvent.click(check!);
         expect(socket.frames().filter((frame) => frame.type === "retry_status")).toEqual([
           { type: "retry_status", sessionId: SESSION, requestId: pending.requestId },
         ]);
         expect(retryFrames()).toHaveLength(0);
         advance(5000);
-        expect(action(cards()[0], "Check delivery")?.getAttribute("aria-disabled")).not.toBe(
-          "true",
-        );
+        const checkAfter = action(cards()[0], "Check delivery");
+        expect(checkAfter?.hasAttribute("disabled")).toBe(false);
+        expect(checkAfter?.getAttribute("aria-disabled")).not.toBe("true");
         expect(root!.stores.chat.getState().turnRetries[SESSION]).toEqual(pending);
         expect(retryFrames()).toHaveLength(0);
       });
@@ -535,6 +539,8 @@ for (const theme of ["dark", "light"])
         ]);
         expect(retryValue(cards()[0])).toBeUndefined();
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
+        const retryExpired = action(cards()[0], "Retry");
+        expect(retryExpired?.hasAttribute("disabled")).toBe(false);
+        expect(retryExpired?.getAttribute("aria-disabled")).not.toBe("true");
       });
   }

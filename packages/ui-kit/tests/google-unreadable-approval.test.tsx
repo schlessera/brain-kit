@@ -152,10 +152,11 @@ describe("what the card shows", () => {
     expect(buttons(doc), "UNREADABLE_UNSENT_STILL_DENIES").toEqual([
       { name: "Don't allow", printed: "Don't allow" },
     ]);
+    const denyControl = doc.querySelector("[data-bk-button]")!;
     expect(
-      doc.querySelector("[data-bk-button]")!.getAttribute("aria-disabled"),
+      denyControl.hasAttribute("disabled") || denyControl.getAttribute("aria-disabled") === "true",
       "UNREADABLE_UNSENT_PRESSABLE",
-    ).toBeNull();
+    ).toBe(false);
     expect(
       draw(
         <GoogleUnreadableApprovalCard onDeny={noop}>{RAW}</GoogleUnreadableApprovalCard>,

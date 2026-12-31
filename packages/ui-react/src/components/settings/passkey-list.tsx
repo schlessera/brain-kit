@@ -1,4 +1,5 @@
 import { Button, Chip, IconButton, Placeholder } from "@schlessera/brain-ui-kit";
+import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { Fingerprint, Pencil, Trash2, X } from "../icons.js";
 import type { PasskeySummary } from "@schlessera/brain-ui-sdk/protocol";
 import { useState, type ReactNode } from "react";
@@ -41,6 +42,7 @@ interface PasskeyListProps {
 
 export function PasskeyList(p: PasskeyListProps) {
   const canAdd = p.status === "ready" && p.supported;
+  const addFocus = useRestoreDisabledFocus(p.busy);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex-1 overflow-y-auto p-4">
@@ -90,7 +92,11 @@ export function PasskeyList(p: PasskeyListProps) {
               size="md"
               center
               disabled={p.busy}
-              onClick={p.onAdd}
+              buttonRef={addFocus.ref}
+              onClick={() => {
+                addFocus.arm();
+                p.onAdd();
+              }}
             />
           </div>
         ) : (

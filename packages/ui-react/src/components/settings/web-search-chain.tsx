@@ -1,4 +1,5 @@
 import { Button, TextButton, Toggle } from "@schlessera/brain-ui-kit";
+import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import { TriangleAlert, Check, Loader2 } from "../icons.js";
 import type { WebSearchConfig, WebSearchProvider } from "../../lib/api-client.js";
 
@@ -142,6 +143,7 @@ function OverrideWarning({
   busy: boolean;
   onClear: () => void;
 }) {
+  const clearFocus = useRestoreDisabledFocus(busy);
   return (
     <div className="mb-3 flex items-start gap-2 rounded-md border border-primary/40 bg-primary-fill/10 p-2">
       <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
@@ -157,7 +159,11 @@ function OverrideWarning({
             size="sm"
             center
             disabled={busy}
-            onClick={onClear}
+            buttonRef={clearFocus.ref}
+            onClick={() => {
+              clearFocus.arm();
+              onClear();
+            }}
           />
         </div>
       </div>
@@ -285,6 +291,7 @@ function KeyEditor({
   onClear: () => void;
 }) {
   const canSave = !busy && draft.trim().length > 0;
+  const clearKeyFocus = useRestoreDisabledFocus(busy);
   return (
     <div className="flex items-center gap-2">
       <input
@@ -325,7 +332,11 @@ function KeyEditor({
             size="sm"
             block={false}
             disabled={busy}
-            onClick={onClear}
+            buttonRef={clearKeyFocus.ref}
+            onClick={() => {
+              clearKeyFocus.arm();
+              onClear();
+            }}
           />
         </span>
       )}

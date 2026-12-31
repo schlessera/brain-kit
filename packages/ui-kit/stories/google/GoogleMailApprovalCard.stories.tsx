@@ -286,6 +286,7 @@ export const SendLongBody = meta.story({
       expect(card.querySelector("[data-google-more-lines]"), "the cue goes at the end").toBeNull(),
     );
     // M3: no gate. Allow works whether or not the end was reached.
+    await expect(allowButton(card)).not.toBeDisabled();
     await expect(allowButton(card).getAttribute("aria-disabled")).toBeNull();
     region.scrollTop = 0;
     await waitFor(() => expect(card.querySelector("[data-google-more-lines]")).not.toBeNull());

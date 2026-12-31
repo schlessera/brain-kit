@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useStore } from "zustand";
 import { Button, Callout, IconButton, Placeholder, TextButton } from "@schlessera/brain-ui-kit";
+import { useRestoreDisabledFocus } from "../../hooks/use-restore-disabled-focus.js";
 import {
   LIVE_PERSONA_LIMITS,
   STANDARD_PERSONA_ID,
@@ -801,6 +802,7 @@ function PersonaEditor(p: {
 }) {
   const id = useId();
   const nameRef = useRef<HTMLInputElement>(null);
+  const saveFocus = useRestoreDisabledFocus(p.view.saving);
   const { draft, base } = p.view;
   useEffect(() => {
     if (p.view.focusName) nameRef.current?.focus();
@@ -972,7 +974,11 @@ function PersonaEditor(p: {
           block={false}
           reach
           disabled={p.view.saving}
-          onClick={p.onSave}
+          buttonRef={saveFocus.ref}
+          onClick={() => {
+            saveFocus.arm();
+            p.onSave();
+          }}
         />
         <Button label="Cancel" tone="quiet" block={false} reach onClick={p.onBack} />
       </div>

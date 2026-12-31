@@ -9,6 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 import { Button, Callout, ChoiceOption, Surface } from "@schlessera/brain-ui-kit";
+import { useRestoreDisabledFocusGroup } from "../../hooks/use-restore-disabled-focus.js";
 import {
   parseTrustOrigin,
   parseTrustTunnel,
@@ -738,6 +739,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
       if (current(token)) setChecking(false);
     }
   }
+  const actionFocus = useRestoreDisabledFocusGroup(busy);
   if (!active) return null;
   return (
     <section
@@ -1064,7 +1066,11 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                 reach
                 block={false}
                 disabled={busy || !canCheckReceipt}
-                onClick={() => void check()}
+                buttonRef={actionFocus.refFor("check")}
+                onClick={() => {
+                  actionFocus.arm("check");
+                  void check();
+                }}
               />
             ) : !operation ? (
               <>
@@ -1073,14 +1079,22 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                   reach
                   block={false}
                   disabled={busy || !canWrite || selectedChanged}
-                  onClick={() => void prepare()}
+                  buttonRef={actionFocus.refFor("review")}
+                  onClick={() => {
+                    actionFocus.arm("review");
+                    void prepare();
+                  }}
                 />
                 <Button
                   label="Refresh base"
                   reach
                   block={false}
                   disabled={busy}
-                  onClick={() => void refreshBase()}
+                  buttonRef={actionFocus.refFor("refresh")}
+                  onClick={() => {
+                    actionFocus.arm("refresh");
+                    void refreshBase();
+                  }}
                 />
               </>
             ) : (
@@ -1089,7 +1103,11 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                 reach
                 block={false}
                 disabled={busy || !canWrite || selectedChanged}
-                onClick={() => void commit()}
+                buttonRef={actionFocus.refFor("commit")}
+                onClick={() => {
+                  actionFocus.arm("commit");
+                  void commit();
+                }}
               />
             )}
             {(uncertain || edit?.phase === "committing") && (
