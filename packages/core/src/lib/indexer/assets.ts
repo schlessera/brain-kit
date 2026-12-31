@@ -222,7 +222,7 @@ export function planDamaged(
           .digest("hex"),
       };
     } catch {
-      // Unreadable since the scan: its row goes, and the next run adds it.
+      // Unreadable since the scan: its row goes, and the next embeddings run adds it.
       existingDocs.delete(asset.path);
       continue;
     }
