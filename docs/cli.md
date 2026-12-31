@@ -747,14 +747,23 @@ Both commands accept `--now YYYY-MM-DD` for the index update day (default today 
 A valid date-only `updated` before `created` moves both to the latest of those days
 and the file's UTC modification day. In a hand-authored index with literal relative
 Markdown links, a newer detail can supply Status and Updated when only Status differs
-besides freshness. Other columns must match. The command leaves unsupported tables,
-wiki links, mixed rows and combined index date/table repairs for manual review.
-It skips inbox, archive, generated and hygiene-log content. It calls no provider.
+besides freshness. Other columns must match. Healthy indexes and current registry-owned
+tables stay silent; the command leaves only real lagging unsupported tables, wiki links,
+mixed rows, registry indexes with reversed dates or lagging hand-written tables outside
+their generated region, and combined index date/table repairs for manual review.
+It skips inbox, archive and hygiene-log content. It calls no provider.
 
 Check `proposals` before applying. If a source changes, preview again. Publication
-is per file, with a final comparison before rename and no lock. Check `applied` for
-completed paths after an interruption. Reconciliation owns the log. Pass matching
-applied proposals as `--fixed` and manual findings as `--extra` to `brain hygiene reconcile`.
+is per file, with a final comparison before rename and no lock. Date repairs reindex
+locally without embeddings and acknowledge their written hash so subsequent
+reconciliation does not flag the repair as a silent edit; an edit made after
+publication is left unacknowledged with a `warnings` entry, and an index that cannot
+be opened refuses before writing. If reindexing fails after writes, the command keeps
+`applied` accurate, warns with `brain index` and `brain accept-mtime <path>` recovery
+steps, and exits `2`. Check `applied` for completed paths after an interruption
+(completed date repairs are still acknowledged). Reconciliation owns the log. Pass
+matching applied proposals as `--fixed` and manual findings as `--extra` to
+`brain hygiene reconcile`.
 
 ### Preview and confirm a hygiene repair
 

@@ -404,13 +404,13 @@ export const hygieneCommand: CoreCommand = {
         throw new UsageError(
           "Usage: brain hygiene mechanical [--now YYYY-MM-DD] (--dry-run | --apply --expect-preview <token>)",
         );
-      const result = mechanicalHygiene(
+      const { exitCode, ...result } = await mechanicalHygiene(
         cli.brain,
         date,
         typeof token === "string" ? token : undefined,
       );
       emit(cli.json, result);
-      return ["preview", "applied"].includes(result.status) ? 0 : 1;
+      return exitCode;
     }
     if (sub === "propagation") {
       if (pos.length !== 1) throw new UsageError("Usage: brain hygiene propagation [--dry-run]");

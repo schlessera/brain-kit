@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 import { frontmatterBlock } from "@schlessera/brain-common/internal/frontmatter-block";
@@ -10,6 +11,7 @@ import { unified } from "unified";
 import type { AuditDoc } from "./auditor.js";
 import { configurationRoot } from "./config.js";
 import type { BrainContext } from "./context.js";
+import { documentCount, openDatabase } from "./db.js";
 import { editFrontmatter } from "./frontmatter-edit.js";
 import {
   HYGIENE_DIR,
@@ -18,9 +20,11 @@ import {
   type HygieneCandidate,
 } from "./hygiene.js";
 import { renderRegistry } from "./index-registry.js";
-import { getMarkdownFiles } from "./indexer.js";
-import { safeResolve } from "./safe-path.js";
+import { getMarkdownFiles, indexAll } from "./indexer.js";
 import { isIsoDate } from "./iso-date.js";
+import { recordMtimes } from "./mtime-operations.js";
+import { safeResolve } from "./safe-path.js";
+import { contentHash } from "./tags-apply.js";
 import { VALID_STATUSES } from "./types.js";
 
 function dateField(block: string, field: "created" | "updated") {
@@ -48,7 +52,13 @@ function read(root: string, path: string) {
 }
 type Source = ReturnType<typeof read>;
 type Doc = Source & { doc: AuditDoc; created: string; updated: string; offset: number };
-type Patch = { source: Doc; after: string; fix: string; details: Doc[] };
+type Patch = {
+  source: Doc;
+  after: string;
+  fix: string;
+  details: Doc[];
+  acknowledge: boolean;
+};
 const parser = unified().use(remarkParse).use(remarkGfm);
 const validStatus = (value: unknown) => VALID_STATUSES.some((status) => status === value);
 
@@ -138,7 +148,7 @@ function tablePatch(
     after = after.slice(0, start) + value + after.slice(end);
   const result = editFrontmatter(index.raw.slice(0, index.offset) + after, { updated: today });
   return result
-    ? { source: index, after: result, details, fix: fixes.join(", ") }
+    ? { source: index, after: result, details, fix: fixes.join(", "), acknowledge: false }
     : "Cannot preserve index frontmatter";
 }
 
@@ -155,7 +165,19 @@ function checkConfig(brain: BrainContext) {
     throw new Error("Configuration changed");
 }
 
-export function mechanicalHygiene(brain: BrainContext, today: string, expectPreview?: string) {
+function closeQuietly(db: Database | null) {
+  try {
+    db?.close();
+  } catch {
+    // Closing after reporting must not replace the mechanical result.
+  }
+}
+
+export async function mechanicalHygiene(
+  brain: BrainContext,
+  today: string,
+  expectPreview?: string,
+) {
   const root = realpathSync(brain.root);
   const { taxonomy } = brain;
   const inboxType = taxonomy.types[taxonomy.inboxType()];
@@ -165,26 +187,52 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
   const skip = (path: string, message: string) =>
     manual.push({ path, category: "mechanical-review", evidence: message, message });
   const docs = new Map<string, Doc>();
+  // Wider detection-only set (includes archived, excluded, generated and invalid-status
+  // details) so index-lag detection never misses lagging hand-authored rows, while `docs`
+  // keeps the strict eligibility gate for deciding what may be edited.
+  const detectDocs: AuditDoc[] = [];
+  const registryIndexes = new Set<string>();
+  const generatedDocs: { path: string; created: string; updated: string; isIndex: boolean }[] = [];
   for (const path of getMarkdownFiles(root, taxonomy)) {
-    if (
-      isWithin(HYGIENE_DIR, path) ||
+    if (isWithin(HYGIENE_DIR, path)) continue;
+    const excluded =
       inbox.some((prefix) => path.startsWith(prefix)) ||
-      path.split("/").some((part) => part === "archived" || part === "archive")
-    )
-      continue;
+      path.split("/").some((part) => part === "archived" || part === "archive");
     try {
       const source = read(root, path);
       const block = frontmatterBlock(source.raw);
       if (!block) continue;
       if (!block.closed) {
-        skip(path, "Unclosed frontmatter");
+        if (!excluded) skip(path, "Unclosed frontmatter");
         continue;
       }
       const { data, content } = parseFrontmatter(source.raw, { dataOnly: true });
-      if (data.status === "archived") continue;
       const fields = source.raw.slice(block.innerStart, block.innerEnd);
       const updated = dateField(fields, "updated"),
         created = dateField(fields, "created");
+      const detectUpdated =
+        updated ??
+        (typeof data.updated === "string" && isIsoDate(data.updated)
+          ? data.updated
+          : data.updated instanceof Date
+            ? data.updated.toISOString().slice(0, 10)
+            : null);
+      if (detectUpdated) {
+        detectDocs.push({
+          id: detectDocs.length,
+          path,
+          content,
+          title: typeof data.title === "string" ? data.title : "",
+          type: String(data.type ?? ""),
+          status: excluded ? "archived" : String(data.status ?? ""),
+          updated: detectUpdated,
+          relevance: "",
+          next_review: null,
+          generated_from: null,
+          verification: null,
+        });
+      }
+      if (excluded || data.status === "archived") continue;
       if (!created || !updated || !validStatus(data.status)) {
         if (data.updated !== undefined || data.created !== undefined)
           skip(path, "Expected calendar dates and a supported status");
@@ -195,8 +243,13 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
         data.generated_from !== undefined ||
         /<!--\s*\/?brain:generated:/.test(source.raw)
       ) {
-        if (updated < created || data.type === "index" || path.endsWith("_index.md"))
-          skip(path, "Generated or registry-owned document");
+        if (data.registry !== undefined) registryIndexes.add(path);
+        generatedDocs.push({
+          path,
+          created,
+          updated,
+          isIndex: data.type === "index" || path.endsWith("_index.md"),
+        });
         continue;
       }
       const doc: AuditDoc = {
@@ -214,12 +267,14 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
       };
       docs.set(path, { ...source, doc, created, updated, offset: block.end });
     } catch {
-      skip(path, "Unreadable document or invalid frontmatter");
+      if (!excluded) skip(path, "Unreadable document or invalid frontmatter");
     }
   }
-  const lag = new Set(
-    indexTableLag([...docs.values()].map((item) => item.doc)).map((issue) => issue.path),
-  );
+  const lag = new Set(indexTableLag(detectDocs, registryIndexes).map((issue) => issue.path));
+  for (const g of generatedDocs) {
+    if (g.updated < g.created || (g.isIndex && lag.has(g.path)))
+      skip(g.path, "Generated or registry-owned document");
+  }
   const patches: Patch[] = [];
   for (const source of docs.values()) {
     const { path, raw, updated, created, doc } = source;
@@ -232,9 +287,16 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
       const later = created > source.day ? created : source.day;
       const after = editFrontmatter(raw, { created: later, updated: later });
       if (!after) skip(path, "Cannot preserve date fields");
-      else patches.push({ source, after, details: [], fix: "Set created and updated to " + later });
-    } else if (index && (lag.has(path) || raw.includes("|"))) {
-      const result = tablePatch(source, docs, today, lag.has(path));
+      else
+        patches.push({
+          source,
+          after,
+          details: [],
+          fix: "Set created and updated to " + later,
+          acknowledge: true,
+        });
+    } else if (index && lag.has(path)) {
+      const result = tablePatch(source, docs, today, true);
       if (typeof result === "string") skip(path, result);
       else if (result) patches.push(result);
     }
@@ -249,11 +311,32 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
   }
   const previewToken = hash.digest("hex");
   const applied: string[] = [];
+  const warnings: string[] = [];
   const proposals = patches.map(({ source, fix }) => ({ path: source.path, fix }));
-  const result = { previewToken, proposals, manual, applied };
-  if (expectPreview === undefined) return { ...result, status: "preview" };
+  const result = { previewToken, proposals, manual, applied, warnings };
+  if (expectPreview === undefined) return { ...result, status: "preview" as const, exitCode: 0 };
   if (previewToken !== expectPreview)
-    return { ...result, status: "stale", reason: "Preview inputs changed" };
+    return { ...result, status: "stale" as const, reason: "Preview inputs changed", exitCode: 1 };
+  if (!patches.length) return { ...result, status: "applied" as const, exitCode: 0 };
+
+  const needsAck = patches.some((p) => p.acknowledge);
+  let db: Database | null = null;
+  if (needsAck) {
+    try {
+      db = openDatabase(brain.dbPath);
+      documentCount(db);
+    } catch (e) {
+      closeQuietly(db);
+      warnings.push(`cannot open the index (${(e as Error).message}); nothing was written`);
+      return {
+        ...result,
+        status: "refused" as const,
+        reason: "Cannot open the index",
+        exitCode: 1,
+      };
+    }
+  }
+
   function verify(patch: Patch) {
     checkConfig(brain);
     for (const before of [patch.source, ...patch.details]) {
@@ -261,19 +344,57 @@ export function mechanicalHygiene(brain: BrainContext, today: string, expectPrev
       if (before.raw !== now.raw || before.mtime !== now.mtime) throw new Error("Source changed");
     }
   }
+
+  const writtenDates = new Map<string, string>();
+  let publishFailed = false;
+  let indexFailed = false;
   try {
-    for (const patch of patches) verify(patch);
-    for (const patch of patches) {
-      const { source, after } = patch;
-      replaceIfUnchanged(source.full, after, source.raw, () => verify(patch));
-      applied.push(source.path);
+    try {
+      for (const patch of patches) verify(patch);
+      for (const patch of patches) {
+        const { source, after, acknowledge } = patch;
+        replaceIfUnchanged(source.full, after, source.raw, () => verify(patch));
+        applied.push(source.path);
+        if (acknowledge) writtenDates.set(source.path, contentHash(after));
+      }
+    } catch {
+      publishFailed = true;
     }
-  } catch {
+
+    if (db && writtenDates.size > 0) {
+      try {
+        await indexAll(db, {
+          root: brain.root,
+          taxonomy: brain.taxonomy,
+          force: false,
+          quiet: true,
+          embeddings: false,
+        });
+        for (const [path, writtenHash] of writtenDates) {
+          if (recordMtimes(db, "accept", path, writtenHash) === 1) continue;
+          warnings.push(
+            `${path} changed after its date repair was written; its mtime was not accepted`,
+          );
+        }
+      } catch (e) {
+        indexFailed = true;
+        warnings.push(
+          `reindexing the date-repaired files failed (${(e as Error).message}); ` +
+            "run `brain index`, then `brain accept-mtime <path>` for each date-repaired file",
+        );
+      }
+    }
+  } finally {
+    closeQuietly(db);
+  }
+
+  if (publishFailed) {
     return {
       ...result,
-      status: applied.length ? "interrupted" : "refused",
+      status: applied.length ? ("interrupted" as const) : ("refused" as const),
       reason: "Source or configuration changed, or safe publication failed",
+      exitCode: indexFailed ? 2 : 1,
     };
   }
-  return { ...result, status: "applied" };
+  return { ...result, status: "applied" as const, exitCode: indexFailed ? 2 : 0 };
 }
