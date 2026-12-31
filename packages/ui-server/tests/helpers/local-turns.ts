@@ -533,13 +533,32 @@ export function localTurnCases(
         linkSync(cached, installed);
         writeFileSync(legacy, '{"k":"ab:raft","v":"A raft"}\n');
         const client = await start(place);
+        // An isolated worker is stopped by its mount; the other one only by what it is told.
+        const attempt =
+          isolation === "isolated"
+            ? "cp AGENTS.md .brain/scratch/node_modules/lyre/index.js 2>&1; touch .brain/scratch/new 2>&1; "
+            : "";
         for (const name of ["crew", "sails"]) {
           script = [
-            `echo 'Elpenor.' > projects/${name}.md && cat .brain/scratch/node_modules/lyre/index.js`,
+            `echo 'Elpenor.' > projects/${name}.md; ${attempt}cat .brain/scratch/node_modules/lyre/index.js`,
           ];
           succeeded(await client.turn("Record who mends the sails", piModel(backend)));
-          expect(JSON.stringify(body(requests.at(-1)!).messages.at(-1))).toContain("strings = 7");
+          const answer = JSON.stringify(body(requests.at(-1)!).messages.at(-1));
+          expect(answer).toContain("strings = 7");
+          expect(
+            answer.split("Read-only file system").length - 1,
+            "TURN_CANNOT_WRITE_SCRATCH",
+          ).toBe(attempt ? 2 : 0);
+          expect(
+            JSON.stringify(system(requests.at(-1)!)),
+            "TURN_IS_TOLD_SCRATCH_IS_READ_ONLY",
+          ).toContain("`.brain/scratch/` is read-only this turn");
+          expect(readFileSync(join(place.brain, `projects/${name}.md`), "utf8")).toBe("Elpenor.\n");
           expect(existsSync(installed), "TURN_KEEPS_LINKED_PACKAGE").toBe(true);
+          expect(readFileSync(cached, "utf8"), "TURN_LEAVES_THE_SHARED_FILE").toBe(
+            "export const strings = 7;\n",
+          );
+          expect(existsSync(join(place.brain, ".brain/scratch/new"))).toBe(false);
           expect(fs.statSync(cached).nlink).toBe(2);
         }
         await running.at(-1)!.app.close();

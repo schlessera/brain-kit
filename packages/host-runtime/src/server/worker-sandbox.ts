@@ -273,7 +273,9 @@ function* admittedGitSteps(
  * file also has a name outside scratch is unlinked first: scratch is
  * disposable, and the other name keeps its data. A trusted local server
  * (`hostGit`) works in the developer's own repository, so it removes nothing
- * and leaves scratch read-only for the turn instead (#3137).
+ * and leaves scratch read-only for the turn instead (#3137): `readOnlyPath`
+ * names the directory a governed launch then mounts read-only, because the
+ * rest of that brain is writable.
  */
 export function resolveScratchMount(
   brain: string,
@@ -330,6 +332,7 @@ export function* resolveScratchMountSteps(
     return {
       mount: {
         writable: false,
+        readOnlyPath: dir,
         reason: `hard-linked to files outside .brain/scratch/: ${shown(scan.outside)}`,
       },
       removed: [],
@@ -351,7 +354,15 @@ export function* resolveScratchMountSteps(
     }
   }
   const ignored = yield* scratchIgnoredByGit(brain, maintenance, hostGit);
-  if (ignored !== true) return { mount: { writable: false, reason: ignored.refused }, removed };
+  if (ignored !== true)
+    return {
+      mount: {
+        writable: false,
+        ...(hostGit ? { readOnlyPath: dir } : {}),
+        reason: ignored.refused,
+      },
+      removed,
+    };
   return { mount: { writable: true, path: dir }, removed };
 }
 

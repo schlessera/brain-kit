@@ -1,9 +1,21 @@
 /** Which governance rules a trusted local turn can enforce (#3137). */
 import { expect, test } from "bun:test";
+import {
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BUILTIN_GOVERNANCE_POLICY } from "@schlessera/brain-common/internal/governance-policy";
 
+import { workerCommand } from "../../host-runtime/src/server/worker-launcher";
 import type { TurnGovernancePolicy } from "../src/brain/governance-policy";
-import { unenforceableRule } from "../src/local/turns";
+import { createLocalTurns, unenforceableRule } from "../src/local/turns";
 
 type Rules = typeof BUILTIN_GOVERNANCE_POLICY;
 const policy = (change: (rules: Rules) => void = () => {}, errors: unknown[] = []) => {
@@ -50,3 +62,72 @@ test("a voice task's own profile counts, and a file with errors may hold any rul
     "cannot be read",
   );
 });
+
+/** Admission with everything around it answering at once; the sandbox and its checks are the real ones. */
+async function admitted(brainPath: string, isolated: boolean) {
+  const turns = createLocalTurns({
+    local: { requireCode: () => {}, require: () => {} },
+    brainPath,
+    execution: {
+      boundary: { brainPath, maintenance: {}, run: async () => ({ exitCode: 0 }) },
+      gate: () => ({ acquire: async () => ({ release: async () => {} }) }),
+      manifests: () => ({ begin: async () => {}, end: async () => null }),
+    },
+    profile: "governed",
+    maskPaths: [],
+    checkWorkerHost: async () =>
+      isolated ? { ok: true } : { ok: false, requirement: "user namespaces" },
+    requireCapability: async () => {},
+    admitRecords: async () => {},
+    index: async () => {},
+    report: () => {},
+  } as unknown as Parameters<typeof createLocalTurns>[0]);
+  const hold = await turns.begin("voyage-1", new AbortController().signal);
+  await hold.end();
+  return hold.sandbox;
+}
+
+test.each([true, false])(
+  "a turn is admitted beside packages linked into scratch, isolated: %s (#3138)",
+  async (isolated) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-admission-"))),
+      brain = join(root, "ithaca"),
+      cached = join(root, "package-cache.js"),
+      installed = join(brain, ".brain/scratch/node_modules/lyre/index.js");
+    try {
+      mkdirSync(join(installed, ".."), { recursive: true });
+      writeFileSync(cached, "export const strings = 7;\n");
+      linkSync(cached, installed);
+      const sandbox = await admitted(brain, isolated);
+      expect(sandbox.profile).toBe("governed");
+      expect(sandbox.areas.find(({ name }) => name === "scratch")?.mount).toMatchObject({
+        writable: false,
+        reason: expect.stringContaining("hard-linked to files outside .brain/scratch/"),
+      });
+      expect(Boolean(sandbox.unconfined)).toBe(!isolated);
+      if (isolated) {
+        // What the launch of this very sandbox mounts, after every mount of a parent.
+        const argv = workerCommand({ brainPath: brain, sandbox, env: {}, command: ["/bin/true"] });
+        const binds = argv.flatMap((option, at) =>
+          ["--bind", "--ro-bind"].includes(option) && `${installed}/`.startsWith(`${argv[at + 2]}/`)
+            ? [`${option} ${argv[at + 2]}`]
+            : [],
+        );
+        expect(binds.at(-1), "SCRATCH_IS_MOUNTED_READ_ONLY").toBe(
+          `--ro-bind ${brain}/.brain/scratch`,
+        );
+        // The same file under a writable name refuses the turn, and names it.
+        linkSync(cached, join(brain, "raft.js"));
+        await expect(admitted(brain, true)).rejects.toMatchObject({
+          reason: "protection_unverified",
+          message: expect.stringContaining("raft.js"),
+        });
+      }
+      expect(readFileSync(installed, "utf8"), "TURN_KEEPS_LINKED_PACKAGE").toBe(
+        "export const strings = 7;\n",
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

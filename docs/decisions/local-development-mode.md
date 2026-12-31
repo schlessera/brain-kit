@@ -62,9 +62,11 @@ stable reason.
   choices. The report and the affected action state which one applies.
 - An isolated turn accepts packages that share storage with a package manager's
   cache, or that link outside the brain, as `bun install` and `bun link` leave
-  them. `node_modules` stays read-only and nothing outside the brain is writable
-  there. A hosted turn falls back to an immutable native view for these; local
-  mode has none.
+  them. This covers `node_modules`, `workspaces` and a scratch folder that is
+  read-only for the turn: each is a read-only mount for the whole turn. A file
+  with another name in the writable part of the brain still refuses the turn.
+  Nothing outside the brain is writable there. A hosted turn falls back to an
+  immutable native view for these; local mode has none.
 - A protected file that still cannot be checked refuses the turn and names the
   file. It never falls back to no sandbox: an earlier isolated turn could have
   caused it.

@@ -34,7 +34,7 @@ import {
   type WorkerProviderMasks,
   type WorkerDataTree,
 } from "./worker-sandbox.js";
-import type { AliasScan } from "./worker-mount-scan.js";
+import type { AliasScan, ScannedAlias } from "./worker-mount-scan.js";
 
 /**
  * Host-owned areas a governed worker gets read-only on top of the protected
@@ -128,28 +128,45 @@ function checkTree(
 }
 
 const PACKAGES = "node_modules";
-const inPackages = (rel: string) => isWithin(PACKAGES, rel, { includeRoot: false });
 
 /**
- * Accepts package files that share their storage with a package manager's
- * cache, as `bun install` leaves them on Linux. `node_modules` is mounted
- * read-only and nothing outside the brain is writable to the worker, so such a
- * name is no way to change either. A second name elsewhere in the brain is.
+ * Accepts files that share their storage with a package manager's cache, as
+ * `bun install` leaves them on Linux, in folders this turn mounts read-only:
+ * `node_modules`, and `folders`. Nothing outside the brain is writable to the
+ * worker, so such a name is no way to change the file. A second name elsewhere
+ * in the brain is, so a file counts only by all its names, never by one.
  */
-function sharedPackageAliases(brain: string, scan: AliasScan): AliasScan {
+function sharedPackageAliases(
+  brain: string,
+  scan: AliasScan,
+  folders: readonly string[],
+): AliasScan {
   if (scan.overLimit || scan.unverified || scan.brainInside) return scan;
-  const directory = `${brain}/${PACKAGES}`;
-  if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return scan;
-  const packages = scanForOutsideLinks(brain, directory);
-  if (packages.overLimit || packages.unverified || packages.brainInside) return packages;
-  // A file named outside node_modules but not outside the brain has its other
-  // name in the writable brain.
+  const readOnly = [PACKAGES, ...folders];
+  const packages: ScannedAlias[] = [],
+    // Per file, how many of its names are in one of the read-only folders.
+    held = new Map<string, number>();
+  for (const folder of readOnly) {
+    const directory = join(brain, folder);
+    if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const found = scanForOutsideLinks(brain, directory);
+    if (found.overLimit || found.unverified || found.brainInside) return found;
+    if (folder === PACKAGES) packages.push(...found.aliases);
+    for (const { inode } of found.aliases) held.set(inode, (held.get(inode) ?? 0) + 1);
+  }
+  // A package file named outside node_modules but not outside the brain has its
+  // other name in the brain: writable, unless that is a read-only folder too.
   const leavesBrain = new Set(scan.aliases.map(({ inode }) => inode));
   return {
     ...scan,
     outside: [
-      ...scan.outside.filter((rel) => !inPackages(rel.replace(/^\//u, ""))),
-      ...packages.aliases.filter(({ inode }) => !leavesBrain.has(inode)).map(({ rel }) => rel),
+      ...scan.outside.filter((rel) => {
+        const name = rel.replace(/^\//u, "");
+        return !readOnly.some((folder) => isWithin(folder, name, { includeRoot: false }));
+      }),
+      ...packages
+        .filter(({ inode, links }) => !leavesBrain.has(inode) && held.get(inode) !== links)
+        .map(({ rel }) => rel),
     ],
   };
 }
@@ -170,6 +187,8 @@ export function resolveWorkerProtection(
      * Trusted local mode only (#3140): a hosted turn falls back to strict.
      */
     sharedPackages?: boolean;
+    /** With `sharedPackages`: folders the same launch mounts read-only, as it does `node_modules`. */
+    sharedFolders?: readonly string[];
   } = {},
 ): { protection: WorkerProtection; reason?: string } {
   const paths: ProtectedWorkerPath[] = [];
@@ -193,7 +212,9 @@ export function resolveWorkerProtection(
     // crossing its root. Protected-subtree and scratch aliases still need checks.
     if (!hasNativeBrainBoundary(brain)) {
       const found = scanForOutsideLinks(brain, brain);
-      const scan = options.sharedPackages ? sharedPackageAliases(brain, found) : found;
+      const scan = options.sharedPackages
+        ? sharedPackageAliases(brain, found, options.sharedFolders ?? [])
+        : found;
       if (scan.overLimit || scan.unverified || scan.brainInside || scan.outside.length) {
         throw new Error(
           scan.unverified ??
@@ -353,12 +374,19 @@ export function resolveWorkerProtection(
   }
 }
 
-/** Fixed order: ancestor mount points first, then the protected names. */
+/**
+ * Fixed order: ancestor mount points first, then the protected names. `sealed`
+ * folders are read-only mounts among those ancestors: a parent bound after one
+ * would show it writable again, and one bound after a mask inside it would
+ * show what the mask hides. Their parents are pinned too, so the worker cannot
+ * rename one and put a folder of its own in its place.
+ */
 export function protectedWorkerMounts(
   brain: string,
   protection: WorkerProtection,
   retainedFolders: readonly string[] = [],
   readOnlyRoots: readonly string[] = [],
+  sealed: readonly string[] = [],
 ): string[] {
   const qualified = qualifiedFolders.get(protection);
   if (retainedFolders.some((root) => !qualified?.roots.includes(root)))
@@ -385,11 +413,14 @@ export function protectedWorkerMounts(
     )
       throw new Error(`provider folder topology changed before launch: ${pin.rel}`);
   }
-  const pins = [...new Set([...protection.ancestors, ...folderPins.map((pin) => pin.rel)])].sort(
-    (a, b) => a.split("/").length - b.split("/").length,
+  const sealedPins = sealed.flatMap((rel) =>
+    rel.split("/").map((_, at, parts) => parts.slice(0, at + 1).join("/")),
   );
+  const pins = [
+    ...new Set([...protection.ancestors, ...folderPins.map((pin) => pin.rel), ...sealedPins]),
+  ].sort((a, b) => a.split("/").length - b.split("/").length);
   const argv = pins.flatMap((rel) => [
-    readOnlyRoots.some((root) => isWithin(root, rel)) ? "--ro-bind" : "--bind",
+    [...readOnlyRoots, ...sealed].some((root) => isWithin(root, rel)) ? "--ro-bind" : "--bind",
     join(brain, rel),
     join(brain, rel),
   ]);

@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
   workerCommand,
   launchAgentWorker,
 } from "../src/server/worker-launcher.js";
@@ -29,6 +30,7 @@ import {
   resolveWorkerProtection,
   verifyWorkerFolderMounts,
 } from "../src/server/worker-protection.js";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { protectedPaths } from "@schlessera/brain-ui-sdk/internal";
 import { workerStep } from "../src/server/worker-steps.js";
 
@@ -243,6 +245,174 @@ test("shared packages are accepted only when asked for, and only while nothing w
     symlinkSync(cached("config.ts"), join(brain, "brain.config.ts"));
     return join(brain, "brain.config.ts");
   }, "brain.config.ts is a symlink");
+});
+
+/** Whether the last mount of this launch that covers `path` lets the worker write there. */
+function writableIn(argv: readonly string[], path: string): boolean | undefined {
+  let writable: boolean | undefined;
+  for (let at = 0; at < argv.length && argv[at] !== "--clearenv"; at++) {
+    const option = argv[at]!,
+      target = ["--bind", "--ro-bind"].includes(option)
+        ? argv[at + 2]!
+        : ["--tmpfs", "--remount-ro"].includes(option)
+          ? argv[at + 1]!
+          : undefined;
+    if (target && isWithin(target, path)) writable = option === "--bind" || option === "--tmpfs";
+  }
+  return writable;
+}
+
+/** A developer's repository after `bun install` in one folder: a file shared with the package cache. */
+function installedIn(folder: string) {
+  const brain = fixture(),
+    cached = join(fixture(), "index.js"),
+    installed = join(brain, folder, "node_modules/lyre/index.js");
+  writeFileSync(cached, "export const strings = 7;\n");
+  mkdirSync(join(installed, ".."), { recursive: true });
+  mkdirSync(join(brain, ".brain/scratch"), { recursive: true });
+  linkSync(cached, installed);
+  return { brain, cached, installed };
+}
+const localSandbox = (brain: string, protectedPaths?: string[], ignored = 0) =>
+  prepareWorkerSandboxAsync(brain, {
+    profile: "governed",
+    sharedPackages: true,
+    scratchGit: async () => ignored,
+    ...(protectedPaths ? { protectedPaths } : {}),
+  });
+
+test.each([".brain/scratch", "workspaces"])(
+  "a local turn keeps packages linked into %s and really mounts it read-only (#3138)",
+  async (folder) => {
+    const { brain, cached, installed } = installedIn(folder);
+    // Protected names whose parents are pinned writable, above and inside the folder.
+    const sandbox = await localSandbox(brain, [
+      "context/policies",
+      ".brain/oath.md",
+      ".brain/scratch/keep/oath.md",
+    ]);
+    expect(sandbox.fallbackReason, "LINKED_FOLDER_KEEPS_ISOLATION").toBeUndefined();
+    expect(sandbox.profile).toBe("governed");
+    expect(readFileSync(installed, "utf8")).toBe("export const strings = 7;\n");
+    const argv = (over: Partial<typeof sandbox> = {}, command = ["/bin/true"]) =>
+      workerCommand({ brainPath: brain, sandbox: { ...sandbox, ...over }, env: {}, command });
+    const mounted = argv();
+    expect(writableIn(mounted, installed), "LINKED_FILE_IS_MOUNTED_READ_ONLY").toBe(false);
+    expect(writableIn(mounted, join(brain, folder, "new.md"))).toBe(false);
+    expect(writableIn(mounted, join(brain, "harbor.md"))).toBe(true);
+    if (folder === ".brain/scratch") {
+      expect(writableIn(mounted, join(brain, folder, "keep/new.md")), "PINS_INSIDE").toBe(false);
+      // Its parent is a mount too, protected names or not, so the worker cannot replace it.
+      const plain = await localSandbox(brain, ["context/policies"]);
+      expect(argv(plain).join(" "), "PARENT_IS_PINNED").toContain(
+        ` --bind ${brain}/.brain ${brain}/.brain --ro-bind ${brain}/.brain/scratch `,
+      );
+      // A launch that cannot seal the folder starts nothing.
+      expect(() => argv({ protection: undefined }), "UNSEALED_LAUNCH_REFUSED").toThrow(
+        "read-only .brain/scratch area",
+      );
+    }
+    // A name of the same file in the writable brain, or only that name, is still a way to change it.
+    for (const name of ["notes.js", ".brain/notes.js"]) {
+      linkSync(installed, join(brain, name));
+      expect(
+        (await localSandbox(brain)).fallbackReason ?? "accepted",
+        "WRITABLE_NAME_REFUSED",
+      ).toContain(name);
+      rmSync(join(brain, name));
+    }
+    expect((await localSandbox(brain)).profile).toBe("governed");
+    // Hosted turns: scratch loses the name; anything else falls back, as before.
+    const hosted = prepareWorkerSandbox(brain, { profile: "governed" });
+    if (folder === "workspaces")
+      expect(hosted.fallbackReason ?? "accepted", "HOSTED_FALLS_BACK").toContain(
+        "hardlinks outside it",
+      );
+    else {
+      expect(hosted.scratchAliasesRemoved, "HOSTED_UNLINKS").toEqual([
+        `${folder}/node_modules/lyre/index.js`,
+      ]);
+      expect(existsSync(installed)).toBe(false);
+    }
+    expect(readFileSync(cached, "utf8")).toBe("export const strings = 7;\n");
+  },
+);
+
+test("a worker cannot change a package linked into a local read-only folder, or move the folder (#3138)", async () => {
+  for (const folder of [".brain/scratch", "workspaces"]) {
+    const { brain, cached, installed } = installedIn(folder);
+    const sandbox = await localSandbox(brain);
+    const child = Bun.spawnSync(
+      workerCommand({
+        brainPath: brain,
+        sandbox,
+        env: {},
+        command: [
+          "/bin/sh",
+          "-c",
+          `grep -q strings "$1/node_modules/lyre/index.js" || exit 40
+          folder=$1; shift
+          for attempt; do
+            if (eval "$attempt") 2>/dev/null; then echo "$attempt"; exit 41; fi
+          done
+          echo 'Odysseus departs.' > harbor.md`,
+          "sh",
+          folder,
+          'echo attack > "$folder/node_modules/lyre/index.js"',
+          'rm -rf "$folder/node_modules"',
+          'touch "$folder/new"',
+          'ln "$folder/node_modules/lyre/index.js" alias.js',
+          'mv "$folder" moved',
+          // Its parent, for the folder that has one.
+          'mv "$(dirname "$folder")" moved',
+        ],
+      }),
+      { env: {}, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(child.exitCode, `${folder} ${child.stdout} ${child.stderr}`).toBe(0);
+    expect(readFileSync(cached, "utf8"), "SHARED_FILE_UNCHANGED").toBe(
+      "export const strings = 7;\n",
+    );
+    expect(existsSync(installed)).toBe(true);
+    expect(readFileSync(join(brain, "harbor.md"), "utf8")).toBe("Odysseus departs.\n");
+  }
+});
+
+test("a local scratch folder Git does not ignore is mounted read-only, as the agent is told (#3137)", async () => {
+  const brain = fixture(),
+    draft = join(brain, ".brain/scratch/draft.md");
+  const mounts = async (ignored: number) => {
+    const sandbox = await localSandbox(brain, undefined, ignored);
+    expect(sandbox.profile).toBe("governed");
+    return {
+      note: workerSandboxNote(sandbox).includes("`.brain/scratch/` is read-only this turn"),
+      writable: writableIn(
+        workerCommand({ brainPath: brain, sandbox, env: {}, command: ["/bin/true"] }),
+        draft,
+      ),
+    };
+  };
+  expect(await mounts(1), "UNIGNORED_SCRATCH_IS_READ_ONLY").toEqual({
+    note: true,
+    writable: false,
+  });
+  expect(await mounts(0)).toEqual({ note: false, writable: true });
+});
+
+test("a package file shared between two read-only folders is accepted, and one named elsewhere is not (#3140)", async () => {
+  const { brain, cached, installed } = installedIn(".brain/scratch"),
+    copied = join(brain, "node_modules/lyre/index.js");
+  mkdirSync(join(copied, ".."), { recursive: true });
+  linkSync(installed, copied);
+  expect((await localSandbox(brain)).fallbackReason, "SHARED_WITH_THE_CACHE").toBeUndefined();
+  // The package manager cleared its cache: both names are now inside the repository.
+  rmSync(cached);
+  expect((await localSandbox(brain)).fallbackReason, "BOTH_NAMES_READ_ONLY").toBeUndefined();
+  linkSync(copied, join(brain, "notes.js"));
+  expect(
+    (await localSandbox(brain)).fallbackReason ?? "accepted",
+    "NAME_THAT_STAYS_IN_THE_BRAIN_REFUSED",
+  ).toContain("node_modules/lyre/index.js");
 });
 
 test("governed peers may consume a protected name created after launch", async () => {

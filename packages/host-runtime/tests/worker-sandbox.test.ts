@@ -340,6 +340,7 @@ describe("worker sandbox writable areas (#1626)", () => {
           expect(await prepare(), `LOCAL_ALIAS_IS_READ_ONLY_${attempt}`).toEqual({
             mount: {
               writable: false,
+              readOnlyPath: scratch,
               reason:
                 "hard-linked to files outside .brain/scratch/: .brain/scratch/node_modules/lyre/index.js",
             },

@@ -6744,7 +6744,11 @@ in every hosted turn.
 
 `PrepareWorkerSandboxOptions` takes `sharedPackages`. With it, a `governed`
 layout accepts files below `node_modules` that are hardlinked to, or symlinks
-that lead to, something outside the brain. Any other link of that kind is still
+that lead to, something outside the brain. It also accepts a hardlinked file in
+a folder the same launch mounts read-only: `workspaces`, unless code changes are
+on, and with `scratchGit` a `.brain/scratch` that is not writable for the turn.
+Such a scratch area then has `readOnlyPath`. Every name the file has in the
+brain must be in one of these folders. Any other link of that kind is still
 refused. The caller must be trusted local mode: without the option, and so in
 every hosted turn, such packages select `strict` as before.
 `CapabilityReason` gains `protection_unverified`.

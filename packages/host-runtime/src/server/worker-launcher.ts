@@ -80,6 +80,7 @@ import {
   type WorkerHome,
   type WorkerSandbox,
 } from "./worker-sandbox.js";
+import { mountPointsUnder, realBrainDirectory } from "./worker-mount-scan.js";
 import { WORKER_EMPTY_HOME, WORKER_XDG_HOME, WORKER_XDG_DIRS } from "./worker-xdg.js";
 import {
   limitFailureMessage,
@@ -1331,6 +1332,7 @@ export function workerCommand(
           input.sandbox.protection,
           input.sandbox.retainedFolders,
           writable.workspaceReadOnly ? ["workspaces"] : [],
+          writable.sealed,
         )
       : []),
     // Strict already mounts startup code read-only. Restore no live ancestors:
@@ -1807,6 +1809,8 @@ function sandboxMounts(
     readOnlyBinds: [] as string[],
     env: [] as string[],
     workspaceReadOnly: false,
+    /** Folders `protectedWorkerMounts` mounts read-only, in its order. */
+    sealed: [] as string[],
   };
   const sandbox = input.sandbox;
   if (!sandbox) return out;
@@ -1851,6 +1855,17 @@ function sandboxMounts(
           out.readOnlyBinds.push("--ro-bind", mount.readOnlyPath, join(brain, rel));
           out.workspaceReadOnly = true;
         }
+      } else if (sandbox.profile === "governed" && mount.readOnlyPath) {
+        // Only a local server's scratch names a path here (#3137). Its files may be
+        // shared with others outside the brain, so a launch that cannot seal it is refused.
+        if (
+          !sandbox.protection ||
+          mount.readOnlyPath !== join(brain, rel) ||
+          realBrainDirectory(brain, rel, false) !== mount.readOnlyPath ||
+          mountPointsUnder(mount.readOnlyPath).length
+        )
+          throw new WorkerHostError(`the read-only ${rel} area could not be qualified at launch`);
+        out.sealed.push(rel);
       }
       continue;
     }
@@ -1931,7 +1946,7 @@ export interface PrepareWorkerSandboxOptions {
   timing?: (name: string) => () => void;
   profile?: "governed" | "strict";
   protectedPaths?: readonly string[];
-  /** Accept packages that link outside the brain; trusted local mode only (#3140). */
+  /** Accept packages that link outside the brain, in folders mounted read-only; trusted local mode only (#3140). */
   sharedPackages?: boolean;
   /** Literal existing provider folder roots to retain read-write, with every ancestor. */
   folderPaths?: readonly string[];
@@ -2087,6 +2102,17 @@ function* prepareWorkerSandboxSteps(
       ? resolveWorkerProtection(brain, {
           paths: options.protectedPaths,
           sharedPackages: options.sharedPackages,
+          // The folders `sandboxMounts` mounts read-only from these same results.
+          sharedFolders: [
+            ...(preparedScratch &&
+            !preparedScratch.mount.writable &&
+            preparedScratch.mount.readOnlyPath
+              ? [WORKER_AREAS.scratch]
+              : []),
+            ...(!workspaceMount.writable && workspaceMount.readOnlyPath
+              ? [WORKER_AREAS.workspaces]
+              : []),
+          ],
           appeared: options.appearedPaths,
           folderPaths: options.folderPaths,
           readOnlyRoots: workspaceMount.writable ? [] : ["workspaces"],

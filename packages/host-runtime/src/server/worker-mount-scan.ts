@@ -119,6 +119,8 @@ export interface ScannedAlias {
   readonly segments: readonly Buffer[];
   /** `dev:ino` of the file the walk counted. */
   readonly inode: string;
+  /** How many names that file has anywhere. */
+  readonly links: number;
 }
 
 export interface AliasScan {
@@ -340,7 +342,7 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
     for (const segments of entry.paths) {
       const rel = shownPath(segments);
       result.outside.push(rel);
-      result.aliases.push({ rel, segments, inode });
+      result.aliases.push({ rel, segments, inode, links: Number(entry.nlink) });
     }
   }
   result.outside.sort();

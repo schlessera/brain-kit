@@ -62,9 +62,14 @@ A turn doesn't remove scratch files either. A package manager can leave files in
 scratch that are hard links to its own cache, as `bun install` does. A hosted
 server unlinks those before a turn, because writing to one changes the other
 file too. A local server leaves them and makes scratch read-only for the turn:
-an isolated agent can't write there, and an agent without isolation is told not
-to. To get it back, remove that folder, or install with
-`bun install --backend=copyfile`. The next turn checks again.
+an isolated agent gets the folder as a read-only mount, and an agent without
+isolation is told not to write there. To get it back, remove that folder, or
+install with `bun install --backend=copyfile`. The next turn checks again.
+
+An isolated turn also starts beside such files in `node_modules` and in
+`workspaces`, which are read-only for it as well. A file that also has a name
+in a part of the repository the agent can write refuses the turn, and the
+refusal names it.
 
 A prune keeps every scratch file that a chat links to. Local servers on the same
 repository share that list, in `.brain/scratch-pins`. Each adds the links of its
