@@ -408,10 +408,21 @@ function renderSet(result: SetResult): string {
   lines.push(
     `  coverage ${pct(t.coverage)}  precision ${pct(t.precision)}  accepted ${t.accepted}  correct ${t.correct}  harmful ${t.harmful}`,
   );
+  lines.push("by returned decision:");
   for (const label of labels) {
     const s = t.perLabel[label]!;
     lines.push(
       `  ${label.padEnd(width)}  accepted ${String(s.accepted).padStart(4)}  precision ${pct(s.precision)}`,
+    );
+  }
+  lines.push("by true label (accepted counts right and wrong decisions):");
+  for (const label of labels) {
+    const s = t.byTrueLabel[label]!;
+    const wrong = Object.entries(s.returned)
+      .filter(([decision, n]) => decision !== label && n > 0)
+      .map(([decision, n]) => `${decision} ${n}`);
+    lines.push(
+      `  ${label.padEnd(width)}  coverage ${pct(s.coverage)}  accepted ${String(s.accepted).padStart(4)} of ${s.samples}  correct ${s.correct}  abstained ${s.abstained}  unanswered ${s.unanswered}${wrong.length > 0 ? `  wrong: ${wrong.join(", ")}` : ""}`,
     );
   }
   const margin = result.precisionLine;

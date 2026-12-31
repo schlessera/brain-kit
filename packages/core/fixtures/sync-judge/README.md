@@ -237,9 +237,31 @@ because rows can also share a template. `--list` says so instead of a number.
 
 ## What the report counts
 
-- **Precision and coverage** at the thresholds, overall and per label.
+- **Precision** at the thresholds, overall and by the decision that was *returned*
+  (`atThreshold.perLabel`): of the times the judge said `distinct`, how many were right.
+- **Coverage** at the thresholds, overall and by the *true* label
+  (`atThreshold.byTrueLabel`): of the pairs that are `distinct`, how many got a decision.
+  A wrong decision counts, whether or not it destroys anything. `returned` says which
+  decisions those were.
 - **Destructive errors** per label: a wrong file disposition in either
   direction, a wrong supersede, or any other pair decision that drops a passage
   the label keeps.
 - **Harmful** decisions: the destructive ones that lose content. It is the
   number the recorded runs report.
+
+What coverage divides by, and what it leaves out:
+
+- **Samples** are items times repeats. Every repeat weighs the same, so an item asked three
+  times is three samples and still one independent item.
+- **Accepted, abstained and unanswered** add up to the samples of a label. *Abstained* means
+  that every answer came and the gate refused: below the line, or the two orders of a pair
+  disagreed. *Unanswered* means that an answer is missing: the item was never sent, the
+  request failed, or a pair got one order only. Both lower coverage, for different reasons.
+- **Ambiguous** items are in none of these. They are counted once, apart.
+- **A label without samples** has no coverage (`null`, printed `-`), not 0%. The overall
+  coverage of an empty set stays 0, as before.
+
+`answered` at the top of the report is another number. It reads the first order of a pair
+alone, as single-ask accuracy does. Reports saved before `byTrueLabel` existed cannot be
+completed from their totals: an accepted wrong decision that destroys nothing was not kept
+with its true label.

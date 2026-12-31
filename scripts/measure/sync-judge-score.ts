@@ -63,19 +63,43 @@ interface DestructiveErrors {
   perLabel: Record<string, { total: number; as: Record<string, number> }>;
 }
 
+/**
+ * What came of the samples with one true label. `accepted`, `abstained` and
+ * `unanswered` add up to `samples`.
+ */
+interface TrueLabelScore {
+  /** Settled samples with this label: items times repeats, each repeat weighing the same. */
+  samples: number;
+  /** Decisions returned for them, right or wrong. */
+  accepted: number;
+  /** Of those, equal to the label. */
+  correct: number;
+  /** Accepted over samples; null when no settled sample has the label. */
+  coverage: number | null;
+  /** Fully answered, and refused by the gate: below the line, or the two orders disagreed. */
+  abstained: number;
+  /** An answer is missing: never asked, the request failed, or a pair got one order only. */
+  unanswered: number;
+  /** The accepted ones by the decision returned, every decision listed. */
+  returned: Record<string, number>;
+}
+
 interface ThresholdScore {
   /** Decisions returned. */
   accepted: number;
   /** Of those, equal to the label. */
   correct: number;
-  /** Decisions returned over all samples. */
+  /** Decisions returned over all samples; 0 when there are none. */
   coverage: number;
   /** Correct over accepted; null when nothing was accepted. */
   precision: number | null;
   /** Accepted, wrong, and losing content by `harmful`. */
   harmful: number;
   destructive: DestructiveErrors;
+  /** By the decision that was RETURNED: how far each can be trusted. Its `accepted` is no coverage. */
   perLabel: Record<string, { accepted: number; correct: number; precision: number | null }>;
+  /** By the label the set GIVES: how much of each kind gets a decision. */
+  byTrueLabel: Record<string, TrueLabelScore>;
 }
 
 interface CalibrationBucket {
@@ -164,6 +188,26 @@ export function scoreJudge<L extends string>(
       precision: ratio(mineCorrect, mine.length),
     };
   }
+  const byTrueLabel: ThresholdScore["byTrueLabel"] = {};
+  for (const label of labels) {
+    const mine = samples.filter((s) => s.label === label);
+    const decided = mine.filter((s) => s.accepted !== null);
+    const undecided = mine.filter((s) => s.accepted === null);
+    // A pair whose second order is missing has a `predicted`, yet the gate had nothing to judge.
+    const unanswered = undecided.filter((s) => s.predicted === null || s.orderAgreed === null);
+    const returned = Object.fromEntries(
+      labels.map((as) => [as, decided.filter((s) => s.accepted === as).length]),
+    );
+    byTrueLabel[label] = {
+      samples: mine.length,
+      accepted: decided.length,
+      correct: returned[label]!,
+      coverage: ratio(decided.length, mine.length),
+      abstained: undecided.length - unanswered.length,
+      unanswered: unanswered.length,
+      returned,
+    };
+  }
   const acceptedCorrect = acceptedSamples.filter((s) => s.accepted === s.label).length;
   const harmful = options.harmful
     ? acceptedSamples.filter(
@@ -187,6 +231,7 @@ export function scoreJudge<L extends string>(
     harmful,
     destructive,
     perLabel: thresholdPerLabel,
+    byTrueLabel,
   };
 
   const calibration: CalibrationBucket[] = [];

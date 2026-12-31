@@ -18,7 +18,12 @@ import {
   type JevLike,
 } from "../../packages/core/src/lib/sync/judge";
 import { DEFAULT_MEDIA_POLICY } from "../../packages/core/src/lib/media";
-import { FILE_DECISIONS, PAIR_DECISIONS } from "../../packages/core/src/lib/sync/types";
+import {
+  FILE_DECISIONS,
+  PAIR_DECISIONS,
+  type FileDecision,
+  type PairDecision,
+} from "../../packages/core/src/lib/sync/types";
 
 const files = loadFileSet("held-out");
 const pairs = loadPairSet("held-out");
@@ -59,6 +64,50 @@ function constantJev(choice: string): JevLike & { asked: number } {
     }) as JevLike["ask"],
   };
   return fake;
+}
+
+interface Asked {
+  label: FileDecision | PairDecision;
+  /** Position among the scored rows with this label; -1 for an ambiguous row. */
+  nth: number;
+  /** Pairs: asked with A = theirs. */
+  reversed: boolean;
+  repeat: number;
+}
+
+/** A fake that answers each held-out item as `pick` says; null leaves the question unanswered. */
+function scriptedJev(pick: (asked: Asked) => [string, number] | null): JevLike {
+  const place = <C extends { label: string; ambiguous?: boolean }>(cases: C[], row: C) =>
+    row.ambiguous ? -1 : cases.filter((c) => !c.ambiguous && c.label === row.label).indexOf(row);
+  const seen = new Map<string, number>();
+  return {
+    enabled: true,
+    ask: (async (request) => {
+      const state = request.state as Record<string, Record<string, string>>;
+      const answers: Record<string, unknown> = {};
+      for (const id of Object.keys(request.questions)) {
+        const item = state[id.slice(0, id.lastIndexOf("."))]!;
+        const file = files.find((f) => f.path === item.path);
+        const forward = pairs.find((p) => p.ours === item.A && p.theirs === item.B);
+        const row = file ?? forward ?? pairs.find((p) => p.ours === item.B && p.theirs === item.A)!;
+        const reversed = !file && !forward;
+        const key = `${row.id} ${reversed}`;
+        const repeat = seen.get(key) ?? 0;
+        seen.set(key, repeat + 1);
+        const nth = file ? place(files, file) : place(pairs, row as (typeof pairs)[number]);
+        const answer = pick({ label: row.label, nth, reversed, repeat });
+        if (!answer) continue;
+        const [decision, confidence] = answer;
+        const choice = decision.endsWith("-supersedes")
+          ? (decision === "ours-supersedes") === reversed
+            ? "B-replaces-A"
+            : "A-replaces-B"
+          : decision;
+        answers[id] = { type: "choice", choice, probabilities: {}, confidence };
+      }
+      return { outcome: "answered", durationMs: 1, model: "jev-fake", answers };
+    }) as JevLike["ask"],
+  };
 }
 
 describe("held-out sync judge sets", () => {
@@ -534,6 +583,101 @@ describe("measure-sync-judge splits", () => {
     expect(err).toContain("pairs (tuning), pairs (held-out)");
     expect(out).toContain("precision line 0.8: 60 of 80 wrong; 17 wrong fail it");
     expect(out).toContain("ambiguous, in no number above: 6 samples, 6 answered, 6 accepted");
+  });
+
+  // Four labels that behave differently, so no figure can stand in for another.
+  test("pairs report coverage per true label, in JSON and in the tables", async () => {
+    const jev = () =>
+      scriptedJev(({ label, nth, reversed }) => {
+        if (nth === -1) return [label, 0.95];
+        // Accepted and wrong, and keeping both destroys nothing.
+        if (label === "same-fact") return nth < 14 ? ["distinct", 0.95] : ["same-fact", 0.95];
+        // Below the line, then the two orders disagreeing.
+        if (label === "ours-supersedes") {
+          if (nth < 9) return [label, 0.7];
+          return nth < 12 ? [reversed ? "distinct" : label, 0.95] : [label, 0.95];
+        }
+        // Only one order answered.
+        if (label === "theirs-supersedes") return nth < 5 && reversed ? null : [label, 0.95];
+        return nth < 19 ? null : ["ours-supersedes", 0.95];
+      });
+    const args = ["--set", "pairs", "--split", "held-out"];
+    const { atThreshold, ambiguous } = JSON.parse((await run([...args, "--json"], jev())).out)
+      .results[0].score;
+    const none = { "same-fact": 0, "ours-supersedes": 0, "theirs-supersedes": 0, distinct: 0 };
+    const row = (
+      [accepted, correct, abstained, unanswered]: number[],
+      returned: Record<string, number>,
+    ) => ({
+      samples: 20,
+      accepted,
+      correct,
+      coverage: accepted! / 20,
+      abstained,
+      unanswered,
+      returned: { ...none, ...returned },
+    });
+    expect(atThreshold.byTrueLabel).toEqual({
+      "same-fact": row([20, 6, 0, 0], { "same-fact": 6, distinct: 14 }),
+      "ours-supersedes": row([8, 8, 12, 0], { "ours-supersedes": 8 }),
+      "theirs-supersedes": row([15, 15, 0, 5], { "theirs-supersedes": 15 }),
+      distinct: row([1, 0, 0, 19], { "ours-supersedes": 1 }),
+    });
+    expect(atThreshold).toMatchObject({ accepted: 44, correct: 29, coverage: 44 / 80 });
+    expect(atThreshold.perLabel["ours-supersedes"]).toEqual({
+      accepted: 9,
+      correct: 8,
+      precision: 8 / 9,
+    });
+    expect(atThreshold.destructive.total).toBe(1);
+    expect(ambiguous).toEqual({ samples: 6, answered: 6, accepted: 6 });
+
+    const lines = (await run(args, jev())).out.split("\n").map((l) => l.trim().replace(/ +/g, " "));
+    const from = lines.findIndex((line) => line.startsWith("by true label"));
+    expect(lines.slice(from + 1, from + 5)).toEqual([
+      "same-fact coverage 100.0% accepted 20 of 20 correct 6 abstained 0 unanswered 0 wrong: distinct 14",
+      "ours-supersedes coverage 40.0% accepted 8 of 20 correct 8 abstained 12 unanswered 0",
+      "theirs-supersedes coverage 75.0% accepted 15 of 20 correct 15 abstained 0 unanswered 5",
+      "distinct coverage 5.0% accepted 1 of 20 correct 0 abstained 0 unanswered 19 wrong: ours-supersedes 1",
+    ]);
+    // The lines by returned decision keep their figures and their form.
+    expect(lines).toContain("ours-supersedes accepted 9 precision 88.9%");
+  });
+
+  test("files report coverage per true label over every repeat", async () => {
+    const jev = scriptedJev(({ label, nth, repeat }) => {
+      if (nth === -1) return [label, 0.95];
+      if (label === "artifact") return repeat === 0 && nth < 7 ? ["track", 0.95] : [label, 0.95];
+      if (repeat === 1) return null;
+      return [label, nth < 10 ? 0.7 : 0.95];
+    });
+    const { out } = await run(
+      ["--set", "files", "--split", "held-out", "--repeat", "2", "--json"],
+      jev,
+    );
+    const { score } = JSON.parse(out).results[0];
+    expect(score.atThreshold.byTrueLabel).toEqual({
+      artifact: {
+        samples: 56,
+        accepted: 56,
+        correct: 49,
+        coverage: 1,
+        abstained: 0,
+        unanswered: 0,
+        returned: { artifact: 49, track: 7 },
+      },
+      track: {
+        samples: 60,
+        accepted: 20,
+        correct: 20,
+        coverage: 20 / 60,
+        abstained: 10,
+        unanswered: 30,
+        returned: { artifact: 0, track: 20 },
+      },
+    });
+    expect(score.atThreshold.coverage).toBe(76 / 116);
+    expect(score.ambiguous).toEqual({ samples: 12, answered: 12, accepted: 12 });
   });
 
   test("an unknown split exits 2 before anything is asked", async () => {
