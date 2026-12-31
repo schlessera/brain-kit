@@ -351,12 +351,15 @@ interface ScoreRow {
 }
 
 function toScoreInput(row: ScoreRow): ScoreJobInput {
+  // A feed's tags used to be stored unchecked, and a row in another shape would
+  // stop every later scoring pass (#6863).
+  const tags: unknown = row.tags ? JSON.parse(row.tags) : null;
   return {
     title: row.title,
     company: row.company,
     description_text: row.description_text,
     location: row.location,
-    tags: row.tags ? (JSON.parse(row.tags) as string[]) : null,
+    tags: Array.isArray(tags) ? tags.filter((tag) => typeof tag === "string") : null,
     salary_min: row.salary_min,
     salary_max: row.salary_max,
     remote_type: row.remote_type,

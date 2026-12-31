@@ -1,8 +1,9 @@
 # JSON-LD fixtures
 
 The structured data real job boards actually serve, for the shared extractor
-(`packages/scrape/src/parse/jsonld.ts`) and the shared `JobPosting` mapper
-(`packages/module-jobs/src/jsonld.ts`).
+(`packages/scrape/src/parse/jsonld.ts`) and detail-page enrichment
+(`packages/module-jobs/src/enrich.ts`). The unused `JobPosting` listing mapper
+introduced in #34 had no board adopter after #1713 and was retired in #4696.
 
 These are DETAIL pages, which is where the vocabulary is complete. The listing
 pages live next door in [`../boards/`](../boards/README.md) and carry the other
@@ -51,12 +52,13 @@ at it.
 
 ## Two shapes that could not be captured
 
-Both are in the mapper because schema.org and Google's own `JobPosting`
-reference document them, and both are covered by unit tests over inputs
-assembled from nodes captured here. Neither was observed on **17 pages across
-14 hosts** probed on 2026-09-22 — the eleven registered boards plus
-`arbeitnow`, `stepstone`, four ATS hosts (`recruitee`, `greenhouse`, `ashby`,
-`bamboohr`) and `teamtailor`:
+Schema.org and Google's own `JobPosting` reference document both shapes below.
+Top-level JSON arrays remain covered by `packages/scrape/tests/jsonld.test.ts`;
+the unused `JobPosting` listing mapper that handled `baseSalary` per `MONTH`
+was retired in #4696 after #1713 confirmed no board adopted it. Neither shape
+was observed on **17 pages across 14 hosts** probed on 2026-09-22 — the eleven
+registered boards plus `arbeitnow`, `stepstone`, four ATS hosts (`recruitee`,
+`greenhouse`, `ashby`, `bamboohr`) and `teamtailor`:
 
 - **A top-level JSON array of nodes.** Every page that served more than one
   node used either several `<script>` tags (remotely.de, Jobgether) or a

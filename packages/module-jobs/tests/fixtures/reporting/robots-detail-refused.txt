@@ -1,0 +1,5 @@
+User-agent: *
+Disallow: /job/
+Disallow: /job-detail/
+Disallow: /offer/
+Disallow: /remote-jobs/co2lift-
