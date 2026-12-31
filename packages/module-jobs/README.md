@@ -281,12 +281,25 @@ A board may only claim `empty` from a positive signal: an API answering with
 its own envelope and an empty record list, a feed with a channel and no item
 markup at all. The signal has to be the harder question: a body that merely
 parses as JSON, or a channel element on its own, is satisfied by a maintenance
-page and by a full feed whose item tags grew an attribute.
+page and by a full feed whose items can no longer be read.
 A board with no way to prove its own empty state — the HTML listings, and the
 three browser boards, none of which has a captured no-results marker — reports a
 served page it read nothing off as `unparseable` instead. That direction is
 deliberate: a false alarm costs one look at a fixture, and the silence it
 replaces went unnoticed for months.
+
+A posting a feed sent without an id, title or company cannot be stored. It is
+left out of `jobs_found`, and the board's `errors` name each missing field with
+its count. A search card with no company is stored as `Unknown` and counted the
+same way. A date that cannot be read is left off its posting and counted too.
+A posting with any other field of the wrong type is left out and counted.
+None of these moves the board's status.
+
+A salary range on a card is stored as annual bounds only when the text is
+dollar pay. Another currency gives no salary at all, and figures that may not
+be the pay keep their text with no bounds. That includes a range followed by
+words the parser does not know, such as `(signing bonus)`, and two figures for
+different periods.
 
 The same judgement is recorded in the jobs database: `ok` and `empty` are logged
 as `completed`, `unparseable` and `not_run` as `failed`, so a board that could
@@ -323,7 +336,10 @@ Nothing is dropped silently. Each board's row in the scrape report counts
 `jobs_enriched`, `enrichment_failed` (a page that failed, or carried no
 description) and `enrichment_truncated` (rows the cap left out). Failures and
 truncation also get a line in the board's `errors`. A row whose detail page fails is still stored, without a
-description.
+description. `builtin` and the four feed boards have no detail page to follow,
+so a row their listing did not describe gets no request: the board's `errors`
+say how many `jobs stored without a description`. A row described by an earlier
+run is not counted.
 
 ## Boards & sources
 
