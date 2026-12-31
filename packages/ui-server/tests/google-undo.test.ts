@@ -49,6 +49,7 @@ import { calendarTargetDigest } from "../src/google/calendar-evidence.js";
 import { createGoogleInverseReader } from "../src/google/undo.js";
 import { createGoogleUndoRoutes } from "../src/routes/google-undo.js";
 import type { AppEnv } from "../src/app-env.js";
+import { createRecordingObservability } from "../src/observability/index.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
 import { GOOGLE_SAFETY, googlePolicy } from "./helpers/google-write-fixture.js";
@@ -1661,6 +1662,155 @@ test("undo HTTP routes: owner and chat only, strict body, the listing and the re
     (await post("sessions/ithaca/google/inverses/undo", { inverseId: id })).status,
     "UNDO_HTTP_AUTHORITY_LOST",
   ).toBe(403);
+});
+
+test("undo HTTP listing: owner access and the chat are read again once the listing has waited, and a loss answers no row (#5974)", async () => {
+  const f = fixture();
+  const id = await archive(f, [HALL]);
+  const sink = createRecordingObservability();
+  const access = { owner: true, chat: true };
+  // The listing's own wait, held until the test ends it: the account's state is read asynchronously.
+  let waiting = Promise.withResolvers<void>();
+  let answer = Promise.withResolvers<void>();
+  const undo: typeof f.host.undo = {
+    ...f.host.undo!,
+    list: async (session) => {
+      const listing = await f.host.undo!.list(session);
+      waiting.resolve();
+      await answer.promise;
+      return listing;
+    },
+  };
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", { id: "odysseus", kind: "owner" } as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleUndoRoutes({
+      undo: () => undo,
+      authorized: (who) => access.owner && who === "odysseus",
+      owns: (who, session) => access.chat && who === "odysseus" && session === "ithaca",
+      log: sink.logger("brain"),
+    }),
+  );
+  const read = async (during: () => void) => {
+    Object.assign(access, { owner: true, chat: true });
+    waiting = Promise.withResolvers<void>();
+    answer = Promise.withResolvers<void>();
+    sink.logs.clear();
+    const pending = app.request("/api/sessions/ithaca/google/inverses");
+    await waiting.promise;
+    during();
+    answer.resolve();
+    const response = await pending;
+    return {
+      status: response.status,
+      cache: response.headers.get("Cache-Control"),
+      body: await response.json(),
+      lines: sink.logs.records().map((line) => line.body),
+    };
+  };
+  const refused = (status: number, error: string, code: string, reason: string) => ({
+    status,
+    cache: "private, no-store",
+    body: { error },
+    lines: [expect.stringMatching(new RegExp(`${code}.*${reason}`))],
+  });
+  const NOT_OWNER = refused(403, "Google undo requires owner access.", "forbidden", "not_owner");
+
+  expect(await read(() => {}), "UNDO_LIST_UNCHANGED_ANSWERS").toEqual({
+    status: 200,
+    cache: "private, no-store",
+    body: JSON.parse(JSON.stringify(await f.host.undo!.list("ithaca"))),
+    lines: [],
+  });
+  expect(
+    (await read(() => {})).body.inverses.map((row: { inverseId: string }) => row.inverseId),
+    "UNDO_LIST_UNCHANGED_ROWS",
+  ).toEqual([id]);
+  expect(await read(() => (access.owner = false)), "UNDO_LIST_OWNER_LOST").toEqual(NOT_OWNER);
+  expect(await read(() => (access.chat = false)), "UNDO_LIST_CHAT_UNAVAILABLE").toEqual(
+    refused(404, "Session unavailable.", "not_found", "not_in_session"),
+  );
+  expect(
+    await read(() => Object.assign(access, { owner: false, chat: false })),
+    "UNDO_LIST_OWNER_DECIDED_FIRST",
+  ).toEqual(NOT_OWNER);
+  // A listing that fails keeps its own answer, whoever still has access.
+  expect(
+    await read(() => answer.reject(new Error("The suitors hold the ledger."))),
+    "UNDO_LIST_FAILED",
+  ).toEqual(
+    refused(
+      503,
+      "Google undo storage is temporarily unavailable.",
+      "unavailable",
+      "state_unavailable",
+    ),
+  );
+});
+
+test("undo HTTP run: owner access and the chat are read again once the body has arrived, and a loss runs nothing", async () => {
+  const f = fixture();
+  const id = await archive(f, [HALL]);
+  const access = { owner: true, chat: true };
+  const ran: string[] = [];
+  const undo: typeof f.host.undo = {
+    ...f.host.undo!,
+    run: async (principal, session, inverseId) => {
+      ran.push(inverseId);
+      return f.host.undo!.run(principal, session, inverseId);
+    },
+  };
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", { id: "odysseus", kind: "owner" } as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleUndoRoutes({
+      undo: () => undo,
+      authorized: () => access.owner,
+      owns: () => access.chat,
+    }),
+  );
+  // The body arrives only after `during` ran: the route's first check admitted the request by then.
+  const send = async (during: () => void) => {
+    Object.assign(access, { owner: true, chat: true });
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          during();
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ inverseId: id })));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = await app.request("/api/sessions/ithaca/google/inverses/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+    return [response.status, await response.json()];
+  };
+  expect(await send(() => (access.owner = false)), "UNDO_RUN_OWNER_LOST").toEqual([
+    403,
+    { error: "Google undo requires owner access." },
+  ]);
+  expect(await send(() => (access.chat = false)), "UNDO_RUN_CHAT_UNAVAILABLE").toEqual([
+    404,
+    { error: "Session unavailable." },
+  ]);
+  expect(ran, "UNDO_RUN_LOST_RUNS_NOTHING").toEqual([]);
+  expect(await send(() => {}), "UNDO_RUN_UNCHANGED").toEqual([
+    200,
+    expect.objectContaining({ ok: true, inverseId: id }),
+  ]);
+  expect(ran, "UNDO_RUN_ONCE").toEqual([id]);
 });
 
 test("an escalated draft update's undo is decided on the class its reads prove: an irreversible deny refuses after the read, writing nothing", async () => {
