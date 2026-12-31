@@ -396,8 +396,10 @@ export function ingestJobs(
         sourceId: job.source_id,
       });
 
-      // Strip HTML for plain text
-      const descText = job.description ? stripHtml(job.description) : null;
+      // Strip HTML for plain text. A description with no text in it is no
+      // description, so it does not replace one stored earlier.
+      const stripped = job.description ? stripHtml(job.description) : "";
+      const descText = stripped.trim() ? stripped : null;
 
       // Convert salary to EUR cents
       const { salaryMin, salaryMax } = convertSalary(
@@ -432,7 +434,7 @@ export function ingestJobs(
         $title_normalized: titleNorm,
         $company: company,
         $company_normalized: companyNorm,
-        $description: job.description ?? null,
+        $description: descText === null ? null : (job.description ?? null),
         $description_text: descText,
         $url: job.url ?? null,
         $source_url: job.source_url ?? null,

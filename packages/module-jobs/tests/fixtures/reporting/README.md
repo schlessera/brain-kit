@@ -1,17 +1,18 @@
 # Reporting fixtures
 
-Bodies for the one thing `boards/` cannot hold: what a **healthy** board serves
-on a day it has nothing to offer.
+Bodies for what `boards/` cannot hold: what a **healthy** board serves on a day
+it has nothing to offer, and the pages the board audit (#1713) needs for the
+states no capture shows.
 
 `boards/` is captured markup — a verbatim slice of what a real site answered on
 2026-09-22, which is what makes it evidence. These are not captured, and saying
 so is the point. You cannot go and record a day on which Remotive had no jobs
 in a category, and waiting for one is not a test strategy. So each file here is
-**constructed**: the board's own envelope, carrying no records.
+**constructed**, in the shape its board's adapter reads.
 
-That is exactly the case #37 has to keep separable from a parser that has
-stopped working, and it is the only case in this directory. Nothing here stands
-in for real markup, and no claim about how a site behaves rests on these files.
+Nothing here stands in for real markup, and no claim about how a site behaves
+rests on these files. The four `-postings` feeds show that an adapter's fields
+reach the store. They do not show that the live feed still has that shape.
 
 | File | What it is |
 | --- | --- |
@@ -27,25 +28,34 @@ in for real markup, and no claim about how a site behaves rests on these files.
 | `remoteok-maintenance.json` | Valid JSON that is not the RemoteOK feed. Produces no entries, exactly as an empty feed does. |
 | `remoteok-null-records.json` | The legal notice followed by unusable records. The feed **has** records; it is corrupt, not empty. |
 | `remotive-unusable-record.json` | A posting whose `job_type` is an object, so mapping it throws after the response arrived. |
-| `weworkremotely-attributed-items.rss` | A **populated** feed whose `<item>` tags carry an attribute, which `parseRssItems` matches by bare tag and therefore skips. |
+| `weworkremotely-attributed-items.rss` | A **populated** feed whose `<item>` tags carry an attribute. `parseRssItems` used to match the bare tag and skip them all (#2497). It must yield both postings. |
 
-The `-empty` and `-drifted` pairs are the same envelope and produce the same row
+| `remoteok-postings.json`, `remotive-postings.json`, `workingnomads-postings.json`, `weworkremotely-postings.rss` | Two complete postings in each feed's shape, from fictional employers. The words the audit scores are only in the descriptions. |
+| `builtin-drifted.html`, `nodesk-drifted.html`, `dice-drifted.html` | A card that satisfies the board's ready selector and gives its extractor no posting. |
+| `detail-malformed.html` | A job page whose JSON-LD does not parse. |
+| `detail-no-description.html` | A job page whose `JobPosting` has no description. |
+| `robots-allowed.txt`, `robots-refused.txt`, `robots-detail-refused.txt` | A robots.txt that allows everything, refuses everything, or refuses only the job pages. They show how an answer is handled, not what any site's policy is. |
+
+The `-empty` and `-drifted` feed pairs are the same envelope and produce the same row
 count — zero. An adapter that decides on the count alone cannot tell them apart,
 which is why it does not: see `PageLedger.read` in
 `src/adapters/base.ts`.
 
-The last four files are the near misses, and they are here because review found
-them rather than because they were predicted. Each produces zero rows off a 200
-that is not an empty listing, and each would have been reported as one by a
-check that asked a slightly easier question — "is this JSON?" instead of "is
-this the feed's envelope?"; "is there a channel?" instead of "is there a channel
-and no item markup at all?"; "is there anything I can use?" instead of "is there
-anything here?". `remotive-unusable-record.json` is the odd one out: it is read
-alongside four empty categories, and what it proves is that a page that arrived
-and could not be read is not outvoted by the pages that were genuinely empty.
+`remoteok-maintenance.json`, `remoteok-null-records.json`,
+`remotive-unusable-record.json` and, with its titles renamed by the test,
+`weworkremotely-attributed-items.rss` are the near misses, and they are here
+because review found them rather than because they were predicted. Each produces
+zero rows off a 200 that is not an empty listing, and each would have been
+reported as one by a check that asked a slightly easier question — "is this
+JSON?" instead of "is this the feed's envelope?"; "is there a channel?" instead
+of "is there a channel and no item markup at all?"; "is there anything I can
+use?" instead of "is there anything here?". `remotive-unusable-record.json` is
+the odd one out: it is read alongside four empty categories, and what it proves
+is that a page that arrived and could not be read is not outvoted by the pages
+that were genuinely empty.
 
-The placeholder employers (`Example Corp`, `Example Labs`) are fictional and
-carry no relationship to the real postings in `boards/`.
+The employers in these files are fictional and carry no relationship to the real
+postings in `boards/`.
 
 ## Boards with no file here
 
