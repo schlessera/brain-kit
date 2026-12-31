@@ -757,9 +757,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       .query(
         `SELECT * FROM notification_intents
          WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-           AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+           AND tag >= ? AND tag < ?`,
       )
-      .all(MISSED_TAG) as IntentDbRow[];
+      .all(MISSED_TAG, MISSED_TAG_END) as IntentDbRow[];
     for (const item of open) {
       const job = expected.get(item.tag.slice(MISSED_TAG.length));
       // Not expected any more (disabled, removed, renamed), or no longer
@@ -1079,7 +1079,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-               AND substr(tag, 1, ${"failure:".length}) = 'failure:'
+               AND tag >= 'failure:' AND tag < 'failure;'
                AND (EXISTS (SELECT 1 FROM cron_runs
                    WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
                      AND status = 'success' AND started_at > notification_intents.last_failed_at)
@@ -1093,7 +1093,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-               AND substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}'
+               AND tag >= '${MISSED_TAG}' AND tag < '${MISSED_TAG_END}'
                AND EXISTS (SELECT 1 FROM cron_runs
                  WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1})
                    AND started_at >= notification_intents.first_failed_at)`,
