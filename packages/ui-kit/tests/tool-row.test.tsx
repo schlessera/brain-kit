@@ -186,7 +186,9 @@ describe("action", () => {
       headroom: { required: fig(2.1), available: fig(1.7), shortfall: "0.4 GB" },
     });
     expect(html).toContain("▲ Short by 0.4 GB · needs 2.1 GB · 1.7 GB available");
-    expect(html).not.toContain("aria-disabled");
+    expect(html, "short headroom never disables Run").not.toMatch(
+      /<button\b[^>]*\bdisabled\b|aria-disabled/i,
+    );
   });
   test("unavailable has no button and no meter", () => {
     const html = row({
@@ -194,7 +196,10 @@ describe("action", () => {
       unavailableReason: "Git not installed",
       headroom: { required: fig(2.1), available: fig(5.9) },
     });
-    expect(html).not.toMatch(/role="button"|role="meter"/);
+    expect(html, "unavailable row draws no native or role button").not.toMatch(
+      /<button\b|role=['"]?button['"]?/i,
+    );
+    expect(html, "unavailable row draws no meter").not.toMatch(/role=['"]?meter['"]?/i);
     expect(text(html)).toContain("Not available here · Git not installed");
   });
 });
@@ -332,6 +337,8 @@ describe("held action", () => {
     expect(html).toContain('aria-label="Cancel Pack Git objects"');
     expect(html).toContain('aria-disabled="true"');
     expect(html).not.toContain('disabled=""');
-    expect(row({ state: "running" })).not.toContain('aria-disabled="true"');
+    expect(row({ state: "running" }), "unheld running button is enabled").not.toMatch(
+      /<button\b[^>]*\bdisabled\b|aria-disabled="true"/i,
+    );
   });
 });
