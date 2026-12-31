@@ -29,14 +29,17 @@ import { undoGoogleInverse, useGoogleUndo } from "../../lib/google-undo.js";
  * lists. The Gmail changes that may have happened are the chat's, drawn once
  * beside its read grants (`GoogleUnknownChangesPanel`), not in each journal.
  * The Google read requests an undo answered (#5774) are drawn under its row:
- * the listing's for a used inverse, or, for one its refusal gave back, what
- * this screen's last answer named.
+ * the listing's alone for a used inverse (#5968), or, for one its refusal gave
+ * back, what this screen's last answer named.
  */
 
 const KNOWN_REASONS = new Set<string>(Object.keys(GOOGLE_UNDO_WORDS));
 /** A reason this kit has no words for (a newer host's) reads as a plain "No undo.". */
 const reasonOf = (reason: string | null): GoogleUndoReason | null =>
   reason !== null && KNOWN_REASONS.has(reason) ? (reason as GoogleUndoReason) : null;
+
+/** The reasons of an inverse an undo used, or is using: its reads are the listing's alone (#5968). */
+const USED = new Set<string>(["undo_running", "undone", "undone_partly", "undo_outcome_unknown"]);
 
 /** Shown once a read failed: every row keeps what it last said, and nothing offers Undo until a read succeeds. */
 const UNDO_LIST_UNVERIFIED =
@@ -86,9 +89,13 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
       entry.compensation !== undefined
     )
       return undefined;
-    const refusal = view.refusals[entry.inverseId];
-    // The reads its undo answered (#5774): the listing's for a used inverse, else what this screen's last answer named.
-    const reads = entry.reads ?? view.reads[entry.inverseId];
+    // A finished undo was not refused: what this screen kept is an earlier attempt's (#6840).
+    const refusal = entry.undo.reason === "undone" ? undefined : view.refusals[entry.inverseId];
+    // The reads its undo answered (#5774): the listing's for a used inverse, even when it names none (#5968), else what
+    // this screen's last answer named.
+    const reads = USED.has(entry.undo.reason ?? "")
+      ? entry.reads
+      : (entry.reads ?? view.reads[entry.inverseId]);
     const elsewhere = entry.inverseId !== mine && view.running.includes(entry.inverseId);
     return {
       inverseId: entry.inverseId,
