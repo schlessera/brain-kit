@@ -1387,6 +1387,7 @@ describe.skipIf(!executablePath)("this device's connection in the mounted Settin
       expect(await group(page).count()).toBe(0);
     }));
 
+  // A time of an earlier UTC day has its date, so a run across midnight shows both forms.
   test("example B: a loss while the tab was away has no known time, and its recovery is a lower bound", () =>
     withPage(async (page) => {
       await openGroup(page);
@@ -1402,7 +1403,7 @@ describe.skipIf(!executablePath)("this device's connection in the mounted Settin
       await headline(page, /^Connected · session in sync · back after ≥ \d+s/);
       const totals = await page.locator("[data-connection-totals]").innerText();
       expect(totals.replace(/\s+/g, " ")).toMatch(
-        /down \d+s observed .*· 1 loss not observed recovery last ≥ \d+s .*lost while in background \(\d\d:\d\d:\d\d–\d\d:\d\d:\d\d\) .*span unknown/,
+        /down \d+s observed .*· 1 loss not observed recovery last ≥ \d+s .*lost while in background \((?:\d\d-\d\d )?\d\d:\d\d:\d\d–(?:\d\d-\d\d )?\d\d:\d\d:\d\d\) .*span unknown/,
       );
       expect((await probe(page, (p) => p.metrics())).metrics.observed).toBeLessThan(60_000);
       await group(page)
@@ -1715,10 +1716,12 @@ describe.skipIf(!executablePath)("the connection report", () => {
             /\n {2}down \d+s observed( · \d+s in background)? · 1 loss not observed\n {2}recovery \(to session ready\) last ≥ \d+s/,
           );
           expect(reviewed).toMatch(
-            /\n {2}last loss · lost while in background \([\d:]{8}–[\d:]{8}\) .* · span unknown · /,
+            /\n {2}last loss · lost while in background \((?:\d\d-\d\d )?[\d:]{8}–(?:\d\d-\d\d )?[\d:]{8}\) .* · span unknown · /,
           );
           expect(reviewed).toMatch(/ socket closed · close 4001 · noticed in background\n/);
-          expect(reviewed).toMatch(/ tab hidden → [\d:]{8} visible \(not observed\)\n/);
+          expect(reviewed).toMatch(
+            / tab hidden → (?:\d\d-\d\d )?[\d:]{8} visible \(not observed\)\n/,
+          );
           expect(reviewed).toMatch(/\nErrors seen \(codes only\): .*PARSE_ERROR ×1/);
           expect(reviewed).toMatch(/OTHER ×\d/);
           expect(reviewed).toContain(" · host not reported\n");
