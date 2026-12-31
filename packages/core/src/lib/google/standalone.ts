@@ -62,6 +62,7 @@ import {
   GOOGLE_MANUAL_REVOKE_URL,
   GOOGLE_TOKEN_FILE,
   completeGoogleDisconnectPurge,
+  googleDisconnectPurge,
   googleTokenKeyProblem,
   purgeGoogleHome,
   readGoogleDisconnectIntent,
@@ -73,6 +74,8 @@ import {
   startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
+  type GoogleDisconnectIntentRead,
+  type GoogleDisconnectPurge,
   type GoogleTokenFetch,
   type GoogleTokenReader,
   type GoogleTokenRecord,
@@ -85,6 +88,7 @@ import {
   connectGoogleOAuth,
   GoogleConnectError,
   googleConnectScopes,
+  googleConfirmDisconnectAgain,
   googleLedgerRun,
   googleReadScopes,
   googleScopeDifference,
@@ -191,12 +195,15 @@ interface GoogleStatus {
    * The owner's disconnect kept in the home (#5571), or null. While it is
    * there, readable or not, the reason is `disconnected` and no command
    * reaches Google; connect clears it. `cause` names a step the disconnect
-   * did not finish, or `record_unreadable`.
+   * did not finish, or `record_unreadable`. `purge` says whether its purge
+   * finished and where to confirm it again when it did not, or when that is
+   * unknown (#5974); `message` says so in words, null once complete.
    */
   disconnect: {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    purge: GoogleDisconnectPurge & { message: string | null };
   } | null;
   policy: {
     status: GovernancePolicyCheck["status"];
@@ -395,6 +402,21 @@ const connectionOf = (record: GoogleTokenRecord) =>
     record.account.subject ?? null,
     record.connectedAt,
   ]);
+/** The kept disconnect's purge as `status` reports it, with where to confirm it again in words (#5974). */
+function purgeStatus(
+  kept: Exclude<GoogleDisconnectIntentRead, { state: "none" }>,
+): NonNullable<GoogleStatus["disconnect"]>["purge"] {
+  const purge = googleDisconnectPurge(kept),
+    where = googleConfirmDisconnectAgain(kept);
+  const message =
+    where === null
+      ? null
+      : purge.state === "unfinished"
+        ? `The disconnect's purge did not finish, so some of what Google gave may still be stored. Confirm the disconnect again ${where}.`
+        : `Whether the disconnect's purge finished is unknown. Confirm the disconnect again ${where}.`;
+  return { ...purge, message };
+}
+
 /**
  * Disconnect's purge of the account's standalone inverses (#5128), every one when the account is unknown, under
  * the write mutex, so a write that holds it finishes before its row goes. The mutex comes first: the ledger's first
@@ -523,11 +545,14 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     // The owner's disconnect, kept in the home: it closes Google whatever the token file holds (#5571).
     const intent = home.ok ? readGoogleDisconnectIntent(home.path) : null;
     const disconnect: GoogleStatus["disconnect"] =
-      intent?.state === "kept"
-        ? { phase: intent.intent.phase, cause: intent.intent.cause, at: intent.intent.at }
-        : intent?.state === "unknown"
-          ? { phase: null, cause: "record_unreadable", at: null }
-          : null;
+      intent === null || intent.state === "none"
+        ? null
+        : {
+            ...(intent.state === "kept"
+              ? { phase: intent.intent.phase, cause: intent.intent.cause, at: intent.intent.at }
+              : { phase: null, cause: "record_unreadable" as const, at: null }),
+            purge: purgeStatus(intent),
+          };
     // A connect that has not published its connection (#5594), or not for this token (#5612): its token, or the one
     // before it, is not used yet. Neither is any token while the marker that would say so cannot be read (#5612).
     const connection = home.ok ? googleConnectionProblem(home.path, record ?? undefined) : null;

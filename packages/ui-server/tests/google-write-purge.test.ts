@@ -961,6 +961,19 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [h.inverses(), h.allowances(), h.locks()],
       "LEDGER_FAILURE_STILL_PURGES_THE_DATABASE",
     ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE]]);
+    // The owner's status names the unfinished purge and where to confirm again, and nothing the ledger holds (#5974).
+    const reported = async () =>
+      (
+        (await (await h.app.fetch(new Request("http://localhost/api/status"))).json()) as {
+          google?: { disconnect: unknown };
+        }
+      ).google?.disconnect;
+    expect(await reported(), "STATUS_NAMES_THE_UNFINISHED_PURGE").toEqual({
+      phase: "ended",
+      cause: null,
+      at: expect.any(String),
+      purge: { state: "unfinished", confirm: ["host"] },
+    });
     // A connect of the same account refuses, naming what to do, and stores nothing: Google stays closed.
     const record = readFileSync(join(h.home, GOOGLE_DISCONNECT_FILE));
     const refused = await connectFromShell(h);
@@ -1005,8 +1018,8 @@ describe("disconnect purges G2's stores (#5128)", () => {
     const undo = h.app.wsHost.googleTools?.undo;
     expect(undo, "LEFTOVERS_UNDO_HOST_CONTROL").toBeDefined();
     expect(
-      ["ithaca", "aeaea"]
-        .flatMap((session) => undo!.list(session).inverses.map((entry) => entry.inverseId))
+      (await Promise.all(["ithaca", "aeaea"].map((session) => undo!.list(session))))
+        .flatMap((listing) => listing.inverses.map((entry) => entry.inverseId))
         .filter((id) => ["fleece", "siren", "bow"].includes(id)),
       "LEFTOVERS_NO_UNDO_OFFERED",
     ).toEqual([]);
@@ -1027,6 +1040,9 @@ describe("disconnect purges G2's stores (#5128)", () => {
     ).toMatchObject({
       state: "kept",
       intent: { account: "Odysseus@Example.com", purges: { host: "complete" } },
+    });
+    expect(await reported(), "STATUS_NAMES_THE_COMPLETE_PURGE").toMatchObject({
+      purge: { state: "complete", confirm: [] },
     });
     // Now a connect succeeds, and finds none of the leftovers.
     expect(await connectFromShell(h), "CONNECT_AFTER_FINISHED_PURGE").toMatchObject({

@@ -709,8 +709,12 @@ otherwise pass, until every such view has ended or its directory keeps the
 identity out again, and no running worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
-at }`, or `null`, as `brain google status` reports them
-([CLI](cli.md#google-commands-additive-0460-4208)). Additively since #5612 item 60, each
+at, purge }`, or `null`, as `brain google status` reports them
+([CLI](cli.md#google-commands-additive-0460-4208)); `purge` (additive, 0.47.0,
+#5974) is `{ state, confirm }` here, without the CLI's `message`. Its `state`
+is `complete`, `unfinished` or `unknown`, and `confirm` lists where to confirm
+the disconnect again: `host`, the [disconnect action](#google-disconnect), or
+`cli`, `brain google disconnect`. Additively since #5612 item 60, each
 change of `state` and `reason` into, between or out of a `home_*` reason
 other than `home_unset` is also kept as the governance event `google_availability`, once per change and
 across a restart ([governance events](../http-api.md#governance-event-kinds)),
@@ -733,7 +737,8 @@ restriction. While a disconnect is kept, `reason` is `disconnected` whatever
 the home still holds: `phase` is `started` (it did not reach its end) or
 `ended`, `cause` the step that did not finish (`revocation_failed`,
 `token_not_removed`) or `null`, and a record that cannot be read is `{ phase:
-null, cause: "record_unreadable", at: null }`, which restricts too. Only a
+null, cause: "record_unreadable", at: null }` with a `purge` of `unknown`,
+which restricts too. Only a
 completed connect clears it. A connect that started replacing the token and
 has not published its connection marker closes Google too, whatever records
 the home keeps (since #5594): `reason` is `connect_incomplete` unless another
@@ -2846,7 +2851,10 @@ of the chat whose outcome is unknown, expired ones included, until the chat's
 deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
-sum. Additively since #5604, `setAside: { reason, at }` is present only on a
+sum. While Google is disconnected on the host, or whether it is cannot
+be read, `inverses` leaves out every change whose undo it would otherwise
+offer (since #5974): running one would refuse, and one still stored is what an
+unfinished purge left. Used and unknown changes stay listed. Additively since #5604, `setAside: { reason, at }` is present only on a
 change host start set aside: the record a stopped host left could not be read
 or settled, so the row became unknown with its record kept as stored.
 `reason` is `write_record_unreadable` (the write's record) or
@@ -3155,7 +3163,10 @@ Otherwise confirm, in order:
    governance log (`google_reversible_action` and `outward_action` with
    `action` `google_write`, including Calendar compensation) goes with every
    chat the owner does not keep, including previously deleted chats. A kept
-   chat's receipts and other tools' outward actions stay unchanged. The
+   chat's receipts and other tools' outward actions stay unchanged. Since
+   #5974 a receipt of a write or compensation admitted before this step is
+   refused when it lands after it, a kept chat's too, so its write is not
+   sent. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
@@ -3363,7 +3374,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   them ([Google availability](#google-availability)); `disconnect` here adds
   `manualStep` (additive, #5599): for a `cause` of `revocation_failed`, the
   same words the disconnect's answer gives for ending the grant by hand,
-  otherwise `null`. An `ended` record means its steps in the Google home
+  otherwise `null`, and leaves out `purge`. An `ended` record means its steps in the Google home
   ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
   (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last

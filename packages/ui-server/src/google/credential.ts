@@ -76,6 +76,7 @@ import {
   createGoogleTokenReader,
   createGoogleTokenSession,
   googleConnectionProblem,
+  googleDisconnectPurge,
   GOOGLE_GMAIL_WRITE_SCOPE,
   GOOGLE_TOKEN_FILE,
   googleHomePurgeNames,
@@ -91,6 +92,7 @@ import {
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
   type GoogleDisconnectIntent,
+  type GoogleDisconnectPurge,
   type GoogleTokenEvent,
   type GoogleTokenFetch,
   type GoogleTokenReader,
@@ -173,14 +175,16 @@ export interface GoogleAvailabilityStatus {
    * the token file holds. `phase` is `started` (it did not reach its end) or
    * `ended`, and `cause` the step that did not finish (`revocation_failed`,
    * `token_not_removed`), or `record_unreadable` when the record is there but
-   * cannot be read (then `phase` and `at` are null). Only a completed connect
-   * clears it. Always present in what `createGoogleCredential` answers;
+   * cannot be read (then `phase` and `at` are null). `purge` says whether its
+   * purge finished on every path that ran, or that this is unknown, and where
+   * to confirm it again (#5974). Only a completed connect clears it. Always present in what `createGoogleCredential` answers;
    * optional for the test doubles that predate it.
    */
   disconnect?: {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    purge: GoogleDisconnectPurge;
   } | null;
 }
 
@@ -511,10 +515,12 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
       }
       return found;
     }
-    const disconnect: NonNullable<GoogleAvailabilityStatus["disconnect"]> =
-      intent.state === "kept"
+    const disconnect: NonNullable<GoogleAvailabilityStatus["disconnect"]> = {
+      ...(intent.state === "kept"
         ? { phase: intent.intent.phase, cause: intent.intent.cause, at: intent.intent.at }
-        : { phase: null, cause: "record_unreadable", at: null };
+        : { phase: null, cause: "record_unreadable" as const, at: null }),
+      purge: googleDisconnectPurge(intent),
+    };
     return {
       status: {
         ...found.status,

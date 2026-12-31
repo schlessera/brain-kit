@@ -2991,7 +2991,12 @@ describe("the disconnect kept in the home (#5571)", () => {
     expect(await restarted.credential.status(), "GOOGLE_KEPT_BEFORE_THE_DRAIN").toMatchObject({
       state: "unavailable",
       reason: "disconnected",
-      disconnect: { phase: "started", cause: null, at: expect.any(String) },
+      disconnect: {
+        phase: "started",
+        cause: null,
+        at: expect.any(String),
+        purge: { state: "unfinished", confirm: ["host"] },
+      },
       token: { present: true, opens: true },
     });
     expect(
@@ -3091,7 +3096,13 @@ describe("the disconnect kept in the home (#5571)", () => {
     ).toMatchObject({
       state: "unavailable",
       reason: "disconnected",
-      disconnect: { phase: null, cause: "record_unreadable", at: null },
+      disconnect: {
+        phase: null,
+        cause: "record_unreadable",
+        at: null,
+        // Whether its purge finished is unknown, never complete (#5974).
+        purge: { state: "unknown", confirm: ["host", "cli"] },
+      },
     });
     expect(
       await restarted.call("ithaca", "brain_google_gmail_search", {
@@ -3150,7 +3161,13 @@ describe("the disconnect kept in the home (#5571)", () => {
       state: "unavailable",
       reason: "disconnected",
       revocation: null,
-      disconnect: { phase: "ended", cause: "token_not_removed", at: expect.any(String) },
+      // The token stayed, but every store was emptied: the purge is complete (#5974).
+      disconnect: {
+        phase: "ended",
+        cause: "token_not_removed",
+        at: expect.any(String),
+        purge: { state: "complete", confirm: [] },
+      },
     });
   });
 

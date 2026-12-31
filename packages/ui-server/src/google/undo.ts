@@ -1222,15 +1222,21 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     }
   };
 
-  function list(sessionId: string): GoogleUndoListing {
+  /**
+   * `connected` false, the host's Google being disconnected (#5974): an inverse that would be offered, as an Undo or a
+   * Calendar review, is left out, as the finished purge leaves it. What was used, or may have changed, is still listed.
+   */
+  function list(sessionId: string, connected = true): GoogleUndoListing {
     const at = now();
     const { recent, unknown } = options.inverses.rows(sessionId, options.brainId, 1000);
     const inverses = recent
       .slice(0, 1000)
       .reverse()
-      .map((row): GoogleUndoEntry => {
+      .flatMap((row): GoogleUndoEntry[] => {
         const verdict = availability(row, at);
-        return {
+        if (!connected && (!("reason" in verdict) || verdict.reason === "separate_approval"))
+          return [];
+        const entry: GoogleUndoEntry = {
           inverseId: row.inverse_id,
           callId: row.call_id,
           turnId: row.turn_id,
@@ -1246,6 +1252,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
               : { available: true, reason: null },
           ...readsOf(row),
         };
+        return [entry];
       });
     const changes = unknown.map((row) => unknownChange(row, at));
     return {

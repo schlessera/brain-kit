@@ -318,7 +318,8 @@ describe("the status read", () => {
         credential: credential({
           state: "unavailable",
           reason: "disconnected",
-          disconnect: { phase, cause, at },
+          // What `/api/status` alone reports of the purge (#5974) stays out of this answer.
+          disconnect: { phase, cause, at, purge: { state: "unfinished", confirm: ["host"] } },
         }),
       });
       expect(
@@ -1440,7 +1441,12 @@ describe("the voice training confirmation", () => {
       {
         state: "unavailable",
         reason: "disconnected",
-        disconnect: { phase: "ended", cause: null, at: null },
+        disconnect: {
+          phase: "ended",
+          cause: null,
+          at: null,
+          purge: { state: "complete", confirm: [] as never[] },
+        },
       },
       {
         state: "unavailable",

@@ -59,7 +59,7 @@ disconnect, policy }`:
   host and the CLI read the same one. A restricted account reports reason
   `revoked`, and reads refuse `unavailable` / `revoked` before any request.
   Connect removes the record; a record for another grant restricts nothing.
-- `disconnect`: `{ phase, cause, at }` while a disconnect is kept in the home
+- `disconnect`: `{ phase, cause, at, purge }` while a disconnect is kept in the home
   (since 0.46.0, #5571), else `null`. Disconnect, the CLI's or the server's,
   writes it before it revokes anything (`disconnect.json`, which holds no
   token; since #5775 it also names the account its purge is for and whether
@@ -70,7 +70,16 @@ disconnect, policy }`:
   holds. `phase` is `started` (the disconnect did not reach its end) or
   `ended`; `cause` names a step that did not finish (`revocation_failed`,
   `token_not_removed`) or is `null`. A record that cannot be read is `{ phase:
-  null, cause: "record_unreadable", at: null }`.
+  null, cause: "record_unreadable", at: null, purge }`. `purge` (additive,
+  0.47.0, #5974) is `{ state, confirm, message }`: `state` is `complete` only
+  when every disconnect that ran on the home recorded its purge complete,
+  `unfinished` when one recorded it unfinished, and `unknown` when the record
+  cannot be read or records no purge. `confirm` lists where to confirm the
+  disconnect again (`host`, the server's; `cli`, `brain google disconnect`):
+  the unfinished ones, both when `unknown`, none when `complete`. `message` is
+  the same in words, naming the ledger to set when the CLI's purge waits for
+  one, or `null` when `complete`. `phase` `ended` alone never means the purge
+  finished.
 - `policy`: `{ status, enabled, account, services, read, standalone_reversible }`.
 
 An identity different from `policy.account` reports `account_mismatch` and

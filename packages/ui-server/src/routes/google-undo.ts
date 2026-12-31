@@ -85,10 +85,10 @@ export function createGoogleUndoRoutes(deps: {
       reason: "state_unavailable",
     }),
   );
-  routes.get(path, (c) => {
+  routes.get(path, async (c) => {
     const undo = deps.undo();
     if (!undo) return refuse(c, 503, "Gmail undo is not available on this host.", UNAVAILABLE);
-    return c.json(undo.list(c.req.param("id")));
+    return c.json(await undo.list(c.req.param("id")));
   });
   const json = requireJson();
   routes.post(`${path}/compensation`, json, async (c) => {

@@ -8,6 +8,10 @@ installFixtureNativeStartupViews();
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import {
+  removeGoogleDisconnectIntent,
+  writeGoogleDisconnectIntent,
+} from "@schlessera/brain-common/internal/google-token";
 import { until } from "../../../tests/helpers/until";
 import { prompt } from "../../common/tests/support/google-mcp.js";
 import { createPrincipal } from "../src/db/principals.js";
@@ -64,8 +68,27 @@ test("calendar journal compensation answers once and displays a separate receipt
       async inspect(app, _reload, frames, principal) {
         const request = await calendarJournal(app, principal);
         const { inverseId } = ((await request()).inverses as { inverseId: string }[])[0]!;
+        // A disconnect whose purge left the change: its review is not offered until Google is connected (#5974).
+        const home = (await app.wsHost.google!.status()).home.path!;
+        writeGoogleDisconnectIntent(
+          home,
+          {
+            connection: null,
+            phase: "ended",
+            cause: null,
+            account: null,
+            purges: { host: "unfinished" },
+          },
+          new Date("2026-07-12T09:00:00Z"),
+        );
+        expect((await request()).inverses, "CALENDAR_DISCONNECTED_NOT_OFFERED").toEqual([]);
+        removeGoogleDisconnectIntent(home);
+        expect((await request()).inverses, "CALENDAR_CONNECTED_OFFERED").toMatchObject([
+          { inverseId, compensation: true },
+        ]);
         const preview = await request("/compensation", { inverseId });
         expect(preview.ok).toBe(true);
+        const commit = spyOn(app.wsHost.googleState!, "commitGoogleDecision");
         const result = await request("/compensation", {
           inverseId,
           channel: "card",
@@ -73,6 +96,12 @@ test("calendar journal compensation answers once and displays a separate receipt
           card: preview.card,
         });
         expect(result).toMatchObject({ ok: true });
+        // Its decision names the generation its request was admitted in, as a call's does (#5974).
+        expect(
+          commit.mock.calls.map((args) => args[2]),
+          "CALENDAR_COMPENSATION_NAMES_ITS_GENERATION",
+        ).toEqual([app.wsHost.googleTools!.auditGeneration()]);
+        commit.mockRestore();
         const receipts = frames
           .map((text) => JSON.parse(text))
           .filter((frame) => frame.type === "google_calendar_answered");

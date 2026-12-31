@@ -117,6 +117,11 @@ export interface GoogleHostStatus {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    /** Whether its purge finished, or that this is unknown, and where to confirm the disconnect again (#5974). */
+    purge: {
+      state: "complete" | "unfinished" | "unknown";
+      confirm: ("host" | "cli")[];
+    };
   } | null;
 }
 

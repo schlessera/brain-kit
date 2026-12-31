@@ -161,6 +161,7 @@ function fixture(
   > = async () => ({ ok: true, value: ACCOUNT });
   // How often the credential was asked for the write identity.
   let resolved = 0;
+  let statusFails = false;
   const audits: GoogleCallAudit[] = [];
   // What the host logs, in order.
   const reports: string[] = [];
@@ -176,7 +177,10 @@ function fixture(
     },
     training: TRAINING_CONFIRMED,
     credential: {
-      status: async () => structuredClone(status),
+      status: async () => {
+        if (statusFails) throw new Error("The home cannot be read.");
+        return structuredClone(status);
+      },
       accessToken: async (_signal, _account, issued) => {
         const hook = onToken;
         onToken = null;
@@ -242,6 +246,13 @@ function fixture(
       resolveAccount = next;
     },
     resolved: () => resolved,
+    /** The disconnect the home keeps, as the credential reports it; null for none. */
+    disconnected: (next: GoogleAvailabilityStatus["disconnect"]) => {
+      status.disconnect = next;
+    },
+    statusFails: (next: boolean) => {
+      statusFails = next;
+    },
   };
 }
 type Fixture = ReturnType<typeof fixture>;
@@ -303,7 +314,7 @@ test("undo of an archive restores INBOX on exactly the changed messages, once, a
   const f = fixture();
   const id = await archive(f, [HALL, LOOM]);
   expect(
-    f.list().inverses.map((item) => [item.inverseId, item.undo]),
+    (await f.list()).inverses.map((item) => [item.inverseId, item.undo]),
     "UNDO_LIVE_OFFERED",
   ).toEqual([[id, { available: true, reason: null }]]);
   const before = f.writes().length;
@@ -336,7 +347,7 @@ test("undo of an archive restores INBOX on exactly the changed messages, once, a
     [row.state, row.snapshot, row.inverse.undo.outcome, row.inverse.undo.restored],
     "UNDO_RECORDED_USED",
   ).toEqual(["undone", null, "done", [HALL, LOOM]]);
-  expect(f.list().inverses[0]!.undo, "UNDO_USED_NOT_OFFERED").toEqual({
+  expect((await f.list()).inverses[0]!.undo, "UNDO_USED_NOT_OFFERED").toEqual({
     available: false,
     reason: "undone",
   });
@@ -424,7 +435,7 @@ test("an owner's undo whose wait for the account's lock is due when the lock com
     "UNDO_OVERDUE_LOCK_WAIT_SENDS_NOTHING",
   ).toEqual([SWINE]);
   expect(
-    f.list().inverses.find((item) => item.inverseId === id)?.undo,
+    (await f.list()).inverses.find((item) => item.inverseId === id)?.undo,
     "UNDO_OVERDUE_LOCK_WAIT_STILL_OFFERED",
   ).toEqual({ available: true, reason: null });
 });
@@ -547,7 +558,7 @@ test("a modify's undo whose precondition fails refuses, says what changed, write
     ).toContain("Nothing was changed.");
     expect(f.writes().length, `UNDO_PRECONDITION_NO_WRITE ${name}`).toBe(before);
     expect(
-      [inverses(f.db)[0]!.state, f.list().inverses[0]!.undo],
+      [inverses(f.db)[0]!.state, (await f.list()).inverses[0]!.undo],
       `UNDO_PRECONDITION_STAYS_LIVE ${name}`,
     ).toEqual(["confirmed", { available: true, reason: null }]);
   }
@@ -615,7 +626,7 @@ test("a draft create's undo refuses and says Gmail cannot delete a draft, readin
     },
   });
   const id = latest(f.db);
-  expect(f.list().inverses[0]!.undo, "UNDO_DRAFT_CREATE_NOT_OFFERED").toEqual({
+  expect((await f.list()).inverses[0]!.undo, "UNDO_DRAFT_CREATE_NOT_OFFERED").toEqual({
     available: false,
     reason: "draft_cannot_be_deleted",
   });
@@ -704,7 +715,7 @@ test("an expired inverse refuses and is not offered; an unknown one refuses, exp
   });
   const unknown = latest(f.db);
   expect(inverses(f.db).map((row) => row.state)).toEqual(["confirmed", "unknown"]);
-  const listed = f.list();
+  const listed = await f.list();
   expect(
     listed.inverses.map((item) => item.undo),
     "UNDO_UNKNOWN_NOT_OFFERED",
@@ -737,11 +748,11 @@ test("an expired inverse refuses and is not offered; an unknown one refuses, exp
   });
   age(f.db);
   expect(
-    f.list().inverses.map((item) => item.undo.reason),
+    (await f.list()).inverses.map((item) => item.undo.reason),
     "UNDO_EXPIRED_NOT_OFFERED",
   ).toEqual(["expired", "outcome_unknown"]);
   expect(
-    f.list().unknown.changes.map((change) => change.expired),
+    (await f.list()).unknown.changes.map((change) => change.expired),
     "UNDO_EXPIRED_UNKNOWN_STILL_LISTED",
   ).toEqual([true]);
   expect(await f.run(archived), "UNDO_EXPIRED_REFUSES").toMatchObject({
@@ -753,6 +764,69 @@ test("an expired inverse refuses and is not offered; an unknown one refuses, exp
     error: { reason: "outcome_unknown" },
   });
   expect(f.fake.requests.length, "UNDO_REFUSALS_SEND_NOTHING").toBe(before);
+});
+
+test("a disconnected host's listing offers no inverse a failed purge left, and still names what was used or may have changed (#5974)", async () => {
+  const f = fixture();
+  const used = await archive(f, [HALL]);
+  expect(await f.run(used), "DISCONNECTED_LISTING_SETUP_USED").toMatchObject({ ok: true });
+  f.mailbox.script(`update_message_labels ${SWINE}`, { result: { isError: true } });
+  await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [SWINE], remove_label_ids: ["INBOX"] },
+  });
+  const unknown = latest(f.db);
+  const offered = await archive(f, [LOOM]);
+  const listed = async () => {
+    const listing = await listedOverHttp(f);
+    return [
+      listing.inverses.map((entry) => [entry.inverseId, entry.undo.reason]),
+      listing.unknown.changes.map((change) => change.inverseId),
+    ];
+  };
+  const all = [
+    [
+      [used, "undone"],
+      [unknown, "outcome_unknown"],
+      [offered, null],
+    ],
+    [unknown],
+  ];
+  const kept = [
+    [
+      [used, "undone"],
+      [unknown, "outcome_unknown"],
+    ],
+    [unknown],
+  ];
+  expect(await listed(), "CONNECTED_LISTING_CONTROL").toEqual(all);
+  // The kept disconnect decides after a restart, when no fence stands; one that cannot be read does too.
+  for (const disconnect of [
+    {
+      phase: "ended",
+      cause: null,
+      at: "2026-07-12T09:00:00.000Z",
+      purge: { state: "unfinished", confirm: ["host"] },
+    },
+    {
+      phase: null,
+      cause: "record_unreadable",
+      at: null,
+      purge: { state: "unknown", confirm: ["host", "cli"] },
+    },
+  ] as NonNullable<GoogleAvailabilityStatus["disconnect"]>[]) {
+    f.disconnected(disconnect);
+    expect(await listed(), `DISCONNECTED_LISTING_OFFERS_NOTHING ${disconnect.cause}`).toEqual(kept);
+  }
+  f.disconnected(null);
+  // A status that cannot be read never reads as connected.
+  f.statusFails(true);
+  expect(await listed(), "UNKNOWN_CONNECTION_LISTING_OFFERS_NOTHING").toEqual(kept);
+  f.statusFails(false);
+  expect(await listed(), "RECONNECTED_LISTING_CONTROL").toEqual(all);
+  // The fence closes Google before the disconnect is kept, or when it could not be.
+  await f.host.fence();
+  expect(await listed(), "FENCED_LISTING_OFFERS_NOTHING").toEqual(kept);
 });
 
 test("a row host start set aside is listed unknown with why and when it was set aside; another unknown change says nothing of it (#5604)", async () => {
@@ -790,7 +864,7 @@ test("a row host start set aside is listed unknown with why and when it was set 
     unreadable: ["corrupt", archived],
     unreadableUndos: [1],
   });
-  const changes = f.list().unknown.changes;
+  const changes = (await f.list()).unknown.changes;
   expect(
     changes.find((change) => change.inverseId === "corrupt"),
     "UNDO_LIST_SET_ASIDE_CAUSE",
@@ -809,7 +883,7 @@ test("a row host start set aside is listed unknown with why and when it was set 
     setAside: { reason: "undo_record_unreadable", at: T },
   });
   expect(
-    f.list().inverses.find((item) => item.inverseId === archived)?.undo,
+    (await f.list()).inverses.find((item) => item.inverseId === archived)?.undo,
     "UNDO_LIST_SET_ASIDE_UNDO_REASON",
   ).toEqual({ available: false, reason: "undo_outcome_unknown" });
   expect(await f.run(archived), "UNDO_SET_ASIDE_POST_REASON").toMatchObject({
@@ -842,11 +916,11 @@ test("a write host start set aside is listed as a write, whatever its record say
     "UNDO_SHAPED_WRITE_SET_ASIDE",
   ).toMatchObject({ unreadable: ["undo-shaped"], unreadableUndos: [] });
   expect(
-    f.list().unknown.changes.find((change) => change.inverseId === "undo-shaped"),
+    (await f.list()).unknown.changes.find((change) => change.inverseId === "undo-shaped"),
     "SET_ASIDE_WRITE_NEVER_AN_UNDO",
   ).toMatchObject({ cause: "write", setAside: { reason: "write_record_unreadable", at: T } });
   expect(
-    f.list().inverses.find((item) => item.inverseId === "undo-shaped")?.undo,
+    (await f.list()).inverses.find((item) => item.inverseId === "undo-shaped")?.undo,
     "SET_ASIDE_WRITE_REASON",
   ).toEqual({ available: false, reason: "outcome_unknown" });
   expect(await f.run("undo-shaped"), "SET_ASIDE_WRITE_POST_REASON").toMatchObject({
@@ -921,7 +995,7 @@ test("an undo whose request may have run is stored unknown, never done, listed a
     "UNDO_UNKNOWN_STORED",
   ).toEqual(["unknown", null, "unknown", [HALL], [LOOM]]);
   expect(
-    f.list().unknown.changes.map((change) => change.cause),
+    (await f.list()).unknown.changes.map((change) => change.cause),
     "UNDO_UNKNOWN_LISTED_AS_UNDO",
   ).toEqual(["undo"]);
   const before = f.writes().length;
@@ -965,7 +1039,7 @@ test("a target moved to Trash while another target's inverse runs leaves the und
       [row.state, row.inverse.undo.outcome, row.inverse.undo.restored, row.inverse.undo.unknown],
       `UNDO_BINNED_MEANWHILE_STORED ${bin}`,
     ).toEqual(["unknown", "unknown", [HALL], [LOOM]]);
-    expect(f.list().inverses[0]!.undo, `UNDO_BINNED_MEANWHILE_NOT_OFFERED ${bin}`).toEqual({
+    expect((await f.list()).inverses[0]!.undo, `UNDO_BINNED_MEANWHILE_NOT_OFFERED ${bin}`).toEqual({
       available: false,
       reason: "undo_outcome_unknown",
     });
@@ -982,7 +1056,7 @@ test("an undo stopped by a definite refusal after a restore is used and partial;
     error: { code: "forbidden" },
     partial: { restored: [HALL], unchanged: [LOOM] },
   });
-  expect(f.list().inverses[0]!.undo, "UNDO_PARTIAL_USED").toEqual({
+  expect((await f.list()).inverses[0]!.undo, "UNDO_PARTIAL_USED").toEqual({
     available: false,
     reason: "undone_partly",
   });
@@ -1114,7 +1188,7 @@ test("host start settles an undo a stopped process left: unknown once it may hav
   await f.state.markUndoDispatching("ithaca", sent, "undo-sent");
   expect(await f.state.claimInverseUndo("ithaca", unsent, "undo-unsent")).toBe(true);
   expect(
-    f.list().inverses.map((item) => item.undo.reason),
+    (await f.list()).inverses.map((item) => item.undo.reason),
     "UNDO_RUNNING_NOT_OFFERED",
   ).toEqual(["undo_running", "undo_running"]);
   const db = Database.deserialize(f.db.serialize());
@@ -1240,8 +1314,10 @@ const unreadableLine = (inverseId: string) =>
 const unreadableUndoLine = (inverseId: string) =>
   `Google writes: interrupted Gmail undo ${inverseId} has an unreadable record; it was settled unknown with its record kept as stored.`;
 /** Why each listed unknown change is listed (#5599 item 41): `undo` when an undo of it may have run, else `write`. */
-const causes = (f: Fixture, ids: readonly string[]) => {
-  const listed = new Map(f.list().unknown.changes.map((change) => [change.inverseId, change]));
+const causes = async (f: Fixture, ids: readonly string[]) => {
+  const listed = new Map(
+    (await f.list()).unknown.changes.map((change) => [change.inverseId, change]),
+  );
   return ids.map((inverseId) => [inverseId, listed.get(inverseId)?.cause]);
 };
 /** Each row as host start must leave an unreadable one: unknown, its record and snapshot as `before` held them. */
@@ -1305,7 +1381,7 @@ test("host start never confirms or offers an interrupted undo whose record names
     "UNDO_TWICE_SIBLING_SETTLES",
   ).toEqual(["confirmed", null]);
   const undos = [twiceUndo, twiceFlag, twiceTarget];
-  const offered = new Map(f.list().inverses.map((item) => [item.inverseId, item.undo]));
+  const offered = new Map((await f.list()).inverses.map((item) => [item.inverseId, item.undo]));
   // An undo kept as stored is refused as one that may have run; the write as one whose outcome is unknown (#5599 item 41).
   expect(
     ids.map((inverseId) => [inverseId, offered.get(inverseId)]),
@@ -1323,7 +1399,7 @@ test("host start never confirms or offers an interrupted undo whose record names
     available: true,
     reason: null,
   });
-  expect(causes(f, ids), "UNDO_TWICE_LISTED_BY_CAUSE").toEqual(
+  expect(await causes(f, ids), "UNDO_TWICE_LISTED_BY_CAUSE").toEqual(
     ids.map((inverseId) => [inverseId, undos.includes(inverseId) ? "undo" : "write"]),
   );
   expect([log[0], ...log.slice(1).sort()], "UNDO_TWICE_NAMED").toEqual([
@@ -1380,7 +1456,7 @@ test("host start keeps a record SQLite's JSON functions refuse unknown as stored
     ],
     "UNDO_SQLITE_REFUSED_SIBLINGS_SETTLE",
   ).toEqual(["confirmed", null, "unknown", "unknown", true]);
-  expect(causes(f, refused), "UNDO_SQLITE_REFUSED_LISTED_BY_CAUSE").toEqual([
+  expect(await causes(f, refused), "UNDO_SQLITE_REFUSED_LISTED_BY_CAUSE").toEqual([
     [deepUnsent, "undo"],
     [draftUpdate, "undo"],
     [deepPrepared, "write"],
@@ -1431,7 +1507,7 @@ test("host start keeps an interrupted undo whose claim is not one unknown as sto
     [after.get(sibling)!.state, JSON.parse(after.get(sibling)!.inverse_json).undo ?? null],
     "UNDO_CLAIM_INVALID_SIBLING_SETTLES",
   ).toEqual(["confirmed", null]);
-  expect(causes(f, invalid), "UNDO_CLAIM_INVALID_LISTED_AS_UNDO").toEqual(
+  expect(await causes(f, invalid), "UNDO_CLAIM_INVALID_LISTED_AS_UNDO").toEqual(
     invalid.map((inverseId) => [inverseId, "undo"]),
   );
   expect([log[0], ...log.slice(1).sort()], "UNDO_CLAIM_INVALID_NAMED").toEqual([
@@ -1476,7 +1552,7 @@ test("a confirmed record that names a key twice is never offered or run: refused
     ids.map((inverseId) => before.get(inverseId)!.state),
     "PROBE_CONFIRMED_TWICE_STATE",
   ).toEqual(ids.map(() => "confirmed"));
-  const offered = new Map(f.list().inverses.map((item) => [item.inverseId, item.undo]));
+  const offered = new Map((await f.list()).inverses.map((item) => [item.inverseId, item.undo]));
   expect(
     ids.map((inverseId) => [inverseId, offered.get(inverseId)]),
     "UNDO_CONFIRMED_TWICE_NOT_OFFERED",
@@ -2052,7 +2128,7 @@ test("an undo stopped once its write went sends no read-back: it is recorded unk
 
 // ------------------------------------------------------------------ #5756: the disconnect fence holds the owner's undo too
 
-test("a fenced host refuses to start an owner's undo: Google is sent nothing, no line is written, and the inverse stays offered (#5756)", async () => {
+test("a fenced host refuses to start an owner's undo: Google is sent nothing, no line is written, and the inverse is kept (#5756)", async () => {
   const f = fixture();
   const id = await archive(f, [HALL]);
   const requests = f.fake.requests.length,
@@ -2066,13 +2142,18 @@ test("a fenced host refuses to start an owner's undo: Google is sent nothing, no
   });
   expect(f.fake.requests.length, "UNDO_FENCED_SENDS_NOTHING").toBe(requests);
   expect(f.audits.length, "UNDO_FENCED_NO_LINE").toBe(lines);
+  // The inverse is kept as it was, and not listed while Google is closed (#5974).
   expect(
-    f.list().inverses.find((entry) => entry.inverseId === id)?.undo,
-    "UNDO_FENCED_STAYS_OFFERED",
-  ).toEqual({ available: true, reason: null });
+    inverses(f.db).find((entry) => entry.inverse_id === id)?.state,
+    "UNDO_FENCED_KEEPS_INVERSE",
+  ).toBe("confirmed");
+  expect(
+    (await f.list()).inverses.some((entry) => entry.inverseId === id),
+    "UNDO_FENCED_LISTS_NO_OFFER",
+  ).toBe(false);
 });
 
-test("a disconnect while an owner's undo reads its precondition aborts it: nothing more reaches Google, and the inverse stays offered (#5756)", async () => {
+test("a disconnect while an owner's undo reads its precondition aborts it: nothing more reaches Google, and the inverse is kept (#5756)", async () => {
   const f = fixture();
   const id = await archive(f, [HALL]);
   const requests = f.fake.requests.length;
@@ -2089,10 +2170,15 @@ test("a disconnect while an owner's undo reads its precondition aborts it: nothi
     ok: false,
     error: { code: "unavailable", reason: "disconnected" },
   });
+  // The inverse is kept as it was, and not listed while Google is closed (#5974).
   expect(
-    f.list().inverses.find((entry) => entry.inverseId === id)?.undo,
-    "UNDO_FENCE_STAYS_OFFERED",
-  ).toEqual({ available: true, reason: null });
+    inverses(f.db).find((entry) => entry.inverse_id === id)?.state,
+    "UNDO_FENCE_KEEPS_INVERSE",
+  ).toBe("confirmed");
+  expect(
+    (await f.list()).inverses.some((entry) => entry.inverseId === id),
+    "UNDO_FENCE_LISTS_NO_OFFER",
+  ).toBe(false);
 });
 
 test("an owner's undo the fence takes is waited for, and writes no google_call line, even once the purge has run (#5756)", async () => {
@@ -2299,7 +2385,7 @@ test("an undo's claim, dispatch, release and settlement act on no record that na
   expect(storedRows(f.db).get(ids.sibling)!.state, "UNDO_TWICE_SIBLING_UNDONE").toBe("undone");
   // The confirmed one is refused unreadable; host start sets the claimed ones aside as undos that may have run.
   expect(
-    f.list().inverses.find((item) => item.inverseId === ids.claim)?.undo,
+    (await f.list()).inverses.find((item) => item.inverseId === ids.claim)?.undo,
     "UNDO_TWICE_CLAIM_REFUSED_UNREADABLE",
   ).toEqual({ available: false, reason: "record_unreadable" });
   const { log } = await hostStart(f.db);
@@ -2399,11 +2485,11 @@ async function otherHost(f: Fixture) {
 }
 const UNDO_DRAFT_LOCKED = { code: "draft_locked", reason: "draft_locked" };
 /** What a refused draft undo leaves: no write sent, the draft as its update left it, and the undo offered again. */
-const undoUntouched = (f: Fixture, draftId: string, inverseId: string, writes: number) => [
+const undoUntouched = async (f: Fixture, draftId: string, inverseId: string, writes: number) => [
   f.writes().length - writes,
   f.mailbox.drafts.get(draftId)!.plaintextBody,
   inverses(f.db).find((row) => row.inverse_id === inverseId)!.state,
-  f.list().inverses.find((entry) => entry.inverseId === inverseId)!.undo,
+  (await f.list()).inverses.find((entry) => entry.inverseId === inverseId)!.undo,
 ];
 const UNDO_UNTOUCHED = [
   0,
@@ -2426,7 +2512,7 @@ test("a draft update's undo refuses draft_locked while this host's send card hol
     error: UNDO_DRAFT_LOCKED,
   });
   expect(
-    undoUntouched(f, draftId, inverseId, writes),
+    await undoUntouched(f, draftId, inverseId, writes),
     "UNDO_HELD_BY_SEND_CARD_NOTHING_WRITTEN",
   ).toEqual(UNDO_UNTOUCHED);
   decide({ behavior: "deny", message: "Not to Penelope yet" });
@@ -2460,9 +2546,10 @@ test("a draft update's undo whose earlier checks passed refuses at its dispatch 
     error: UNDO_DRAFT_LOCKED,
   });
   expect(taken, "OTHER_HOST_TOOK_DRAFT_DURING_UNDO_READ").toBe(true);
-  expect(undoUntouched(f, draftId, inverseId, writes), "UNDO_AT_DISPATCH_NOTHING_WRITTEN").toEqual(
-    UNDO_UNTOUCHED,
-  );
+  expect(
+    await undoUntouched(f, draftId, inverseId, writes),
+    "UNDO_AT_DISPATCH_NOTHING_WRITTEN",
+  ).toEqual(UNDO_UNTOUCHED);
 });
 
 test("a draft update's undo whose send lock cannot be read at its dispatch refuses state_unavailable and writes nothing (#5604 item 63)", async () => {
@@ -2486,7 +2573,7 @@ test("a draft update's undo whose send lock cannot be read at its dispatch refus
   });
   expect(failed, "LOCK_STORE_FAILED_DURING_UNDO_READ").toBe(true);
   expect(
-    undoUntouched(f, draftId, inverseId, writes),
+    await undoUntouched(f, draftId, inverseId, writes),
     "UNDO_UNREADABLE_LOCK_NOTHING_WRITTEN",
   ).toEqual(UNDO_UNTOUCHED);
   // The refusal is this undo's alone (#5604 item 73): once the store reads again, the undo offered again runs.
@@ -2899,7 +2986,7 @@ describe("a draft update's undo reserves its draft against every host's send car
       error: { code: "unavailable", reason: "state_unavailable" },
     });
     expect(
-      [...undoUntouched(f, draftId, inverseId, writes), reservations(f)],
+      [...(await undoUntouched(f, draftId, inverseId, writes)), reservations(f)],
       "UNDO_RESERVATION_UNWRITABLE_NOTHING_WRITTEN",
     ).toEqual([...UNDO_UNTOUCHED, { n: 0 }]);
     failing = false;
@@ -2939,7 +3026,7 @@ describe("a draft update's undo reserves its draft against every host's send car
       error: UNDO_DRAFT_LOCKED,
     });
     expect(
-      [...undoUntouched(f, draftId, inverseId, writes), reservations(f)],
+      [...(await undoUntouched(f, draftId, inverseId, writes)), reservations(f)],
       "UNDO_RESERVATION_REFUSED_NOTHING_WRITTEN",
     ).toEqual([...UNDO_UNTOUCHED, { n: 0 }]);
   });
@@ -2973,8 +3060,8 @@ async function listedOverHttp(f: Fixture) {
       owns: () => true,
     }),
   );
-  return (await (await app.request("/api/sessions/ithaca/google/inverses")).json()) as ReturnType<
-    Fixture["list"]
+  return (await (await app.request("/api/sessions/ithaca/google/inverses")).json()) as Awaited<
+    ReturnType<Fixture["list"]>
   >;
 }
 
@@ -3051,7 +3138,7 @@ test("an undo's answer names each read its Undo answered: the tool, the target, 
   const quiet = await archive(n, [HALL]);
   const ran = await n.run(quiet);
   expect([ran.ok, "reads" in ran], "UNDO_ANSWER_NO_READS").toEqual([true, false]);
-  expect("reads" in n.list().inverses[0]!, "UNDO_LISTING_NO_READS").toBe(false);
+  expect("reads" in (await n.list()).inverses[0]!, "UNDO_LISTING_NO_READS").toBe(false);
 });
 
 test("the used inverse keeps the reads its Undo answered, and the listing returns them after a reload, an unknown change's too (#5774)", async () => {
@@ -3136,7 +3223,7 @@ test("calendar journal contains an unreadable operation without blocking recover
     .run();
   const startup = await hostStart(f.db);
   expect(startup.ready, "CALENDAR_BLOB_RECOVERY").toBe(true);
-  const list = f.list();
+  const list = await f.list();
   expect(list.inverses.find((row) => row.inverseId === good)?.undo.available).toBe(true);
   expect(list.unknown.changes.map((c) => c.inverseId).sort()).toEqual([
     "bad-undo",
@@ -3159,7 +3246,7 @@ test("calendar journal lists a non-text operation without exposing its bytes or 
   const f = fixture();
   const id = await archive(f, [HALL]);
   f.db.query("UPDATE google_inverses SET operation=x'00ff'").run();
-  expect(f.list().inverses, "CALENDAR_BLOB_LISTING").toMatchObject([
+  expect((await f.list()).inverses, "CALENDAR_BLOB_LISTING").toMatchObject([
     { operation: "unknown", undo: { available: false, reason: "record_unreadable" } },
   ]);
   expect(await f.run(id)).toMatchObject({ ok: false, error: { reason: "record_unreadable" } });
@@ -3216,7 +3303,9 @@ for (const create of [false, true]) {
     const blocked = () =>
       reader.calendarChanged("brain", ACCOUNT, "primary", "loom", "e".repeat(64));
     expect(blocked()).toBe(true);
-    expect(f.list().unknown.changes, "CALENDAR_DIGEST_WARNING").toHaveLength(damaged.length);
+    expect((await f.list()).unknown.changes, "CALENDAR_DIGEST_WARNING").toHaveLength(
+      damaged.length,
+    );
     expect(reader.rows("ithaca", "brain", 1).unknown).toHaveLength(damaged.length);
     expect(reader.row("ithaca", "brain", "bad-0")?.state).toBe("unknown");
     expect(await f.state.inverseState("ithaca", "bad-0", record.result)).toBe("unknown");
@@ -3226,7 +3315,7 @@ for (const create of [false, true]) {
     expect(blocked(), "CALENDAR_DIGEST_STILL_BLOCKS").toBe(true);
     expect(storedRows(f.db).has(id)).toBe(false);
     expect([...storedRows(f.db).values()].every((row) => row.snapshot === null)).toBe(true);
-    expect(f.list().unknown.changes).toHaveLength(damaged.length);
+    expect((await f.list()).unknown.changes).toHaveLength(damaged.length);
   });
 }
 
@@ -3266,7 +3355,7 @@ test("calendar journal and expiry preserve a cancellation with an ambiguous targ
     copyInverse(f.db, id, "bad-" + i);
     storeRecord(f.db, "bad-" + i, json);
   }
-  const listing = f.list();
+  const listing = await f.list();
   expect(listing.inverses.find((row) => row.inverseId === id)?.undo.reason).toBe(
     "snapshot_not_restorable",
   );
@@ -3374,7 +3463,7 @@ for (const create of [false, true]) {
     for (const json of damaged) {
       storeRecord(f.db, id, json);
       if (!create) expect(evidence(), "CALENDAR_SETTLEMENT_BASELINE").toBeNull();
-      expect(f.list().unknown.count, "CALENDAR_SETTLEMENT_WARNING").toBe(1);
+      expect((await f.list()).unknown.count, "CALENDAR_SETTLEMENT_WARNING").toBe(1);
     }
     storeRecord(f.db, id, JSON.stringify(record));
     const ids = damaged.map((json, i) => {
@@ -3391,7 +3480,7 @@ for (const create of [false, true]) {
       .run(calendarTargetDigest(ACCOUNT, "primary", "loom"));
     ids.push("damaged-target");
     damaged.push(JSON.stringify(record));
-    const listing = f.list();
+    const listing = await f.list();
     expect(
       listing.inverses.find((row) => row.inverseId === id)?.undo.reason,
       "CALENDAR_COMPLETE_SETTLEMENT",
@@ -3411,7 +3500,7 @@ for (const create of [false, true]) {
     const retained = storedRows(f.db);
     expect(retained.has(id)).toBe(false);
     expect(ids.map((bad) => retained.get(bad)?.inverse_json)).toEqual(damaged);
-    const expired = f.list().unknown.changes;
+    const expired = (await f.list()).unknown.changes;
     expect(expired).toHaveLength(ids.length);
     expect(expired.every((row) => row.cause === "undo" && row.expired)).toBe(true);
   });
@@ -3447,7 +3536,7 @@ for (const state of ["confirmed", "undone", "unknown"])
         JSON.stringify({ ...record, undo: { call_id: "restore", started_at: 1, ...evidence } }),
         state,
       );
-      expect(f.list(), "CALENDAR_COMPENSATION_CAUSE").toMatchObject({
+      expect(await f.list(), "CALENDAR_COMPENSATION_CAUSE").toMatchObject({
         inverses: [
           { compensation: false, undo: { available: false, reason: "undo_outcome_unknown" } },
         ],
@@ -3500,7 +3589,7 @@ for (const conflict of ["outcome", "target", "separate digest", "release", "disp
       state: "unknown",
       inverse_json: text,
     });
-    expect(f.list()).toMatchObject({
+    expect(await f.list()).toMatchObject({
       inverses: [
         { compensation: false, undo: { available: false, reason: "undo_outcome_unknown" } },
       ],

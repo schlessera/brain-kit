@@ -178,7 +178,11 @@ describe("brain google disconnect", () => {
         state: "unavailable",
         reason: "disconnected",
         account: null,
-        disconnect: { phase: "ended", cause: null },
+        disconnect: {
+          phase: "ended",
+          cause: null,
+          purge: { state: "complete", confirm: [], message: null },
+        },
       },
     });
   });
@@ -721,7 +725,17 @@ describe("the disconnect kept in the home (#5571)", () => {
       data: {
         state: "unavailable",
         reason: "disconnected",
-        disconnect: { phase: null, cause: "record_unreadable", at: null },
+        disconnect: {
+          phase: null,
+          cause: "record_unreadable",
+          at: null,
+          purge: {
+            state: "unknown",
+            confirm: ["host", "cli"],
+            message:
+              "Whether the disconnect's purge finished is unknown. Confirm the disconnect again where it was started: on the server (Settings › Accounts › Google, or POST /api/google/disconnect), or with brain google disconnect.",
+          },
+        },
       },
     });
     expect(
@@ -732,6 +746,54 @@ describe("the disconnect kept in the home (#5571)", () => {
       [f.fake.requests.length, f.google.calls.length],
       "GOOGLE_UNREADABLE_DISCONNECT_SENDS_NOTHING",
     ).toEqual([0, 0]);
+  });
+
+  test("google status: a kept disconnect names its unfinished purge and where to confirm it again, one kept before purges were recorded says that is unknown, and only a recorded completion reads complete (#5974)", async () => {
+    const f = await reading();
+    const ledger = join(f.root, "ithaca", "ledger.sqlite");
+    const purge = async () => {
+      const status = await f.command().status();
+      return status.ok
+        ? (status.data as { disconnect: { purge: unknown } }).disconnect.purge
+        : status;
+    };
+    const keep = (over: Partial<Parameters<typeof writeGoogleDisconnectIntent>[1]>) =>
+      writeGoogleDisconnectIntent(
+        f.home,
+        { connection: null, phase: "ended", cause: null, account: null, purges: {}, ...over },
+        new Date("2026-07-12T09:30:00Z"),
+      );
+    const left =
+      "The disconnect's purge did not finish, so some of what Google gave may still be stored. Confirm the disconnect again ";
+    keep({ purges: { cli: "unfinished" }, ledger });
+    expect(await purge(), "STATUS_CLI_PURGE_NAMES_ITS_LEDGER").toEqual({
+      state: "unfinished",
+      confirm: ["cli"],
+      message: `${left}with BRAIN_GOOGLE_LEDGER=${ledger} brain google disconnect.`,
+    });
+    keep({ purges: { host: "unfinished", cli: "complete" } });
+    expect(await purge(), "STATUS_HOST_PURGE_NAMES_THE_SERVER").toEqual({
+      state: "unfinished",
+      confirm: ["host"],
+      message: `${left}on the server (Settings › Accounts › Google, or POST /api/google/disconnect).`,
+    });
+    keep({ purges: { host: "unfinished", cli: "unfinished" }, ledger: null });
+    expect(await purge(), "STATUS_BOTH_PURGES_NAMED").toEqual({
+      state: "unfinished",
+      confirm: ["host", "cli"],
+      message: `${left}on the server (Settings › Accounts › Google, or POST /api/google/disconnect) and with brain google disconnect.`,
+    });
+    keep({});
+    expect(await purge(), "STATUS_NO_RECORDED_PURGE_IS_UNKNOWN").toMatchObject({
+      state: "unknown",
+      confirm: ["host", "cli"],
+    });
+    keep({ purges: { host: "complete", cli: "complete" } });
+    expect(await purge(), "STATUS_COMPLETE_ONLY_WHEN_RECORDED").toEqual({
+      state: "complete",
+      confirm: [],
+      message: null,
+    });
   });
 
   test("google disconnect: brain google in the host's home honours the host's disconnect, so it bypasses no fence", async () => {
