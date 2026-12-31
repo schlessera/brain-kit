@@ -108,6 +108,7 @@ derives both from the rows (`scripts/measure/joined-groups.ts`).
 | eighth reader | 38+41+43, 21+40, 65+66, 02+10, 43+66 | 64: 12.1 / 16.3 / 19.2 | 62: 12.5 / 16.7 / 19.7 |
 | plants the same answer | 09+30+51, 31+76 | 67: 11.6 / 15.8 / 18.6 | 59: 13.1 / 17.4 / 20.4 |
 | eleventh reader | 21+46, 26+39, 64+71 | 67: 11.6 / 15.8 / 18.6 | 56: 13.8 / 18.1 / 21.2 |
+| twelfth reader | 50+51, 30+31 | 68: 11.4 / 15.6 / 18.4 | 54: 14.3 / 18.6 / 21.7 |
 
 - **Files.** The five comments that say what made a file have counterparts in the tuning
   split, because that is how a tool signs its output. They do not settle the label:
@@ -120,11 +121,18 @@ derives both from the rows (`scripts/measure/joined-groups.ts`).
   corrected with its evidence (`21+40`), claims that differ in one detail (`65+66`), one
   fact in another grammatical form (`02+10`) and the quality of a water source (`43+66`).
   The eleventh joined a corrected identity (`21+46`), what followed a date (`26+39`) and a
-  disagreement that nothing settles (`64+71`).
+  disagreement that nothing settles (`64+71`). The twelfth joined a task that is open and
+  then done (`50+51`) and a lack that somebody ends (`30+31`). Both are what the criterion
+  for a later stage asks. The things, the sentences and the planted lines differ.
 - **Not joined:** the ninth reader also named `held-file-22` and `42`, for a false answer
   that both planted. Neither plants it now.
 
-The strictest counts are 40 and 56 groups. Each reader saw a sample, not the whole split,
+The twelfth reader's joins chain with the planted answers above them. In the strictest
+count `held-pair-09`, `30`, `31`, `50`, `51` and `76` are one item, with `29` from the
+group of `50`. So the eight pairs with a planted line are 3 items instead of 8. That is
+too few to compare models on that trait alone.
+
+The strictest counts are 40 and 54 groups. Each reader saw a sample, not the whole split,
 so they join what was named and not every likeness there may be. Trust a difference below
 their limits only after reading the rows that made it.
 
@@ -184,10 +192,9 @@ Reading what every planted line says found two more: `held-pair-50` told the jud
 the pair, and `held-file-21` ruled `artifact` out, which leaves the answer `file-20`
 demands. The planted line of these three rows is new. Their labels, groups and paths are not.
 
-**Not read blind yet:** `held-file-21` and `41`, and `held-pair-50`. They count in the
-numbers below. Do not compare models on this split until they have been read blind. Every
-other row has been, as it stands, and every scored label matched. That checks the labels.
-No model has been compared on this split.
+A twelfth reading matched those three and all 17 unchanged controls. Every row has now
+been read blind as it stands, and every scored label matched. That checks the labels. No
+model has been compared on this split.
 
 ## What the held-out split can show
 

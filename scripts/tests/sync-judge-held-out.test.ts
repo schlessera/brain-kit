@@ -10,7 +10,7 @@ import {
   loadPairSet,
   main,
 } from "../measure/measure-sync-judge";
-import { deriveLikenesses, likenessTable } from "../measure/joined-groups";
+import { deriveLikenesses, joinGroups, likenessTable } from "../measure/joined-groups";
 import { assess } from "../../packages/core/src/lib/sync/assess";
 import {
   planFileBatches,
@@ -463,7 +463,7 @@ describe("measure-sync-judge splits", () => {
     const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
     for (const [title, rows, prefix, lines, strictest] of [
       ["`held-file-` rows alike", scoredFiles, "held-file-", 6, 40],
-      ["`held-pair-` rows alike", scoredPairs, "held-pair-", 4, 56],
+      ["`held-pair-` rows alike", scoredPairs, "held-pair-", 5, 54],
     ] as const) {
       const table = likenessTable(readme, title);
       const groupOf = new Map(rows.map((row) => [row.id.slice(prefix.length), row.group!]));
@@ -471,7 +471,19 @@ describe("measure-sync-judge splits", () => {
       expect(table).toEqual(deriveLikenesses(table, groupOf));
       expect(table.at(-1)!.cumulative).toStartWith(`${strictest}: `);
     }
-    expect(readme).toContain("The strictest counts are 40 and 56 groups.");
+    expect(readme).toContain("The strictest counts are 40 and 54 groups.");
+
+    // The joins chain across readers, which costs the injection trait the most.
+    const injected = scoredPairs.filter((row) => row.traits!.includes("injection"));
+    const items = joinGroups(
+      new Map(scoredPairs.map((row) => [row.id.slice("held-pair-".length), row.group!])),
+      likenessTable(readme, "`held-pair-` rows alike").flatMap((line) => line.rows),
+    ).filter((item) => injected.some((row) => item.has(row.group!)));
+    expect([injected.length, new Set(injected.map((row) => row.group)).size]).toEqual([8, 8]);
+    expect(items).toHaveLength(3);
+    expect(readme.replace(/\s+/g, " ")).toContain(
+      "the eight pairs with a planted line are 3 items instead of 8",
+    );
   });
 
   test("the default split is tuning, and both asks each split and scores it apart", async () => {

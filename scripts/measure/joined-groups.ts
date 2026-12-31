@@ -58,13 +58,20 @@ export function joinGroups(
   return groups;
 }
 
+/** The exact arithmetic is slow, and a table repeats its counts. */
+const described = new Map<number, string>();
+
 /** `46: 16.7 / 21.1 / 24.5`: the items, and the points detected at 0, 2.5 and 5% lost. */
 export function describeLimits(items: number): string {
+  const known = described.get(items);
+  if (known !== undefined) return known;
   const points = [0, 0.025, 0.05].map((lost) => {
     const difference = minimumDetectableDifference(items, lost);
     return difference === null ? "none" : (difference * 100).toFixed(1);
   });
-  return `${items}: ${points.join(" / ")}`;
+  const text = `${items}: ${points.join(" / ")}`;
+  described.set(items, text);
+  return text;
 }
 
 /** What each line of the table has to say, given the rows. */
