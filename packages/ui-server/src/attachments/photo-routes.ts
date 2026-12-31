@@ -43,7 +43,7 @@ import {
   toPhoto,
   toSheet,
 } from "./photo-sets.js";
-import { FILE_ID, type AttachmentRow } from "./store.js";
+import { FILE_ID, PoolTotalMissing, type AttachmentRow } from "./store.js";
 
 /**
  * Photo-set routes (#6581, docs/decisions/photo-capture.md): a set for a
@@ -340,15 +340,25 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
     run(async (c, principalId) => {
       const setId = setIdOf(c);
       await deps.readableRow(setId, principalId);
-      const set = store.photoSet(setId);
-      if (!set) throw attachmentNotFound();
-      const photos = store.photos(setId);
-      return c.json({
-        ...set,
-        photos: photos.filter((photo) => !photo.deleted).map(toPhoto),
-        deleted: photos.filter((photo) => photo.deleted).map((photo) => photo.number),
-        sheets: store.sheets(setId).map(toSheet),
-      } satisfies PhotoSetPhotosResponse);
+      // One synchronous read, so no write lands between its parts.
+      const read = (): PhotoSetPhotosResponse => {
+        const set = store.photoSet(setId);
+        if (!set) throw attachmentNotFound();
+        const photos = store.photos(setId);
+        return {
+          ...set,
+          photos: photos.filter((photo) => !photo.deleted).map(toPhoto),
+          deleted: photos.filter((photo) => photo.deleted).map((photo) => photo.number),
+          sheets: store.sheets(setId).map(toSheet),
+        };
+      };
+      try {
+        return c.json(read());
+      } catch (error) {
+        if (!(error instanceof PoolTotalMissing)) throw error;
+        await store.correctPoolTotal();
+        return c.json(read());
+      }
     }),
   );
 

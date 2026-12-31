@@ -294,8 +294,8 @@ export function draftEnvelope(
  *
  * The originals' share is `attachment_pool`'s stored total, which triggers
  * keep in step with `attachment_files` (#6886). Should that row be missing,
- * the originals are added up instead until the next start restores it: an
- * unknown total must neither read as an empty pool nor refuse every upload.
+ * this throws `PoolTotalMissing`: an unknown total never reads as an empty
+ * pool, and the caller repairs it once instead of adding the originals up here.
  */
 export function poolCharged(db: Database): number {
   const row = db
@@ -305,18 +305,15 @@ export function poolCharged(db: Database): number {
           + (SELECT COALESCE(SUM(size_bytes), 0) FROM session_draft_attachments) AS total`,
     )
     .get() as { total: number | null };
-  return row.total ?? chargedWithoutTotal(db);
+  if (row.total === null) throw new PoolTotalMissing();
+  return row.total;
 }
 
-function chargedWithoutTotal(db: Database): number {
-  const row = db
-    .query(
-      `SELECT (SELECT COALESCE(SUM(bytes), 0) FROM attachment_files)
-          + (SELECT COALESCE(SUM(bytes), 0) FROM attachment_reservations)
-          + (SELECT COALESCE(SUM(size_bytes), 0) FROM session_draft_attachments) AS total`,
-    )
-    .get() as { total: number };
-  return row.total;
+/** The pool's stored total is gone. `correctPoolTotal` restores it, then the read or write runs again. */
+export class PoolTotalMissing extends Error {
+  constructor() {
+    super("The attachment pool's stored total is missing.");
+  }
 }
 
 export interface PoolCorrection {

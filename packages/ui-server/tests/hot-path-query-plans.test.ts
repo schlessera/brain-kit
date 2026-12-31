@@ -7,9 +7,10 @@
  */
 import { expect, test } from "bun:test";
 import type { Database, Statement } from "bun:sqlite";
-import { draftReferencedBytes, poolCharged } from "../src/attachments/store.js";
+import { draftReferencedBytes, insertAttachment, poolCharged } from "../src/attachments/store.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
+import { createDraftStore } from "../src/drafts/store.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { createSafetyCollector } from "../src/governance/safety-collector.js";
 import { safetyEvidenceSequence, safetyProjection } from "../src/governance/safety-store.js";
@@ -298,6 +299,55 @@ test("an upload's admission reads the pool's stored total, never the originals (
       steps.filter((step) => /^(SCAN|SEARCH) attachment_(files|pool)( |$)/.test(step)),
       "POOL_CHARGE_READS_THE_TOTAL",
     ).toEqual(["SEARCH attachment_pool USING INTEGER PRIMARY KEY (rowid=?)"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("with the pool's total lost, one admission reads every original and none after it, refused or not (#6886)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const owner = createPrincipal(db, {
+      authMethod: "password",
+      label: "Odysseus phone",
+      ttlSeconds: 3600,
+    }).id;
+    const store = createDraftStore(db, { attachmentPoolBytes: 1000 });
+    const log = {
+      fileId: crypto.randomUUID(),
+      sha256: "0".repeat(64),
+      bytes: 900,
+      storedName: "log.txt",
+      incomingName: null,
+      mediaType: "text/plain",
+      kind: "text" as const,
+      reader: "text" as const,
+      trackRejected: false,
+      track: null,
+    };
+    insertAttachment(db, "draft-pylos", log, owner, 1);
+    db.run("DELETE FROM attachment_pool");
+    const admit = (bytes: number) => {
+      let outcome = "admitted";
+      const statements = recorded(db, () => {
+        try {
+          store.reserveAttachment(owner, "draft-ithaca", { bytes, instanceId: "test" });
+        } catch (error) {
+          outcome = String(error);
+        }
+      });
+      const scans = statements.filter(({ sql, params }) =>
+        plan(db, sql, params).some((step) => /^SCAN attachment_files( |$)/.test(step)),
+      );
+      return [/space is full/.test(outcome) ? "refused" : outcome, scans.length];
+    };
+    expect([101, 101, 60, 41, 40].map(admit), "ORIGINALS_READ_ONCE").toEqual([
+      ["refused", 1],
+      ["refused", 0],
+      ["admitted", 0],
+      ["refused", 0],
+      ["admitted", 0],
+    ]);
   } finally {
     db.close();
   }

@@ -42,6 +42,7 @@ import {
   listAttachmentReads,
   markForDeletion,
   poolCharged,
+  PoolTotalMissing,
   readAttachment,
   readAttachments,
   releaseMessageRefs,
@@ -1647,5 +1648,22 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       }>;
     },
   };
-  return store;
+  // A write that finds the pool's total missing has rolled back. The repair commits on its own before the write
+  // runs again, so a refusal then keeps it, and no later write adds the originals up (#6886).
+  const repairing = DRAFT_WRITE_METHODS.map((method) => {
+    const write = store[method] as (...args: unknown[]) => unknown;
+    return [
+      method,
+      (...args: unknown[]) => {
+        try {
+          return write.apply(store, args);
+        } catch (error) {
+          if (!(error instanceof PoolTotalMissing)) throw error;
+          store.correctPoolTotal();
+          return write.apply(store, args);
+        }
+      },
+    ];
+  });
+  return { ...store, ...(Object.fromEntries(repairing) as Pick<DraftStore, DraftWrite>) };
 }

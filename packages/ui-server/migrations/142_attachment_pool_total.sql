@@ -5,7 +5,7 @@
 CREATE TABLE attachment_pool (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   bytes INTEGER NOT NULL,
-  -- The last boot that found the total wrong, and by how much it was off.
+  -- The last repair of a wrong or missing total, and by how much it was off.
   corrected_at INTEGER,
   corrected_bytes INTEGER
 );

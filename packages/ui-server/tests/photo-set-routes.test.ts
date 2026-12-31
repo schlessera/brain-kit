@@ -500,3 +500,26 @@ test("of two sets' contact sheets that arrive together, the one without room lea
   expect(readdirSync(dir(sets[refused]!)).filter((name) => name.startsWith("sheet"))).toEqual([]);
   expect(readdirSync(dir(sets[1 - refused]!))).toContain("sheet-001.jpg");
 });
+
+test("reading a set whose pool total is lost repairs it once and answers as before (#6886)", async () => {
+  const { t, call, setOf } = await boot();
+  const setId = await setOf(1, 2);
+  const read = async () => {
+    const response = await call(`/attachments/${setId}/photos`);
+    return { status: response.status, body: await response.json() };
+  };
+  const before = await read();
+  expect(before.status).toBe(200);
+  const total = () =>
+    t.app.db.query("SELECT bytes, corrected_at FROM attachment_pool").get() as {
+      bytes: number;
+      corrected_at: number | null;
+    } | null;
+  const { bytes } = total()!;
+  seedServingDb(t.app.db, (seeding) => seeding.run("DELETE FROM attachment_pool"));
+  expect(await read(), "READ_ANSWERS_AS_BEFORE").toEqual(before);
+  const repaired = total();
+  expect(repaired).toEqual({ bytes, corrected_at: expect.any(Number) });
+  expect(await read()).toEqual(before);
+  expect(total(), "READ_REPAIRS_ONCE").toEqual(repaired);
+});

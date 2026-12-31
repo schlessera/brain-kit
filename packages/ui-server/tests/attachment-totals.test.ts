@@ -5,12 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  addRef,
-  draftReferencedBytes,
-  insertAttachment,
-  poolCharged,
-} from "../src/attachments/store";
+import { addRef, draftReferencedBytes, insertAttachment } from "../src/attachments/store";
 import { reconcileAttachments } from "../src/attachments/sweep";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
@@ -195,15 +190,90 @@ test("boot corrects a drifted total and records it; a right one records nothing 
   expect(pool(db)).toEqual(corrected);
 });
 
-test("without a stored total the pool's limit still holds, exactly, until boot restores it (#6886)", async () => {
-  const { db, upload, boot } = setup(1000);
-  upload("log", 900);
-  db.run("DELETE FROM attachment_pool");
-  expect(() => upload("chart", 101), "MISSING_TOTAL_KEEPS_THE_LIMIT").toThrow("space is full");
-  upload("chart", 60);
-  expect(poolCharged(db), "MISSING_TOTAL_STILL_ADMITS").toBe(960);
-  expect(await boot()).toMatchObject([{ attributes: { "attachment_pool.missing": true } }]);
-  expect(pool(db)[0]!.bytes, "TOTAL_RESTORED").toBe(960);
-  upload("raft", 40);
-  expect(() => upload("oar", 1)).toThrow("space is full");
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const legacyImage = (key: string, bytes: number) => {
+  const image = new Uint8Array(bytes);
+  image.set(PNG);
+  return { idempotencyKey: key, mime: "image/png" as const, name: "oar.png", bytes: image };
+};
+const lose = (db: Database) => db.run("DELETE FROM attachment_pool");
+
+test("a lost total is repaired by the refused upload that finds it, and every charge still counts (#6886)", () => {
+  const { db, store, owner, clock, upload } = setup(1000);
+  const reserve = (bytes: number) =>
+    store.reserveAttachment(owner, "draft-ithaca", { bytes, instanceId: "test" });
+  upload("log", 500);
+  reserve(300);
+  store.upload(owner, "draft-pylos", legacyImage("oar", 100));
+  lose(db);
+  clock.now += 5;
+  expect(() => reserve(101), "LOST_TOTAL_KEEPS_THE_LIMIT").toThrow("space is full");
+  const repaired = [{ bytes: 500, corrected_at: 10_000_005, corrected_bytes: 500 }];
+  expect(pool(db), "REPAIR_OUTLIVES_THE_REFUSAL").toEqual(repaired);
+  clock.now += 5;
+  expect(() => reserve(101)).toThrow("space is full");
+  reserve(100);
+  expect(() => reserve(1)).toThrow("space is full");
+  expect(pool(db), "REPAIRED_ONCE").toEqual(repaired);
+});
+
+test("every write that reads the charge repairs a lost total and happens once (#6886)", () => {
+  const { db, store, owner } = setup();
+  const seen: Array<[string, number, number]> = [];
+  const step = <T>(name: string, run: () => T): T => {
+    lose(db);
+    const result = run();
+    const [row] = pool(db);
+    seen.push([name, row?.bytes ?? -1, summed(db)]);
+    return result;
+  };
+  const { reservationId } = step("reserve", () =>
+    store.reserveAttachment(owner, "draft-ithaca", { bytes: 40, instanceId: "test" }),
+  );
+  step("commit", () =>
+    store.commitAttachment(owner, "draft-ithaca", {
+      reservationId,
+      idempotencyKey: "log",
+      fingerprint: "log",
+      file: original(crypto.randomUUID(), 50),
+    }),
+  );
+  step("legacy image", () => store.upload(owner, "draft-pylos", legacyImage("oar", 10)));
+  const set = step("empty set", () => openSet(store, owner).file.fileId);
+  const photo = { number: 1, idempotencyKey: "photo-1", bytes: 900 };
+  const reserved = step("reserve photo", () =>
+    store.reservePhoto(owner, set, { ...photo, instanceId: "test" }),
+  );
+  step("photo", () =>
+    store.commitPhoto(owner, set, {
+      ...photo,
+      reservationId: (reserved as { reservationId: string }).reservationId,
+      sha256: "0".repeat(64),
+      width: 1200,
+      height: 1600,
+      capturedAt: 1,
+    }),
+  );
+  step("contact sheet", () => addSheet(store, owner, set, 1, [1], { bytes: 20 }));
+  step("photo deleted", () => store.deletePhoto(owner, set, 1));
+  expect(
+    seen.map(([name, total]) => [name, total]),
+    "EACH_WRITE_LEAVES_THE_SUM",
+  ).toEqual(seen.map(([name, , sum]) => [name, sum]));
+  expect(seen[1]![1]).toBe(50);
+  expect(seen[5]![1]).toBe(950);
+});
+
+test("boot restores a lost total too, and finds nothing left to correct after a write did (#6886)", async () => {
+  const { db, upload, boot } = setup();
+  upload("log", 500);
+  lose(db);
+  expect(await boot(), "BOOT_RESTORES").toMatchObject([
+    { attributes: { "attachment_pool.missing": true, "attachment_pool.actual_bytes": 500 } },
+  ]);
+  expect(pool(db)[0]!.bytes).toBe(500);
+  lose(db);
+  upload("chart", 70);
+  expect(await boot()).toEqual([]);
+  expect(pool(db)[0]!.bytes).toBe(570);
 });
