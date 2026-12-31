@@ -1,7 +1,6 @@
 import { existsSync, lstatSync } from "fs";
-import type { Database } from "bun:sqlite";
-import { openSqlite } from "../db/open.js";
-import { MIN_BRAIN_SCHEMA_VERSION } from "../db/brain-db.js";
+import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
+import { canReadPublishedIndex } from "../db/brain-db.js";
 import {
   allowedCode,
   IndexUnreadableError,
@@ -188,17 +187,16 @@ const busy = (error: unknown) =>
 
 /**
  * Why the published `.brain-index/brain.db` cannot be read, or null when it
- * can (#5088): a regular file (lstat, so no link) that the host's own reader
- * would open (`openBrainDb`'s check: read-only, a supported `schema_version`
- * in `index_metadata`), and whose `documents` table answers one row read of a
- * column no index covers. No write lock; the cost is one row. A lock held by
+ * can (#5088). Require a regular file (lstat, so no link) and a successful
+ * read of both metadata and document content. A lock held by
  * another connection (WAL recovery) is waited out for a bounded time, then
  * reported as `index_busy`, never as unreadable.
  */
 export async function publishedIndexMiss(brainPath: string): Promise<IndexReadCheck | null> {
+  const path = indexDbPath(brainPath);
   let info: import("fs").Stats | undefined;
   try {
-    info = lstatSync(join(brainPath, ".brain-index", "brain.db"), { throwIfNoEntry: false });
+    info = lstatSync(path, { throwIfNoEntry: false });
   } catch {
     return "index_missing";
   }
@@ -206,29 +204,11 @@ export async function publishedIndexMiss(brainPath: string): Promise<IndexReadCh
   if (!info.isFile()) return "index_not_regular_file";
   if (info.size === 0) return "index_empty";
   for (const deadline = performance.now() + INDEX_BUSY_WAIT_MS; ;) {
-    let db: Database | undefined;
     try {
-      // openBrainDb's own check, inline so a lock is told from a bad schema:
-      // its reader returns 0 for any failure, a busy one included.
-      db = openSqlite(join(brainPath, ".brain-index", "brain.db"), { readonly: true });
-      const row = db
-        .query<{ value: string }, []>(
-          "SELECT value FROM index_metadata WHERE key = 'schema_version'",
-        )
-        .get();
-      if (!(Number.parseInt(row?.value ?? "", 10) >= MIN_BRAIN_SCHEMA_VERSION))
-        return "index_unreadable";
-      db.query("SELECT content FROM documents NOT INDEXED LIMIT 1").get();
-      return null;
+      return canReadPublishedIndex(path) ? null : "index_unreadable";
     } catch (error) {
       if (!busy(error)) return "index_unreadable";
       if (performance.now() >= deadline) return "index_busy";
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        /* a failed close changes nothing the check saw */
-      }
     }
     await Bun.sleep(50);
   }

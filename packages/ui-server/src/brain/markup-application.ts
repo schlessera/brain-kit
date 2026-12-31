@@ -8,6 +8,7 @@
  * the policy-protected targets, live turn authority and membership. A layer
  * never replaces an earlier one: each submission takes the first free name.
  */
+import { requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import {
@@ -602,7 +603,9 @@ export function createMarkupApplication(options: {
               let pruneError: string | undefined;
               if (!options.keepScratch) {
                 try {
-                  const core = await import("@schlessera/brain/internal");
+                  const core = requireCore<typeof import("@schlessera/brain/module")>("scratch", [
+                    "pruneScratch",
+                  ]);
                   authority(request.principalId, request.turnId);
                   // The layer this operation just wrote is protected from its own
                   // cleanup; later passes apply the usual scratch policy.

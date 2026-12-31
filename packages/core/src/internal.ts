@@ -1,8 +1,9 @@
 /**
- * First-party implementation sharing between brain-kit packages: the
- * native-handle search/context/write helpers the pi backend uses, and the
- * index, hygiene, governance-policy and compute helpers the hosted server
- * uses. Modules never import this entry; they use @schlessera/brain/module.
+ * Implementation helpers for this repository's own tests, check scripts and
+ * packed probes, including the native-handle search, context and write
+ * functions. No shipped package imports this entry: the pi backend uses the
+ * `brain` CLI, `brain mcp` and @schlessera/brain/queries, hosted operations use
+ * @schlessera/brain/host, and modules use @schlessera/brain/module.
  * Not a supported API: no compatibility guarantee, and consumers must use the
  * same lockstep version (docs/decisions/public-export-boundary.md).
  * Content-index reads use @schlessera/brain/queries instead of this entry.
@@ -13,7 +14,7 @@ export { loadVecSupport, openDatabase } from "./lib/db.js";
 export { indexAll } from "./lib/indexer.js";
 export { ingest, prepareIngest } from "./lib/ingestion.js";
 export { hybridSearch } from "./lib/search-engine.js";
-// brain_search's grep and semantic-grep modes (#6026).
+// The grep and semantic-grep modes of `brain search` (#6026).
 export { LINE_SEARCH_MODES, lineSearch, LineSearchInputError } from "./lib/line-search.js";
 export type {
   GrepMatch,
@@ -31,7 +32,7 @@ export type { ContextScopeInput } from "./lib/context-scope.js";
 export { initContext } from "./lib/context.js";
 export type { BrainContext } from "./lib/context.js";
 export { readDocumentPart } from "./lib/document-parts.js";
-// The bounded multi-read pi's brain_read_many adapts (#3642).
+// The bounded multi-read behind the brain_read_many tool (#3642).
 export {
   READ_MANY_DESCRIPTION,
   READ_MANY_MAX_PATH_CHARS,
@@ -53,7 +54,7 @@ export { isIsoDate } from "./lib/search-engine.js";
 export type { SearchResponse } from "./lib/search-engine.js";
 export type { CollectStatsOptions } from "./lib/stats.js";
 export { buildTaxonomy } from "./lib/taxonomy.js";
-// Host-only managed-worktree findings (#2431) reuse the hygiene identity, fingerprint and selection rules.
+// Hygiene identity, fingerprint and selection rules (#2431).
 export { canonicalFindings } from "./lib/hygiene.js";
 export type { HygieneCandidate, HygieneFinding, HygieneLogEntry } from "./lib/hygiene.js";
 export {
@@ -66,7 +67,7 @@ export { SEARCH_SORTS } from "./lib/types.js";
 export type { IngestInput, SearchOptions } from "./lib/types.js";
 export type { ValidationIssue } from "./lib/validate.js";
 
-// First-party implementation APIs like the rest of this entry.
+// Unsupported, like the rest of this entry.
 export {
   checkGovernancePolicy,
   parseGovernancePolicy,
@@ -82,7 +83,7 @@ export type {
 
 export type { ResolvedModuleRenderer } from "./lib/module-renderers.js";
 
-// External compute lifecycle for the `brain compute` CLI, MCP and hosted admission (#3105).
+// External compute lifecycle (#3105).
 export { createComputeService } from "./lib/compute/index.js";
 export type {
   ComputeService,
@@ -101,7 +102,7 @@ export type {
   ComputeServiceOptions,
 } from "./lib/compute/index.js";
 export { COMPUTE_PROVIDERS, resolveComputeInstance } from "./lib/registry.js";
-// The operation set and driver a host admits hosted jobs through (#3108).
+// The compute operation set and driver (#3108). Hosts use @schlessera/brain/host.
 export {
   COMPUTE_TOOL_NAMES,
   computeHealthInput,

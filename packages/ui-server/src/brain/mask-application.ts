@@ -1,4 +1,5 @@
 /** Server-owned PNG mask application. No worker-selected binary kind or command. */
+import { requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import {
@@ -352,7 +353,9 @@ export function createMaskApplication(options: {
               let pruneError: string | undefined;
               if (scratch && !options.keepScratch) {
                 try {
-                  const core = await import("@schlessera/brain/internal");
+                  const core = requireCore<typeof import("@schlessera/brain/module")>("scratch", [
+                    "pruneScratch",
+                  ]);
                   authority(request.principalId, request.turnId);
                   // The existing deterministic policy executes here, under the
                   // same lock/authority. Its actual removals join the history.

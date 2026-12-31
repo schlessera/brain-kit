@@ -373,7 +373,10 @@ import { createReferenceTools } from "./brain/reference-tools.js";
 import { createReferenceReads } from "./brain/reference-read.js";
 import { createComputeHost, readHostedComputeConfig } from "./brain/compute-host.js";
 import { createReferenceTransport } from "./brain/reference-transport.js";
-import { createReferenceWorktreeHygiene } from "./brain/reference-worktree-hygiene.js";
+import {
+  createReferenceWorktreeHygiene,
+  resolveWorktreeHygieneCore,
+} from "./brain/reference-worktree-hygiene.js";
 import {
   createReferenceWorktrees,
   forgetReferenceWorktreeCheckpoint,
@@ -1357,9 +1360,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("index-batch", () => indexBatch.idle());
     // Managed worktree findings (#2431) reuse core's hygiene rules; without core there is no review to join.
-    const hygieneCore = referenceWorktrees
-      ? await import("@schlessera/brain/internal").catch(() => undefined)
-      : undefined;
+    const hygieneCore = referenceWorktrees ? resolveWorktreeHygieneCore(brainLog) : undefined;
     const worktreeHygiene =
       referenceWorktrees && hygieneCore
         ? createReferenceWorktreeHygiene({
