@@ -39,6 +39,7 @@ export interface ChatSliceContext {
     toolUseId: string,
     fn: (msg: ChatMessage) => ChatMessage,
     turnId?: string,
+    turnOf?: (call: ToolCall) => string | undefined,
   ): void;
   mutateLastAssistant(
     key: ChatKey,
@@ -86,6 +87,17 @@ export function markLater<P extends MessagePart>(part: P, later: number | undefi
 export function isLaterTurn(row: ChatMessage, turnId: string | undefined): boolean {
   const own = drawnTurnOf(row);
   return !!turnId && !!own && own !== turnId;
+}
+
+/** The turn of a call drawn on an earlier turn's reply. Never sent, as `later`. */
+type DrawnCall = ToolCall & { laterTurn?: string };
+
+export const laterTurnOf = (call: ToolCall): string | undefined => (call as DrawnCall).laterTurn;
+
+/** The call, with the later turn it belongs to. */
+export function markLaterCall(call: ToolCall, laterTurn: string | undefined): ToolCall {
+  const drawn: DrawnCall = { ...call, laterTurn };
+  return laterTurn === undefined ? call : drawn;
 }
 
 /**
@@ -253,13 +265,15 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
    * Update the assistant message that holds tool call `toolUseId`, else the
    * last assistant message. A restored approval can sit in a turn shell
    * (#964) while the turn's later output streams into a newer message, and
-   * its decision and result must still reach the card.
+   * its decision and result must still reach the card. `turnOf` names the
+   * turn of a call that is not of its row's turn.
    */
   function mutateToolHolder(
     key: ChatKey,
     toolUseId: string,
     fn: (msg: ChatMessage) => ChatMessage,
     turnId?: string,
+    turnOf?: (call: ToolCall) => string | undefined,
   ): void {
     mutateBuffer(key, (chat) => {
       let index = chat.messages.findLastIndex(
@@ -270,7 +284,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       if (turnId && index !== -1) {
         const row = chat.messages[index]!;
         const tool = row.toolCalls.findLast((t) => t.id === toolUseId)!;
-        const owner = tool.approvalTurnId ?? replyTurnAt(chat.messages, index);
+        const owner = tool.approvalTurnId ?? turnOf?.(tool) ?? replyTurnAt(chat.messages, index);
         if (
           owner
             ? owner !== turnId

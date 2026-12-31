@@ -7,7 +7,14 @@ import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { settleReceivedAsk } from "./ask-user.js";
 import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { appendPart, isLaterTurn, markLater, withoutRetry } from "./buffers.js";
+import {
+  appendPart,
+  isLaterTurn,
+  laterTurnOf,
+  markLater,
+  markLaterCall,
+  withoutRetry,
+} from "./buffers.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -173,7 +180,8 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
       mutateLastAssistant(
         key,
         (last) => {
-          const call: ToolCall = {
+          const later = isLaterTurn(last, turnId) ? turnId : undefined;
+          const started: ToolCall = {
             id: toolUseId,
             name: toolName,
             input: {},
@@ -181,9 +189,15 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
             status: "streaming",
             startedAt: Date.now(),
           };
-          // A step can be saved, and loaded here, before its calls start.
+          const call = markLaterCall(started, later);
+          // A step can be saved, and loaded here, before its calls start. Another
+          // turn's call with this id is not that call.
           const saved = last.toolCalls.findIndex(
-            (t) => t.id === toolUseId && t.status === "complete" && t.output === undefined,
+            (t) =>
+              t.id === toolUseId &&
+              t.status === "complete" &&
+              t.output === undefined &&
+              laterTurnOf(t) === later,
           );
           if (saved !== -1 && turnId)
             return { ...last, toolCalls: last.toolCalls.with(saved, call) };
@@ -193,7 +207,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
               ...last.parts,
               markLater(
                 { kind: "tool", toolIndex: last.toolCalls.length },
-                isLaterTurn(last, turnId) ? 0 : undefined,
+                later === undefined ? undefined : 0,
               ),
             ],
             toolCalls: [...last.toolCalls, call],
@@ -271,6 +285,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
           };
         },
         turnId,
+        laterTurnOf,
       );
       // The host's stop ends a question with its turn, not with this result.
       if (hostStop || (!isError && (!output || isAskDeferredOutput(output)))) return;

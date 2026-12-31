@@ -145,6 +145,8 @@ function voyage(backend: Backend) {
 
   const host = {
     root,
+    /** A frame as the host sends it, for one no helper below sends. */
+    frame: send,
     /** The answers this page has sent. */
     answers: () => Socket.last.sent.filter((frame) => frame.type === "ask_user_response"),
     buffer: () => chat().buffers[SESSION]!,
@@ -214,17 +216,20 @@ function voyage(backend: Backend) {
       };
       send(pending);
     },
-    finish(id: string, output = "Stowed") {
+    finish(id: string, output = "Stowed", isError = false) {
       pending = undefined;
-      send({ type: "tool_result", turnId: turn, toolUseId: id, output, isError: false });
+      send({ type: "tool_result", turnId: turn, toolUseId: id, output, isError });
       if (backend === "claude")
-        save([{ type: "tool_result", tool_use_id: id, content: output }], "user");
+        save(
+          [{ type: "tool_result", tool_use_id: id, content: output, is_error: isError }],
+          "user",
+        );
       else
         entries.push({
           role: "toolResult",
           toolCallId: id,
           content: [{ type: "text", text: output }],
-          isError: false,
+          isError,
           timestamp: 0,
         });
     },
@@ -2503,3 +2508,129 @@ test("#6832 a step read mid-turn is not joined to the same words of the next tur
   await h.history();
   expect(h.drawn().join(""), "EACH_TURN").toBe("> Set sail[mast]Oars out. > RowOars out. ");
 });
+
+/** The results the page shows for `id`, oldest first, and whether each is an error. */
+const results = (h: ReturnType<typeof voyage>, id: string) =>
+  h
+    .buffer()
+    .messages.flatMap((m) => m.toolCalls)
+    .filter((t) => t.id === id)
+    .map((t) => [t.output, t.isError]);
+
+/** Turn one ended while the page was away, the greeting names no turn, and
+ * turn two's call is drawn on the reply of turn one. */
+async function callOnMissedReply(h: ReturnType<typeof voyage>, before: () => void) {
+  h.prompt("one", "Set sail");
+  before();
+  h.leave();
+  await h.end();
+  h.greet(false);
+  h.prompt("two", "Row", "elsewhere");
+  h.call("mast");
+  const replies = h.buffer().messages.filter((m) => m.role === "assistant");
+  expect(
+    replies.map((m) => m.turnId ?? m.streamTurnId),
+    "ON_THE_FIRST_REPLY",
+  ).toEqual(["one"]);
+  expect(h.drawn().at(-1), "ON_THE_FIRST_REPLY").toEndWith("[mast]");
+}
+
+for (const backend of BACKENDS) {
+  for (const [kind, output, isError] of [
+    ["success", "Stowed", false],
+    ["error", "The mast is broken", true],
+    ["empty output", "", false],
+  ] as const)
+    test(`#6832 a later turn's ${kind} shows on its call before history and after, ${backend}`, async () => {
+      const h = voyage(backend);
+      await callOnMissedReply(h, () => h.say("Oars out. "));
+      h.finish("mast", output, isError);
+      expect(results(h, "mast"), "BEFORE_HISTORY").toEqual([[output, isError]]);
+      expect(h.drawn(), "SAME_ROW").toEqual(["> Set sail", "Oars out. [mast]"]);
+      const parted = ["> Set sail", "Oars out. ", "> Row", "[mast]"];
+      h.lag(1);
+      for (let i = 0; i < 2; i++) {
+        await h.history();
+        expect(results(h, "mast"), "HISTORY_BEHIND").toEqual([[output, isError]]);
+        expect(h.drawn(), "OWN_ROW").toEqual(parted);
+      }
+      h.catchUp();
+      for (let i = 0; i < 2; i++) {
+        await h.history();
+        expect(results(h, "mast"), "SAVED").toEqual([[output, isError]]);
+        h.leave();
+        h.greet(false);
+      }
+      await h.end();
+      await h.history();
+      expect(results(h, "mast"), "ENDED").toEqual([[output, isError]]);
+      expect(h.drawn(), "OWN_ROW_ENDED").toEqual(parted);
+    });
+
+  test(`#6832 a later turn's result shows after a history of the first turn alone, ${backend}`, async () => {
+    const h = voyage(backend);
+    await callOnMissedReply(h, () => h.finish(h.call("oars").id));
+    h.lag(2);
+    await h.history();
+    expect(h.drawn(), "ONE_IS_SAVED").toEqual(["> Set sail", "[oars][mast]"]);
+    h.finish("mast", "Raised");
+    expect(results(h, "mast"), "BEFORE_ITS_HISTORY").toEqual([["Raised", false]]);
+    expect(results(h, "oars"), "FIRST_TURN").toEqual([["Stowed", false]]);
+    h.catchUp();
+    await h.history();
+    expect(results(h, "mast"), "SAVED").toEqual([["Raised", false]]);
+    expect(h.drawn(), "OWN_ROW").toEqual(["> Set sail", "[oars]", "> Row", "[mast]"]);
+  });
+
+  for (const first of ["Lowered", undefined])
+    test(`#6832 a later turn's call with the id of one that has ${first ? "a result" : "none"} keeps to itself, ${backend}`, async () => {
+      const h = voyage(backend);
+      await callOnMissedReply(h, () => {
+        h.call("mast");
+        if (first) h.finish("mast", first);
+      });
+      const own = [first, first === undefined ? undefined : false];
+      expect(results(h, "mast"), "TWO_CALLS").toEqual([own, [undefined, undefined]]);
+      h.finish("mast", "Raised");
+      expect(results(h, "mast"), "EACH_ITS_OWN").toEqual([own, ["Raised", false]]);
+      await h.history();
+      expect(results(h, "mast").at(-1), "SAVED").toEqual(["Raised", false]);
+    });
+
+  test(`#6832 a later turn's call takes no result of the first turn, ${backend}`, async () => {
+    const h = voyage(backend);
+    await callOnMissedReply(h, () => h.say("Oars out. "));
+    const late = { type: "tool_result", toolUseId: "mast", output: "Lowered", isError: false };
+    h.frame({ ...late, turnId: "one" });
+    expect(results(h, "mast"), "NOT_ITS_RESULT").toEqual([[undefined, undefined]]);
+    h.finish("mast", "Raised");
+    expect(results(h, "mast"), "ITS_RESULT").toEqual([["Raised", false]]);
+  });
+
+  test(`#6832 a later turn's call that starts again is drawn once, ${backend}`, async () => {
+    const h = voyage(backend);
+    await callOnMissedReply(h, () => h.say("Oars out. "));
+    const again = { turnId: "two", toolUseId: "mast", toolName: "Write" };
+    h.frame({ type: "tool_use_start", ...again });
+    h.frame({ type: "tool_use_complete", ...again, input: { file_path: "mast.md" } });
+    h.finish("mast", "Raised");
+    expect(results(h, "mast"), "ONE_CALL").toEqual([["Raised", false]]);
+    expect(h.drawn(), "ONE_CARD").toEqual(["> Set sail", "Oars out. [mast]"]);
+  });
+
+  test(`#6832 a later turn's resolution leaves the first turn's approval with the same id, ${backend}`, async () => {
+    const h = voyage(backend);
+    await callOnMissedReply(h, () => h.approval(h.call("mast")));
+    const card = () => holding(h, "mast")[0]!.toolCalls[0]!;
+    expect(card(), "WAITS").toMatchObject({ status: "pending_approval", requestTurnId: "one" });
+    const resolved = { type: "tool_resolution", toolUseId: "mast", outcome: "expired" };
+    h.frame({ ...resolved, turnId: "two" });
+    expect(card(), "STILL_WAITS").toMatchObject({ status: "pending_approval" });
+    h.finish("mast", "Raised");
+    expect(card(), "NO_RESULT").toMatchObject({ status: "pending_approval" });
+    expect(results(h, "mast"), "LATER_RESULT").toEqual([
+      [undefined, undefined],
+      ["Raised", false],
+    ]);
+  });
+}
