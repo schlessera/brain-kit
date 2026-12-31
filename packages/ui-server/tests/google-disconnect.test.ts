@@ -662,7 +662,9 @@ async function fixture(options: FixtureOptions = {}) {
     removeGoogleDisconnectIntent(home);
   }
   /** A restart: a new credential and tools host over the same home and database, with an OAuth endpoint and a transport that count what they are sent. */
-  function restart() {
+  function restart(
+    tokenReader?: Pick<ReturnType<typeof createGoogleTokenReader>, "read" | "forget">,
+  ) {
     const restarted = oauth();
     const masks = googleWorkerMasks(home, layout, { hold: true });
     cleanups.push(() => masks.close());
@@ -671,6 +673,7 @@ async function fixture(options: FixtureOptions = {}) {
       layout,
       masks,
       fetch: restarted.fetch,
+      ...(tokenReader ? { tokenReader } : {}),
     });
     const requests: string[] = [];
     const host = createGoogleToolsHost({
@@ -3876,6 +3879,72 @@ describe("Gmail writes (#5756)", () => {
     expect(await listed(again.tools), "DISCONNECTED_HOME_OFFERS_NOTHING").toEqual(known);
     await f.reconnect();
     expect(await listed(again.tools), "RECONNECTED_HOME_OFFERS_AGAIN").toEqual(all);
+  });
+
+  test("google undo: a home that stops passing its placement check at any step after the token was read hides no kept disconnect: no undo is offered and no token issued, until it recovers (#5974)", async () => {
+    const { f, listed, all, known } = await changed();
+    writeGoogleDisconnectIntent(
+      f.home,
+      {
+        connection: null,
+        phase: "ended",
+        cause: null,
+        account: "odysseus@example.com",
+        purges: { host: "unfinished" },
+      },
+      new Date("2026-07-12T09:30:00Z"),
+    );
+    // The home changes on disk `step` microtasks after the token file was read, so the sweep reaches every place the
+    // inspection resumes between its first placement check and its last.
+    const reader = createGoogleTokenReader();
+    let step: number | null = 0;
+    const changeHome = (left: number): void => {
+      if (left === 0) chmodSync(f.home, 0o755);
+      else queueMicrotask(() => changeHome(left - 1));
+    };
+    const again = f.restart({
+      forget: reader.forget,
+      read: async (home, key) => {
+        const read = await reader.read(home, key);
+        if (step !== null) changeHome(step);
+        return read;
+      },
+    });
+    /** The home usable again, once a change still on its way has landed. */
+    const restore = async () => {
+      await Bun.sleep(0);
+      chmodSync(f.home, 0o700);
+    };
+    const reasons: (string | null)[] = [];
+    for (step = 0; step <= 12; step++) {
+      await restore();
+      const status = await again.credential.status();
+      reasons.push(status.reason);
+      expect(
+        [status.state, status.home.check === "ok" && !status.disconnect],
+        `CHANGED_HOME_STATUS_NEVER_READS_AS_CONNECTED ${step}`,
+      ).toEqual(["unavailable", false]);
+      await restore();
+      expect(await listed(again.tools), `CHANGED_HOME_OFFERS_NOTHING ${step}`).toEqual(known);
+      await restore();
+      const token = await again.credential.accessToken(new AbortController().signal).then(
+        () => "issued",
+        () => "refused",
+      );
+      expect([token, again.oauth.calls], `CHANGED_HOME_ISSUES_NO_TOKEN ${step}`).toEqual([
+        "refused",
+        [],
+      ]);
+    }
+    // The sweep crossed the whole inspection: the change came before its checks first, and after its last at the end.
+    expect([reasons[0], reasons.at(-1)], "CHANGED_HOME_SWEEP_CONTROL").toEqual([
+      expect.stringMatching(/^home_/),
+      "disconnected",
+    ]);
+    await restore();
+    await f.reconnect();
+    step = null;
+    expect(await listed(again.tools), "RECOVERED_HOME_OFFERS_AGAIN").toEqual(all);
   });
 
   test("google undo: a running host reads the home's placement for each listing, so one with no disconnect offers its undo again once the home is usable (#5974)", async () => {

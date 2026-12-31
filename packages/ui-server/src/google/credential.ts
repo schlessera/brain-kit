@@ -493,8 +493,10 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
   }> {
     const found = await probe(expectedAccount);
     // The owner's disconnect, read last, with nothing awaited after it: while it is kept, no record goes out (#5571).
+    // A home that stopped passing since the probe leaves that record unread, so its failure is the answer and no record
+    // goes out: the probe's own would say Google is connected over a disconnect nobody read (#5974).
     const placed = place();
-    if (!placed.ok) return found;
+    if (!placed.ok) return { status: refusedStatus(placed) };
     const intent = readGoogleDisconnectIntent(placed.home);
     if (intent.state === "none") {
       // A connect that has not published its connection (#5594), or not for this token (#5612), read last too: the
@@ -532,55 +534,46 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
     };
   }
 
+  /** What is known where a configuration, placement or key check fails: that failure, and nothing the home holds. */
+  const refusedStatus = (refused: Extract<Gate, { ok: false }>): GoogleAvailabilityStatus => ({
+    ...blankStatus(),
+    state: "unavailable",
+    reason: refused.reason,
+    detail: refused.detail,
+    home: { path: env.home ?? null, check: refused.check },
+  });
+  /** Built where it is used, so nothing in it predates an awaited read. */
+  const blankStatus = () => ({
+    home: { path: env.home ?? null, check: null },
+    token: null,
+    account: null,
+    scopes: null,
+    writeScope: null,
+    connectedAt: null,
+    revoked: session.revoked(),
+    revocation: null,
+    disconnect: null,
+  });
+
   /** `inspect` before the kept disconnect is read. */
   async function probe(expectedAccount?: string): Promise<{
     status: GoogleAvailabilityStatus;
     record?: GoogleTokenRecord;
     revocation?: "revoked" | "unknown";
   }> {
-    // Built where it is used, so nothing in it predates the awaited read below.
-    const blank = () => ({
-      home: { path: env.home ?? null, check: null },
-      token: null,
-      account: null,
-      scopes: null,
-      writeScope: null,
-      connectedAt: null,
-      revoked: session.revoked(),
-      revocation: null,
-      disconnect: null,
-    });
     const opened = gate();
-    if (!opened.ok)
-      return {
-        status: {
-          ...blank(),
-          state: "unavailable",
-          reason: opened.reason,
-          detail: opened.detail,
-          home: { path: env.home ?? null, check: opened.check },
-        },
-      };
+    if (!opened.ok) return { status: refusedStatus(opened) };
     const read = await reader.read(opened.home, opened.key);
     // The read awaited a decryption: the home is checked again, and a home
     // that failed meanwhile answers its failure and hands out no record.
     const still = gate();
-    if (!still.ok)
-      return {
-        status: {
-          ...blank(),
-          state: "unavailable",
-          reason: still.reason,
-          detail: still.detail,
-          home: { path: env.home ?? null, check: still.check },
-        },
-      };
+    if (!still.ok) return { status: refusedStatus(still) };
     const home = { path: env.home ?? null, check: "ok" as const };
     if (!read.ok) {
       const reason: GoogleTokenReadFailure = read.reason;
       return {
         status: {
-          ...blank(),
+          ...blankStatus(),
           home,
           state: "unavailable",
           reason,
@@ -609,7 +602,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
             ? { cause: "refresh_refused", at: null, kept: false }
             : null;
     const known = {
-      ...blank(),
+      ...blankStatus(),
       home,
       token: { present: true, opens: true },
       account: { email: record.account.email, subject: record.account.subject ?? null },
