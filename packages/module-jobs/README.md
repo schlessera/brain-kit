@@ -73,7 +73,10 @@ a unique same-role contact whose Notes cell is blank or exact lowercase
 `unknown`, only that Notes cell is enriched in place while preserving
 Relationship, spacing, line endings and other rows; any authored Notes text,
 role mismatch or duplicate row refuses as `conflicting-contact` with recovery
-guidance (omit `contact.details` to keep existing Notes, or edit the row). Preparation can contain owner prose. Its managed
+guidance (omit `contact.details` to keep existing Notes, or edit the row). Preparation can contain owner prose. Its `## Related` section always links the
+opportunity's `status.md` and adds `research.md` only when that file exists in
+the non-excluded inventory (never creating a stub or removing an authored link;
+a later booking or rebooking adds it once the file exists). Its managed
 `## Upcoming calls` section holds one bullet per confirmed round, for
 example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.
 For a rebooking or cancellation use that round ID. On non-closing events, any

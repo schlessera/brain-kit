@@ -1852,3 +1852,73 @@ test("anomalous default-spec child stays stale-bound and warnings propagate on i
     spy.mockRestore();
   }
 });
+
+test("booking links research.md only when present in non-excluded inventory, without breaking validation or owner links", async () => {
+  const researchPath = prefix + "research.md";
+  const researchLink = "[[" + prefix + "research]]";
+
+  // 1. Book without research.md: status link added, research link omitted, brain validate reports no unresolved wiki-link.
+  brain();
+  unlinkSync(join(root, researchPath));
+  await apply(scheduled);
+  expect(raw(prep)).toContain(link);
+  expect(raw(prep)).not.toContain(researchLink);
+  const validated = await runCliInProcess(root, ["validate", "--json"]);
+  expect(validated.code, validated.stderr).toBe(0);
+  const valReport = JSON.parse(validated.stdout);
+  const unresolved = (valReport.issues ?? []).filter((i: { message?: string }) =>
+    String(i.message ?? "").includes("Unresolved wiki-link"),
+  );
+  expect(unresolved).toEqual([]);
+
+  // 2. Add research.md later and rebook: adds exactly one research link; a subsequent rebook does not duplicate it.
+  write(researchPath, doc("opportunity", prose));
+  const rebook1 = {
+    ...scheduled,
+    id: "rebook-add-research",
+    kind: "rebooked",
+    startsAt: "2026-07-17T19:30:00+03:00",
+  };
+  await apply(rebook1);
+  expect(raw(prep).split(researchLink).length - 1).toBe(1);
+  await apply({
+    ...rebook1,
+    id: "rebook-keep-research-once",
+    startsAt: "2026-07-18T19:30:00+03:00",
+  });
+  expect(raw(prep).split(researchLink).length - 1).toBe(1);
+
+  // 3. Adding research.md between preview and apply refuses stale-preview with no writes.
+  cleanup(root);
+  brain();
+  unlinkSync(join(root, researchPath));
+  const plan = await cli(scheduled);
+  expect(plan.status).toBe("preview");
+  write(researchPath, doc("opportunity", prose));
+  const beforeStale = snapshot();
+  expect(await cli(scheduled, plan.previewToken, 1)).toMatchObject({
+    status: "refused",
+    reason: "stale-preview",
+    applied: [],
+  });
+  expect(snapshot()).toEqual(beforeStale);
+
+  // 4. Excluded research.md is not linked.
+  cleanup(root);
+  brain();
+  const cfg = JSON.parse(raw("brain.config.json"));
+  cfg.exclude = { files: [researchPath] };
+  write("brain.config.json", JSON.stringify(cfg));
+  await apply(scheduled);
+  expect(raw(prep)).toContain(link);
+  expect(raw(prep)).not.toContain(researchLink);
+
+  // 5. An owner-authored research link in interview-prep.md is preserved even when research.md is absent.
+  cleanup(root);
+  brain();
+  unlinkSync(join(root, researchPath));
+  write(prep, doc("opportunity", `## Related\n\n- ${researchLink}\n\n## Notes\n\nOwner notes.\n`));
+  await apply(scheduled);
+  expect(raw(prep)).toContain(`- ${researchLink}`);
+  expect(raw(prep)).toContain(link);
+});

@@ -2111,7 +2111,11 @@ and square brackets and vertical bars.
 The operation resolves the opportunity directory through the taxonomy
 and module configuration and requires an active `status.md` and a valid
 configured `currentFocus`. It updates the status, Timeline, Contacts as
-needed, interview preparation, focus and pipeline registry. In Contacts,
+needed, interview preparation, focus and pipeline registry. In interview
+preparation, `## Related` always links `<dir>/<slug>/status` and adds
+`<dir>/<slug>/research` only when `<dir>/<slug>/research.md` is in the
+non-excluded inventory (never creating a stub or removing an owner-authored
+link; a later booking or rebooking adds it once the file exists). In Contacts,
 supplying `contact.details` for a unique existing same-role contact enriches
 only an empty or exact lowercase `unknown` Notes cell in place (preserving
 Relationship, cell spacing, line endings, other rows and identical rows outside

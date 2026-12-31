@@ -577,7 +577,8 @@ export function project(event: Event, prefix: string, focus: string, files: Map<
     );
     for (const line of retired) prep = addLine(prep, "Previous calls", line, prepPath);
     if (calls.length) {
-      for (const link of [statusLink, researchLink])
+      const related = files.has(prefix + "research.md") ? [statusLink, researchLink] : [statusLink];
+      for (const link of related)
         if (!prep.includes(link)) prep = addLine(prep, "Related", link, prepPath);
       if (!status.includes(prepLink))
         status = addLine(status, "Related Files", prepLink, statusPath);
