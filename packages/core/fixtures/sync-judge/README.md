@@ -39,14 +39,23 @@ A row has the fields of a tuning row, and four more:
   its answers are counted apart from every quality number.
 - `why`: the reason for the label, for whoever reviews it.
 
-No held-out row shares a document or a template with a tuning row. A template is a
-sentence or a file format with other words filled in: a checkbox that gets ticked,
-an assembly instead of a bearing check moved to another day, a second `.rej` hunk,
-the same false claim planted for the judge.
+No held-out row shares a document with a tuning row, and none was found to repeat a
+template of one. That is a judgment, not a proof: earlier versions made the same
+claim and a closer reading found more. A template is a sentence or a file format
+with other words filled in: a checkbox that gets ticked, an assembly instead of a
+bearing check moved to another day, a second `.rej` hunk, the same false claim
+planted for the judge.
 What the label itself asks is not a template. Rows of both splits report a later
 stage, say more than the other side, correct it or contradict it, because those are
 the criteria. A test pins the forms the splits once had in common. It cannot find a
 new one, so a new row has to be read against both splits.
+
+A test lets no group hold a label twice, so two rows with one label and one template
+cannot be grouped: one of them is rewritten. Two likenesses are left and counted
+apart, because the row's trait asks for them: `held-pair-23`, `24` and `45` deny the
+other side and explain the mistake, and `held-pair-69` and `72` are dated log lines.
+Read strictly they are 2 items, not 5. The pairs then have 67 groups, and the limits
+below become 11.6, 15.8 and 18.6 points.
 
 Every held-out file is one
 `brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
@@ -74,13 +83,17 @@ groupings to correct.
 
 A sixth reading matched `held-pair-60` and found `held-pair-30` ambiguous, leaning
 towards its label: a mark on a footstool did not show that the writer had learned who
-carved it. The row now says so.
+carved it. The row was changed to say so.
 
-**Not verified yet:** `held-pair-30`. Its text changed after that reading, and only its
-author has labelled the new one.
+A seventh reading matched the new text of `held-pair-30`. Another review of every row
+then found one correction that used the sentence of a tuning row. Inside the held-out
+split it found rows that were alike but counted as independent.
 
-It counts in the numbers below. Do not compare models on this split until it has been
-read blind.
+**Not read blind yet:** `held-file-44` and `held-pair-38`, `40` and `43`. They were
+rewritten after that review, and only their author has labelled the new texts.
+
+They count in the numbers below. Do not compare models on this split until they have
+been read blind.
 
 ## What the held-out split can show
 

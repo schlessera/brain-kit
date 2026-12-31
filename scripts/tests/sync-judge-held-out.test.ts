@@ -161,7 +161,8 @@ describe("held-out sync judge sets", () => {
       "a bad part, then its replacement": /\breplaced\b[^.]* with a |\bfitted on\b.*\bgone\b/i,
       "a hinge that gets repaired": /\bhinge\b/,
       "a damaged thing, named again by its damage": /\bthe (\w+) ([\w ]+)\b[^]*\bthe \2 is \1\b/i,
-      "a number, and how the wrong one got written": /\b(\w+) (was a typo|I wrote came from)\b/,
+      "a number, and how the wrong one got written":
+        /\bwas a typo\b|\bI (noted|wrote) (was|came)\b/,
       "progress through a book": /\b(chapters?|book) (\d|nine)/i,
       "a part not cut, then cut": /\b(frame|beam)\b.* cut\b|\bcut the beam\b/,
       "twelve things and what they are made of": /cedar blanks|goose feather/,
@@ -197,10 +198,19 @@ describe("held-out sync judge sets", () => {
       "a number, and where the one I put down came from": groups(
         saying(/\bI (noted|wrote) (was|came)\b/),
       ),
+      // Three short lines under a title such as "Names I will not give".
+      "a list I head with what it is for": groups(
+        files.filter((f) => /^[A-Z]\w+ I [^\n]*\n\n([^\n]+\n){3}$/.test(f.head)),
+      ),
+      "a habit that ended, and what ended it": groups(
+        saying(/\bsince\b[^.]*\bno longer\b|\bany more since\b|\bso she no longer\b/i),
+      ),
       "the link checker's report": groups(files.filter((f) => f.head.startsWith("link checker "))),
     }).toEqual({
       "needs doing, then done": ["needs-doing"],
-      "a number, and where the one I put down came from": ["ferry-fare"],
+      "a number, and where the one I put down came from": [],
+      "a list I head with what it is for": ["route-hops"],
+      "a habit that ended, and what ended it": ["gate-night"],
       "the link checker's report": ["housekeeping-report"],
     });
   });
