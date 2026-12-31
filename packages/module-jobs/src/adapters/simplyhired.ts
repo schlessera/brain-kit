@@ -25,9 +25,13 @@ function withoutSkills(html: string): string {
     );
 }
 
-/** An amount, a separator and a second amount, in any form `parseSalaryRange` may read. */
+/**
+ * An amount, a separator and a second amount, in any form `parseSalaryRange`
+ * may read. Each optional part takes the space after it, so a gap can be read
+ * one way only and a padded card costs no more than another.
+ */
 const AMOUNTS_RE =
-  />([^<>]*\$\s*\d[\d,.]*\s*k?\s*(?:(?:\/|per\b|an?\b)\s*[a-z]+)?\s*(?:[-–—]|to\b)\s*[a-z]{0,3}\s*\$?\s*\d[^<>]*)</i;
+  />([^<>]*\$\s*\d[\d,.]*\s*(?:k\s*)?(?:(?:\/|per\b|an?\b)\s*[a-z]+\s*)?(?:[-–—]|to\b)\s*(?:[a-z]{1,3}\s*)?(?:\$\s*)?\d[^<>]*)</i;
 
 /**
  * The text a card shows as its pay: the salary chip, or without one the first

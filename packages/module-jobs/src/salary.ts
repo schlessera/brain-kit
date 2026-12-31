@@ -192,6 +192,18 @@ function isPayTail(tail: string, period: string): boolean {
 }
 
 /**
+ * The text with no gap longer than two characters.
+ *
+ * The patterns here have optional parts between runs of `\s*`, so the time to
+ * refuse a text grows steeply with its longest gap, and a page can pad its pay
+ * with hundreds of spaces. They read any longer gap as they read two. One
+ * would differ: "full time" is written with a single space.
+ */
+function shortGaps(text: string): string {
+  return text.replace(/\s{3,}/g, "  ");
+}
+
+/**
  * Extract a min/max annual salary range from a raw salary string, in whatever
  * currency it is written. The caller knows the currency: `salaryFields` takes
  * dollars only.
@@ -205,7 +217,8 @@ function isPayTail(tail: string, period: string): boolean {
  */
 export function parseSalaryRange(raw: string): ParsedSalaryRange {
   const none = { annualizedFromHourly: false };
-  const range = RANGE_RE.exec(raw);
+  const text = shortGaps(raw);
+  const range = RANGE_RE.exec(text);
   if (!range) return none;
   const [, label, before, low, lowK, after, lowPeriod, highBefore, high, highK, highAfter] = range;
   const highPeriod = range[11];
@@ -217,8 +230,9 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   // Two bare numbers with nothing that says money are not pay.
   if (!before && !highBefore && !foreign && !lowK && !highK && !period) return none;
   if (OTHER_PERIOD_RE.test(period)) return none;
-  if (!period && [HOURLY_RE, OTHER_PERIOD_RE, PIECE_RE].some((unit) => unit.test(raw))) return none;
-  const tail = raw.slice(range[0].length);
+  if (!period && [HOURLY_RE, OTHER_PERIOD_RE, PIECE_RE].some((unit) => unit.test(text)))
+    return none;
+  const tail = text.slice(range[0].length);
   if (!isPayTail(tail, period)) return none;
   if (foreign) {
     // A decimal comma read as grouping would make "75,50" a hundred times too high.

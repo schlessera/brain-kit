@@ -162,6 +162,22 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     ).toEqual([[...stored]]);
   });
 
+  test.each(["dice", "builtin", "nodesk"] as const)(
+    "%s: padded pay is read, and stored as it was shown (#6876)",
+    async (source) => {
+      const board = BROWSER_BOARDS.find((entry) => entry.source === source)!;
+      const shown = `$40/hr${" ".repeat(40)}-\u00a0\u00a0\u00a0\u00a0$55/hr`;
+      const captured = page(Object.values(board.listing)[0]);
+      const { rows } = await run(board, {
+        listing: captured.replaceAll(written[source], () => shown),
+      });
+
+      expect(rows.map((r) => [r.salary_min, r.salary_max, r.salary_raw])).toEqual([
+        [7_654_400, 10_524_800, `${shown} [annualized from hourly]`],
+      ]);
+    },
+  );
+
   test("dice: a label with no amount leaves the salary to the card's lines (#2494)", async () => {
     const board = BROWSER_BOARDS.find((entry) => entry.source === "dice")!;
     const listing = fixture("boards/dice/rendered-card.html").replace(
