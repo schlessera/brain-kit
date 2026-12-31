@@ -732,8 +732,11 @@ function missesCalls(
   if (!live.isStreaming || holdsAnyCall(saved, live.toolCalls)) return false;
   if (compatibleToolOrder(live.toolCalls, saved.toolCalls))
     return saved.toolCalls.length > live.toolCalls.length && !drawnText(saved);
-  if (samePrompt && includesDrawnText(drawnText(saved), drawnText(live))) return true;
-  return samePlace && !saved.turnId && (!drawnText(live) || !drawnText(saved));
+  const same = samePlace && !saved.turnId;
+  if (same && (!drawnText(live) || !drawnText(saved))) return true;
+  // A call still without its input can be a saved one's first frame.
+  const known = same && live.toolCalls.some((t) => t.status !== "streaming");
+  return (samePrompt || known) && includesDrawnText(drawnText(saved), drawnText(live));
 }
 
 /**

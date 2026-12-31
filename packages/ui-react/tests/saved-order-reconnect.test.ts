@@ -830,6 +830,31 @@ test("#6832 the next turn's text moves off its reply once history catches up wit
 });
 
 for (const backend of BACKENDS)
+  for (const kind of ["approval", "call"])
+    test(`#6832 an unsaved ${kind} below a call the page missed stays on the next turn, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.say("Oars out. ");
+      h.leave();
+      await h.end();
+      h.greet();
+      h.prompt("two", "Row", "elsewhere");
+      h.say("Past the rocks we go again. ");
+      h.leave();
+      h.call("mast");
+      h.greet();
+      h.finish("mast", "Raised");
+      h.lag();
+      const wind = h.call("wind", "Bash", { command: "row" });
+      if (kind === "approval") h.approval(wind);
+      h.finish("wind");
+      await h.history();
+      expect(h.drawn().join(""), "NOTHING_LOST").toBe(
+        "> Set sailOars out. > RowPast the rocks we go again. [mast][wind]",
+      );
+    });
+
+for (const backend of BACKENDS)
   test(`#6832 an unsaved approval below a missed step with text joins that step, ${backend}`, async () => {
     const h = voyage(backend);
     h.leave();
@@ -1365,6 +1390,151 @@ for (const backend of BACKENDS) {
     await h.end();
     await h.history();
     expect(h.drawn().join(""), "SAVED_ONCE").toBe(both);
+  });
+}
+
+for (const backend of BACKENDS) {
+  test(`#6832 a turn that goes on after a waiting question the page missed runs, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.greet(false);
+    h.finish(h.call("oars").id);
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+    expect(h.drawn().at(-1)).toBe("[oars]{sail}");
+  });
+
+  test(`#6832 an approval below a waiting question the page missed is part of its reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.greet();
+    h.approval(h.call("wind", "Bash", { command: "row" }));
+    await h.history();
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+    expect(h.buffer().messages.filter((m) => m.isStreaming)).toHaveLength(1);
+    expect(h.drawn().join(""), "ONE_REPLY").toContain("[wind]");
+  });
+
+  test(`#6832 a call below a waiting question the page missed joins its reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.say("Mast up. ");
+    h.greet();
+    h.call("wind");
+    h.leave();
+    h.finish("wind");
+    h.greet();
+    await h.history();
+    expect(h.drawn().join(""), "CALL_ONCE").toBe(
+      backend === "pi"
+        ? "> Set sailOars out. [sail]{sail}Mast up. [wind]"
+        : "> Set sailOars out. [sail]Mast up. [wind]{sail}",
+    );
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+  });
+
+  test(`#6832 a waiting question of the turn that runs is no part of an ended reply above it, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.greet();
+    h.call("wind");
+    h.leave();
+    h.finish("wind");
+    h.greet();
+    await h.history();
+    expect(h.drawn().join(""), "CALL_ONCE").toBe(
+      backend === "pi"
+        ? "> Set sailOars out. > Row[sail]{sail}[wind]"
+        : "> Set sailOars out. > Row[sail][wind]{sail}",
+    );
+    expect(
+      h
+        .buffer()
+        .messages.map((m) => m.isStreaming)
+        .lastIndexOf(true),
+      "RUNS",
+    ).toBe(h.buffer().messages.length - 1);
+  });
+
+  test(`#6832 an approval below a question the page answers for stays in the running reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.finish(h.call("oars").id);
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.lag();
+    h.ask("sail");
+    h.request("sail");
+    await h.history();
+    h.defer("sail");
+    h.lag();
+    h.approval(h.call("wind", "Bash", { command: "row" }));
+    await h.history();
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    const running = h.buffer().messages.filter((m) => m.isStreaming);
+    expect(running, "ONE_REPLY").toHaveLength(1);
+    expect(h.drawn().at(-1), "ONE_REPLY").toContain("[wind]Past the rocks we go again. ");
+  });
+
+  test(`#6832 a full output stays when history shortens it and its call ID was used before, ${backend}`, async () => {
+    const h = voyage(backend);
+    const cargo = "amphora ".repeat(100_000);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.finish(h.call("oars").id, `One ${cargo}`);
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.finish(h.call("oars").id, `Two ${cargo}`);
+    h.leave();
+    await h.end();
+    h.greet(false);
+    await h.history();
+    expect(h.drawn(), "EACH_TURN_ITS_CALL").toEqual(["> Set sail", "[oars]", "> Row", "[oars]"]);
+    // Claude's saved file gives both calls the later result.
+    expect(h.buffer().messages.at(-1)!.toolCalls[0]!.output === `Two ${cargo}`, "FULL_OUTPUT").toBe(
+      true,
+    );
+  });
+
+  test(`#6832 an approval with a call ID used before is drawn once after its turn ends, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.leave();
+    h.approval(h.call("oars", "Bash", { command: "row" }));
+    h.finish("oars");
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.greet();
+    h.approval(h.call("oars", "Bash", { command: "row" }));
+    await h.history();
+    h.finish("oars");
+    h.leave();
+    h.say("Mast up. ");
+    await h.end();
+    h.greet(false);
+    await h.history();
+    expect(h.drawn().join(""), "EACH_CALL_ONCE").toBe("> Set sail[oars]> Row[oars]Mast up. ");
   });
 }
 
