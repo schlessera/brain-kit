@@ -32,7 +32,10 @@ import {
   type GoogleToolResult,
   type GoogleWriteSuccess,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import type { GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import {
+  isGmailMessageOperation,
+  type GoogleLedger,
+} from "@schlessera/brain-common/internal/google-ledger";
 import {
   GMAIL_CONFIRMATION_NOT_SHOWN,
   gmailWriteConfirmation,
@@ -158,7 +161,7 @@ export interface GoogleWriteTurn {
  * dispatch, after all transport waits, and MUST NOT dispatch on an error.
  * It may dispatch at most `dispatches` times (default once), each dispatch
  * acting on one item, which a card-less admission charges to the turn: a
- * modify makes one call per message it changes. A write that needs no call
+ * modify or trash makes one call per message it changes. A write that needs no call
  * (`dispatches: 0`) passes `hooks.check` once instead, and charges nothing;
  * when that check refuses for a hold, the engine waits the hold out and runs
  * `execute` again (#6061), so it must make no request of its own.
@@ -204,7 +207,7 @@ export interface PreparedGoogleWrite {
         ok: false;
         error: GoogleError;
         notDispatched?: true;
-        /** A modify or trash that stopped at a failed call: what changed, and a modify's inverse of exactly that. */
+        /** A modify or trash that stopped at a failed call: what changed, and the inverse of exactly that when it has one. */
         partial?: { result: GmailModifyPartial; inverse?: Record<string, unknown> };
         /** A draft Google answered with that could not be verified: kept as a known target, never executable. */
         unverified?: { id: string };
@@ -217,7 +220,7 @@ export interface PreparedGoogleWrite {
 interface GoogleWriteHooks {
   /** The final admission's live checks with nothing dispatched or charged; only a write prepared with no dispatch may pass it, once. */
   check(): GoogleError | null;
-  /** A modify's message whose call Google confirmed: recorded in its prepared inverse before the next call (#5520). */
+  /** A modify's or reversible trash's message whose call Google confirmed: recorded in its prepared inverse before the next call (#5520). */
   changed(messageId: string): Promise<void>;
   /** Google asked to confirm a dispatched write: null allows it once. */
   confirm(request: McpWriteConfirmation): GoogleError | null;
@@ -1650,11 +1653,11 @@ export function createGoogleWriteEngine(
           checked = true;
           return null;
         },
-        // Only this call's own prepared modify inverse records a change, and only while the call runs.
+        // Only this call's own prepared modify or trash inverse records a change, and only while the call runs.
         changed: async (messageId) => {
-          if (settled || !dispatched || operation !== "gmail.modify" || !inverseId)
-            throw new Error("No prepared modify inverse records this change");
-          // The fence took the call: nothing is recorded, so the modify stops before its next call (#5604 B item 19).
+          if (settled || !dispatched || !isGmailMessageOperation(operation) || !inverseId)
+            throw new Error("No prepared inverse records this change");
+          // The fence took the call: nothing is recorded, so the write stops before its next call (#5604 B item 19).
           if (fenced())
             throw new Error("The disconnect took this call; its change is not recorded");
           await options.state.recordInverseChange(sessionId, inverseId, messageId);
@@ -1734,7 +1737,7 @@ export function createGoogleWriteEngine(
           error("missing_admission", "The prepared write did not reach final admission."),
         );
       if (!outcome.ok && outcome.partial) {
-        // A modify that stopped at a failed call keeps the inverses it earned and only those.
+        // A modify or trash that stopped at a failed call keeps the inverses it earned and only those.
         const partial = outcome.partial;
         if (inverseId && partial.inverse && !fenced()) {
           const id = inverseId,
@@ -1742,7 +1745,7 @@ export function createGoogleWriteEngine(
           try {
             await options.state.narrowInverse(sessionId, id, earned);
           } catch (cause) {
-            // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the
+            // Not confirmed, so unknown, but with exactly what the write earned and its own unknown set: the
             // record of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
             report(`Google partial inverse not kept: ${googleFailureClass(cause)}`);
             await cleanup(
@@ -1877,7 +1880,7 @@ export function createGoogleWriteEngine(
           const changed =
             service === "calendar"
               ? outcome.inverseResult
-              : result.operation === "gmail.modify"
+              : result.operation === "gmail.modify" || result.operation === "gmail.trash"
                 ? result.result.message_ids
                 : [];
           // A draft's record confirmed with another result leaves `confirmed` too (#5604 item 35); only its own stays.

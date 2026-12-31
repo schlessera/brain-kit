@@ -424,7 +424,7 @@ test("Google ledger records a standalone modify's changes in call order and sett
   expect(
     () => ledger.recordStandaloneChange("interrupted", "loom"),
     "STANDALONE_RECORD_ONLY_NEXT",
-  ).toThrow("A modify records only its next planned message as changed");
+  ).toThrow("A write records only its next planned message as changed");
   ledger.recordStandaloneChange("interrupted", "hall");
   ledger.recordStandaloneChange("interrupted", "loom");
   expect(

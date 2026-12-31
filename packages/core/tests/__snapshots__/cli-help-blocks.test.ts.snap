@@ -353,7 +353,7 @@ gmail modify and gmail draft create run card-less only under the policy's
 google.standalone.reversible: allow, with BRAIN_GOOGLE_LEDGER set, in a
 standalone home: a host home refuses them, as it refuses disconnect. A draft
 update needs a hosted card, and draft reply a hosted conversation. Send and
-trash always need the owner's card in a hosted conversation, so they refuse
+trash run only in a hosted conversation, so they refuse
 here before any credential, ledger or request. Writes lists the undo record
 BRAIN_GOOGLE_LEDGER keeps for each such write: its state, and why and when one
 whose record could not be read was set aside. Approvals and writes read that

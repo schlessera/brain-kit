@@ -63,6 +63,7 @@ import {
 import { classifyGoogleCall, lowestGoogleEffect, type GoogleCallFacts } from "./classify.js";
 import {
   effectiveGoogleMode,
+  googleModeClass,
   GOOGLE_POLICY_BOUNDS,
   isGoogleAccountAddress,
   GooglePolicySchema,
@@ -311,8 +312,12 @@ const REFUSALS: Record<
   },
   class_denied: {
     code: "policy_denied",
-    message: (detail) =>
-      `The governance policy denies ${detail.effect} Google calls (google.modes.${detail.effect}: deny); ${unchanged(detail)}.`,
+    message: (detail) => {
+      const governing = detail.operation
+        ? googleModeClass(detail.operation, detail.effect)
+        : detail.effect;
+      return `The governance policy denies ${governing} Google calls (google.modes.${governing}: deny); ${unchanged(detail)}.`;
+    },
   },
   operation_denied: {
     code: "policy_denied",

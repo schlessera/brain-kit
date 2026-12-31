@@ -4,7 +4,8 @@
  * kept by id, with `update_draft`'s merge semantics, and a thread lists its
  * drafts' messages as Gmail's does. `send_message` keeps each input it is
  * sent (`sent`) and files the message it sends; `trash_message` moves a
- * message to TRASH. Every shape follows Google's public reference by hand;
+ * message to TRASH, out of INBOX, and `untrash_message` takes TRASH off without
+ * putting INBOX back, as #4214's receipt saw. Every shape follows Google's public reference by hand;
  * live shapes are NOT-CHECKED. A reply draft stores the body it is sent with a
  * quote of the original appended in this fake's own style ({@link googleQuote}),
  * never one the host composes.
@@ -33,7 +34,13 @@ export function googleQuote(body: string, original: McpMessage): string {
   return `${body}\r\n\r\nOn 2026-07-12, ${original.sender} wrote:\r\n${quoted}`;
 }
 
-export function ithacaMailbox() {
+export function ithacaMailbox({ omitEmptyLabels = false }: { omitEmptyLabels?: boolean } = {}) {
+  /** A message as answered: with `omitEmptyLabels`, one that holds no label carries no `labelIds`, as ProtoJSON writes it. */
+  const answered = <T extends { labelIds?: string[] }>(message: T): T => {
+    const copy = structuredClone(message);
+    if (omitEmptyLabels && copy.labelIds?.length === 0) delete copy.labelIds;
+    return copy;
+  };
   const messages = new Map<string, McpMessage>([
     [
       HALL,
@@ -116,14 +123,14 @@ export function ithacaMailbox() {
       case "get_message": {
         const draft = [...drafts.values()].find((item) => item.messageId === id);
         const found = messages.get(id) ?? (draft ? draftMessage(draft) : undefined);
-        return found ? { data: structuredClone(found) } : { result: { isError: true } };
+        return found ? { data: answered(found) } : { result: { isError: true } };
       }
       case "get_thread": {
         const thread = [...messages.values(), ...[...drafts.values()].map(draftMessage)].filter(
           (message) => message.threadId === id,
         );
         return thread.length
-          ? { data: { id, messages: structuredClone(thread), messageCount: thread.length } }
+          ? { data: { id, messages: thread.map(answered), messageCount: thread.length } }
           : { result: { isError: true } };
       }
       case "get_draft": {
@@ -223,6 +230,12 @@ export function ithacaMailbox() {
         message.labelIds = [
           ...new Set([...(message.labelIds ?? []).filter((label) => label !== "INBOX"), "TRASH"]),
         ];
+        return { data: {} };
+      }
+      case "untrash_message": {
+        const message = messages.get(id);
+        if (!message) return { result: { isError: true } };
+        message.labelIds = (message.labelIds ?? []).filter((label) => label !== "TRASH");
         return { data: {} };
       }
     }
