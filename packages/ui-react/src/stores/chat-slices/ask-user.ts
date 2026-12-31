@@ -34,6 +34,7 @@ export function drawAsk(
   rows: ChatMessage[],
   exchange: AskUserExchange,
   runningTurn?: string,
+  unsure = false,
 ): void {
   const last = rows.findLastIndex((m) => m.role === "assistant");
   // An awaiting question outlives its turn, unless the host says that it runs.
@@ -47,12 +48,12 @@ export function drawAsk(
   }
   const row = rows[at];
   if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
-  else drawAskShell(rows, exchange);
+  else drawAskShell(rows, exchange, unsure);
 }
 
 /** Full history can end on this turn's prompt before its tool is published.
  * Keep the question after the prompt, never on a previous turn's answer. */
-function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
+function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange, unsure = false): void {
   const shell: ChatMessage = {
     // A prompt published after the card gives it a new timeline position.
     id: JSON.stringify([
@@ -74,7 +75,7 @@ function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
   };
   // The host marks a question whose turn ended as awaiting. Any other one
   // holds its turn open.
-  insertRequestShell(rows, shell, !exchange.awaiting);
+  insertRequestShell(rows, shell, !exchange.awaiting, unsure);
 }
 
 /**
@@ -175,7 +176,8 @@ function addExchange(
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
   const msgs = messages.map((m) => endAwaiting(m, exchange.turnId));
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
-    drawAsk(msgs, exchange, runningTurn);
+    // The host names the running turn only if one chat runs.
+    drawAsk(msgs, exchange, runningTurn, exchange.awaiting && !runningTurn);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   retireOthers(msgs, exchange);
   return { messages: msgs, askUser: slotFor(chat.askUser, exchange, awaiting) };

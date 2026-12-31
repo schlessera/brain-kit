@@ -133,8 +133,15 @@ export function requestReplyIndex(
 /** The last row is the latest turn's: its Retry is offered there. A request
  * still awaiting an answer from an older turn must leave the live reply last.
  * `running` says the request's own turn is running: a reply drawn as running
- * for another turn ended while the page was away, and the request follows it. */
-export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, running = false): void {
+ * for another turn ended while the page was away, and the request follows it.
+ * `unsure` says the host named no running turn. The request can then be the one
+ * thing the page has of the turn its own prompt started, and stays below it. */
+export function insertRequestShell(
+  rows: ChatMessage[],
+  shell: ChatMessage,
+  running = false,
+  unsure = false,
+): void {
   let at = rows.findLastIndex((m) => m.isStreaming);
   const drawnTurn = at === -1 ? undefined : replyTurnAt(rows, at);
   if (at === -1 || (running && shell.turnId && drawnTurn && drawnTurn !== shell.turnId))
@@ -142,7 +149,7 @@ export function insertRequestShell(rows: ChatMessage[], shell: ChatMessage, runn
   else {
     const reply = rows[at]!;
     shell = { ...shell, openReplyId: reply.id };
-    if (rows[at - 1]?.role === "user") at--;
+    if (rows[at - 1]?.role === "user" && !(unsure && reply.requestId)) at--;
   }
   rows.splice(at, 0, shell);
 }
@@ -179,7 +186,7 @@ export function joinShell(shell: ChatMessage, reply: ChatMessage, below = false)
     m.parts.flatMap((part): MessagePart[] => {
       if (part.kind !== "tool") return [part];
       const toolIndex = toolCalls.indexOf(m.toolCalls[part.toolIndex]!);
-      return toolIndex < 0 ? [] : [{ kind: "tool", toolIndex }];
+      return toolIndex < 0 ? [] : [{ ...part, toolIndex }];
     });
   const exchanges = order(asks ?? [], reply.askUserExchanges ?? []);
   return {

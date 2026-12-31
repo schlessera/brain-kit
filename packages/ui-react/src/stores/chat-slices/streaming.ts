@@ -7,7 +7,7 @@ import { rewriteLinkDestinations } from "@schlessera/brain-ui-sdk/internal/clien
 import { rebaseBlocks, rewriteTexts } from "../../lib/promoted-links.js";
 import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { withoutRetry } from "./buffers.js";
+import { isLaterTurn, withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
 import {
   joinEndedShell,
@@ -239,7 +239,10 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
     stampTurn: (key, turnId) =>
       mutateLastAssistant(
         key,
-        (last) => (last.isStreaming && !last.turnId ? { ...last, turnId } : last),
+        (last) =>
+          last.isStreaming && !last.turnId && !isLaterTurn(last, turnId)
+            ? { ...last, turnId }
+            : last,
         undefined,
         turnId,
       ),
@@ -279,7 +282,10 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
 
     stampToolTurn: (key, toolUseId, turnId) =>
       mutateToolHolder(key, toolUseId, (holder) =>
-        holder.isStreaming && !holder.turnId && holder.toolCalls.some((t) => t.id === toolUseId)
+        holder.isStreaming &&
+        !holder.turnId &&
+        !isLaterTurn(holder, turnId) &&
+        holder.toolCalls.some((t) => t.id === toolUseId)
           ? { ...holder, turnId }
           : holder,
       ),

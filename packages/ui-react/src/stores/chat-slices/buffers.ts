@@ -3,7 +3,7 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
-import { replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
+import { drawnTurnOf, replyTurnAt, requestReplyIndex, supersededRow } from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
 
@@ -42,17 +42,51 @@ export function emptyChat(): SessionChat {
   return { messages: [], isStreaming: false, askUser: null, lastTouched: Date.now() };
 }
 
+/**
+ * A page that missed a turn's end draws the next turn's frames on the same row.
+ * `later` is where they start in this part, so that history can part the two
+ * turns. Drawing ignores it, and it is never sent.
+ */
+type DrawnPart = MessagePart & { later?: number };
+
+export const laterFrom = (part: MessagePart): number | undefined => (part as DrawnPart).later;
+
+/** The part, with the mark that a later turn's frames start at `later` in it. */
+export function markLater<P extends MessagePart>(part: P, later: number | undefined): P {
+  return later === undefined ? part : { ...part, later };
+}
+
+/** Whether `turnId` is another turn than the one the row is drawn for. */
+export function isLaterTurn(row: ChatMessage, turnId: string | undefined): boolean {
+  const own = drawnTurnOf(row);
+  return !!turnId && !!own && own !== turnId;
+}
+
+/** The part of a text from `start` to `end`. A mark keeps its place. */
+export function cutText<P extends Exclude<MessagePart, { kind: "tool" }>>(
+  part: P,
+  start: number,
+  end = part.text.length,
+): P {
+  const { later, ...rest } = part as P & DrawnPart;
+  const text = part.text.slice(start, end);
+  const from = later === undefined || later >= end ? undefined : Math.max(later - start, 0);
+  return markLater({ ...rest, text } as unknown as P, from);
+}
+
 /** Append text to the last part if it has the same kind, else start a new part. */
 export function appendPart(
   parts: MessagePart[],
   kind: "thinking" | "text",
   text: string,
+  later = false,
 ): MessagePart[] {
   const last = parts[parts.length - 1];
   if (last && last.kind === kind) {
-    return [...parts.slice(0, -1), { kind, text: last.text + text }];
+    const from = laterFrom(last) ?? (later ? last.text.length : undefined);
+    return [...parts.slice(0, -1), markLater({ kind, text: last.text + text }, from)];
   }
-  return [...parts, { kind, text }];
+  return [...parts, markLater({ kind, text }, later ? 0 : undefined)];
 }
 
 /** The message with no retry notice: the turn moved on, or ended. */

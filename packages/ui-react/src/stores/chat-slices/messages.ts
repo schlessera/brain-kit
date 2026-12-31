@@ -7,7 +7,7 @@ import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { settleReceivedAsk } from "./ask-user.js";
 import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { appendPart, withoutRetry } from "./buffers.js";
+import { appendPart, isLaterTurn, markLater, withoutRetry } from "./buffers.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -122,7 +122,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         (last) => ({
           ...withoutRetry(last),
           content: last.content + text,
-          parts: appendPart(last.parts, "text", text),
+          parts: appendPart(last.parts, "text", text, isLaterTurn(last, turnId)),
         }),
         undefined,
         turnId,
@@ -163,7 +163,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         (last) => ({
           ...withoutRetry(last),
           thinking: (last.thinking || "") + text,
-          parts: appendPart(last.parts, "thinking", text),
+          parts: appendPart(last.parts, "thinking", text, isLaterTurn(last, turnId)),
         }),
         undefined,
         turnId,
@@ -189,7 +189,13 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
             return { ...last, toolCalls: last.toolCalls.with(saved, call) };
           return {
             ...last,
-            parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
+            parts: [
+              ...last.parts,
+              markLater(
+                { kind: "tool", toolIndex: last.toolCalls.length },
+                isLaterTurn(last, turnId) ? 0 : undefined,
+              ),
+            ],
             toolCalls: [...last.toolCalls, call],
           };
         },

@@ -23,7 +23,14 @@ import {
 } from "./turn-reply.js";
 import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
+import {
+  appendPart,
+  cutText,
+  emptyChat,
+  evictStale,
+  laterFrom,
+  revokeAttachmentUrls,
+} from "./buffers.js";
 import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import { savedCallMatches, savedInputMatches } from "../../lib/saved-input.js";
@@ -494,7 +501,7 @@ function withCalls(reply: ChatMessage, toolCalls: ToolCall[]): ChatMessage {
   const parts = reply.parts.flatMap((part): MessagePart[] => {
     if (part.kind !== "tool") return [part];
     const toolIndex = toolCalls.indexOf(reply.toolCalls[part.toolIndex]!);
-    return toolIndex < 0 ? [] : [{ kind: "tool", toolIndex }];
+    return toolIndex < 0 ? [] : [{ ...part, toolIndex }];
   });
   return { ...reply, toolCalls, parts };
 }
@@ -502,53 +509,22 @@ function withCalls(reply: ChatMessage, toolCalls: ToolCall[]): ChatMessage {
 /**
  * The page missed the end of `reply`, whose turn is saved in full, and has
  * drawn what came since on it. That belongs to a later turn: split it off.
- * `above` are the rows of the same turn that `reply` goes on from.
  */
-function splitLater(
-  above: ChatMessage[],
-  reply: ChatMessage,
-  saved: ChatMessage[],
-): [ChatMessage, ChatMessage?] {
-  const isSaved = (t: ToolCall) => saved.some((m) => holdsAnyCall(m, [t]));
-  if (reply.content === saved.at(-1)!.content && reply.toolCalls.every(isSaved)) return [reply];
-  if (saved.some(isClipped)) return [reply];
-  const whole = [...above, reply].reduce(
-    ({ content, toolCalls, parts }, m) => ({
-      content: content + m.content,
-      toolCalls: [...toolCalls, ...m.toolCalls],
-      parts: [
-        ...parts,
-        ...m.parts.map((p) =>
-          p.kind === "tool" ? { ...p, toolIndex: p.toolIndex + toolCalls.length } : p,
-        ),
-      ],
-    }),
-    { content: "", toolCalls: [] as ToolCall[], parts: [] as MessagePart[] },
-  );
-  let skip = savedText(whole, saved) - above.map(drawnText).join("").length;
+function splitLater(reply: ChatMessage, saved: ChatMessage[]): [ChatMessage, ChatMessage?] {
+  // A clipped reply does not tell which calls it has.
+  const isSaved = (t: ToolCall) => saved.some((m) => holdsAnyCall(m, [t]) || isClipped(m));
   const own: MessagePart[] = [];
-  let later: MessagePart[] = [];
+  const later: MessagePart[] = [];
   for (const part of reply.parts) {
-    if (part.kind === "tool" && isSaved(reply.toolCalls[part.toolIndex]!)) {
-      own.push(...later.splice(0), part);
+    const from = laterFrom(part);
+    if (part.kind === "tool") {
+      (from === undefined && isSaved(reply.toolCalls[part.toolIndex]!) ? own : later).push(part);
       continue;
     }
-    if (part.kind !== "text") {
-      (part.kind === "tool" || later.length ? later : own).push(part);
-      continue;
-    }
-    const [text, rest] = [
-      part.text.slice(0, Math.max(skip, 0)),
-      part.text.slice(Math.max(skip, 0)),
-    ];
-    skip -= part.text.length;
-    if (text) own.push({ ...part, text });
-    if (rest) later.push({ ...part, text: rest });
+    if (from !== 0) own.push(cutText(part, 0, from));
+    if (from !== undefined) later.push({ kind: part.kind, text: part.text.slice(from) });
   }
-  // The reply can hold its own text in another order than history does.
-  const text = saved.map(drawnText).join("");
-  if (later.every((p) => p.kind !== "tool" && (p.kind !== "text" || text.includes(p.text.trim()))))
-    return [reply];
+  if (!later.length) return [reply];
   const holding = (m: ChatMessage, parts: MessagePart[]): ChatMessage => {
     const texts = (kind: "text" | "thinking") =>
       parts.flatMap((p) => (p.kind === kind ? [p.text] : [])).join("");
@@ -561,7 +537,7 @@ function splitLater(
       content: texts("text"),
       thinking: texts("thinking"),
       toolCalls,
-      parts: parts.map((p) => (p.kind === "tool" ? { ...p, toolIndex: toolIndex++ } : p)),
+      parts: parts.map((p) => (p.kind === "tool" ? { kind: "tool", toolIndex: toolIndex++ } : p)),
     };
   };
   return [
@@ -614,7 +590,7 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
     }
     // Nothing runs once history ends on a turn it names.
     if (!next.at(-1)!.turnId) {
-      const [own, later] = splitLater(rows.slice(from, to), rows[to]!, [...steps, last]);
+      const [own, later] = splitLater(rows[to]!, [...steps, last]);
       // The page can have drawn more of the running turn below it.
       const prompted = rows.findIndex((m, i) => i > to && m.role === "user");
       const below = rows.slice(to + 1, prompted < 0 ? undefined : prompted);
@@ -625,7 +601,7 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
         );
         rows = [
           ...rows.slice(0, to),
-          own,
+          { ...own, isStreaming: false },
           { ...reply, isStreaming: true },
           ...rows.slice(to + 1 + below.length),
         ];
@@ -744,12 +720,20 @@ function missesText(live: ChatMessage, saved: ChatMessage): boolean {
 }
 
 /** The page missed every call saved before the ones, or the text, it draws. Text
- * is saved before the call below it, so a step without text has it below. */
-function missesCalls(live: ChatMessage, saved: ChatMessage, samePrompt: boolean): boolean {
+ * is saved before the call below it, so a step without text has it below. Below
+ * the same prompt, a step that names no turn is the running turn's. If one of the
+ * two has no text, nothing says that they are the same step: the reply goes on. */
+function missesCalls(
+  live: ChatMessage,
+  saved: ChatMessage,
+  samePrompt: boolean,
+  samePlace: boolean,
+): boolean {
   if (!live.isStreaming || holdsAnyCall(saved, live.toolCalls)) return false;
-  return compatibleToolOrder(live.toolCalls, saved.toolCalls)
-    ? saved.toolCalls.length > live.toolCalls.length && !drawnText(saved)
-    : samePrompt && includesDrawnText(drawnText(saved), drawnText(live));
+  if (compatibleToolOrder(live.toolCalls, saved.toolCalls))
+    return saved.toolCalls.length > live.toolCalls.length && !drawnText(saved);
+  if (samePrompt && includesDrawnText(drawnText(saved), drawnText(live))) return true;
+  return samePlace && !saved.turnId && (!drawnText(live) || !drawnText(saved));
 }
 
 /**
@@ -791,8 +775,8 @@ function keepDrawnMessages(
   const prompt = promptAbove(next);
   const drawnPrompt = promptAbove(previous.messages);
   // A prompt taken from history is no sign that the reply below it is the same.
-  const samePrompt =
-    drawnPrompt?.content === prompt?.content && (!prompt || drawnPrompt !== prompt);
+  const samePlace = drawnPrompt?.content === prompt?.content;
+  const samePrompt = samePlace && (!prompt || drawnPrompt !== prompt);
   const sameReply = !!split && samePrompt;
   const steps = split
     ? next
@@ -810,7 +794,7 @@ function keepDrawnMessages(
           : i === tail &&
               i === start &&
               (missesText(drawn!, received) ||
-                missesCalls(drawn!, received, samePrompt && prompt !== undefined))
+                missesCalls(drawn!, received, !!prompt && samePrompt, !!prompt && samePlace))
             ? afterPublishedSteps(drawn!, [], received, true)
             : previous.messages[i];
       if (!old || old.role !== received.role) return received;
@@ -1086,12 +1070,7 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
             if (offset >= 0 || needle.startsWith(part.text)) {
               at = index;
               if (offset > 0) {
-                parts.splice(
-                  index,
-                  1,
-                  { ...part, text: part.text.slice(0, offset) },
-                  { ...part, text: part.text.slice(offset) },
-                );
+                parts.splice(index, 1, cutText(part, 0, offset), cutText(part, offset));
                 at++;
               }
             }
@@ -1324,7 +1303,12 @@ function afterPublishedSteps(
     sameReply ||
     skip.text > 0 ||
     live.askUserExchanges?.some((e) => last.toolCalls.some((t) => t.id === e.requestId)) ||
-    missesCalls({ ...live, toolCalls: live.toolCalls.filter((t) => !ids.has(t.id)) }, last, false);
+    missesCalls(
+      { ...live, toolCalls: live.toolCalls.filter((t) => !ids.has(t.id)) },
+      last,
+      false,
+      false,
+    );
   const grows = skip.text < drawnText(live).length;
   const toolCalls = (joins ? last.toolCalls : []).map(
     (t) => live.toolCalls.find((d) => d.id === t.id) ?? t,
@@ -1336,9 +1320,9 @@ function afterPublishedSteps(
       if (ids.has(call.id) || toolCalls.includes(call)) continue;
       parts.push({ kind: "tool", toolIndex: toolCalls.push(call) - 1 });
     } else {
-      const remaining = part.text.slice(skip[part.kind]);
-      skip[part.kind] -= part.text.length - remaining.length;
-      if (remaining) parts.push({ ...part, text: remaining });
+      const rest = cutText(part, skip[part.kind]);
+      skip[part.kind] -= part.text.length - rest.text.length;
+      if (rest.text) parts.push(rest);
     }
   }
   // A call can stand on its row without a place in the text.
