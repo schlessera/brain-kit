@@ -8,6 +8,7 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -433,28 +434,70 @@ test("a process table that cannot be listed is a failure, not an empty one", () 
   ).toThrow("ENOENT");
 });
 
-/** A worker whose process readings, and whose cgroup's, fail when the test says so. */
-async function unreadable(script: string, cgroup?: WorkerCgroup) {
-  const fault = { table: false, hidden: [] as number[] },
-    signalled = new Set<number>();
-  const worker = await runWorkerStepsAsync(
+/**
+ * A worker that is read as it is, but from a table of its own with `beside` and nothing else of this machine.
+ *
+ * A failure that is held for the whole wait leaves other suites time to start a program that nothing here can tell
+ * apart, and that would rightly hold up this worker too. `script` must start no other process: it would not be seen.
+ */
+function alone(
+  script: string,
+  {
+    more = {},
+    cgroup,
+    beside = [],
+    reading = (read) => read(),
+  }: {
+    more?: Partial<WorkerLaunch>;
+    cgroup?: WorkerCgroup;
+    beside?: number[];
+    reading?: (read: () => ReturnType<typeof ownedProcesses>) => ReturnType<typeof ownedProcesses>;
+  } = {},
+): Promise<LaunchedWorker> {
+  const proc = mkdtempSync(join(root, "own-proc-"));
+  const show = (pid: number) => symlinkSync(`/proc/${pid}`, join(proc, String(pid)));
+  beside.forEach(show);
+  let shown = false;
+  return runWorkerStepsAsync(
     launchUnconfinedWorkerSteps(
-      launching(script),
+      launching(script, more),
       unconfinedLimitsPlan(workerLimitsPlan({})),
       cgroup,
-      (...args) => {
-        if (fault.table) throw Object.assign(new Error("Scylla"), { code: "EACCES" });
-        const found = ownedProcesses(...args);
-        return { ...found, unsettled: [...found.unsettled, ...fault.hidden] };
-      },
+      (leader, since, mark, known) =>
+        reading(() => {
+          if (!shown) show(leader);
+          shown = true;
+          return ownedProcesses(leader, since, mark, known, proc);
+        }),
     ),
   );
+}
+
+/** A worker whose process readings, and whose cgroup's, fail when the test says so. */
+async function unreadable(script: string, cgroup?: WorkerCgroup, beside?: number[]) {
+  const fault = { table: false, hidden: [] as number[] },
+    signalled = new Set<number>();
+  const worker = await alone(script, {
+    ...(cgroup ? { cgroup } : {}),
+    ...(beside ? { beside } : {}),
+    reading: (read) => {
+      if (fault.table) throw Object.assign(new Error("Scylla"), { code: "EACCES" });
+      const found = read();
+      return { ...found, unsettled: [...found.unsettled, ...fault.hidden] };
+    },
+  });
   const real = process.kill.bind(process);
   const kill = spyOn(process, "kill").mockImplementation((pid, signal) => {
     if (signal) signalled.add(pid);
     return real(pid, signal);
   });
-  return { worker, fault, signalled, restore: () => kill.mockRestore() };
+  /** Ends the faults too: a clean-up that still met one would report itself in place of the failed assertion. */
+  const restore = () => {
+    fault.table = false;
+    fault.hidden = [];
+    kill.mockRestore();
+  };
+  return { worker, fault, signalled, restore };
 }
 const refusal = (worker: LaunchedWorker) =>
   worker.exited.then(
@@ -465,9 +508,12 @@ const refusal = (worker: LaunchedWorker) =>
 test("an end that could not be read is reported as unconfirmed, and confirmed by a later close", async () => {
   // The unrelated process is this test's own: an end must never signal what it cannot tell apart.
   const unrelated = Bun.spawn(["/bin/sleep", "600"]);
-  const other = await launch("read line", { chatKey: "claude:pylos" });
+  const other = await alone("read line", { more: { chatKey: "claude:pylos" } });
   const [kept] = roots();
-  const { worker, fault, signalled, restore } = await unreadable("read line");
+  const { worker, fault, signalled, restore } = await unreadable("read line", undefined, [
+    unrelated.pid,
+    other.pid,
+  ]);
   try {
     fault.hidden = [unrelated.pid];
     worker.kill("SIGKILL");
@@ -485,6 +531,7 @@ test("an end that could not be read is reported as unconfirmed, and confirmed by
     expect(roots()).toEqual([kept!]);
     expect(alive(unrelated.pid)).toBe(true);
     expect(alive(other.pid)).toBe(true);
+    expect(signalled.has(other.pid), "OTHER_WORKER_SIGNALLED").toBe(false);
     // Confirmed once: a further call reads nothing, so it cannot find another program's processes.
     fault.table = true;
     await error!.close!();
@@ -528,12 +575,21 @@ test("a read error that passes within the wait is not reported", async () => {
 });
 
 test("a pause is not confirmed while a process could not be read", async () => {
-  const { worker, fault, restore } = await unreadable("read line");
+  const { worker, fault, signalled, restore } = await unreadable("read line");
+  const UNKNOWN = 9_000_040;
   try {
     fault.table = true;
     expect(() => worker.freeze()).toThrow("did not confirm their frozen state");
     fault.table = false;
-    expect(worker.freeze()).toBe(true);
+    // One that could not be told apart: the worker itself is stopped, and that is not enough.
+    fault.hidden = [UNKNOWN];
+    expect(() => worker.freeze(), "UNKNOWN_PROCESS_PAUSED").toThrow(
+      "did not confirm their frozen state",
+    );
+    expect(signalled.has(worker.pid), "WORKER_STOPPED").toBe(true);
+    expect(signalled.has(UNKNOWN), "UNKNOWN_PROCESS_SIGNALLED").toBe(false);
+    fault.hidden = [];
+    expect(worker.freeze(), "PAUSE_CONFIRMED_ONCE_ALL_IS_READ").toBe(true);
   } finally {
     restore();
     worker.kill("SIGKILL");
