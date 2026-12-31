@@ -7,7 +7,7 @@
  */
 import { expect, test } from "bun:test";
 import type { Database, Statement } from "bun:sqlite";
-import { draftReferencedBytes } from "../src/attachments/store.js";
+import { draftReferencedBytes, poolCharged } from "../src/attachments/store.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
@@ -282,6 +282,22 @@ test("a draft save's byte total reads only draft and outgoing references and the
       "SEARCH attachment_files USING INDEX sqlite_autoindex_attachment_files_1 (file_id=?)",
       "SEARCH attachment_refs USING INDEX attachment_refs_owner (owner=?)",
     ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("an upload's admission reads the pool's stored total, never the originals (#6886)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const [charge] = recorded(db, () => {
+      poolCharged(db);
+    });
+    const steps = plan(db, charge!.sql, charge!.params);
+    expect(
+      steps.filter((step) => /^(SCAN|SEARCH) attachment_(files|pool)( |$)/.test(step)),
+      "POOL_CHARGE_READS_THE_TOTAL",
+    ).toEqual(["SEARCH attachment_pool USING INTEGER PRIMARY KEY (rowid=?)"]);
   } finally {
     db.close();
   }

@@ -31,6 +31,7 @@ import { legacyOutgoing, nextSnapshots, snapshotFiles } from "./snapshot-list.js
 import {
   addRef,
   attachmentUploadedBy,
+  correctPoolTotal,
   draftEnvelope,
   draftReferencedBytes,
   FILE_ID,
@@ -48,6 +49,7 @@ import {
   toAttachmentFile,
   type AttachmentOwner,
   type NewAttachment,
+  type PoolCorrection,
 } from "../attachments/store.js";
 import {
   createPhotoSetStore,
@@ -274,6 +276,8 @@ export interface DraftStore extends PhotoSetStore {
   releaseReservation(reservationId: string): void;
   /** Boot: drop reservations another server instance left behind. */
   discardReservations(instanceId: string): void;
+  /** Boot: correct the pool's stored total if it drifted; null when it was right. */
+  correctPoolTotal(): PoolCorrection | null;
   /** Sweep step 1: mark eligible unreferenced files `deleting` and return them. */
   sweepMark(): Array<{ fileId: string; state: "deleting" | "missing" }>;
   /** Sweep step 2: forget files whose directories are gone. */
@@ -413,6 +417,7 @@ export const DRAFT_WRITE_METHODS = [
   "commitAttachment",
   "releaseReservation",
   "discardReservations",
+  "correctPoolTotal",
   "sweepMark",
   "sweepForget",
   "markMissing",
@@ -1544,6 +1549,10 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
 
     discardReservations(instanceId) {
       db.query("DELETE FROM attachment_reservations WHERE instance_id <> ?").run(instanceId);
+    },
+
+    correctPoolTotal() {
+      return db.transaction(() => correctPoolTotal(db, now())).immediate();
     },
 
     sweepMark() {
