@@ -68,7 +68,12 @@ as `[[people/ithaca]]`), external/scheme URLs and fragment links are left
 untouched. Known limits: a bare `[[<slug>]]` refuses conservatively even when
 another note shares that basename (use full paths), bare `[[status]]` is not
 detected, and plain unlinked prose cannot be detected automatically. Bookings use the scaffold's
-four-column Contacts table. Preparation can contain owner prose. Its managed
+four-column Contacts table. When a later booking supplies `contact.details` for
+a unique same-role contact whose Notes cell is blank or exact lowercase
+`unknown`, only that Notes cell is enriched in place while preserving
+Relationship, spacing, line endings and other rows; any authored Notes text,
+role mismatch or duplicate row refuses as `conflicting-contact` with recovery
+guidance (omit `contact.details` to keep existing Notes, or edit the row). Preparation can contain owner prose. Its managed
 `## Upcoming calls` section holds one bullet per confirmed round, for
 example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.
 For a rebooking or cancellation use that round ID. On non-closing events, any

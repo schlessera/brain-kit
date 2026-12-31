@@ -1536,3 +1536,163 @@ test("blank optional fields keep consistency, focus and non-string/falsy refusal
     applied: [],
   });
 });
+
+test("contact placeholder notes enrich in place while preserving relationship, spacing, CRLF and earlier sections", async () => {
+  // 1. Book without details (writes unknown), then rebook with details -> enriches Notes cell only.
+  brain();
+  await apply(scheduled);
+  expect(raw(status)).toContain("| Penelope | Steward | Interview | unknown |");
+  const rebookWithDetails = {
+    ...scheduled,
+    id: "rebook-details",
+    kind: "rebooked",
+    startsAt: "2026-07-17T19:30:00+03:00",
+    contact: { name: "Penelope", role: "Steward", details: "Prefers video link" },
+  };
+  await apply(rebookWithDetails);
+  expect(raw(status)).toContain("| Penelope | Steward | Interview | Prefers video link |");
+  expect(raw(status)).not.toContain("| Penelope | Steward | Interview | unknown |");
+
+  // 2. Book without details, then schedule a second round with details -> enriches Notes cell only.
+  cleanup(root);
+  brain();
+  await apply(scheduled);
+  const secondRound = {
+    ...scheduled,
+    id: "second-round-details",
+    roundId: "loom",
+    round: "Loom",
+    startsAt: "2026-07-18T19:30:00+03:00",
+    contact: { name: "Penelope", role: "Steward", details: "Leads technical screen" },
+  };
+  await apply(secondRound);
+  expect(raw(status)).toContain("| Penelope | Steward | Interview | Leads technical screen |");
+
+  // 3. Blank Notes cell with custom Relationship ("Recruiter"), extra spacing, CRLF, and identical row in an earlier section.
+  cleanup(root);
+  brain();
+  const identicalRow = "| Penelope  | Steward | Recruiter |   |";
+  const otherRow = "| Mentor | Adviser | Sponsor | Knows the crew |";
+  const crlfStatus = [
+    "---",
+    "type: opportunity",
+    "title: Voyage",
+    "status: active",
+    "created: 2026-07-01",
+    "updated: '2026-07-05' # retain",
+    "stage: applied",
+    "---",
+    "",
+    "## Earlier table",
+    "",
+    "| Name | Role | Relationship | Notes |",
+    "| --- | --- | --- | --- |",
+    identicalRow,
+    "",
+    "## Timeline",
+    "",
+    history,
+    "",
+    "## Contacts",
+    "",
+    "| Name | Role | Relationship | Notes |",
+    "| --- | --- | --- | --- |",
+    otherRow,
+    identicalRow,
+    "",
+    "## Notes",
+    "",
+    "Odysseus keeps the sail notes.",
+    "",
+  ].join("\r\n");
+  write(status, crlfStatus);
+  await apply({
+    ...scheduled,
+    id: "crlf-enrich",
+    contact: { name: "Penelope", role: "Steward", details: "Direct calendar invite" },
+  });
+  const afterCrlf = raw(status);
+  expect(afterCrlf).toContain("\r\n");
+  // Earlier section's identical row is completely untouched.
+  expect(afterCrlf).toContain(
+    "## Earlier table\r\n\r\n| Name | Role | Relationship | Notes |\r\n| --- | --- | --- | --- |\r\n" +
+      identicalRow +
+      "\r\n",
+  );
+  // Contacts row keeps Relationship "Recruiter", original Name/Role spacing, other row, and CRLF.
+  expect(afterCrlf).toContain(
+    otherRow + "\r\n| Penelope  | Steward | Recruiter | Direct calendar invite |\r\n",
+  );
+
+  // 4. Omitting or null details never erases an existing Notes value; matching details leaves row unchanged.
+  await apply({
+    ...scheduled,
+    id: "keep-notes-null",
+    roundId: "keep1",
+    startsAt: "2026-07-18T19:30:00+03:00",
+    contact: { name: "Penelope", role: "Steward", details: null },
+  });
+  expect(raw(status)).toContain("| Penelope  | Steward | Recruiter | Direct calendar invite |");
+  await apply({
+    ...scheduled,
+    id: "keep-notes-same",
+    roundId: "keep2",
+    startsAt: "2026-07-19T19:30:00+03:00",
+    contact: { name: "Penelope", role: "Steward", details: "Direct calendar invite" },
+  });
+  expect(raw(status)).toContain("| Penelope  | Steward | Recruiter | Direct calendar invite |");
+});
+
+test("non-placeholder contact notes, wrong role and duplicate rows refuse conflicting-contact with recovery", async () => {
+  const detailsEvent = {
+    ...scheduled,
+    id: "conflict-details",
+    contact: { name: "Penelope", role: "Steward", details: "New note" },
+  };
+  for (const existingNote of ["Unknown", "TBD", "—", "unknown; ask Mentor"]) {
+    cleanup(root);
+    brain();
+    write(
+      status,
+      statusText.replace(
+        "|---|---|---|---|\n",
+        `|---|---|---|---|\n| Penelope | Steward | Recruiter | ${existingNote} |\n`,
+      ),
+    );
+    const before = snapshot();
+    const res = await cli(detailsEvent, undefined, 1);
+    expect(res).toMatchObject({
+      status: "refused",
+      reason: "conflicting-contact",
+      path: status,
+      applied: [],
+      recovery: expect.stringContaining("contact.details"),
+    });
+    // Never echo the existing Notes content in the refusal/recovery.
+    expect(JSON.stringify(res)).not.toContain(existingNote);
+    expect(snapshot()).toEqual(before);
+
+    // Omitting contact.details then succeeds and preserves the existing Notes text.
+    await apply({ ...scheduled, id: "omit-details" });
+    expect(raw(status)).toContain(`| Penelope | Steward | Recruiter | ${existingNote} |`);
+  }
+
+  // Different role and duplicate rows (even when one is a placeholder) refuse conflicting-contact.
+  for (const rows of [
+    "| Penelope | Captain | Interview | unknown |\n",
+    "| Penelope | Steward | Interview | unknown |\n| Penelope | Steward | Recruiter | unknown |\n",
+  ]) {
+    cleanup(root);
+    brain();
+    write(status, statusText.replace("|---|---|---|---|\n", "|---|---|---|---|\n" + rows));
+    const before = snapshot();
+    expect(await cli(detailsEvent, undefined, 1)).toMatchObject({
+      status: "refused",
+      reason: "conflicting-contact",
+      path: status,
+      applied: [],
+      recovery: expect.any(String),
+    });
+    expect(snapshot()).toEqual(before);
+  }
+});

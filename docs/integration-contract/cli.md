@@ -2111,7 +2111,13 @@ and square brackets and vertical bars.
 The operation resolves the opportunity directory through the taxonomy
 and module configuration and requires an active `status.md` and a valid
 configured `currentFocus`. It updates the status, Timeline, Contacts as
-needed, interview preparation, focus and pipeline registry. Events apply to
+needed, interview preparation, focus and pipeline registry. In Contacts,
+supplying `contact.details` for a unique existing same-role contact enriches
+only an empty or exact lowercase `unknown` Notes cell in place (preserving
+Relationship, cell spacing, line endings, other rows and identical rows outside
+Contacts); omitting `contact.details` or matching existing Notes leaves the row
+unchanged, while any other existing Notes text, mismatched role or duplicate
+contact row refuses as `conflicting-contact` with `path` and recovery guidance. Events apply to
 their own round first (so late cancellations or rebookings of passed rounds
 still work), then non-closing events archive any remaining tracked call dated
 before `on` into Previous calls with a neutral `passed ... (outcome not

@@ -214,33 +214,65 @@ function contact(raw: string, c: Extract<Event, { kind: "scheduled" }>["contact"
       "| Name | Role | Relationship | Notes |\n| --- | --- | --- | --- |\n" + row,
       path,
     );
-  const lines = target.content.trim().split(/\r?\n/);
+  const tableLines: Array<{ text: string; start: number; end: number }> = [];
+  let pos = 0;
+  while (pos <= target.content.length) {
+    const nl = target.content.indexOf("\n", pos);
+    const lineEnd = nl === -1 ? target.content.length : nl;
+    const textEnd = lineEnd > pos && target.content[lineEnd - 1] === "\r" ? lineEnd - 1 : lineEnd;
+    tableLines.push({
+      text: target.content.slice(pos, textEnd),
+      start: target.start + pos,
+      end: target.start + textEnd,
+    });
+    if (nl === -1) break;
+    pos = nl + 1;
+  }
+  while (tableLines.length && tableLines[0].text.trim() === "") tableLines.shift();
   const split = (line: string) =>
     line
       .split("|")
       .slice(1, -1)
       .map((field) => field.trim());
   requireFact(
-    lines.length >= 2 &&
-      lines.every(
-        (line) => line.startsWith("|") && line.endsWith("|") && split(line).length === 4,
+    tableLines.length >= 2 &&
+      tableLines.every(
+        ({ text: line }) => line.startsWith("|") && line.endsWith("|") && split(line).length === 4,
       ) &&
-      split(lines[0]).join(",") === "Name,Role,Relationship,Notes" &&
-      split(lines[1]).every((col) => /^:?-{3,}:?$/.test(col)),
+      split(tableLines[0].text).join(",") === "Name,Role,Relationship,Notes" &&
+      split(tableLines[1].text).every((col) => /^:?-{3,}:?$/.test(col)),
     "invalid-contacts",
     path,
   );
-  const matched = lines
+  const matched = tableLines
     .slice(2)
-    .map(split)
-    .filter(([name]) => name === c.name);
+    .map((entry) => ({ ...entry, fields: split(entry.text) }))
+    .filter(({ fields }) => fields[0] === c.name);
   if (!matched.length) return addLine(raw, "Contacts", row, path);
-  requireFact(
-    matched.length === 1 && matched[0][1] === c.role && (!c.details || matched[0][3] === c.details),
+  if (matched.length !== 1 || matched[0].fields[1] !== c.role) {
+    throw new Refusal(
+      "conflicting-contact",
+      path,
+      `Fix the duplicate or mismatched contact row in ${path} before previewing again.`,
+    );
+  }
+  if (!c.details || matched[0].fields[3] === c.details) return raw;
+  const existingNote = matched[0].fields[3];
+  if (existingNote === "" || existingNote === "unknown") {
+    const lineText = matched[0].text;
+    const closingPipe = lineText.length - 1;
+    const notesPipe = lineText.lastIndexOf("|", closingPipe - 1);
+    const rawNotes = lineText.slice(notesPipe + 1, closingPipe);
+    const padMatch = /^([ \t]*)unknown([ \t]*)$/.exec(rawNotes);
+    const nextNotes = padMatch ? padMatch[1] + c.details + padMatch[2] : " " + c.details + " ";
+    const nextLine = lineText.slice(0, notesPipe + 1) + nextNotes + lineText.slice(closingPipe);
+    return raw.slice(0, matched[0].start) + nextLine + raw.slice(matched[0].end);
+  }
+  throw new Refusal(
     "conflicting-contact",
     path,
+    `Omit \`contact.details\` to keep the existing Notes, or edit the contact row in ${path} before previewing again.`,
   );
-  return raw;
 }
 
 type Call = { id: string; description: string; time: number; date: string };
