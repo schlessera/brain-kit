@@ -923,6 +923,7 @@ export interface ChatState {
     questions: AskUserQuestion[],
     turnId?: string,
     awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   /** An `ask_user_list` request: the same exchange slot, holding a list. */
   setAskUserListRequest: (
@@ -931,6 +932,7 @@ export interface ChatState {
     list: AskUserListSpec,
     turnId?: string,
     awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   setAskUserRankRequest: (
     key: ChatKey,
@@ -938,6 +940,7 @@ export interface ChatState {
     rank: AskUserRankSpec,
     turnId?: string,
     awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   setAskUserFormRequest: (
     key: ChatKey,
@@ -945,6 +948,7 @@ export interface ChatState {
     form: AskUserFormSpec,
     turnId?: string,
     awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   submitAskUserFormAnswers: (
     key: ChatKey,

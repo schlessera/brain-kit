@@ -30,9 +30,15 @@ export function closedUnheard(e: AskUserExchange): boolean {
 
 /** Show a question whose tool has not arrived yet, including across page
  * boundaries. A shell keeps it separate from an earlier turn's answer. */
-export function drawAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
+export function drawAsk(
+  rows: ChatMessage[],
+  exchange: AskUserExchange,
+  runningTurn?: string,
+): void {
   const last = rows.findLastIndex((m) => m.role === "assistant");
-  let at = exchange.turnId ? requestReplyIndex(rows, exchange.turnId, exchange.awaiting) : last;
+  // An awaiting question outlives its turn, unless the host says that it runs.
+  const past = exchange.awaiting && exchange.turnId !== runningTurn;
+  let at = exchange.turnId ? requestReplyIndex(rows, exchange.turnId, past) : last;
   // Its call can already stand on a saved step that does not name its turn.
   if (at === -1 && last > rows.findLastIndex((m) => m.role === "user")) {
     const step = rows[last]!;
@@ -96,6 +102,7 @@ function addExchange(
   chat: SessionChat,
   exchange: AskUserExchange,
   awaiting = false,
+  runningTurn?: string,
 ): Partial<Pick<SessionChat, "messages" | "askUser">> {
   // Only a new host confirmation can restore an awaiting draft. A saved
   // deferral by itself says nothing about whether an answer is still due.
@@ -171,7 +178,7 @@ function addExchange(
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
   const msgs = messages.map((m) => endAwaiting(m, exchange.turnId));
   if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
-    drawAsk(msgs, exchange);
+    drawAsk(msgs, exchange, runningTurn);
   else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
   retireOthers(msgs, exchange);
   return { messages: msgs, askUser: exchange };
@@ -356,26 +363,33 @@ export function settleReceivedAsk(
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
   const { set, get, mutateBuffer } = ctx;
   return {
-    setAskUserRequest: (key, requestId, questions, turnId, awaiting) =>
+    setAskUserRequest: (key, requestId, questions, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
-        addExchange(chat, { requestId, questions, ...(turnId ? { turnId } : {}) }, awaiting),
+        addExchange(
+          chat,
+          { requestId, questions, ...(turnId ? { turnId } : {}) },
+          awaiting,
+          runningTurn,
+        ),
       ),
 
-    setAskUserListRequest: (key, requestId, list, turnId, awaiting) =>
+    setAskUserListRequest: (key, requestId, list, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
         addExchange(
           chat,
           { requestId, questions: [], list, ...(turnId ? { turnId } : {}) },
           awaiting,
+          runningTurn,
         ),
       ),
 
-    setAskUserRankRequest: (key, requestId, rank, turnId, awaiting) =>
+    setAskUserRankRequest: (key, requestId, rank, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
         addExchange(
           chat,
           { requestId, questions: [], rank, ...(turnId ? { turnId } : {}) },
           awaiting,
+          runningTurn,
         ),
       ),
 
@@ -389,12 +403,13 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         })),
       ),
 
-    setAskUserFormRequest: (key, requestId, form, turnId, awaiting) =>
+    setAskUserFormRequest: (key, requestId, form, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
         addExchange(
           chat,
           { requestId, questions: [], form, ...(turnId ? { turnId } : {}) },
           awaiting,
+          runningTurn,
         ),
       ),
 

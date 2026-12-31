@@ -138,8 +138,9 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
     if (repeats?.askUserExchanges?.some((e) => e.requestId === requestId && e !== live))
       return false;
     // A finished call is not proof that the request still pending here
-    // finished. The host asks again if it did not.
-    if (!isSettledExchange(live)) return !!page || !isSettledExchange(saved);
+    // finished, unless both answer one prompt. The host asks again if it did not.
+    if (!isSettledExchange(live))
+      return !!page || !isSettledExchange(saved) || (i > lastPrompt && atHome(i, owner));
     return (
       atHome(i, owner) ||
       !rows.some(
@@ -245,7 +246,7 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
  * continues the other, and it stays streaming: the host's status after the
  * history says whether the turn is still running, and only that ends it.
  */
-function drawnText(message: ChatMessage): string {
+function drawnText(message: Pick<ChatMessage, "content" | "parts">): string {
   return (
     message.parts
       .filter((part) => part.kind === "text")
@@ -499,14 +500,97 @@ function withCalls(reply: ChatMessage, toolCalls: ToolCall[]): ChatMessage {
 }
 
 /**
+ * The page missed the end of `reply`, whose turn is saved in full, and has
+ * drawn what came since on it. That belongs to a later turn: split it off.
+ * `above` are the rows of the same turn that `reply` goes on from.
+ */
+function splitLater(
+  above: ChatMessage[],
+  reply: ChatMessage,
+  saved: ChatMessage[],
+): [ChatMessage, ChatMessage?] {
+  const isSaved = (t: ToolCall) => saved.some((m) => holdsAnyCall(m, [t]));
+  if (reply.content === saved.at(-1)!.content && reply.toolCalls.every(isSaved)) return [reply];
+  if (saved.some(isClipped)) return [reply];
+  const whole = [...above, reply].reduce(
+    ({ content, toolCalls, parts }, m) => ({
+      content: content + m.content,
+      toolCalls: [...toolCalls, ...m.toolCalls],
+      parts: [
+        ...parts,
+        ...m.parts.map((p) =>
+          p.kind === "tool" ? { ...p, toolIndex: p.toolIndex + toolCalls.length } : p,
+        ),
+      ],
+    }),
+    { content: "", toolCalls: [] as ToolCall[], parts: [] as MessagePart[] },
+  );
+  let skip = savedText(whole, saved) - above.map(drawnText).join("").length;
+  const own: MessagePart[] = [];
+  let later: MessagePart[] = [];
+  for (const part of reply.parts) {
+    if (part.kind === "tool" && isSaved(reply.toolCalls[part.toolIndex]!)) {
+      own.push(...later.splice(0), part);
+      continue;
+    }
+    if (part.kind !== "text") {
+      (part.kind === "tool" || later.length ? later : own).push(part);
+      continue;
+    }
+    const [text, rest] = [
+      part.text.slice(0, Math.max(skip, 0)),
+      part.text.slice(Math.max(skip, 0)),
+    ];
+    skip -= part.text.length;
+    if (text) own.push({ ...part, text });
+    if (rest) later.push({ ...part, text: rest });
+  }
+  // The reply can hold its own text in another order than history does.
+  const text = saved.map(drawnText).join("");
+  if (later.every((p) => p.kind !== "tool" && (p.kind !== "text" || text.includes(p.text.trim()))))
+    return [reply];
+  const holding = (m: ChatMessage, parts: MessagePart[]): ChatMessage => {
+    const texts = (kind: "text" | "thinking") =>
+      parts.flatMap((p) => (p.kind === kind ? [p.text] : [])).join("");
+    const toolCalls = parts.flatMap((p) =>
+      p.kind === "tool" ? [reply.toolCalls[p.toolIndex]!] : [],
+    );
+    let toolIndex = 0;
+    return {
+      ...m,
+      content: texts("text"),
+      thinking: texts("thinking"),
+      toolCalls,
+      parts: parts.map((p) => (p.kind === "tool" ? { ...p, toolIndex: toolIndex++ } : p)),
+    };
+  };
+  return [
+    holding({ ...reply, isStreaming: false }, own),
+    holding(
+      {
+        id: JSON.stringify(["later-reply", reply.id]),
+        role: "assistant",
+        content: "",
+        toolCalls: [],
+        parts: [],
+        isStreaming: true,
+        timestamp: reply.timestamp,
+      },
+      later,
+    ),
+  ];
+}
+
+/**
  * History names a turn on its last row, once the turn has ended, so it then
  * holds all of that turn. The page can have drawn the turn in fewer rows (one
  * reply for several saved steps) or in more (a reply that went on below a
  * saved row). Give the turn the rows history has, so that it is drawn once and
  * what stands below it keeps its own place. Without `running`, a turn whose
- * end the page has not seen waits.
+ * end the page has not seen waits. What such a reply holds of the next turn
+ * goes to that turn's reply. A prompt that only history has takes its place too.
  */
-function placeEndedTurns<T extends Pick<SessionChat, "messages">>(
+function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">>(
   drawn: T,
   next: ChatMessage[],
   running = true,
@@ -514,15 +598,39 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages">>(
   let rows = drawn.messages;
   for (const [end, last] of next.entries()) {
     const turn = last.turnId;
-    const to = turn ? rows.findLastIndex((m) => !m.turnShell && drawnTurnOf(m) === turn) : -1;
+    let to = turn ? rows.findLastIndex((m) => !m.turnShell && drawnTurnOf(m) === turn) : -1;
     if (to < 0 || (!running && rows[to]!.isStreaming)) continue;
-    const from =
+    let from =
       1 +
       rows
         .slice(0, to)
         .findLastIndex((m) => ![undefined, turn].includes(drawnTurnOf(m)) || m.role === "user");
     const first = 1 + next.slice(0, end).findLastIndex((m) => m.role === "user" || !!m.turnId);
     const steps = next.slice(first, end);
+    const prompt = next[first - 1];
+    if (prompt?.role === "user" && rows[from - 1]?.role !== "user") {
+      rows = rows.toSpliced(from++, 0, prompt);
+      to++;
+    }
+    // Nothing runs once history ends on a turn it names.
+    if (!next.at(-1)!.turnId) {
+      const [own, later] = splitLater(rows.slice(from, to), rows[to]!, [...steps, last]);
+      // The page can have drawn more of the running turn below it.
+      const prompted = rows.findIndex((m, i) => i > to && m.role === "user");
+      const below = rows.slice(to + 1, prompted < 0 ? undefined : prompted);
+      if (later && !below.length) rows = [...rows.slice(0, to), own, later];
+      else if (below.length && (later || rows[to]!.isStreaming)) {
+        const { turnShell: _shell, ...reply } = [...(later ? [later] : []), ...below].reduceRight(
+          (reply, m) => joinShell(m, reply),
+        );
+        rows = [
+          ...rows.slice(0, to),
+          own,
+          { ...reply, isStreaming: true },
+          ...rows.slice(to + 1 + below.length),
+        ];
+      }
+    }
     const others = next.filter((_, i) => i < first || i > end);
     const own = rows.slice(from, to + 1).map((m) => withoutCallsOf(m, others, [...steps, last]));
     if (own.length === steps.length + 1) {
@@ -542,13 +650,58 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages">>(
       ...rows.slice(to + 1),
     ];
   }
-  return rows === drawn.messages ? drawn : { ...drawn, messages: rows };
+  rows = runLastShell(placeLastPrompt(rows, next), next);
+  if (rows === drawn.messages) return drawn;
+  return { ...drawn, messages: rows, isStreaming: drawn.isStreaming || !!rows.at(-1)!.isStreaming };
+}
+
+/** Another client's prompt is known only from history. Give the rows that answer
+ * it their place below it. An empty reply can be a greeting's, and answers none. */
+function placeLastPrompt(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
+  const last = rows.at(-1);
+  const turn = last && drawnTurnOf(last);
+  if (
+    turn
+      ? next.some((m) => m.turnId === turn)
+      : !last?.parts.length && !last?.askUserExchanges?.length
+  )
+    return rows;
+  const at = 1 + rows.findLastIndex((m) => m.role === "user" || drawnTurnOf(m) !== turn);
+  const isPlace =
+    at < rows.length &&
+    !rows.slice(0, at).some((m) => m.isStreaming) &&
+    next[at]?.role === "user" &&
+    next.findLastIndex((m) => m.role === "user") === at &&
+    rows
+      .slice(0, at)
+      .every(
+        (m, i) => m.role === next[i]!.role && (m.role !== "user" || m.content === next[i]!.content),
+      );
+  if (!isPlace) return rows;
+  const reply = rows.slice(at);
+  while (reply.length > 1 && reply[0]!.turnShell)
+    reply.splice(0, 2, joinShell(reply[0]!, reply[1]!));
+  return [...rows.slice(0, at), next[at]!, ...reply];
+}
+
+/** A shell that got its call answered is the start of a running reply, and stands
+ * for all that is drawn of it. History ends before that reply, or on its open step. */
+function runLastShell(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
+  const shell = rows.at(-1);
+  const answered = shell?.toolCalls.some((t) => t.status !== "pending_approval");
+  if (!shell?.turnShell || !answered) return rows;
+  const last = next.at(-1);
+  const open = last?.role === "assistant" && holdsAnyCall(last, shell.toolCalls);
+  if (!open && (last?.role !== "user" || next.some((m) => holdsAnyCall(m, shell.toolCalls))))
+    return rows;
+  const { turnShell: _shell, ...reply } = shell;
+  return [...rows.slice(0, -1), { ...reply, isStreaming: true }];
 }
 
 // A turn the page saw end comes first, so that the prompt and request below it
 // line up with history. One it still draws as running keeps its row for the
 // steps before the last, which can still join a request to it.
-const placeShells: typeof joinShells = (drawn, next) =>
+const placeShells: typeof placeEndedTurns = (drawn, next) =>
   placeEndedTurns(
     joinShells(placeRequests(placeEndedTurns(joinShells(drawn, next), next, false), next), next),
     next,
@@ -560,26 +713,43 @@ function holdsAnyCall(saved: ChatMessage, calls: ToolCall[]): boolean {
   );
 }
 
+const isClipped = (saved: ChatMessage) =>
+  /\n…\[\d+ (?:chars|tool calls) elided\]/.test(drawnText(saved));
+
+/** A reply's text above and below a call it holds. */
+function textsAround(m: ChatMessage, id: string): [string, string] {
+  const at = m.parts.findIndex((p) => p.kind === "tool" && m.toolCalls[p.toolIndex]?.id === id);
+  const texts = (parts: MessagePart[]) =>
+    parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join("");
+  return at < 0 ? ["", drawnText(m)] : [texts(m.parts.slice(0, at)), texts(m.parts.slice(at))];
+}
+
 /** The page missed text of the step it still draws, and has text that is not
- * saved yet. A clipped step is no sign of missed text. */
+ * saved yet. A clipped step is no sign of missed text. Text is saved in the order
+ * it is drawn, so what stands on one side of a call is not looked for on the other. */
 function missesText(live: ChatMessage, saved: ChatMessage): boolean {
+  // A question can be drawn without its call.
+  const call = [
+    ...(live.askUserExchanges ?? []).map((e) => e.requestId),
+    ...live.toolCalls.map((t) => t.id),
+  ].findLast((id) => saved.toolCalls.some((own) => own.id === id));
+  if (!live.isStreaming || !call || isClipped(saved)) return false;
+  const drawn = textsAround(live, call);
+  const held = textsAround(saved, call);
   return (
-    !!live.isStreaming &&
-    live.toolCalls.some((t) => saved.toolCalls.some((own) => own.id === t.id)) &&
-    !/\n…\[\d+ (?:chars|tool calls) elided\]/.test(drawnText(saved)) &&
-    !includesDrawnText(drawnText(live), drawnText(saved)) &&
-    !includesDrawnText(drawnText(saved), drawnText(live))
+    !drawnText(saved).endsWith(drawnText(live)) &&
+    !held.every((text, i) => includesDrawnText(drawn[i]!, text)) &&
+    !drawn.every((text, i) => includesDrawnText(held[i]!, text))
   );
 }
 
-/** The page missed every call saved before the ones it draws. */
-function missesCalls(live: ChatMessage, saved: ChatMessage): boolean {
-  return (
-    !!live.isStreaming &&
-    !compatibleToolOrder(live.toolCalls, saved.toolCalls) &&
-    !holdsAnyCall(saved, live.toolCalls) &&
-    includesDrawnText(drawnText(saved), drawnText(live))
-  );
+/** The page missed every call saved before the ones, or the text, it draws. Text
+ * is saved before the call below it, so a step without text has it below. */
+function missesCalls(live: ChatMessage, saved: ChatMessage, samePrompt: boolean): boolean {
+  if (!live.isStreaming || holdsAnyCall(saved, live.toolCalls)) return false;
+  return compatibleToolOrder(live.toolCalls, saved.toolCalls)
+    ? saved.toolCalls.length > live.toolCalls.length && !drawnText(saved)
+    : samePrompt && includesDrawnText(drawnText(saved), drawnText(live));
 }
 
 /**
@@ -617,9 +787,12 @@ function keepDrawnMessages(
       .every((m, i) => m.role === "assistant" && (!m.turnId || start + i === tail)) &&
     (!next[tail]!.turnId || !drawnTurn || next[tail]!.turnId === drawnTurn);
   const promptAbove = (rows: ChatMessage[]) =>
-    rows.slice(0, start).findLast((m) => m.role === "user")?.content;
+    rows.slice(0, start).findLast((m) => m.role === "user");
   const prompt = promptAbove(next);
-  const samePrompt = promptAbove(previous.messages) === prompt;
+  const drawnPrompt = promptAbove(previous.messages);
+  // A prompt taken from history is no sign that the reply below it is the same.
+  const samePrompt =
+    drawnPrompt?.content === prompt?.content && (!prompt || drawnPrompt !== prompt);
   const sameReply = !!split && samePrompt;
   const steps = split
     ? next
@@ -637,7 +810,7 @@ function keepDrawnMessages(
           : i === tail &&
               i === start &&
               (missesText(drawn!, received) ||
-                (samePrompt && prompt !== undefined && missesCalls(drawn!, received)))
+                missesCalls(drawn!, received, samePrompt && prompt !== undefined))
             ? afterPublishedSteps(drawn!, [], received, true)
             : previous.messages[i];
       if (!old || old.role !== received.role) return received;
@@ -1063,10 +1236,17 @@ function savedLength(drawn: string, saved: string): number {
     const opens = !at && !found;
     at += size;
     from = found + size;
-    if (opens || size >= PIECE || at === drawn.length || from === saved.length) end = at;
     // After missed text, a new word can start with letters the saved one has.
-    if (end === at && from < saved.length && /^\w/.test(drawn.slice(at)))
-      end -= drawn.slice(Math.max(at - size, at - 40), at).match(/\w*$/)![0].length;
+    const word =
+      from < saved.length && /^\w/.test(drawn.slice(at))
+        ? drawn.slice(Math.max(at - size, at - 40), at).match(/\w*$/)![0].length
+        : 0;
+    if (opens || size >= PIECE || at === drawn.length || from === saved.length) end = at - word;
+    // Look for that word in full from here.
+    if (word < size) {
+      at -= word;
+      from -= word;
+    }
   }
   return end;
 }
@@ -1075,9 +1255,15 @@ function savedLength(drawn: string, saved: string): number {
  * is drawn, so what stands above a saved call is saved too, however short, if
  * the saved text above that call can hold it. Only what is below the last such
  * call is compared on its own. */
-function savedText(live: ChatMessage, saved: ChatMessage[]): number {
+function savedText(
+  live: Pick<ChatMessage, "content" | "parts" | "toolCalls">,
+  saved: ChatMessage[],
+): number {
   const texts = (parts: MessagePart[]) =>
     parts.map((part) => (part.kind === "text" ? part.text : "")).join("");
+  // A call the page missed can stand on the other side of the text by now.
+  const all = saved.map(drawnText).join("");
+  if (all && drawnText(live).startsWith(all)) return all.length;
   for (let at = live.parts.length - 1; at >= 0; at--) {
     const part = live.parts[at]!;
     const call = part.kind === "tool" && live.toolCalls[part.toolIndex]?.id;
@@ -1095,7 +1281,7 @@ function savedText(live: ChatMessage, saved: ChatMessage[]): number {
     }
     break;
   }
-  return savedLength(drawnText(live), saved.map(drawnText).join(""));
+  return savedLength(drawnText(live), all);
 }
 
 const unclip = (part: MessagePart): MessagePart =>
@@ -1134,7 +1320,11 @@ function afterPublishedSteps(
     thinking: savedLength(live.thinking ?? "", saved.map((m) => m.thinking ?? "").join("")),
   };
   // Text that repeats nothing saved can be another reply's.
-  const joins = sameReply || skip.text > 0;
+  const joins =
+    sameReply ||
+    skip.text > 0 ||
+    live.askUserExchanges?.some((e) => last.toolCalls.some((t) => t.id === e.requestId)) ||
+    missesCalls({ ...live, toolCalls: live.toolCalls.filter((t) => !ids.has(t.id)) }, last, false);
   const grows = skip.text < drawnText(live).length;
   const toolCalls = (joins ? last.toolCalls : []).map(
     (t) => live.toolCalls.find((d) => d.id === t.id) ?? t,

@@ -1,0 +1,933 @@
+/**
+ * What the page shows after it was away, on the order the backends save in
+ * (#6832). The host double saves a turn's entries as each backend writes them,
+ * reads them back with that backend's own history builder and replies through
+ * the real `sendSessionHistory`. Only the socket and the clock are doubles.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PROTOCOL_REV, type SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { buildSessionHistory } from "../../ui-backend-claude/src/history.js";
+import { normalizeMessages } from "../../ui-backend-pi/src/history.js";
+import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
+
+type Backend = "claude" | "pi";
+const BACKENDS: Backend[] = ["claude", "pi"];
+const SESSION = "s1";
+
+class Socket {
+  static last: Socket;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  onerror = null;
+  sent: Record<string, unknown>[] = [];
+  constructor() {
+    Socket.last = this;
+  }
+  send(raw: string) {
+    this.sent.push(JSON.parse(raw));
+  }
+  close() {
+    this.readyState = 3;
+  }
+  raw(data: string) {
+    this.onmessage?.({ data });
+  }
+}
+
+const realSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+const roots: BrainUiRoot[] = [];
+const dirs: string[] = [];
+afterEach(() => {
+  try {
+    for (const root of roots.splice(0)) root.dispose();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
+    else delete (globalThis as { WebSocket?: unknown }).WebSocket;
+  }
+});
+
+interface Call {
+  id: string;
+  name: string;
+  input: Record<string, unknown>;
+}
+
+/** One chat on one backend, and the page that shows it. */
+function voyage(backend: Backend) {
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  const root = createBrainUiRoot({
+    storage: null,
+    config: { backendUrl: "https://ithaca-harbour.example" },
+  });
+  roots.push(root);
+  const empty = mkdtempSync(join(tmpdir(), "voyage-"));
+  dirs.push(empty);
+  const chat = root.stores.chat.getState;
+
+  // What the backend has saved, and the turn each ended reply belongs to.
+  const entries: unknown[] = [];
+  const ended = new Map<number, string>();
+  let readable: number | undefined;
+  let turn: string | undefined;
+  // Claude saves each block as it ends, Pi one row when the step does.
+  let block = "";
+  let step: unknown[] = [];
+  let online = true;
+  let pending: object | undefined;
+  let awaiting: object[] = [];
+
+  const save = (content: object[], role = "assistant") =>
+    entries.push(
+      backend === "claude"
+        ? { type: role, uuid: `entry-${entries.length}`, message: { content } }
+        : { role, content, timestamp: 0 },
+    );
+  const endBlock = () => {
+    if (!block) return;
+    const text = { type: "text", text: block };
+    if (backend === "claude") save([text]);
+    else step.push(text);
+    block = "";
+  };
+  const endStep = () => {
+    endBlock();
+    if (step.length) save(step as object[]);
+    step = [];
+  };
+  const rows = async (): Promise<SessionHistoryMessage[]> => {
+    const saved = structuredClone(entries.slice(0, readable));
+    const built =
+      backend === "pi"
+        ? normalizeMessages(saved as never)
+        : await buildSessionHistory(SESSION, (async () => saved) as never, empty, {
+            HOME: empty,
+            CLAUDE_CONFIG_DIR: empty,
+          });
+    let replies = 0;
+    return built.map((row) => {
+      const owner = row.role === "assistant" ? ended.get(replies++) : undefined;
+      return owner ? { ...row, turnId: owner } : row;
+    });
+  };
+  const send = (frame: object) => {
+    if (!online) return;
+    Socket.last.raw(JSON.stringify({ sessionId: SESSION, ...frame }));
+    root.connection.flushChatDeltas();
+  };
+  const status = () =>
+    send({ type: "status", status: turn ? "thinking" : "idle", ...(turn ? { turnId: turn } : {}) });
+  const requests = () => {
+    if (pending) send(pending);
+    for (const request of awaiting) send({ ...request, awaiting: true });
+  };
+  const open = () => {
+    const socket = Socket.last;
+    socket.readyState = 1;
+    socket.onopen?.();
+    send({
+      type: "server_hello",
+      protocolRev: PROTOCOL_REV,
+      capabilities: { askReceipts: true },
+      principalKey: "odysseus",
+    });
+  };
+
+  const host = {
+    root,
+    /** The answers this page has sent. */
+    answers: () => Socket.last.sent.filter((frame) => frame.type === "ask_user_response"),
+    buffer: () => chat().buffers[SESSION]!,
+    cards: () => host.buffer().messages.flatMap((m) => m.askUserExchanges ?? []),
+    /** The page's rows: prompts, text and calls in their order, then the cards. */
+    drawn: () =>
+      host
+        .buffer()
+        .messages.map((m) =>
+          [
+            m.role === "user" ? `> ${m.content}` : "",
+            ...(m.role === "user" ? [] : m.parts).map((p) =>
+              p.kind === "tool" ? `[${m.toolCalls[p.toolIndex]!.id}]` : p.text,
+            ),
+            ...(m.askUserExchanges ?? []).map((e) => `{${e.requestId}}`),
+          ].join(""),
+        ),
+    /** A prompt this page sends, or one another client sent. */
+    prompt(id: string, text: string, by: "here" | "elsewhere" = "here") {
+      turn = id;
+      awaiting = [];
+      if (by === "here") {
+        chat().addUserMessage(SESSION, text, "typed", undefined, { requestId: `send-${id}` });
+        chat().startAssistantMessage(SESSION, undefined, `send-${id}`);
+      }
+      if (backend === "claude") save([{ type: "text", text }], "user");
+      else entries.push({ role: "user", content: [{ type: "text", text }], timestamp: 0 });
+    },
+    say(text: string) {
+      block += text;
+      send({ type: "text_delta", turnId: turn, text });
+    },
+    call(id: string, name = "Write", input: Record<string, unknown> = { file_path: `${id}.md` }) {
+      endBlock();
+      const call: Call = { id, name, input };
+      send({ type: "tool_use_start", turnId: turn, toolUseId: id, toolName: name });
+      send({ type: "tool_use_complete", turnId: turn, toolUseId: id, toolName: name, input });
+      if (backend === "claude") save([{ type: "tool_use", id, name, input }]);
+      else step.push({ type: "toolCall", id, name, arguments: input });
+      endStep();
+      return call;
+    },
+    ask: (id: string, kind: Kind = "ask_user") => host.call(id, TOOL[kind], INPUT[kind]),
+    /** The host puts the question, or asks for the approval, to the page. */
+    request(id: string, kind: Kind = "ask_user") {
+      pending = requestFrame(kind, id, turn!);
+      awaiting = [];
+      send(pending);
+    },
+    approval(call: Call) {
+      pending = {
+        type: "tool_approval_request",
+        turnId: turn,
+        toolUseId: call.id,
+        toolName: call.name,
+        input: call.input,
+      };
+      send(pending);
+    },
+    finish(id: string, output = "Stowed") {
+      pending = undefined;
+      send({ type: "tool_result", turnId: turn, toolUseId: id, output, isError: false });
+      if (backend === "claude")
+        save([{ type: "tool_result", tool_use_id: id, content: output }], "user");
+      else
+        entries.push({
+          role: "toolResult",
+          toolCallId: id,
+          content: [{ type: "text", text: output }],
+          isError: false,
+          timestamp: 0,
+        });
+    },
+    answer: (id: string) =>
+      host.finish(id, JSON.stringify({ answers: { "Which harbour first?": "Pylos" } })),
+    /** The turn goes on, and the question still waits for its answer. */
+    defer(id: string) {
+      const request = pending!;
+      host.finish(id, JSON.stringify(ASK_DEFERRED_PAYLOAD));
+      awaiting = [...awaiting, request];
+    },
+    async end() {
+      endStep();
+      readable = undefined;
+      const replies = (await rows()).filter((row) => row.role === "assistant").length;
+      ended.set(replies - 1, turn!);
+      const turnId = turn;
+      turn = undefined;
+      send({
+        type: "result",
+        turnId,
+        outcome: "success",
+        isError: false,
+        durationMs: 0,
+        numTurns: 1,
+      });
+      send({ type: "status", turnId, status: "idle" });
+    },
+    /** History reads only what is saved by now: the file is behind. */
+    lag: () => void (readable = entries.length),
+    catchUp: () => void (readable = undefined),
+    leave() {
+      online = false;
+      Socket.last.readyState = 3;
+      Socket.last.onclose?.({ code: 1006, reason: "" });
+    },
+    /** The host greets a page that came back and sends its requests again. If
+     * another chat runs too, the greeting does not name this one's turn. */
+    greet(alone = true) {
+      root.connection.reconnectNow();
+      online = true;
+      open();
+      if (turn && alone) {
+        send({ type: "session_info", isNew: false, turnId: turn });
+        status();
+      } else send({ type: "status", sessionId: undefined, status: "idle" });
+      requests();
+    },
+    async history() {
+      const resume = Socket.last.sent.findLast(
+        (frame) => frame.type === "session_resume" && frame.sessionId === SESSION,
+      )!;
+      const saved = await rows();
+      send({ type: "session_info", isNew: false });
+      const raw: string[] = [];
+      sendSessionHistory(
+        { send: (data: string) => void raw.push(data) } as never,
+        SESSION,
+        saved,
+        undefined,
+        undefined,
+        undefined,
+        null,
+        { resume } as never,
+      );
+      for (const data of raw) Socket.last.raw(data);
+      requests();
+      status();
+      return saved;
+    },
+  };
+  root.connection.connect();
+  open();
+  chat().setActiveSession(SESSION);
+  Socket.last.raw(
+    JSON.stringify({
+      type: "session_history",
+      sessionId: SESSION,
+      messages: [],
+      totalMessages: 0,
+    }),
+  );
+  status();
+  return host;
+}
+
+for (const backend of BACKENDS) {
+  for (const kind of KINDS)
+    test(`#6832 a waiting ${kind} of the turn that runs stays below its prompt before history, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("two", "Set sail");
+      h.leave();
+      h.ask("sail", kind);
+      h.request("sail", kind);
+      h.defer("sail");
+      h.greet();
+      expect(h.drawn(), "BELOW_ITS_PROMPT").toEqual(["> Set sail", "{sail}"]);
+      await h.history();
+      expect(h.drawn(), "AFTER_HISTORY").toEqual(["> Set sail", "[sail]{sail}"]);
+      expect(h.cards()).toMatchObject([{ requestId: "sail", awaiting: true }]);
+    });
+
+  test(`#6832 a waiting question of the turn that runs stays below the reply before it, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.greet();
+    expect(h.drawn(), "BELOW_THE_REPLY").toEqual(["> Set sail", "Oars out. ", "{sail}"]);
+    await h.history();
+    expect(h.drawn(), "AFTER_HISTORY").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "[sail]{sail}",
+    ]);
+  });
+
+  test(`#6832 a waiting question of an earlier turn stays above the running prompt, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.ask("sail");
+    h.request("sail");
+    h.leave();
+    h.defer("sail");
+    h.greet();
+    await h.history();
+    h.say("Bound for Pylos. ");
+    await h.end();
+    expect(h.cards()).toMatchObject([{ requestId: "sail", awaiting: true }]);
+    h.root.stores.chat.getState().addUserMessage(SESSION, "Row", "typed", undefined, {
+      requestId: "send-two",
+    });
+    expect(h.drawn().at(-1)).toBe("> Row");
+    expect(
+      h.drawn().findIndex((row) => row.includes("{sail}")),
+      "ABOVE",
+    ).toBeLessThan(h.drawn().indexOf("> Row"));
+  });
+
+  test(`#6832 a prompt the page missed goes above the reply it drew, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.leave();
+    h.ask("sail");
+    h.request("sail");
+    h.greet(false);
+    h.answer("sail");
+    h.ask("oars");
+    h.request("oars");
+    h.defer("oars");
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    expect(h.drawn().join("").replace(/{\w+}/g, ""), "IN_ORDER").toBe(
+      "> Set sail[sail][oars]Past the rocks we go again. ",
+    );
+    expect(h.cards().map((e) => e.requestId)).toEqual(["sail", "oars"]);
+  });
+
+  for (const late of ["the call", "history"])
+    test(`#6832 text saved above an approval shows when ${late} came last, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.leave();
+      h.prompt("one", "Set sail", "elsewhere");
+      h.say("w101. ");
+      // The file does not hold the call yet.
+      if (late === "the call") h.lag();
+      const mast = h.call("mast");
+      h.greet();
+      if (late === "the call") await h.history();
+      h.approval(mast);
+      h.finish("mast");
+      h.say("w103. ");
+      h.catchUp();
+      h.say("w104. Past the rocks we go again. ");
+      if (late === "the call") {
+        h.leave();
+        h.greet();
+      }
+      await h.history();
+      expect(h.drawn().join(""), "SAVED_TEXT").toBe(
+        "> Set sailw101. [mast]w103. w104. Past the rocks we go again. ",
+      );
+    });
+
+  for (const [name, request] of [
+    ["a call", undefined],
+    ["an answered question", "answer"],
+    ["a deferred question", "defer"],
+  ] as const)
+    test(`#6832 the running turn keeps ${name} and its text when the page missed that the last one ended, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.say("Oars out. ");
+      h.leave();
+      await h.end();
+      h.greet();
+      h.prompt("two", "Row", "elsewhere");
+      if (request) {
+        h.ask("oars");
+        h.request("oars");
+        h[request]("oars");
+      } else {
+        h.call("oars");
+        h.finish("oars");
+      }
+      h.say("Past the rocks we go again. ");
+      for (const again of ["once", "twice"]) {
+        await h.history();
+        expect(h.drawn(), `NOTHING_LOST ${again}`).toEqual([
+          "> Set sail",
+          "Oars out. ",
+          "> Row",
+          `[oars]Past the rocks we go again. ${request ? "{oars}" : ""}`,
+        ]);
+        h.leave();
+        h.greet();
+      }
+      await h.end();
+      await h.history();
+      expect(h.buffer().isStreaming).toBe(false);
+      expect(
+        h
+          .drawn()
+          .join("")
+          .match(/Past the rocks/g),
+        "SAVED_ONCE",
+      ).toHaveLength(1);
+    });
+
+  test(`#6832 the running turn's text is kept before any of it is saved, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.greet(false);
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    expect(h.drawn(), "OWN_PROMPT").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "Past the rocks we go again. ",
+    ]);
+  });
+
+  test(`#6832 text below a question the page missed stays below it, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.ask("sail");
+    h.request("sail");
+    h.answer("sail");
+    h.leave();
+    h.ask("oars");
+    h.greet(false);
+    h.request("oars");
+    h.answer("oars");
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    const [before, after] = h.drawn().join("").split("Past the rocks we go again. ");
+    expect(before, "BELOW_THE_CALL").toContain("[oars]");
+    expect(after).toBeDefined();
+  });
+
+  test(`#6832 an ended reply takes none of its own text to the next turn, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.leave();
+    h.call("mast");
+    h.finish("mast");
+    h.greet(false);
+    await h.history();
+    h.say("Mast up. ");
+    h.leave();
+    await h.end();
+    h.greet(false);
+    h.prompt("two", "Row", "elsewhere");
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    const drawn = h.drawn();
+    const next = drawn.indexOf("> Row");
+    expect(drawn.slice(0, next).join(""), "OWN_TEXT").toBe("> Set sail[mast]Mast up. ");
+    expect(drawn.slice(next), "LATER_TEXT").toEqual(["> Row", "Past the rocks we go again. "]);
+  });
+}
+
+for (const shown of ["a question", "an approval"])
+  test(`#6832 a call history has not read yet stays on the running turn below ${shown}`, async () => {
+    const h = voyage("claude");
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.greet();
+    h.prompt("two", "Row", "elsewhere");
+    h.lag();
+    if (shown === "a question") {
+      h.ask("mast");
+      h.request("mast");
+    } else h.approval(h.call("mast"));
+    h.leave();
+    h.greet();
+    await h.history();
+    expect(h.drawn().slice(0, 3), "UNREAD_CALL").toEqual(["> Set sail", "Oars out. ", "> Row"]);
+    expect(h.drawn().slice(3).join("")).toBe(shown === "a question" ? "[mast]{mast}" : "[mast]");
+  });
+
+test("#6832 an answered question is drawn once when its answer came while the page was away", async () => {
+  const h = voyage("claude");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.say("Oars out. ");
+  await h.end();
+  h.prompt("two", "Row");
+  h.approval(h.call("mast"));
+  h.leave();
+  h.finish("mast");
+  h.greet();
+  await h.history();
+  h.say("Mast up. ");
+  h.leave();
+  h.ask("sail");
+  h.greet();
+  h.request("sail");
+  h.leave();
+  h.answer("sail");
+  h.greet();
+  await h.history();
+  expect(
+    h.cards().map((e) => [e.requestId, !!e.answers]),
+    "ONE_CARD",
+  ).toEqual([["sail", true]]);
+});
+
+for (const backend of BACKENDS) {
+  test(`#6832 the prompt of another client's ended turn takes its place above the reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    await h.end();
+    h.prompt("two", "Row");
+    h.say("Past the rocks. ");
+    h.leave();
+    h.greet();
+    await h.history();
+    expect(h.drawn(), "ITS_PROMPT").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "Past the rocks. ",
+    ]);
+  });
+
+  test(`#6832 text the page missed above a question is drawn above its card, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.leave();
+    h.say("Oars out. ");
+    h.ask("sail");
+    h.greet();
+    h.request("sail");
+    h.answer("sail");
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    expect(h.drawn(), "MISSED_ABOVE").toEqual([
+      "> Set sail",
+      "Oars out. [sail]Past the rocks we go again. {sail}",
+    ]);
+  });
+
+  test(`#6832 text of the next turn leaves a reply the page saw end, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.greet();
+    h.prompt("two", "Row", "elsewhere");
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    expect(h.drawn(), "NEXT_TURN_TEXT").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "Past the rocks we go again. ",
+    ]);
+  });
+}
+
+test.each(BACKENDS)(
+  "#6832 an approved call and the text below it stay on the running reply after a second reconnect, %s",
+  async (backend) => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.greet(false);
+    h.prompt("two", "Row", "elsewhere");
+    h.approval(h.call("mast"));
+    h.finish("mast");
+    h.say("Mast up. ");
+    h.leave();
+    h.greet();
+    await h.history();
+    expect(h.drawn(), "NOTHING_LOST").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "[mast]Mast up. ",
+    ]);
+  },
+);
+
+test("#6832 an answer given while the page was away settles the card after a missed call", async () => {
+  const h = voyage("claude");
+  h.leave();
+  h.prompt("one", "Set sail", "elsewhere");
+  h.call("mast");
+  h.greet(false);
+  await h.history();
+  h.finish("mast");
+  h.say("Past the rocks we go again. ");
+  h.leave();
+  h.ask("sail");
+  h.greet(false);
+  h.request("sail");
+  h.leave();
+  h.answer("sail");
+  h.greet(false);
+  await h.history();
+  expect(
+    h.cards().map((e) => [e.requestId, !!e.answers]),
+    "ONE_CARD",
+  ).toEqual([["sail", true]]);
+});
+
+for (const [missed, below] of [
+  ["a call", false],
+  ["a question", true],
+] as const)
+  test(`#6832 the reply above ${missed} the page missed is not repeated by a second reconnect`, async () => {
+    const h = voyage("claude");
+    h.prompt("one", "Set sail");
+    h.finish(h.call("mast").id);
+    h.say("Past the rocks we go again. ");
+    h.leave();
+    if (below) h.ask("sail");
+    else h.call("sail");
+    h.greet(false);
+    if (below) {
+      h.request("sail");
+      h.defer("sail");
+    } else h.finish("sail");
+    h.say("Pylos ahead. ");
+    for (const _ of ["once", "twice"]) {
+      await h.history();
+      expect(
+        h
+          .drawn()
+          .join("")
+          .match(/Past the rocks/g),
+        "TEXT_ONCE",
+      ).toHaveLength(1);
+      expect(
+        h
+          .drawn()
+          .join("")
+          .match(/Pylos ahead/g),
+        "TEXT_KEPT",
+      ).toHaveLength(1);
+      h.leave();
+      h.greet(false);
+    }
+  });
+
+test("#6832 an ended reply that has its text in another order gives none of it to the next turn", async () => {
+  const h = voyage("claude");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.finish(h.call("mast").id);
+  h.say("Past the rocks we go again. ");
+  h.leave();
+  h.ask("sail");
+  h.greet(false);
+  h.request("sail");
+  h.defer("sail");
+  h.say("Pylos ahead. ");
+  await h.history();
+  await h.end();
+  h.prompt("two", "Row", "elsewhere");
+  h.leave();
+  h.greet(false);
+  await h.history();
+  expect(h.drawn().at(-1), "OWN_TEXT").toBe("> Row");
+  expect(
+    h
+      .drawn()
+      .join("")
+      .match(/Pylos ahead/g),
+  ).toHaveLength(1);
+});
+
+test("#6832 an approval drawn before any history stays on its own turn, below both prompts", async () => {
+  const h = voyage("pi");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.leave();
+  h.say("Oars out. ");
+  await h.end();
+  h.prompt("two", "Row", "elsewhere");
+  const call = h.call("mast");
+  h.approval(call);
+  h.greet();
+  h.finish("mast");
+  await h.history();
+  expect(h.drawn(), "OWN_CALL").toEqual(["> Set sail", "Oars out. ", "> Row", "[mast]"]);
+});
+
+test("#6832 calls the host leaves out of a long reply do not move to the next turn", async () => {
+  const h = voyage("claude");
+  h.prompt("one", "Set sail");
+  const cargo = "amphora ".repeat(200);
+  for (let i = 0; i < 400; i++)
+    h.finish(h.call(`jar-${i}`, "Write", { file_path: `${i}.md`, content: cargo }).id);
+  h.leave();
+  await h.end();
+  h.greet(false);
+  h.prompt("two", "Row", "elsewhere");
+  const [reply] = await h.history().then((rows) => rows.filter((row) => row.role === "assistant"));
+  expect(reply!.toolCalls).toHaveLength(400);
+  expect(h.drawn().at(-1), "OWN_CALLS").toBe("> Row");
+  expect(h.drawn().at(-2)!.match(/jar-/g), "OWN_CALLS").toHaveLength(400);
+});
+
+test("#6832 a reply that missed text on both sides of a call keeps what it drew", async () => {
+  const h = voyage("pi");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.leave();
+  h.say("Oars out. ");
+  h.greet(false);
+  h.say("Now the ");
+  const mast = h.call("mast");
+  h.leave();
+  h.approval(mast);
+  h.finish("mast");
+  h.say("Mast up. ");
+  await h.end();
+  h.prompt("two", "Row", "elsewhere");
+  h.greet(false);
+  h.finish(h.call("oars").id);
+  h.say("Past the rocks. ");
+  await h.history();
+  const drawn = h.drawn();
+  const next = drawn.indexOf("> Row");
+  expect(drawn.slice(0, next).join(""), "OWN_TEXT").toBe(
+    "> Set sailOars out. Now the [mast]Mast up. ",
+  );
+  expect(drawn.slice(next), "LATER_TEXT").toEqual(["> Row", "[oars]Past the rocks. "]);
+});
+
+test("#6832 text after a gap that starts like the missed text is still the ended reply's own", async () => {
+  const h = voyage("claude");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.say("Row now. ");
+  h.leave();
+  h.say("Resin on the oars. ");
+  h.greet(false);
+  h.say("Rest. ");
+  h.leave();
+  await h.end();
+  h.greet(false);
+  h.prompt("two", "Row", "elsewhere");
+  h.say("Past the rocks we go again. ");
+  await h.history();
+  expect(h.drawn(), "OWN_TEXT").toEqual([
+    "> Set sail",
+    "Row now. Resin on the oars. Rest. ",
+    "> Row",
+    "Past the rocks we go again. ",
+  ]);
+});
+
+test("#6832 a question's saved step keeps its missed text and what is written below it", async () => {
+  const h = voyage("pi");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.leave();
+  h.finish(h.call("mast").id);
+  h.say("Past the rocks we go again. ");
+  h.ask("sail");
+  h.greet();
+  h.request("sail");
+  h.answer("sail");
+  h.say("Pylos ahead. ");
+  await h.history();
+  expect(h.drawn().join(""), "NOTHING_LOST").toBe(
+    "> Set sail[mast]Past the rocks we go again. [sail]Pylos ahead. {sail}",
+  );
+});
+
+test("#6832 text below an earlier step of an ended turn stays above the next turn's text", async () => {
+  const h = voyage("pi");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.say("Oars out. ");
+  h.finish(h.call("mast").id);
+  h.leave();
+  h.finish(h.call("sheet").id);
+  h.greet(false);
+  await h.history();
+  h.say("Aye. ");
+  h.leave();
+  await h.end();
+  h.greet(false);
+  h.prompt("two", "Row", "elsewhere");
+  h.say("Past the rocks we go again. ");
+  await h.history();
+  const drawn = h.drawn();
+  const next = drawn.indexOf("> Row");
+  expect(drawn.slice(0, next).join(""), "OWN_TEXT").toBe("> Set sailOars out. [mast][sheet]Aye. ");
+  expect(drawn.slice(next), "LATER_TEXT").toEqual(["> Row", "Past the rocks we go again. "]);
+});
+
+for (const backend of BACKENDS) {
+  for (const by of ["here", "elsewhere"] as const)
+    test(`#6832 text stays below two missed calls, prompt sent ${by}, ${backend}`, async () => {
+      const h = voyage(backend);
+      if (by === "elsewhere") h.leave();
+      h.prompt("one", "Set sail", by);
+      if (by === "here") h.leave();
+      for (const id of ["mast", "sheet"]) h.finish(h.call(id).id);
+      h.greet();
+      h.say("Past the rocks we go again. ");
+      await h.history();
+      expect(h.drawn().join(""), "BELOW_THE_CALLS").toBe(
+        "> Set sail[mast][sheet]Past the rocks we go again. ",
+      );
+    });
+
+  test(`#6832 an approval decided while the page was away keeps the text below it on the running turn, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.greet(false);
+    h.prompt("two", "Row", "elsewhere");
+    h.approval(h.call("mast"));
+    h.leave();
+    h.finish("mast");
+    h.greet(false);
+    h.say("Past the rocks we go again. ");
+    await h.history();
+    expect(h.drawn(), "NOTHING_LOST").toEqual([
+      "> Set sail",
+      "Oars out. ",
+      "> Row",
+      "[mast]Past the rocks we go again. ",
+    ]);
+  });
+
+  test(`#6832 a deferred question keeps the text below it on the running turn after a second reconnect, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    h.leave();
+    await h.end();
+    h.greet();
+    h.prompt("two", "Row", "elsewhere");
+    h.ask("sail");
+    h.request("sail");
+    h.defer("sail");
+    h.say("Past the rocks we go again. ");
+    h.leave();
+    h.greet();
+    await h.history();
+    const drawn = h.drawn();
+    expect(drawn.slice(0, 3), "OWN_ROWS").toEqual(["> Set sail", "Oars out. ", "> Row"]);
+    expect(drawn.slice(3).join(""), "NOTHING_LOST").toContain("Past the rocks we go again. ");
+    expect(
+      drawn
+        .slice(3)
+        .join("")
+        .match(/\[sail\]/g),
+      "NOTHING_LOST",
+    ).toHaveLength(1);
+  });
+}
+
+test("#6832 an ended reply drawn out of order keeps its own text above the next prompt", async () => {
+  const h = voyage("claude");
+  h.leave();
+  h.prompt("one", "Set sail", "elsewhere");
+  const mast = h.call("mast");
+  h.greet(false);
+  await h.history();
+  h.finish(mast.id);
+  h.say("Oars out. ");
+  h.leave();
+  const sheet = h.call("sheet");
+  h.approval(sheet);
+  h.greet(false);
+  await h.history();
+  h.finish(sheet.id);
+  h.say("Mast up. ");
+  await h.end();
+  h.prompt("two", "Row");
+  h.leave();
+  h.greet(false);
+  await h.history();
+  const drawn = h.drawn();
+  expect(drawn.slice(drawn.indexOf("> Row")).join(""), "OWN_TEXT").toBe("> Row");
+  for (const text of [/Oars out/g, /Mast up/g])
+    expect(drawn.join("").match(text), "TEXT_ONCE").toHaveLength(1);
+});

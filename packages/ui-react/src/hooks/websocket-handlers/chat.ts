@@ -333,6 +333,7 @@ export const chatFrameHandlers = {
       msg.questions,
       context.frameTurnId,
       msg.awaiting,
+      context.runningTurn,
     );
     if (msg.awaiting)
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
@@ -352,6 +353,7 @@ export const chatFrameHandlers = {
       },
       context.frameTurnId,
       msg.awaiting,
+      context.runningTurn,
     );
     if (msg.awaiting)
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
@@ -365,6 +367,7 @@ export const chatFrameHandlers = {
       { prompt, items, ...(cutoff !== undefined ? { cutoff } : {}) },
       context.frameTurnId,
       msg.awaiting,
+      context.runningTurn,
     );
     if (msg.awaiting)
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
@@ -377,6 +380,7 @@ export const chatFrameHandlers = {
       formSpecFromInput({ prompt: msg.prompt, nodes: msg.nodes }),
       context.frameTurnId,
       msg.awaiting,
+      context.runningTurn,
     );
     if (msg.awaiting)
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
