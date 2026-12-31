@@ -632,7 +632,7 @@ export function ActivityPage() {
   // touch-only tablet past `laptop:` would otherwise read keys it cannot fire.
   const finePointer = useFinePointer();
   const printKeys = keys && finePointer;
-  const INTENT_CARD = '[data-intent-card] > [role="button"]';
+  const INTENT_CARD = "[data-intent-card] button.bk-stretched-trigger";
   /**
    * `j` / `k` move inside the focused list and `d` dismisses the focused
    * card (D36): all three act only while a card in this list holds focus,
@@ -643,9 +643,13 @@ export function ActivityPage() {
     if (!keys) return;
     const key = singleKey(event);
     if (key !== "j" && key !== "k" && key !== "d") return;
-    const cards = [...event.currentTarget.querySelectorAll<HTMLElement>(INTENT_CARD)];
-    const here = cards.findIndex((card) => card.contains(event.target as Node));
+    const wrappers = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-intent-card]")];
+    const here = wrappers.findIndex((wrapper) => wrapper.contains(event.target as Node));
     if (here === -1) return;
+    const cards = wrappers.map((wrapper) =>
+      wrapper.querySelector<HTMLElement>("button.bk-stretched-trigger"),
+    );
+    if (!cards[here]) return;
     event.preventDefault();
     if (key === "d") {
       const intent = inbox[here];

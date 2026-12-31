@@ -336,7 +336,7 @@
 /* Reset UA button styling for migrated native `<button type="button">` controls
  * (#2586) at zero specificity so author classes and inline longhands always win
  * without changing class lists or colliding with React shorthand/longhand rules. */
-:where(button.bk-native-btn, button.bk-control, button.bk-row, button.bk-disabled-control, button.bk-suggestion) {
+:where(button.bk-native-btn, button.bk-control, button.bk-row, button.bk-disabled-control, button.bk-suggestion, button.bk-stretched-trigger) {
   appearance: none;
   margin: 0;
   padding: 0;
@@ -638,6 +638,45 @@
 .bk-row:focus-visible {
   outline: 2px solid var(--bk-focus-ring);
   outline-offset: -2px;
+}
+
+/* Stretched-link card trigger (#2762): the card shell stays a plain container
+ * while its title button's `::after` spans the card box. Hover, press and the
+ * −2px inset focus ring match `.bk-row`, and any inner interactive descendant
+ * sits above the overlay. */
+.bk-stretched-card {
+  position: relative;
+  background: var(--bk-card-bg);
+}
+.bk-stretched-card:hover {
+  background: var(--hv-bg, var(--bk-card-bg));
+}
+.bk-stretched-card:has(.bk-stretched-trigger:active) {
+  filter: brightness(0.97);
+}
+.bk-stretched-trigger {
+  cursor: pointer;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-decoration: inherit;
+}
+.bk-stretched-trigger::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border-radius: var(--bk-card-radius, 14px);
+}
+.bk-stretched-trigger:focus-visible {
+  outline: none;
+}
+.bk-stretched-trigger:focus-visible::after {
+  outline: 2px solid var(--bk-focus-ring);
+  outline-offset: -2px;
+}
+.bk-stretched-card :is(a[href], button:not(.bk-stretched-trigger), input, select, textarea, [role="button"], [role="link"], [role="switch"]) {
+  position: relative;
+  z-index: 2;
 }
 
 /* Controls in an unpadded clipping strip keep their own rounded identity,

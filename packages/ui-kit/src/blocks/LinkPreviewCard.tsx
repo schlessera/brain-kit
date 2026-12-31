@@ -1,6 +1,7 @@
-import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
-import { useId, useState } from "react";
+import type { CSSProperties, ReactNode } from "react";
+import { useId, useRef, useState } from "react";
 
+import { useWholeButtonDiagnostic } from "../internal/native-button-dev.js";
 import { classifyLink, refusalSentence } from "../links.js";
 import { Icon } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -104,6 +105,9 @@ export function LinkPreviewCard(p: LinkPreviewCardProps) {
 function PreviewCard(p: LinkPreviewCardProps) {
   const act = Boolean(p.onClick);
   const size = Number(p.thumbSize) || 44;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useWholeButtonDiagnostic("LinkPreviewCard", act, buttonRef);
 
   const box: CSSProperties = {
     border: `1px solid ${p.trust ? token("provenance-border") : color.edge}`,
@@ -120,22 +124,9 @@ function PreviewCard(p: LinkPreviewCardProps) {
     ...({ "--hv-bg": act ? color.raised : color.surface } as CSSProperties),
   };
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
-  return (
-    <div
-      style={box}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={p.onClick}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
-      <div style={{ display: "flex", gap: 11, alignItems: "center" }}>
+  const content = (
+    <>
+      <span style={{ display: "flex", gap: 11, alignItems: "center", width: "100%" }}>
         <span
           style={{
             width: size,
@@ -145,7 +136,7 @@ function PreviewCard(p: LinkPreviewCardProps) {
             background: `repeating-linear-gradient(135deg,${color.raised} 0 6px,${token("hatch-stripe")} 6px 12px)`,
           }}
         />
-        <div style={{ minWidth: 0, flex: 1 }}>
+        <span style={{ display: "block", minWidth: 0, flex: 1 }}>
           <b
             style={{
               display: "block",
@@ -168,15 +159,16 @@ function PreviewCard(p: LinkPreviewCardProps) {
           >
             {p.meta ?? "relayed second-hand · 4 min · staged 01:40"}
           </span>
-        </div>
-      </div>
+        </span>
+      </span>
       {p.trust ? (
-        <div
+        <span
           style={{
             display: "flex",
             alignItems: "center",
             gap: 7,
             paddingTop: 9,
+            width: "100%",
             borderTop: `1px solid ${color.line}`,
             font: `500 9.5px/1.4 ${font.mono}`,
             color: accent.purple.ink,
@@ -184,10 +176,20 @@ function PreviewCard(p: LinkPreviewCardProps) {
         >
           <Icon icon="trust" size={12} color={accent.purple.ink} />
           {p.trust}
-        </div>
+        </span>
       ) : null}
-    </div>
+    </>
   );
+
+  if (act) {
+    return (
+      <button ref={buttonRef} type="button" style={box} className="bk-row" onClick={p.onClick}>
+        {content}
+      </button>
+    );
+  }
+
+  return <div style={box}>{content}</div>;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useId, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, type CSSProperties, type ReactNode } from "react";
 
 import { Chip } from "../primitives/Chip.js";
 import {
@@ -235,6 +235,7 @@ export function ActionCard(p: ActionCardProps) {
       }
     : skins[em] || skins.plain;
 
+  const { background: skinBg, ...skinRest } = skin;
   const box: CSSProperties = {
     borderRadius: 14,
     padding: 12,
@@ -243,8 +244,12 @@ export function ActionCard(p: ActionCardProps) {
     flex: "none",
     cursor: act ? "pointer" : "default",
     // A custom property is not in React's CSSProperties, so the entry is cast.
-    ...({ "--hv-bg": act ? token("hover-veil") : (skin.background as string) } as CSSProperties),
-    ...skin,
+    ...({
+      "--hv-bg": act ? token("hover-veil") : (skinBg as string),
+      ...(act ? { "--bk-card-bg": skinBg as string, "--bk-card-radius": "14px" } : {}),
+    } as CSSProperties),
+    ...skinRest,
+    ...(act ? {} : { background: skinBg }),
   };
   const head: CSSProperties = { display: "flex", alignItems: "center", gap: 7, marginBottom: 7 };
   const kindStyle: CSSProperties = {
@@ -260,7 +265,7 @@ export function ActionCard(p: ActionCardProps) {
     color: p.rightMetaTone === "red" ? accent.red.ink : color.inkMute,
   };
   const titleStyle: CSSProperties = {
-    position: "relative",
+    ...(loading || arriving ? { position: "relative" as const } : {}),
     font: `400 13px/1.55 ${font.body}`,
     color: p.struck ? color.inkMute : color.ink,
     textDecoration: p.struck ? "line-through" : "none",
@@ -319,27 +324,12 @@ export function ActionCard(p: ActionCardProps) {
     ...({ "--hv-bg": "transparent", "--hv-fg": color.ink } as CSSProperties),
   };
 
-  // The design's key table gives ActionCard a / d / s — allow, deny, snooze —
-  // on top of the role's own keys. This component has ONE callback, so only the
-  // role's keys are wired here; a/d/s belong to whatever renders the three
-  // buttons, because a shortcut has to reach a specific action and this card
-  // does not know which of its children is "allow".
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
   return (
     <div
       ref={frame}
       style={{ ...box, position: "relative" }}
       aria-busy={loading ? true : undefined}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={act ? p.onClick : undefined}
-      onKeyDown={act ? onKeyDown : undefined}
+      className={act ? "bk-stretched-card" : undefined}
     >
       <div style={head}>
         {loading ? (
@@ -373,13 +363,25 @@ export function ActionCard(p: ActionCardProps) {
         ) : null}
       </div>
       <div style={titleStyle}>
-        <Ghosted
-          loading={loading}
-          arriving={arriving}
-          ghost={ghost("title", "sans", 13, lengths.title, 1)}
-        >
-          {title}
-        </Ghosted>
+        {act ? (
+          <button type="button" className="bk-stretched-trigger" onClick={p.onClick}>
+            <Ghosted
+              loading={loading}
+              arriving={arriving}
+              ghost={ghost("title", "sans", 13, lengths.title, 1)}
+            >
+              {title}
+            </Ghosted>
+          </button>
+        ) : (
+          <Ghosted
+            loading={loading}
+            arriving={arriving}
+            ghost={ghost("title", "sans", 13, lengths.title, 1)}
+          >
+            {title}
+          </Ghosted>
+        )}
       </div>
       {showBody ? (
         <div style={bodyStyle}>

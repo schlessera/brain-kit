@@ -6,7 +6,7 @@ import { Meter } from "../../src/primitives/Meter.js";
 import { PathRef } from "../../src/primitives/PathRef.js";
 import { Surface } from "../../src/primitives/Surface.js";
 import type { Emphasis, Tone } from "../../src/types.js";
-import { ROW_RING, ring, Row, stage, wide } from "../_stage.js";
+import { ROW_RING, Row, stage, wide } from "../_stage.js";
 
 const EMPHASIS: Emphasis[] = ["hairline", "strong", "bold", "dashed", "none"];
 const TONES: Tone[] = ["neutral", "amber", "teal", "red", "gold", "purple", "blue"];
@@ -153,12 +153,18 @@ export const EmphasisByTone = meta.story({
 export const Operable = Default.extend({
   args: { emphasis: "strong", label: "Route home", onClick: fn() },
   play: async ({ canvas, canvasElement, userEvent, args }) => {
-    const card = await canvas.findByRole("button");
-    await expect(card.className).toBe("bk-row");
+    const trigger = await canvas.findByRole("button", { name: "Route home" });
+    await expect(trigger.tagName).toBe("BUTTON");
+    await expect(trigger.className).toBe("bk-stretched-trigger");
 
     await userEvent.tab();
-    await expect(document.activeElement).toBe(card);
-    await expect(ring(card)).toEqual(ROW_RING);
+    await expect(document.activeElement).toBe(trigger);
+    const after = getComputedStyle(trigger, "::after");
+    await expect({
+      width: after.outlineWidth,
+      offset: after.outlineOffset,
+      style: after.outlineStyle,
+    }).toEqual(ROW_RING);
 
     await userEvent.keyboard("{Enter}");
     await expect(args.onClick).toHaveBeenCalledTimes(1);
@@ -168,7 +174,9 @@ export const Operable = Default.extend({
     // Hover is the tone one step up, in the tone's OWN hue. Neutral has no hue
     // to step, so it resolves to `raised` — D20's literal value.
     await expect(
-      canvasElement.querySelector<HTMLElement>(".bk-row")!.style.getPropertyValue("--hv-bg"),
+      canvasElement
+        .querySelector<HTMLElement>(".bk-stretched-card")!
+        .style.getPropertyValue("--hv-bg"),
     ).toBe("var(--bk-surface-hover-tint-neutral)");
   },
 });
@@ -179,7 +187,9 @@ export const OperableToned = Operable.extend({
   args: { tone: "amber", tint: true },
   play: async ({ canvasElement }) => {
     await expect(
-      canvasElement.querySelector<HTMLElement>(".bk-row")!.style.getPropertyValue("--hv-bg"),
+      canvasElement
+        .querySelector<HTMLElement>(".bk-stretched-card")!
+        .style.getPropertyValue("--hv-bg"),
     ).toBe("var(--bk-surface-hover-tint-amber)");
   },
 });

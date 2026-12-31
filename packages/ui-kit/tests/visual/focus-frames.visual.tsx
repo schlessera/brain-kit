@@ -134,7 +134,7 @@ async function mountInventory(theme: "dark" | "light", width: number) {
 
 /** Review inventory focus targets, in document order. */
 const INVENTORY = [
-  ["surface", '[data-focus-inventory] [role="button"]'],
+  ["surface", "[data-focus-inventory] button[data-surface]"],
   ["rows-first", "[data-focus-rows] > :first-child"],
   ["rows-last", "[data-focus-rows] > :last-child"],
   ["composer", "textarea"],
@@ -240,7 +240,7 @@ for (const theme of ["dark", "light"] as const)
         const host = await mountInventory(theme, width);
         for (const [name, selector] of group) {
           const el = name.startsWith("tools-")
-            ? [...host.querySelectorAll<HTMLElement>('[role="button"]')].find((e) =>
+            ? [...host.querySelectorAll<HTMLElement>("button.bk-row")].find((e) =>
                 e.textContent?.includes(name === "tools-first" ? "Inspect fleet" : "Inspect route"),
               )!
             : name.startsWith("graph-")

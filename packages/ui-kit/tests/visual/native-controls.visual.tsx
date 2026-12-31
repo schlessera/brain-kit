@@ -10,13 +10,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { userEvent } from "vitest/browser";
 
+import { LinkPreviewCard } from "../../src/blocks/LinkPreviewCard.js";
 import { Composer } from "../../src/chrome/Composer.js";
 import { AttachmentRow } from "../../src/conversation/AttachmentRow.js";
 import { InlineToast } from "../../src/conversation/InlineToast.js";
 import { RelatedFiles } from "../../src/conversation/RelatedFiles.js";
 import { StreamingAnswer } from "../../src/conversation/StreamingAnswer.js";
 import { SuggestionChips } from "../../src/conversation/SuggestionChips.js";
+import { ActionCard } from "../../src/decisions/ActionCard.js";
+import { SearchResultCard } from "../../src/evidence/SearchResultCard.js";
+import { Icon } from "../../src/primitives/Icon.js";
 import { IconButton } from "../../src/primitives/IconButton.js";
+import { Meter } from "../../src/primitives/Meter.js";
+import { Surface } from "../../src/primitives/Surface.js";
 import { ListRow } from "../../src/rows/ListRow.js";
 import { QueueItemRow } from "../../src/rows/QueueItemRow.js";
 import { Placeholder } from "../../src/states/Placeholder.js";
@@ -446,5 +452,251 @@ describe("Rows and Placeholder native buttons (#2761)", () => {
     expect(stage.querySelectorAll("button")).toHaveLength(0);
     expect(stage.querySelectorAll('[role="button"]')).toHaveLength(0);
     expect(stage.querySelectorAll("[tabindex]")).toHaveLength(0);
+  });
+});
+
+describe("Card native buttons (#2762)", () => {
+  test("labelled Surface uses a stretched title button with inner link and button above the overlay", async () => {
+    const onCard = vi.fn();
+    const onInnerBtn = vi.fn();
+    const onInnerLink = vi.fn((e: React.MouseEvent) => e.preventDefault());
+
+    const stage = mount(
+      <Surface label="Route home" meta="3 legs" emphasis="strong" onClick={onCard}>
+        <div data-body-target="">
+          <Meter label="supplies" value={38} valueText="9 days / 20" tone="teal" />
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button type="button" onClick={onInnerBtn}>
+              Inner action
+            </button>
+            <a href="#chart" onClick={onInnerLink}>
+              Inner chart link
+            </a>
+          </div>
+        </div>
+      </Surface>,
+    );
+
+    const card = stage.firstElementChild as HTMLElement;
+    expect(card.tagName, "labelled Surface root is div").toBe("DIV");
+    expect(card.hasAttribute("role"), "card root has no role").toBe(false);
+    expect(card.hasAttribute("tabindex"), "card root has no tabIndex").toBe(false);
+
+    const trigger = card.querySelector<HTMLElement>("button.bk-stretched-trigger");
+    expectNativeButton(trigger, "labelled Surface title button");
+    expect(trigger!.textContent).toBe("Route home");
+
+    // Clicking the body (outside the title) hits the stretched ::after overlay and fires once.
+    const bodyTarget = stage.querySelector<HTMLElement>("[data-body-target]")!;
+    const bodyRect = bodyTarget.getBoundingClientRect();
+    expect(
+      document.elementFromPoint(bodyRect.left + 8, bodyRect.top + 8),
+      "body point is covered by stretched trigger",
+    ).toBe(trigger);
+    await userEvent.click(bodyTarget, {
+      position: { x: 8, y: 8 },
+      force: true,
+    });
+    expect(onCard, "body click activates stretched Surface once").toHaveBeenCalledTimes(1);
+
+    await expectSingleActivation(trigger!, onCard, "labelled Surface title button");
+
+    // Inner button and inner link sit above the overlay and do not activate the card.
+    onCard.mockClear();
+    const innerBtn = [...stage.querySelectorAll<HTMLElement>("button")].find(
+      (b) => b.textContent === "Inner action",
+    )!;
+    const innerLink = stage.querySelector<HTMLElement>("a")!;
+    innerBtn.focus();
+    expect(document.activeElement).toBe(innerBtn);
+    await userEvent.click(innerBtn);
+    expect(onInnerBtn).toHaveBeenCalledTimes(1);
+    expect(onCard, "inner button click does not activate card").not.toHaveBeenCalled();
+
+    innerLink.focus();
+    expect(document.activeElement).toBe(innerLink);
+    await userEvent.click(innerLink);
+    expect(onInnerLink).toHaveBeenCalledTimes(1);
+    expect(onCard, "inner link click does not activate card").not.toHaveBeenCalled();
+  });
+
+  test("unlabelled actionable Surface is a whole native button with single activation and dev diagnostics", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const onCard = vi.fn();
+      const stage = mount(
+        <Surface radius={12} onClick={onCard}>
+          <span>Inspect the </span>
+          <strong>voyage</strong>
+          <Icon icon="next" size={12} />
+        </Surface>,
+      );
+
+      const card = stage.firstElementChild as HTMLElement;
+      expectNativeButton(card, "unlabelled Surface");
+      expect(card.textContent).toBe("Inspect the voyage");
+      expect(card.querySelectorAll("div")).toHaveLength(0);
+      expect(warn, "phrasing children do not warn").not.toHaveBeenCalled();
+      await expectSingleActivation(card, onCard, "unlabelled Surface");
+
+      // Inert Surface with flow children does not warn.
+      flushSync(() => root!.unmount());
+      host!.remove();
+      mount(
+        <Surface>
+          <div>Inert block</div>
+        </Surface>,
+      );
+      expect(warn, "inert Surface with div does not warn").not.toHaveBeenCalled();
+
+      // Unlabelled actionable Surface with flow child warns in dev.
+      flushSync(() => root!.unmount());
+      host!.remove();
+      mount(
+        <Surface onClick={() => {}}>
+          <div>Flow child</div>
+        </Surface>,
+      );
+      expect(
+        warn.mock.calls.some((args) => String(args[0]).includes("phrasing content")),
+        "flow child warns",
+      ).toBe(true);
+
+      // Unlabelled actionable Surface with empty accessible name warns in dev.
+      warn.mockClear();
+      flushSync(() => root!.unmount());
+      host!.remove();
+      mount(
+        <Surface onClick={() => {}}>
+          <Icon icon="file" size={12} />
+        </Surface>,
+      );
+      expect(
+        warn.mock.calls.some((args) =>
+          String(args[0]).includes("without a label needs text content"),
+        ),
+        "empty accessible name warns",
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("ActionCard uses a stretched title button with inner controls above the overlay", async () => {
+    const onCard = vi.fn();
+    const onFoot = vi.fn();
+    const onInnerLink = vi.fn((e: React.MouseEvent) => e.preventDefault());
+
+    const stage = mount(
+      <ActionCard
+        kind="approval"
+        title="Write the seat count into voyage/log.md?"
+        body="Updates the manifest before departure."
+        footMeta="parked 2h"
+        footLink={{
+          label: "blocks queue item ▸",
+          name: "Open blocked queue item",
+          onClick: onFoot,
+        }}
+        onClick={onCard}
+      >
+        <a href="#evidence" onClick={onInnerLink}>
+          Inspect evidence
+        </a>
+      </ActionCard>,
+    );
+
+    const card = stage.firstElementChild as HTMLElement;
+    expect(card.tagName, "ActionCard root is div").toBe("DIV");
+    expect(card.hasAttribute("role"), "ActionCard root has no role").toBe(false);
+    expect(card.hasAttribute("tabindex"), "ActionCard root has no tabIndex").toBe(false);
+
+    const trigger = card.querySelector<HTMLElement>("button.bk-stretched-trigger");
+    expectNativeButton(trigger, "ActionCard title button");
+    expect(trigger!.textContent).toBe("Write the seat count into voyage/log.md?");
+
+    await expectSingleActivation(trigger!, onCard, "ActionCard title button");
+
+    onCard.mockClear();
+    const footBtn = card.querySelector<HTMLElement>(
+      'button[aria-label="Open blocked queue item"]',
+    )!;
+    await userEvent.click(footBtn);
+    expect(onFoot).toHaveBeenCalledTimes(1);
+    expect(onCard, "footLink click does not activate card").not.toHaveBeenCalled();
+
+    const innerLink = card.querySelector<HTMLElement>("a")!;
+    await userEvent.click(innerLink);
+    expect(onInnerLink).toHaveBeenCalledTimes(1);
+    expect(onCard, "inner link click does not activate card").not.toHaveBeenCalled();
+  });
+
+  test("LinkPreviewCard and SearchResultCard render whole-button cards with single activation and diagnostics", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const onLink = vi.fn();
+      const stageLink = mount(
+        <LinkPreviewCard
+          title="Harbour notes"
+          meta="relayed · 2 min"
+          trust="From outside the corpus"
+          onClick={onLink}
+        />,
+      );
+      const linkCard = stageLink.firstElementChild as HTMLElement;
+      expectNativeButton(linkCard, "LinkPreviewCard");
+      expect(linkCard.querySelectorAll("div")).toHaveLength(0);
+      expect(warn, "phrasing LinkPreviewCard does not warn").not.toHaveBeenCalled();
+      await expectSingleActivation(linkCard, onLink, "LinkPreviewCard");
+
+      flushSync(() => root!.unmount());
+      host!.remove();
+
+      const onSearch = vi.fn();
+      const stageSearch = mount(
+        <SearchResultCard
+          path="knowledge/scylla.md"
+          score="0.94"
+          title="Scylla crossing"
+          type="note"
+          before="Before "
+          highlight="six heads"
+          after=" after"
+          onClick={onSearch}
+        />,
+      );
+      const searchCard = stageSearch.firstElementChild as HTMLElement;
+      expectNativeButton(searchCard, "SearchResultCard");
+      expect(searchCard.querySelectorAll("div")).toHaveLength(0);
+      expect(warn, "phrasing SearchResultCard does not warn").not.toHaveBeenCalled();
+      await expectSingleActivation(searchCard, onSearch, "SearchResultCard");
+
+      // Flow child passed into LinkPreviewCard/SearchResultCard triggers dev diagnostic.
+      flushSync(() => root!.unmount());
+      host!.remove();
+      mount(
+        <LinkPreviewCard title={(<div>Bad block</div>) as unknown as string} onClick={() => {}} />,
+      );
+      expect(
+        warn.mock.calls.some((args) => String(args[0]).includes("LinkPreviewCard")),
+        "LinkPreviewCard warns on flow descendant",
+      ).toBe(true);
+
+      warn.mockClear();
+      flushSync(() => root!.unmount());
+      host!.remove();
+      mount(
+        <SearchResultCard
+          title={(<button type="button">Bad button</button>) as unknown as string}
+          onClick={() => {}}
+        />,
+      );
+      expect(
+        warn.mock.calls.some((args) => String(args[0]).includes("SearchResultCard")),
+        "SearchResultCard warns on interactive descendant",
+      ).toBe(true);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -28,6 +28,24 @@ added. The dated sections below are a frozen history of changes before that
 ruling, folded into the components as they are next touched. Code is cited by
 symbol and path, never by line ([Re-ruling 1](decisions/symbol-citations.md)).
 
+## Unlabelled actionable `Surface` phrasing-only content (breaking before 1.0, #2762)
+
+In `@schlessera/brain-ui-kit`, an actionable `Surface` (`onClick` passed)
+without a `label` now renders a native `<button type="button">` as its root
+instead of `<div role="button">`. `SurfaceProps` is unchanged, but HTML button
+content rules restrict its `children` to phrasing content (text, inline
+elements, icons — no flow containers or nested interactive controls) and derive
+its accessible name from that text content. Toggling `onClick` on an unlabelled
+`Surface` swaps its root element between `<div>` and `<button>`, which remounts
+child React state. Callers needing block or interactive children use a labelled
+`Surface` (stretched title button) or an inert `Surface` holding an operable
+row. Development builds warn on flow or interactive descendants and on an empty
+accessible name; production builds neither throw nor filter children.
+See [the package API](integration-contract/package-api.md#unlabelled-actionable-surface-phrasing-only-content)
+and [the decision](decisions/native-actionable-controls.md).
+Approved under the maintainer ruling on #2762; ships in a pre-1.0 minor with
+the `breaking` label and changeset.
+
 ## Explicitly typed `@schlessera/brain-ui-sdk/schemas` exports (breaking, 0.45.0, #5138)
 
 Every `*Schema` exported from `@schlessera/brain-ui-sdk/schemas` is now

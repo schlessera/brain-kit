@@ -1,5 +1,6 @@
-import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
+import { useRef, type CSSProperties, type ReactNode } from "react";
 
+import { useWholeButtonDiagnostic } from "../internal/native-button-dev.js";
 import { Icon, type IconName } from "./Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { Emphasis, Tone } from "../types.js";
@@ -18,16 +19,29 @@ import type { Emphasis, Tone } from "../types.js";
  * is what carries the tone and D20 forbids a hover that changes what a thing
  * means.
  *
- * `emphasis="strong"` is the design's word for "interactive", but the ROLE is
+ * `emphasis="strong"` is the design's word for "interactive", but the button is
  * still gated on `onClick` and not on the emphasis: emphasis is paint, a
  * handler is behaviour, and a card that looks tappable without being tappable
  * is the failure the gating rule exists to prevent.
  *
- * The accessible name comes from the card's own contents, which is right for a
- * card that is one target. It also means a caller must not put a button inside
- * an operable Surface — two nested controls have no sane tab order, and axe's
- * `nested-interactive` says so. Compose the other way: an inert Surface holding
- * an operable row.
+ * **Native button semantics (#2762):**
+ * - Without `onClick`, `Surface` renders a plain inert `<div>`.
+ * - With `onClick` and `label`, the outer card stays a `<div>` and `label`
+ *   renders as a native `<button type="button">` stretched over the card via
+ *   `::after`, so its accessible name is `label` alone and inner interactive
+ *   controls remain reachable above the overlay.
+ * - With `onClick` and no `label`, the card itself renders as a native
+ *   `<button type="button">` whose accessible name comes from its text content.
+ *   Because HTML forbids flow and interactive content inside `<button>`,
+ *   callers must pass phrasing content only (text, inline `<span>`, icons with
+ *   no nested controls). Development builds warn on flow or interactive
+ *   descendants and on an empty accessible name; compose a labelled `Surface`
+ *   or an inert `Surface` holding an operable row when block or interactive
+ *   children are needed.
+ * - Toggling `onClick` on an unlabelled `Surface` swaps its root element
+ *   between `<div>` and `<button>`, which remounts child React state. Keep
+ *   clickability stable across renders or lift stateful children if state must
+ *   survive a clickability toggle.
  */
 export interface SurfaceProps {
   tone?: Tone;
@@ -111,6 +125,18 @@ export function Surface(p: SurfaceProps) {
   const radius = Number(p.radius) || 14;
   const toned = Boolean(p.tone && p.tone !== "neutral");
   const tinted = p.tint === true || em === "bold";
+  const act = Boolean(p.onClick);
+  const stretched = act && Boolean(p.label);
+  const wholeButton = act && !p.label;
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useWholeButtonDiagnostic("Surface", wholeButton, buttonRef, {
+    checkEmptyName: true,
+    emptyNameMessage:
+      "Surface: an actionable Surface without a label needs text content for its name.",
+    remedy:
+      "Give the Surface a label (stretched title button), or compose an inert Surface around an operable row.",
+  });
 
   const border =
     em === "none"
@@ -121,18 +147,22 @@ export function Surface(p: SurfaceProps) {
           ? `1px dashed ${t.border}`
           : `1px solid ${toned ? t.border : em === "strong" ? color.edge : color.line}`;
 
+  const bg = tinted || toned ? t.tint : color.surface;
+  const hoverBg = HOVER_TINTS[p.tone || "neutral"] || HOVER_TINTS.neutral;
+
   const box: CSSProperties = {
     border,
     borderRadius: radius,
     boxSizing: "border-box",
-    background: tinted || toned ? t.tint : color.surface,
+    ...(stretched ? {} : { background: bg }),
     overflow: "hidden",
     flex: "none",
-    cursor: p.onClick ? "pointer" : "default",
+    cursor: act ? "pointer" : "default",
     // The tone's tint one step up. Neutral resolves to `raised`, which is
     // D20's literal "surface one step up".
     ...({
-      "--hv-bg": p.onClick ? HOVER_TINTS[p.tone || "neutral"] || HOVER_TINTS.neutral : undefined,
+      "--hv-bg": act ? hoverBg : undefined,
+      ...(stretched ? { "--bk-card-bg": bg, "--bk-card-radius": `${radius}px` } : {}),
     } as CSSProperties),
   };
   const head: CSSProperties = {
@@ -158,29 +188,40 @@ export function Surface(p: SurfaceProps) {
     ...(pad === 0 ? { borderRadius: "inherit" } : {}),
   };
 
-  const act = Boolean(p.onClick);
-
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
+  if (wholeButton) {
+    return (
+      <button
+        ref={buttonRef}
+        type="button"
+        data-surface=""
+        style={{ ...box, display: "block", width: "100%" }}
+        className="bk-row"
+        onClick={p.onClick}
+      >
+        <span
+          style={{ ...body, display: "block" }}
+          className={pad === 0 ? "bk-focus-clip" : undefined}
+        >
+          {p.children ?? null}
+        </span>
+      </button>
+    );
   }
 
   return (
-    <div
-      style={box}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={p.onClick}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
+    <div style={box} className={stretched ? "bk-stretched-card" : undefined}>
       {p.label ? (
         <div style={head}>
           {p.labelIcon ? (
             <Icon icon={p.labelIcon} size={12} color={toned ? t.fg : color.inkMute} />
           ) : null}
-          {p.label}
+          {stretched ? (
+            <button type="button" className="bk-stretched-trigger" onClick={p.onClick}>
+              {p.label}
+            </button>
+          ) : (
+            p.label
+          )}
           {p.meta ? <span style={metaStyle}>{p.meta}</span> : null}
         </div>
       ) : null}

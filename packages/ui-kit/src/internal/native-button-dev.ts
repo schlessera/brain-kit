@@ -59,7 +59,7 @@ const FLOW_TAGS = new Set([
 ]);
 
 /** Inspect a React node tree for interactive elements (used for dev diagnostics). */
-export function hasInteractiveReactNode(node: unknown): boolean {
+function hasInteractiveReactNode(node: unknown): boolean {
   if (
     node == null ||
     typeof node === "boolean" ||
@@ -139,6 +139,7 @@ export function useWholeButtonDiagnostic(
       );
     }
     for (const descendant of root.querySelectorAll("*")) {
+      if (descendant.closest(".bk-ghost-viewport")) continue;
       if (FLOW_TAGS.has(descendant.tagName)) {
         warnOnceDevelopment(
           `${component}: a whole-button card must contain only phrasing content (found <${descendant.tagName.toLowerCase()}>).${remedy}`,

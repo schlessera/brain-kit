@@ -197,7 +197,7 @@ describe("LinkPreviewCard: withheld", () => {
 describe("LinkPreviewCard: without url, unchanged", () => {
   test("the relayed-share card keeps its single target, thumb and demo defaults", () => {
     const doc = draw({ onClick: () => undefined, trust: "relayed second-hand" });
-    expect(doc.querySelector('[role="button"]')).not.toBeNull();
+    expect(doc.querySelector("button.bk-row")).not.toBeNull();
     expect(doc.querySelector("section")).toBeNull();
     expect(doc.querySelector("a")).toBeNull();
     expect(doc.body.textContent).toContain("What the hall is saying about the succession");

@@ -757,13 +757,21 @@ describe("the five components", () => {
       expect(clicks).toBe(0);
       await m.land();
       const ready = m.host.firstElementChild as HTMLElement;
-      if (name === "QueueItemRow") {
+      if (name === "QueueItemRow" || name === "SearchResultCard") {
         expect(ready.tagName).toBe("BUTTON");
         expect(ready.getAttribute("tabindex")).toBeNull();
+        await act(async () => ready.click());
+      } else if (name === "ActionCard") {
+        expect(ready.tagName).toBe("DIV");
+        expect(ready.getAttribute("role")).toBeNull();
+        expect(ready.getAttribute("tabindex")).toBeNull();
+        const trigger = ready.querySelector<HTMLButtonElement>("button.bk-stretched-trigger");
+        expect(trigger).not.toBeNull();
+        await act(async () => trigger!.click());
       } else {
         expect(ready.getAttribute("tabindex")).toBe("0");
+        await act(async () => ready.click());
       }
-      await act(async () => ready.click());
       expect(clicks).toBe(1);
       await m.unmount();
     });

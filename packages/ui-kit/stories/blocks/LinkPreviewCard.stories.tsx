@@ -66,7 +66,8 @@ export const Tapped = meta.story({
 export const Operable = meta.story({
   play: async ({ canvas, canvasElement, userEvent, args }) => {
     const card = await canvas.findByRole("button");
-    await expect(card).toHaveAttribute("tabindex", "0");
+    await expect(card.tagName).toBe("BUTTON");
+    await expect(card.hasAttribute("tabindex")).toBe(false);
     await expect(card.className).toBe("bk-row");
 
     // Reached by Tab, and ringed once it is there. The ring is drawn INSIDE:

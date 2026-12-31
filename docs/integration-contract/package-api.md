@@ -3,6 +3,31 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Unlabelled actionable `Surface` phrasing-only content
+
+In `@schlessera/brain-ui-kit` (`Surface`, `packages/ui-kit/src/primitives/Surface.tsx`):
+
+- `SurfaceProps` is unchanged: no new props are added and no prop is removed or
+  retyped.
+- **Breaking documented-semantics change (pre-1.0 minor, #2762):** when
+  `onClick` is supplied without `label`, `Surface` renders a native
+  `<button type="button">` as its root rather than `<div role="button">`. Its
+  `children` must therefore be HTML phrasing content (text, inline `<span>`,
+  icons — no flow elements such as `<div>`, `<p>` or headings, and no nested
+  interactive controls), and its accessible name comes from its text content.
+- Toggling `onClick` on an unlabelled `Surface` swaps the root element between
+  `<div>` and `<button>`, resetting child React state. Keep clickability stable
+  across renders or lift stateful children when state must survive the toggle.
+- When `onClick` is supplied with `label`, `Surface` keeps an inert `<div>`
+  shell and renders `label` as a native `<button type="button">` stretched over
+  the card (`::after`), so block and interactive children remain valid above
+  the overlay and the accessible name is `label` alone.
+- Development builds emit a one-time `console.warn` (`useWholeButtonDiagnostic`,
+  `packages/ui-kit/src/internal/native-button-dev.ts`) when an unlabelled
+  actionable `Surface` receives interactive descendants, flow descendants, or
+  an empty accessible name; production builds neither throw nor filter
+  children. See [the decision](../decisions/native-actionable-controls.md).
+
 ## Transcript windows (additive, #6706)
 
 `@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
