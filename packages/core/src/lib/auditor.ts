@@ -26,7 +26,8 @@ const auditDocRow = rowShape<AuditDoc>("audit doc", {
   path: text,
   title: text,
   type: text,
-  status: text,
+  // The table allows NULL, which a writer other than the indexer can leave.
+  status: nullable(text),
   relevance: text,
   updated: text,
   next_review: nullable(text),
@@ -92,7 +93,7 @@ export interface AuditDoc {
   path: string;
   title: string;
   type: string;
-  status: string;
+  status: string | null;
   relevance: string;
   updated: string;
   /** `next_review` from the frontmatter as `YYYY-MM-DD`, or null. */
