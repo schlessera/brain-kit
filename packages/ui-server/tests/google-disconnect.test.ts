@@ -100,6 +100,7 @@ import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledge
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { createGmailWriteFactories } from "../src/google/gmail-writes.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
+import { createGoogleInverseReader } from "../src/google/undo.js";
 import type { GoogleWriteFactories } from "../src/google/write-engine.js";
 import { GOOGLE_SAFETY } from "./helpers/google-write-fixture.js";
 import { googleWorkerMasks, type GoogleHomeLayout } from "../src/google/home.js";
@@ -682,6 +683,15 @@ async function fixture(options: FixtureOptions = {}) {
         return mcp.fetch(url, init);
       },
       marked: mark,
+      ...(writes
+        ? {
+            inverses: createGoogleInverseReader(db),
+            writes: {
+              ...writes,
+              resolveAccount: (account: string) => again.resolveAccount(account),
+            },
+          }
+        : {}),
     });
     return {
       credential: again,
@@ -3787,6 +3797,102 @@ describe("Gmail writes (#5756)", () => {
       await f.disconnect.confirm(f.owner, { reviewed: ["ithaca"], keep: [] }),
       "WRITE_CHAT_DELETED",
     ).toMatchObject({ ok: true, result: { chats: { deleted: ["ithaca"], failed: [] } } });
+  });
+
+  /** A chat whose stored changes are one the undo list offers, one used and one that may have changed. */
+  async function changed() {
+    const f = await fixture({ writes: true, mail: archiveMail() });
+    await f.chat("ithaca", "The hall at Ithaca");
+    f.decide(ALLOW);
+    expect(
+      await f.call("ithaca", "brain_google_gmail_modify", ARCHIVE),
+      "LISTING_SETUP_WRITE",
+    ).toMatchObject({ ok: true });
+    const offered = (
+      f.db.query("SELECT inverse_id AS id FROM google_inverses").get() as { id: string }
+    ).id;
+    f.db.exec("CREATE TEMP TABLE looms AS SELECT * FROM google_inverses");
+    for (const [index, state] of ["undone", "unknown"].entries()) {
+      f.db
+        .query(
+          "UPDATE looms SET inverse_id=?, call_id=?, state=?, decision_event_id=decision_event_id+1000",
+        )
+        .run(state, `call-${state}-${index}`, state);
+      f.db.exec("INSERT INTO google_inverses SELECT * FROM looms");
+    }
+    const listed = async (host: ReturnType<typeof f.restart>["tools"]) => {
+      const listing = await host.undo!.list("ithaca");
+      return {
+        offered: listing.inverses.filter((e) => e.undo.available).map((e) => e.inverseId),
+        history: listing.inverses.filter((e) => !e.undo.available).map((e) => e.inverseId),
+        unknown: listing.unknown.changes.map((change) => change.inverseId),
+      };
+    };
+    const history = { history: ["undone", "unknown"], unknown: ["unknown"] };
+    return {
+      f,
+      id: offered,
+      listed,
+      all: { offered: [offered], ...history },
+      known: { offered: [], ...history },
+    };
+  }
+
+  test("google undo: after a restart, a Google home that fails its placement check offers no undo an unfinished purge left, keeps the known history, and recovers by itself (#5974)", async () => {
+    const { f, id, listed, all, known } = await changed();
+    // An ordinary restart, connected: the control.
+    expect(await listed(f.restart().tools), "RESTARTED_CONNECTED_LISTING").toEqual(all);
+    writeGoogleDisconnectIntent(
+      f.home,
+      {
+        connection: null,
+        phase: "ended",
+        cause: null,
+        account: "odysseus@example.com",
+        purges: { host: "unfinished" },
+      },
+      new Date("2026-07-12T09:30:00Z"),
+    );
+    chmodSync(f.home, 0o755);
+    const again = f.restart();
+    // The kept disconnect was never read, so its absence from the status proves nothing.
+    expect(await again.credential.status(), "UNPLACED_HOME_CONTROL").toMatchObject({
+      state: "unavailable",
+      reason: expect.stringMatching(/^home_/),
+      disconnect: null,
+    });
+    expect(await listed(again.tools), "UNPLACED_HOME_OFFERS_NOTHING").toEqual(known);
+    expect(
+      await again.tools.undo!.run(f.owner, "ithaca", id),
+      "UNPLACED_HOME_UNDO_REFUSES",
+    ).toMatchObject({ ok: false, error: { code: "unavailable" } });
+    expect(again.requests, "UNPLACED_HOME_SENDS_NOTHING").toEqual([]);
+    // The home reads again: the disconnect is what keeps the undo back now, and a connect gives it back.
+    chmodSync(f.home, 0o700);
+    expect(await again.credential.status(), "REPLACED_HOME_CONTROL").toMatchObject({
+      reason: "disconnected",
+      disconnect: { purge: { state: "unfinished", confirm: ["host"] } },
+    });
+    expect(await listed(again.tools), "DISCONNECTED_HOME_OFFERS_NOTHING").toEqual(known);
+    await f.reconnect();
+    expect(await listed(again.tools), "RECONNECTED_HOME_OFFERS_AGAIN").toEqual(all);
+  });
+
+  test("google undo: a running host reads the home's placement for each listing, so one with no disconnect offers its undo again once the home is usable (#5974)", async () => {
+    const { f, listed, all, known } = await changed();
+    const again = f.restart();
+    expect(await listed(again.tools), "PLACED_HOME_LISTING").toEqual(all);
+    chmodSync(f.home, 0o755);
+    expect(await listed(again.tools), "LATER_UNPLACED_HOME_OFFERS_NOTHING").toEqual(known);
+    chmodSync(f.home, 0o700);
+    expect(await listed(again.tools), "LATER_REPLACED_HOME_OFFERS_AGAIN").toEqual(all);
+    // A readable home that keeps no disconnect is not disconnected, whatever else keeps Google from running.
+    rmSync(join(f.home, GOOGLE_TOKEN_FILE));
+    expect(await again.credential.status(), "TOKENLESS_HOME_CONTROL").toMatchObject({
+      reason: "token_missing",
+      disconnect: null,
+    });
+    expect(await listed(again.tools), "TOKENLESS_HOME_LISTING_UNCHANGED").toEqual(all);
   });
 
   test("google write: a write whose pre-read returned mail marks its chat even when the owner declines it (#5756)", async () => {

@@ -738,7 +738,8 @@ the home still holds: `phase` is `started` (it did not reach its end) or
 `ended`, `cause` the step that did not finish (`revocation_failed`,
 `token_not_removed`) or `null`, and a record that cannot be read is `{ phase:
 null, cause: "record_unreadable", at: null }` with a `purge` of `unknown`,
-which restricts too. Only a
+which restricts too. `null` beside a `home_*` or `probe_failed` reason says
+nothing: the home's record was not read. Only a
 completed connect clears it. A connect that started replacing the token and
 has not published its connection marker closes Google too, whatever records
 the home keeps (since #5594): `reason` is `connect_incomplete` unless another
@@ -2852,7 +2853,7 @@ deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
 sum. While Google is disconnected on the host, or whether it is cannot
-be read, `inverses` leaves out every change whose undo it would otherwise
+be read (its Google home fails its placement check, for example), `inverses` leaves out every change whose undo it would otherwise
 offer (since #5974): running one would refuse, and one still stored is what an
 unfinished purge left. Used and unknown changes stay listed. Additively since #5604, `setAside: { reason, at }` is present only on a
 change host start set aside: the record a stopped host left could not be read

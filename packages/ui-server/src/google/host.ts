@@ -2928,14 +2928,16 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       ? {
           undo: {
             // While Google is disconnected, or that cannot be told, no inverse is offered (#5974): the undo would
-            // refuse. The home's kept disconnect says so after a restart too, the fence before it is kept.
+            // refuse. The home's kept disconnect says so after a restart too, the fence before it is kept. A status
+            // whose home failed its check, or whose probe did, never read that record: its null proves nothing.
             list: async (sessionId: string) => {
               const flight = enter();
               try {
                 let connected = false;
                 try {
+                  const status = await options.credential.status();
                   connected =
-                    !(await options.credential.status()).disconnect && (await admitted(flight));
+                    status.home.check === "ok" && !status.disconnect && (await admitted(flight));
                 } catch {
                   /* Unknown is not connected. */
                 }

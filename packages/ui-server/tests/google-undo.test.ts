@@ -250,6 +250,10 @@ function fixture(
     disconnected: (next: GoogleAvailabilityStatus["disconnect"]) => {
       status.disconnect = next;
     },
+    /** How the home's placement check answered, as the credential reports it. */
+    homeCheck: (next: string | null) => {
+      status.home.check = next as typeof status.home.check;
+    },
     statusFails: (next: boolean) => {
       statusFails = next;
     },
@@ -819,6 +823,12 @@ test("a disconnected host's listing offers no inverse a failed purge left, and s
     expect(await listed(), `DISCONNECTED_LISTING_OFFERS_NOTHING ${disconnect.cause}`).toEqual(kept);
   }
   f.disconnected(null);
+  // Nor does a status that never reached the kept disconnect: a home that failed its check, or a probe that failed.
+  for (const check of ["home_permissions", null]) {
+    f.homeCheck(check);
+    expect(await listed(), `UNREAD_DISCONNECT_LISTING_OFFERS_NOTHING ${check}`).toEqual(kept);
+  }
+  f.homeCheck("ok");
   // A status that cannot be read never reads as connected.
   f.statusFails(true);
   expect(await listed(), "UNKNOWN_CONNECTION_LISTING_OFFERS_NOTHING").toEqual(kept);

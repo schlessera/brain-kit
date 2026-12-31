@@ -70,7 +70,8 @@ disconnect, policy }`:
   holds. `phase` is `started` (the disconnect did not reach its end) or
   `ended`; `cause` names a step that did not finish (`revocation_failed`,
   `token_not_removed`) or is `null`. A record that cannot be read is `{ phase:
-  null, cause: "record_unreadable", at: null, purge }`. `purge` (additive,
+  null, cause: "record_unreadable", at: null, purge }`. `null` while the home
+  fails its placement check says nothing: the record was not read. `purge` (additive,
   0.47.0, #5974) is `{ state, confirm, message }`: `state` is `complete` only
   when every disconnect that ran on the home recorded its purge complete,
   `unfinished` when one recorded it unfinished, and `unknown` when the record
