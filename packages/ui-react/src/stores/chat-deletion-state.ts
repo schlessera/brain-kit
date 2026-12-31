@@ -135,6 +135,10 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (group.size < 2) return;
     for (const key of group) aliases.set(key, group);
   }
+  // The login each masked chat was kept for, null when its host named none.
+  // An older host can list every account's chats, so there a row or a history
+  // proves the chat exists, never that this login may see it.
+  const owners = new Map<string, string | null>();
   const retired = new Set<string>();
   const pending = new Map<string, string>();
   const prefix = env.storageKey("chat-deletions:v1:");
@@ -292,8 +296,14 @@ export function createChatDeletions(env: StoreEnvironment) {
       operations: operations.map((old) => (old.operationId === op.operationId ? op : old)),
     });
   }
+  /** Whether a chat found on the host is this login's to see again. A host
+   * that offers deletion lists only its own login's chats. */
+  const mine = (key: string) =>
+    !owners.has(key) ||
+    (named && (!!state.getState().principal || (!!login && owners.get(key) === login)));
   function finishCheck(key: string) {
     checks.delete(key);
+    owners.delete(key);
     if (!state.getState().validating.has(key)) return;
     const validating = new Set(state.getState().validating);
     validating.delete(key);
@@ -624,9 +634,15 @@ export function createChatDeletions(env: StoreEnvironment) {
   let handshake = false;
   // The login the last hello named. An older host names it without offering
   // deletion, so its unanswered requests are shown with no way to ask again.
-  let login: string | null = null;
+  // Undefined before the first hello, null when a host names no login.
+  let login: string | null | undefined;
+  // The present socket's hello has said which login it is.
+  let named = false;
+  // This page has met a host that deletes chats. Without storage nothing else
+  // remembers it once the host is rolled back.
+  let capable = false;
   function supportedHost() {
-    if (state.getState().principal) return true;
+    if (capable) return true;
     try {
       return storage()?.getItem(supported) === "1";
     } catch {
@@ -634,6 +650,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     }
   }
   function legacy() {
+    // A host too old to greet names no login, whoever was here before.
+    if (!named && login !== undefined && supportedHost())
+      return hello({ type: "server_hello", protocolRev: 0 });
     if (handshake) return;
     handshake = true;
     if (supportedHost()) return;
@@ -703,8 +722,11 @@ export function createChatDeletions(env: StoreEnvironment) {
     const old = state.getState();
     const previous = login;
     login = msg.principalKey ?? null;
-    // Handles shown without authority still belong to the login that asked.
-    const foreign = !old.principal && old.operations.length > 0 && previous !== login;
+    named = true;
+    // Work and handles kept without authority still belong to their login.
+    const foreign =
+      !old.principal && previous !== undefined && previous !== login && supportedHost();
+    if (principal) capable = true;
     const changed = principal !== old.principal || foreign;
     const switched = changed && (!!old.principal || foreign);
     // On the first capable hello, older devices have no remembered
@@ -712,6 +734,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     const recheck = changed
       ? [...new Set([...old.validating, ...(hooks?.retainedKeys() ?? [])])]
       : [...awaiting].filter((key) => old.validating.has(key));
+    if (switched)
+      for (const key of recheck) if (!owners.has(key)) owners.set(key, previous ?? null);
     const hadHandles = awaiting.size > 0;
     awaiting.clear();
     if (changed) {
@@ -739,8 +763,11 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (switched || hadHandles) hooks?.refresh(switched);
     else if (changed && principal) hooks?.relist();
     if (!principal && !switched) legacy();
-    if (!login) return;
-    if (principal) handshake = true;
+    handshake = true;
+    if (!login) {
+      void validate(recheck);
+      return;
+    }
     const operations: DeletionOperation[] = [];
     const store = storage();
     if (store) {
@@ -768,6 +795,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!changed)
       for (const held of state.getState().operations)
         if (!operations.some((op) => op.operationId === held.operationId)) operations.push(held);
+    // A stored request is proof too, should the flag itself be missing.
+    if (operations.length) capable = true;
     state.setState({ operations });
     for (const op of operations) {
       // A reconnect in this tab is not a lost POST. A still outstanding
@@ -776,8 +805,9 @@ export function createChatDeletions(env: StoreEnvironment) {
         continue;
       hold(op);
     }
+    // Without the capability this only looks: nothing is asked or sent for a deletion.
+    void validate(recheck);
     if (!principal) return;
-    if (recheck.length) void validate(recheck);
     for (const op of state.getState().operations)
       if (!op.asking && op.receipt?.status !== "removed") void ask(op, "check");
   }
@@ -794,9 +824,12 @@ export function createChatDeletions(env: StoreEnvironment) {
     const read = sessionPageReader(guard ? { sessions: guard.read } : env.api, listings.signal);
     let cursor: string | undefined;
     const visited = new Set<string>();
+    let proven = false;
     try {
       do {
         const page = await read(cursor);
+        // The answer itself named the login this root was verified for.
+        proven = !!guard;
         for (const row of page.sessions) keys.add(row.id);
         for (const owner of page.retainedConversations ?? []) keys.add("dialogue:" + owner.id);
         cursor = page.retainedAfter;
@@ -806,14 +839,14 @@ export function createChatDeletions(env: StoreEnvironment) {
     } catch {
       /* A missing listing never proves a deletion. */
     }
-    return keys;
+    return { keys, proven };
   }
-  function checkLifetime(key: string, listing: Promise<Set<string>>) {
-    const call: Promise<boolean> = listing.then(async (rows) => {
+  function checkLifetime(key: string, listing: ReturnType<typeof liveSessions>) {
+    const call: Promise<boolean> = listing.then(async ({ keys, proven }) => {
       if (checks.get(key) !== call) return false;
       const result = known(key)
         ? "retired"
-        : rows.has(key)
+        : keys.has(key)
           ? "live"
           : key.startsWith("dialogue:")
             ? "unknown"
@@ -821,7 +854,7 @@ export function createChatDeletions(env: StoreEnvironment) {
       if (checks.get(key) !== call) return false;
       checks.delete(key);
       if (result === "retired") close(key);
-      if (result === "live" && !awaiting.has(key)) {
+      if (result === "live" && !awaiting.has(key) && (proven || mine(key))) {
         finishCheck(key);
         hooks?.resume(key);
         return true;
@@ -841,7 +874,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!enabled) return;
     // Draft recovery can join a reconnect check. Share both its verdict and
     // its outstanding read, with a single list for newly encountered keys.
-    let listing: Promise<Set<string>> | undefined;
+    let listing: ReturnType<typeof liveSessions> | undefined;
     await Promise.all(
       candidates.map((key) => checks.get(key) ?? checkLifetime(key, (listing ??= liveSessions()))),
     );
@@ -849,6 +882,7 @@ export function createChatDeletions(env: StoreEnvironment) {
   return Object.assign(state, {
     blocked,
     known,
+    mine,
     visible,
     hidden,
     awaitingHello: () => !handshake,
@@ -871,10 +905,15 @@ export function createChatDeletions(env: StoreEnvironment) {
       // Until a first handshake, failed socket attempts have no authority
       // over an offline restore checking the host independently over HTTP.
       if (handshake) resetChecks();
+      named = false;
+      // The next socket can be another login's. What is still hidden waits for its hello.
+      if (login)
+        for (const key of state.getState().validating) if (!owners.has(key)) owners.set(key, login);
     },
     beforeLock,
     drop() {
       handshake = false;
+      named = false;
       epoch++;
       resetChecks();
       pending.clear();

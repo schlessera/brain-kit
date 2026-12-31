@@ -348,6 +348,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // before releasing any work that was waiting on its old key.
       if (msg.type === "dialogue_history") adopted = deps.adoption(msg);
       if (adopted && (deletions.blocked(adopted) || deletions.known(adopted))) return;
+      if (adopted && !deletions.mine(adopted)) adopted = undefined;
       // Before paging stages it: the read a page belongs to must still be
       // open when the frame comes back.
       if (withheld(msg, () => handleServerMessage(msg), adopted)) return;

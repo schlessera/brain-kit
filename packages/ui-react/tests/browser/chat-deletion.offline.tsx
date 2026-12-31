@@ -98,6 +98,8 @@ async function scene(ctx: TestContext, width = 1280) {
     signedOut: false,
     /** An older host names the login without offering chat deletion. */
     capable: true,
+    /** The oldest hosts do not name the login either. */
+    named: true,
     /** Holds the first frame of the sockets that open until it resolves. */
     greeting: null as null | Promise<void>,
     saves: [] as string[],
@@ -135,7 +137,11 @@ async function scene(ctx: TestContext, width = 1280) {
             ? voiceHello()
             : model.capable
               ? hello(model.login)
-              : { ...hello(model.login), capabilities: { askReceipts: true } },
+              : {
+                  ...hello(model.login),
+                  capabilities: { askReceipts: true },
+                  ...(model.named ? {} : { principalKey: undefined }),
+                },
         );
       if (model.greeting) void model.greeting.then(greet);
       else greet();
@@ -188,6 +194,7 @@ async function scene(ctx: TestContext, width = 1280) {
   async function tab(
     beforeConnect?: (ui: ReturnType<typeof createBrainUiRoot>) => Promise<void>,
     ephemeral = false,
+    storage?: null,
   ) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:column";
@@ -197,6 +204,7 @@ async function scene(ctx: TestContext, width = 1280) {
       request: async (url, init) =>
         model.account && url.endsWith("/vpn-check") ? model.account() : net.request(url, init),
       storagePrefix: ephemeral ? undefined : prefix,
+      ...(storage === null ? { storage } : {}),
     });
     const renderer = createRoot(host);
     const dispose = () => {
@@ -3016,6 +3024,52 @@ for (const result of ["live", "adopted", "retired"] as const)
     }
   });
 
+for (const sameLogin of [true, false])
+  test(`an older host's transcript releases a kept voice chat only to its own login, same login = ${sameLogin}`, async (ctx) => {
+    const s = await scene(ctx);
+    const { deletions } = s.ui.stores;
+    const voice = await voiceOnly(s);
+    const starts = () => s.socket.frames("conversation_start").length;
+    const before = starts();
+    // Its first native session has taken the conversation over, so the list lacks it.
+    // An older host offers it to the other login, who opens it.
+    s.model.list = () =>
+      Response.json({
+        sessions: s.model.rows,
+        retainedConversations: sameLogin ? [] : [{ id: "oar", created_at: 1 }],
+      });
+    const { chatDeletion: _, ...older } = voiceHello().capabilities;
+    s.socket.deliver({
+      ...voiceHello(),
+      capabilities: older,
+      principalKey: sameLogin ? owner : "telemachus",
+    });
+    if (!sameLogin) {
+      await expect.poll(() => !!find('[data-session="dialogue:oar"] [role=button]')).toBe(true);
+      await userEvent.click(find('[data-session="dialogue:oar"] [role=button]')!);
+    }
+    await deletions.recheck();
+    expect(deletions.getState().validating.has("dialogue:oar")).toBe(true);
+    const read = s.socket.frames("dialogue_read").at(-1)!;
+    expect(read.ownerId).toBe("oar");
+    s.socket.deliver({
+      type: "dialogue_history",
+      requestId: read.requestId,
+      ownerId: "mast",
+      sessionId: "scylla",
+      coverage: "complete",
+      generation: 1,
+      through: 0,
+      records: [],
+    });
+    expect(deletions.getState().validating.has("dialogue:oar")).toBe(!sameLogin);
+    if (!sameLogin) {
+      expect(starts(), "no other login resumes the voice").toBe(before);
+      expect(voice.state.getState().sessionId).toBeNull();
+    }
+    expect(s.net.requests.filter((r) => r.url.includes("/chat-deletions"))).toEqual([]);
+  });
+
 const RESTORING = /Restoring listening/;
 /** A voice-only chat the host no longer lists and cannot answer about, after a reconnect. */
 async function heldVoice(ctx: TestContext, muted: boolean, width = 1280) {
@@ -3505,6 +3559,81 @@ for (const sameLogin of [true, false])
     },
   );
 
+for (const stored of [true, false])
+  for (const next of ["the same login", "another login", "no login"] as const)
+    test(`a page reconnecting to an older host shows its live chat only to its own login, ${next}, stored = ${stored}`, async (ctx) => {
+      const s = await scene(ctx);
+      s.dispose();
+      const { ui, host } = await s.tab(undefined, false, stored ? undefined : null);
+      const { chat, deletions } = ui.stores;
+      chat.getState().setActiveSession(target);
+      chat.getState().addUserMessage(target, "Oar over the shoulder");
+      const composer = () => host.querySelector<HTMLTextAreaElement>("textarea[data-composer]");
+      await expect.poll(composer).not.toBeNull();
+      await userEvent.fill(composer()!, "Row at dawn");
+      const seen = () => {
+        const words = [...host.querySelectorAll<HTMLElement>("*")].some(
+          (el) =>
+            el.childElementCount === 0 &&
+            el.textContent?.includes("Oar over the shoulder") &&
+            el.checkVisibility({ opacityProperty: true }),
+        );
+        return words && !composer()?.closest("[inert]");
+      };
+      await expect.poll(seen).toBe(true);
+      const back = async (login: string | null) => {
+        s.model.capable = false;
+        s.model.named = login !== null;
+        if (login) s.model.login = login;
+        const { socketOpens } = ui.stores.connection.getState();
+        s.net.drop();
+        await expect.poll(() => ui.stores.connection.getState().wsStatus).not.toBe("connected");
+        s.net.recover();
+        ui.connection.reconnectNow();
+        await expect
+          .poll(() => {
+            const now = ui.stores.connection.getState();
+            return now.socketOpens > socketOpens && !now.awaitingFirstFrame;
+          })
+          .toBe(true);
+        // The list this hello asked for has been answered and rendered.
+        await expect.poll(() => ui.stores.sessions.getState().loading).toBe(false);
+        await frame();
+        await frame();
+      };
+      // The older host lists the chat to whoever asks.
+      await back(next === "the same login" ? owner : next === "no login" ? null : "telemachus");
+      if (next !== "the same login") {
+        expect(host.textContent).toContain("Checking whether this chat is still available");
+        expect(seen()).toBe(false);
+        const lists = () =>
+          s.net.requests.filter((r) => new URL(r.url, location.href).pathname.endsWith("/sessions"))
+            .length;
+        const before = lists();
+        await press("Check again");
+        await expect.poll(lists).toBeGreaterThan(before);
+        await frame();
+        await frame();
+        expect(seen(), "a list of every account's chats proves nothing").toBe(false);
+        expect(composer()?.value ?? "").not.toContain("Row at dawn");
+        await back(owner);
+      }
+      await expect.poll(seen).toBe(true);
+      expect(host.textContent).not.toContain("Checking whether this chat is still available");
+      await expect.poll(() => composer()?.value).toBe("Row at dawn");
+      expect(deletions.getState().principal).toBeNull();
+      expect(s.net.requests.filter((r) => r.url.includes("/chat-deletions"))).toEqual([]);
+      // Nothing of the chat was sent on the way.
+      expect(s.net.frames.filter((f) => String(f.data).includes("Row at dawn"))).toEqual([]);
+      if (next === "the same login") return;
+      // Whoever is here can always leave the hidden chat.
+      await back("telemachus");
+      expect(seen()).toBe(false);
+      await press("New chat");
+      await expect.poll(() => chat.getState().activeSessionId).toBeNull();
+      expect(host.textContent).not.toContain("Oar over the shoulder");
+    });
+
 /** A voice chat with no session of its own: only its opened profile names its owner. */
 async function voiceOnly(s: Awaited<ReturnType<typeof scene>>) {
   const voice = s.ui.connection.conversation;
@@ -3831,8 +3960,8 @@ for (const account of ["same", "unread"] as const)
       s.model.account = () => answer.promise;
       login(owner);
       chat.getState().clearMessages();
-      await expect.poll(() => !!find("[data-composer] textarea")).toBe(true);
-      const field = () => find("[data-composer] textarea") as HTMLTextAreaElement;
+      await expect.poll(() => !!find("textarea[data-composer]")).toBe(true);
+      const field = () => find("textarea[data-composer]") as HTMLTextAreaElement;
       await userEvent.fill(field(), wax);
       voice.setState({ finalText: "and the sail" });
       const { saves } = s.model;

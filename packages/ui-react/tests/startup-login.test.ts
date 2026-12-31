@@ -470,6 +470,32 @@ describe("chat deletion on a verified login", () => {
     await settled();
   });
 
+  test("without the capability, only a list that names this login shows a chat an earlier login kept", async () => {
+    const { chat, deletions } = root.stores;
+    type Hello = Parameters<typeof deletions.hello>[0];
+    deletions.hello(hello("odysseus-earlier") as Hello);
+    chat.getState().addUserMessage("s1", "Row past the Sirens.");
+    open();
+    root.connection.connect();
+    last().open();
+    // No complete list: a history alone does not say whose chat it is.
+    pages = () => ({ sessions: null });
+    histories.s1 = { status: 200, body: { id: "s1", messages: [{ role: "user" }] } };
+    const { chatDeletion: _, ...older } = hello(LOGIN).capabilities;
+    last().deliver({ ...hello(LOGIN), capabilities: older });
+    await until(
+      () => root.stores.connection.getState().wsStatus === "connected",
+      "the first connection",
+    );
+    await deletions.recheck();
+    expect([...deletions.getState().validating], "UNPROVEN_STAYS_HIDDEN").toEqual(["s1"]);
+    pages = () => ({ sessions: [{ id: "s1", title }], retainedConversations: [] });
+    await deletions.recheck();
+    expect([...deletions.getState().validating], "PROVEN_IS_SHOWN").toEqual([]);
+    expect(deletions.getState().principal).toBeNull();
+    expect(root.authLock.state.getState().phase).toBe("active");
+  });
+
   test("a replacement socket is counted once and checks chats only once it names the login", async () => {
     await connected();
     const { connection, deletions } = root.stores;
