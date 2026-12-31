@@ -194,15 +194,15 @@ describe("measure-sync-judge splits", () => {
         items: number;
         scored: number;
         ambiguous: number;
-        independent: number;
+        independent: number | null;
         labels: Record<string, number>;
         wrongToFail: unknown[];
-        detectable: { difference: number }[];
+        detectable: { difference: number }[] | null;
       }[];
     };
     expect(sets.map((s) => [s.set, s.split, s.items, s.scored, s.independent])).toEqual([
-      ["files", "tuning", 40, 40, 40],
-      ["pairs", "tuning", 58, 58, 58],
+      ["files", "tuning", 40, 40, null],
+      ["pairs", "tuning", 58, 58, null],
       ["files", "held-out", 64, 58, 50],
       ["pairs", "held-out", 86, 80, 72],
     ]);
@@ -218,7 +218,29 @@ describe("measure-sync-judge splits", () => {
       { coverage: 0.5, accepted: 40, wrong: 5 },
       { coverage: 0.25, accepted: 20, wrong: 3 },
     ]);
-    expect(sets.map((s) => s.detectable[0]!.difference)).toEqual([0.191, 0.133, 0.154, 0.108]);
+    expect(sets.map((s) => s.detectable?.[0]!.difference ?? null)).toEqual([
+      null,
+      null,
+      0.154,
+      0.108,
+    ]);
+  });
+
+  // Tuning rows carry no group, and they do share documents, so a limit that
+  // counted them one by one would be too small.
+  test("the tuning split states no detection limit, and says why", async () => {
+    const { out } = await run(["--list", "--split", "both"]);
+    const [files, pairs, heldFiles, heldPairs] = out.split("\n\n");
+    for (const text of [files, pairs]) {
+      expect(text).toContain("smallest accuracy difference: not stated");
+      expect(text).not.toContain("independent items");
+    }
+    expect(heldFiles).toContain("over 50 independent items: 15.4 points");
+    expect(heldPairs).toContain("over 72 independent items: 10.8 points");
+
+    const documents = new Set(loadPairSet("tuning").map((p) => p.path)).size;
+    const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
+    expect(readme).toContain(`58 pairs edit only ${documents} documents`);
   });
 
   test("the README states the numbers the listing prints", async () => {

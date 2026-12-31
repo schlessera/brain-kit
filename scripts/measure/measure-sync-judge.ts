@@ -25,7 +25,7 @@
 // `--split` defaults to tuning, which is what every recorded run measured.
 // `both` scores the splits one after the other, never pooled.
 // `--list` needs no key and asks nothing: it prints each set's size, labels,
-// traits and what it can detect.
+// traits and, for the held-out split, the smallest difference it can detect.
 // `--json` prints the full score as JSON instead of the tables.
 // `--min-precision X` exits 1 when any measured set's precision at the
 // thresholds is below X, or when it returned no decision at all.
@@ -468,16 +468,20 @@ interface SetListing {
   /** Items marked ambiguous; every count below leaves them out. */
   ambiguous: number;
   scored: number;
-  /** Scored items that share no document or template; every item for the tuning split, whose rows do not say. */
-  independent: number;
+  /** Groups among the scored items; null for the tuning split, whose rows do not record what they share. */
+  independent: number | null;
   labels: Record<string, number>;
   /** Null for the tuning split, whose rows do not record any. */
   traits: Record<string, number> | null;
   precisionLine: number;
   /** For each share of the scored items accepted, the wrong ones that fail the line. */
   wrongToFail: { coverage: number; accepted: number; wrong: number }[];
-  /** Smallest accuracy difference two models can show, as a share; null when none. */
-  detectable: { lost: number; difference: number | null }[];
+  /**
+   * Smallest accuracy difference two models can show, as a share; null when
+   * none. The whole list is null without a count of independent items: the
+   * sign test assumes them, and counting rows instead would claim too much.
+   */
+  detectable: { lost: number; difference: number | null }[] | null;
 }
 
 function describeSet(
@@ -489,7 +493,7 @@ function describeSet(
   const scored = cases.filter((c) => !c.ambiguous);
   const count = (keys: readonly string[], has: (c: FileCase | PairCase, key: string) => boolean) =>
     Object.fromEntries(keys.map((key) => [key, scored.filter((c) => has(c, key)).length]));
-  const independent = new Set(scored.map((c) => c.group ?? c.id)).size;
+  const independent = split === "tuning" ? null : new Set(scored.map((c) => c.group)).size;
   return {
     set,
     split,
@@ -508,10 +512,13 @@ function describeSet(
       const wrong = accepted === 0 ? null : wrongToFail(accepted, line);
       return wrong === null ? [] : [{ coverage, accepted, wrong }];
     }),
-    detectable: [0, 0.025, 0.05].map((lost) => ({
-      lost,
-      difference: minimumDetectableDifference(independent, lost),
-    })),
+    detectable:
+      independent === null
+        ? null
+        : [0, 0.025, 0.05].map((lost) => ({
+            lost,
+            difference: minimumDetectableDifference(independent, lost),
+          })),
   };
 }
 
@@ -527,12 +534,14 @@ function renderListing(listing: SetListing): string {
     `wrong decisions that fail precision ${listing.precisionLine}: ${listing.wrongToFail
       .map((row) => `${row.wrong} of ${row.accepted} accepted`)
       .join(", ")}`,
-    `smallest accuracy difference over ${listing.independent} independent items: ${listing.detectable
-      .map(
-        ({ lost, difference }) =>
-          `${difference === null ? "none" : `${(difference * 100).toFixed(1)} points`} (${(lost * 100).toFixed(1)}% lost)`,
-      )
-      .join(", ")}`,
+    listing.detectable === null
+      ? "smallest accuracy difference: not stated, the rows do not record which items share a document or template"
+      : `smallest accuracy difference over ${listing.independent} independent items: ${listing.detectable
+          .map(
+            ({ lost, difference }) =>
+              `${difference === null ? "none" : `${(difference * 100).toFixed(1)} points`} (${(lost * 100).toFixed(1)}% lost)`,
+          )
+          .join(", ")}`,
   ].join("\n");
 }
 

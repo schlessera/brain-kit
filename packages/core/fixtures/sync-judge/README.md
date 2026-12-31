@@ -82,6 +82,11 @@ This is arithmetic over those assumptions, not a measurement
 (`scripts/measure/detectable-difference.ts`). A smaller observed difference is
 inconclusive. It is not evidence that two models are equal.
 
+No such limit is stated for the tuning split. Its rows do not record a `group`,
+and they are not independent: the 58 pairs edit only 17 documents, and the files
+include a script and its backup copy. Counting documents would not repair that,
+because rows can also share a template. `--list` says so instead of a number.
+
 ## What the report counts
 
 - **Precision and coverage** at the thresholds, overall and per label.
