@@ -1,0 +1,105 @@
+# SQLite rows are checked by a small column mapper at the read
+
+Decided in [#1367](https://github.com/schlessera/brain-kit/issues/1367) from the
+measurements below, for the migrations in
+[#1368](https://github.com/schlessera/brain-kit/issues/1368) and
+[#1369](https://github.com/schlessera/brain-kit/issues/1369). It applies
+[proportionate containment](proportionate-containment.md); it changes no
+schema, query result or contract.
+
+## The problem
+
+`db.query(sql).all() as T[]` tells the compiler something nobody checks. SQLite
+already refuses a statement that names a column the table does not have. It does
+not refuse a NULL or a number where the reader expects text, or a renamed
+column behind `SELECT *`. Those flow on as wrong values.
+
+## The decision
+
+A read names its columns in a **row shape** and passes the statement's rows
+through it. Row shapes are typed mappers of about a hundred lines, not zod.
+**No hot path is exempt.**
+
+```ts
+interface DeadlineRow {
+  path: string;
+  deadline: string | null;
+}
+const deadlineRow = rowShape<DeadlineRow>("deadline", { path: text, deadline: nullable(text) });
+
+return deadlineRow.all(db.prepare(sql).all(from, to));
+```
+
+A shape checks the named columns, returns the same row and ignores columns it
+does not name. A mismatch throws `RowShapeError`: the row, the column, what was
+expected and the storage type found, never the stored value. The compiler
+refuses a shape that disagrees with the row type.
+
+## What was measured
+
+Method: index `packages/core/fixtures/corpus` with `brain index --force`, open
+the result read-only, and run four statements shaped like the index and search
+reads. Each trial runs a statement four ways, in rotating order: cast only, zod
+`object.parse` per row, zod `array(object).parse`, and the mapper. The table
+gives the median time each check added per row, over at least 140 trials. The
+second size is the same corpus copied 200 times (3,806 documents).
+Bun 1.4.2, zod 4.6.5, one Linux host with other work running.
+
+| Read | Rows | Cast, ms | zod per row, ns | zod array, ns | Mapper, ns |
+| --- | --- | --- | --- | --- | --- |
+| Stored documents, 7 columns (indexing) | 3,806 | 3.15 | 101 | 189 | 58 |
+| Links, 3 columns (indexing) | 4,813 | 1.44 | 93 | 78 | 49 |
+| Chunks with text, 4 columns | 3,806 | 2.08 | 92 | 78 | 39 |
+| Search page, 11 columns | 60 | 0.049 | 132 | 131 | 74 |
+| Stored documents, fixture corpus | 25 | 0.023 | 150 | 171 | 149 |
+| Search page, fixture corpus | 25 | 0.020 | 164 | 153 | 79 |
+
+In context: a full-text search took 1.8 ms on the fixture corpus and 11.6 ms on
+the large one, so checking a page of 60 rows (0.004 ms) is under 0.3% of either. Checking all
+3,806 stored documents costs 0.22 ms of a 9.2 s index run.
+
+Setting up is where the two differ. In a fresh process, building 100 row
+schemas of six columns and reading one row with each took 28 ms with zod, on
+top of 27 ms to load zod, and 1.6 ms with the mapper (median of seven). Every
+`brain` command is a fresh process.
+
+## Alternatives rejected
+
+- **zod per row.** Its per-row cost would be acceptable. Its set-up cost is
+  not, for a hundred shapes a short command mostly does not use, and hiding
+  that behind lazy schemas adds a second mechanism. It also copies every row.
+- **zod outside the hot paths and a cast inside them.** Two conventions and a
+  list of exemptions to keep, for a saving the table shows is not needed.
+- **Check only the first row.** SQLite types values, not columns, so any row
+  can hold the NULL. The saving is again not needed.
+
+zod stays the validator for everything that is not a flat row: JSON held in a
+column, config, requests and pipe frames.
+
+## The convention
+
+1. Define the shape beside its row type, at module level, from `rowShape`,
+   `text`, `number`, `blob`, `nullable` and `oneOf`
+   (`export function rowShape`, `packages/common/src/sqlite-rows.ts`). Import
+   them from `@schlessera/brain-common/internal/sqlite-rows`.
+2. Wrap the call: `.all()` in `shape.all`, `.get()` in `shape.maybe`, a `.get()`
+   that always returns a row, such as a count, in `shape.one`, and `.iterate()`
+   in `shape.each`. A type argument, as in `db.query<Row, []>(sql)`, is an
+   assertion like `as` and is wrapped too.
+3. A column is `nullable` when the statement can return NULL for it: the table
+   allows it and a writer leaves it empty, or a join or aggregate produces it.
+   Correct the row type when it says otherwise. Do not loosen a column to get
+   past a failure without finding out who wrote the value.
+4. Use `oneOf` for a closed set the code branches on. Use `text` for a set that
+   users or a later version can extend, such as a document type.
+5. Choose what a mismatch stops:
+   - **The index** (`brain.db`) is disposable, so a mismatch fails the read.
+     `brain index --force` rebuilds it.
+   - **Durable host state**: a read of one record fails for that record. A
+     guard keeps its existing answer to an unreadable record; the error never
+     becomes "absent" or "clean". A list of independent records uses
+     `shape.readable`, which leaves out the damaged record and reports it, so
+     one record cannot empty a page or stop the host from starting. A total
+     that must not miss a record uses `shape.all`.
+6. A test feeds one mismatched row to a migrated read and expects
+   `RowShapeError`, and for `readable`, the other rows.
