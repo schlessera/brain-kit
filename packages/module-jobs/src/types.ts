@@ -42,6 +42,7 @@ export interface RawJob {
   source_id: string;
   title: string;
   company: string;
+  /** HTML. `ingestJobs` strips and decodes it, once. Escape a plain text. */
   description?: string;
   url?: string;
   source_url?: string;

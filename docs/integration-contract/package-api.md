@@ -3627,6 +3627,35 @@ cache that lives for one scrape run behaves as before; one held for days, like
 the hosted Apify site-permission checker's, now reads robots.txt again daily
 and retries a failed fetch after five minutes. Additive; ships in a minor.
 
+## Feed descriptions as HTML (additive, 0.47.0, #1816)
+
+`@schlessera/brain-scrape` exports
+`parseRssItemsWithHtmlDescription(xml): FeedItem[]`. It reads the same items as
+`parseRssItems` and returns `description` as the HTML the feed sent. The result
+is the same whether the feed wraps that HTML in CDATA, escapes it with named,
+decimal or hexadecimal XML references, splits it over several CDATA sections or
+mixes these. XML escaping is undone once, so an entity of the HTML itself is
+still written out. HTML the feed wrote with no escaping, an unclosed CDATA
+section and a reference that XML does not have are returned as written.
+
+Every other field is what `parseRssItems` returns, with its XML escaping.
+`parseRssItems` itself is unchanged: `description` keeps its escaping there
+unless the whole value is one CDATA section. This ships in a minor.
+
+## Feed fields without XML escaping (additive, 0.47.0, #6912)
+
+`@schlessera/brain-scrape` exports `parseRssItemsDecoded(xml): FeedItem[]`. It
+returns the same items, in the same order and with the same fields, as
+`parseRssItems`, and undoes the XML escaping of every value once: text fields,
+addresses and the `_url` of a self-closing tag. `description` is its HTML, as in
+`parseRssItemsWithHtmlDescription`. Text in CDATA is returned as it is. A value
+with unescaped markup, an unclosed CDATA section and a reference that XML does
+not have are returned as written.
+
+A caller that stored a `guid` or a `link` as the feed wrote it reads that
+identity from the item at the same index of `parseRssItems`. Both existing
+functions return what they returned before. This ships in a minor.
+
 <a id="scrape-fetch-max-bytes-additive-4768"></a>
 
 ## Bounded response bodies (additive, #4768)
