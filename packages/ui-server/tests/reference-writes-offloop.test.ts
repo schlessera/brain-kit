@@ -748,6 +748,13 @@ test("failed allocation, expiry, reassessment and authorized removal retain thei
       f.db.query("SELECT baseline FROM reference_worktrees WHERE id = ?").get(tree.id),
       "REFERENCE_REMOVAL_FORGETS_BASELINE_AFTER_RELEASE",
     ).toEqual({ baseline: null });
+    // Its record outlives it for 30 days, then the worker deletes it (#6887).
+    f.advance(30 * 86_400_000 + 1000);
+    await f.worktrees.reconcile();
+    expect(
+      f.db.query("SELECT id FROM reference_worktrees WHERE id = ?").get(tree.id),
+      "REFERENCE_SETTLED_RECORD_DELETED_ON_WORKER",
+    ).toBeNull();
   } finally {
     await f.close();
   }
