@@ -598,10 +598,14 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
       turn &&
       to < 0 &&
       next[end + 1]?.role === "user" &&
+      rows[first - 1]?.content === next[first - 1]?.content &&
       below &&
       (below.role === "user" || isLaterTurn(below, turn))
-    )
-      rows = rows.toSpliced(first, 0, ...next.slice(first, end + 1));
+    ) {
+      const reply = next.slice(first, end + 1);
+      const others = next.slice(end + 1);
+      rows = rows.toSpliced(first, 1, ...reply, withoutCallsOf(below, reply, others));
+    }
     if (to < 0 || (!running && rows[to]!.isStreaming)) continue;
     let from =
       1 +

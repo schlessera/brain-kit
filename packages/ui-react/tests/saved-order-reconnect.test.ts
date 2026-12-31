@@ -2127,6 +2127,43 @@ for (const backend of BACKENDS) {
     expect(h.drawn().join(""), "BELOW_SAVED").toBe(`> Set sailOars out. Mast up. [sail]${card}`);
   });
 
+  test(`#6832 the missed end of a turn does not leave its call on the next reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.leave();
+    h.call("mast");
+    h.greet();
+    await h.history();
+    h.finish("mast");
+    h.leave();
+    h.say("Oars out. ");
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.greet();
+    h.say("Anchor down. ");
+    await h.history();
+    expect(h.drawn().join(""), "CALL_ONCE").toBe("> Set sail[mast]Oars out. > RowAnchor down. ");
+  });
+
+  test(`#6832 a turn the page has nothing of does not double the next one, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.say("Oars out. ");
+    await h.end();
+    h.prompt("two", "Row", "elsewhere");
+    h.ask("sail");
+    h.greet();
+    h.request("sail");
+    h.defer("sail");
+    h.say("Anchor down. ");
+    h.leave();
+    await h.end();
+    h.greet();
+    await h.history();
+    expect(h.drawn().join("").split("Anchor down. "), "TEXT_ONCE").toHaveLength(2);
+  });
+
   test(`#6832 text on the row of a waiting question is not joined to the ended reply below, ${backend}`, async () => {
     const h = voyage(backend);
     h.prompt("one", "Set sail");
