@@ -583,8 +583,18 @@ function MapFoot(p: MapViewProps) {
  * are shown. A stand-in place would be a wrong map.
  */
 export function MapView(p: MapViewProps) {
-  const placed = p.pins?.length || (p.lat !== undefined && p.lon !== undefined);
-  if (!placed && !framePoints(p, []).length)
+  const shorthand = p.lat !== undefined && p.lon !== undefined;
+  // A malformed list is a mistake, not omitted data, so it is reported before
+  // the empty card can return.
+  if (p.pins && !Array.isArray(p.pins))
+    warnOnce(
+      shorthand
+        ? "MapView: `pins` is not an array; the single-pin shorthand will draw instead."
+        : "MapView: `pins` is not an array; no pin will draw.",
+    );
+  if (p.paths && !Array.isArray(p.paths))
+    warnOnce("MapView: `paths` is not an array; no route will draw.");
+  if (!p.pins?.length && !shorthand && !framePoints(p, []).length)
     return (
       <div style={cardBox(p)}>
         <MapFoot {...p} />
@@ -638,11 +648,6 @@ function PositionedMap(p: MapViewProps) {
   // (420x260) draws 0.77x down. An envelope of 1.5x wide and 1.0x tall
   // therefore covers every card that can exist.
   const H = Math.max(110, Math.min(260, Number(p.height) || 170));
-
-  if (p.pins && !Array.isArray(p.pins))
-    warnOnce("MapView: `pins` is not an array; the single-pin shorthand will draw instead.");
-  if (p.paths && !Array.isArray(p.paths))
-    warnOnce("MapView: `paths` is not an array; no route will draw.");
 
   // The single-pin shorthand needs both coordinates. A missing one draws no pin:
   // a made-up place would be a wrong map with a confidently wrong scale bar.

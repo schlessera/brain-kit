@@ -62,7 +62,7 @@ export function TrendChart(p: TrendChartProps) {
   const ink = (accent[tone] ?? accent.purple).ink;
   const bar = BARS[tone] || BARS.purple;
 
-  const vals = (p.values || []).map(Number);
+  const vals = Array.isArray(p.values) ? p.values.map(Number) : [];
   // The `0.0001` floor keeps an all-zero series from dividing by zero; every
   // bar then draws at the 2px minimum rather than at NaN.
   const max = Math.max(...vals, 0.0001);
