@@ -195,3 +195,36 @@ test("the comparative rule uses the amended abstentions and refuses one invalid 
   Object.assign(rows[0]!, { invalid: true });
   expect(decision(current, summary(rows), { current: 0, candidate: 0 })).toBe("no-go");
 });
+
+test("the shared #843 request builder matches prepare and the manifest pins cases.ts", async () => {
+  const { collect, choiceRequest } = await import("../evals/843-canonical-conflicts/run");
+  const manifest = JSON.parse(
+    readFileSync(join(import.meta.dir, "../evals/1569-canonical-conflicts/manifest.json"), "utf8"),
+  );
+  const casesBytes = readFileSync(
+    join(import.meta.dir, "../evals/1569-canonical-conflicts/cases.ts"),
+  );
+  expect(manifest.id).toBe("1569-canonical-conflicts");
+  expect(manifest.sets[0].records).toEqual([]);
+  expect(manifest.sets[0].cases).toEqual([
+    {
+      path: "evals/1569-canonical-conflicts/cases.ts",
+      sha256: createHash("sha256").update(casesBytes).digest("hex"),
+    },
+  ]);
+  const root = mkdtempSync(join(tmpdir(), "shared-843-"));
+  try {
+    const { requests } = await prepare(cases[0]!, root, 0);
+    const data = await collect(root);
+    expect(data.pairs).toHaveLength(1);
+    expect(requests).toEqual([
+      choiceRequest(data.pairs[0]!, "sameSubject", 0),
+      choiceRequest(data.pairs[0]!, "contradiction", 0),
+    ]);
+    expect(choiceRequest(data.pairs[0]!, "sameSubject", 1).state).toEqual({
+      pair: [...(requests[0]!.state.pair as unknown[])].reverse(),
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

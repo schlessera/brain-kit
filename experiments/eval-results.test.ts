@@ -1,8 +1,18 @@
 import { fixtureRun, registeredCatalog } from "./eval-fixtures";
 import { afterAll, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
-import { discover, evidence, verifiedBytes } from "../evals/catalog";
-import { canonical, current, groupKey, results, validate, type Run } from "../evals/results";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { discover, evidence, repo, sha256, verifiedBytes } from "../evals/catalog";
+import {
+  canonical,
+  current,
+  groupKey,
+  importResult,
+  results,
+  validate,
+  type Run,
+} from "../evals/results";
 import { metrics as conflicts } from "../evals/843-canonical-conflicts/score";
 import { metrics as triage } from "../evals/3445-propagation-triage/score";
 import { score as extraction } from "../evals/849-candidate-extraction/run";
@@ -394,5 +404,136 @@ test("file-level model observations stay at their recorded scope", () => {
     );
     // A file-level list cannot say which model answered one arm.
     if (r.identity.arm === "current") expect(r.identity.answeredModel).toBeNull();
+  }
+});
+
+test("#1569 has no checked-in measurements yet and its adapter normalizes replay results", async () => {
+  const home = catalog.find((h) => h.id === "1569-canonical-conflicts")!;
+  expect(home.sets[0].records).toEqual([]);
+  expect(results(home)).toEqual([]);
+  const { cases: fresh } = await import("../evals/1569-canonical-conflicts/cases");
+  const { summary: score1569 } = await import("../evals/1569-canonical-conflicts/run");
+  const { shipped } = await import("../evals/838-lean");
+  const makeRows = (arm: "deterministic" | "current" | "candidate") =>
+    fresh.flatMap((c, i) =>
+      [0, 1, 2].map((rep) => ({
+        id: String(i),
+        rep,
+        gold: c.gold,
+        split: "held-out",
+        arm,
+        label: arm === "current" && i === 8 && rep === 0 ? ("yes" as const) : c.gold,
+        invalid: false,
+        wrongTarget: arm === "current" && i === 8 && rep === 0,
+        changedFiles: [] as string[],
+      })),
+    );
+  const det = makeRows("deterministic"),
+    cur = makeRows("current"),
+    cand = makeRows("candidate");
+  const payload = {
+    inputHash: "a".repeat(64),
+    shipped,
+    floor: 0,
+    mode: "live",
+    fallbacks: { current: 0, candidate: 1 },
+    decision: "no-go",
+    rows: [...det, ...cur, ...cand],
+    summary: {
+      deterministic: score1569(det),
+      current: score1569(cur),
+      candidate: score1569(cand),
+    },
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1569-"));
+  try {
+    cpSync(
+      join(repo, "evals/1569-canonical-conflicts/cases.ts"),
+      join(dir, "evals/1569-canonical-conflicts/cases.ts"),
+    );
+    const rel = "evals/1569-canonical-conflicts/results-2026-07-12.json";
+    const text = JSON.stringify(payload);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "b".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    const imported = importResult(clone, clone.sets[0], record, dir);
+    expect(imported.map((r) => r.identity.arm)).toEqual(["deterministic", "current", "candidate"]);
+    const currentRun = imported.find((r) => r.identity.arm === "current")!;
+    const candidateRun = imported.find((r) => r.identity.arm === "candidate")!;
+    expect(currentRun).toMatchObject({
+      kind: "shipped",
+      mode: "live",
+      status: "complete",
+      completedAt: null,
+      date: "2026-07-12",
+      dateSource: "filename",
+      identity: {
+        issue: 1569,
+        model: "claude-sonnet-5-5",
+        answeredModel: null,
+        repetitions: 3,
+        parameters: { floor: null, shipped },
+      },
+      outcomes: {
+        vetoes: 1,
+        fallbacks: 0,
+        destructive: { wrongTarget: 1, contentWrites: 0 },
+      },
+    });
+    expect(candidateRun).toMatchObject({
+      kind: "comparison",
+      mode: "live",
+      status: "complete",
+      identity: {
+        model: "jev-1.13.0",
+        parameters: { floor: 0, shipped },
+      },
+      outcomes: { vetoes: 0, fallbacks: 1 },
+    });
+    expect(candidateRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["precision", 1, 21],
+      ["recall", 1, 21],
+      ["correct", 78, 78],
+      ["agreement", 26, 26],
+    ]);
+    // Diagnostic-only output is never complete or selectable as a live measurement.
+    const diagRel = "evals/1569-canonical-conflicts/results-diagnostic.json";
+    const diagText = JSON.stringify({
+      inputHash: "a".repeat(64),
+      shipped,
+      floor: 0,
+      mode: "diagnostic",
+      rows: det,
+      summary: { deterministic: score1569(det) },
+    });
+    writeFileSync(join(dir, diagRel), diagText);
+    const diagRec = { path: diagRel, sha256: sha256(diagText), commit: "b".repeat(40) };
+    clone.sets[0].records = [diagRec];
+    const diagRuns = importResult(clone, clone.sets[0], diagRec, dir);
+    expect(diagRuns[0]).toMatchObject({
+      mode: "offline",
+      status: "partial",
+      date: null,
+      dateSource: "unknown",
+    });
+    expect(current(diagRuns)).toEqual([]);
+    // Mismatched held-out denominator is refused.
+    const badRel = "evals/1569-canonical-conflicts/results-bad.json";
+    const badText = JSON.stringify({
+      ...payload,
+      summary: {
+        ...payload.summary,
+        candidate: { ...payload.summary.candidate, n: 77 },
+      },
+    });
+    writeFileSync(join(dir, badRel), badText);
+    const badRec = { path: badRel, sha256: sha256(badText), commit: "b".repeat(40) };
+    clone.sets[0].records = [badRec];
+    expect(() => importResult(clone, clone.sets[0], badRec, dir)).toThrow(
+      "Invalid held-out denominator",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -210,6 +210,17 @@ test("recorded matrix retains per-repetition references and labeled whole-arm ou
   const lookup = replay();
   for (const home of discover())
     for (const set of home.sets) {
+      if (!set.records.length) {
+        const cell = expand({
+          ...plan,
+          issue: set.issue,
+          targets: [{ ...plan.targets[0], provider: "typesafe", model: "jev-1.13.0" }],
+        })[0];
+        const receipt = await lookup(cell, "", new AbortController().signal);
+        expect(receipt.status).toBe("unavailable");
+        expect(receipt.runIds).toEqual([]);
+        continue;
+      }
       const source = results(home).find(
         (r) =>
           r.identity.issue === set.issue &&
@@ -1137,4 +1148,21 @@ test("replay includes registered Workers and Jev only for matching plan identiti
   }
   set.measurements = [];
   expect((await run()).map((r) => r.runIds)).toEqual(before.map((r) => r.runIds));
+});
+
+test("#1569 expands with pinned cases and reports unavailable on replay and matrix dispatch", async () => {
+  const input = {
+    ...plan,
+    issue: 1569,
+    repetitions: 1,
+    targets: [{ ...plan.targets[0], provider: "typesafe", model: "jev-1.13.0" }],
+  };
+  const cells = expand(input);
+  expect(cells).toHaveLength(1);
+  expect(cells[0].scenario).toBe("1569-canonical-conflicts");
+  const replayed = await replay()(cells[0], "", new AbortController().signal);
+  expect(replayed).toMatchObject({ status: "unavailable", runIds: [] });
+  const dispatched = await scenarioDispatch(input, null)(cells[0], "", new AbortController().signal);
+  expect(dispatched.status).toBe("unavailable");
+  expect(dispatched.reason).toContain("#1569");
 });

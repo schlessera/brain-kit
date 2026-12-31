@@ -149,6 +149,13 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
             g.unknown ? "Unknown identity" : (g.current ?? "No validated completion time."),
           );
         for (const e of facts.exclusions) expect(text).toContain(e.reason);
+        if (!facts.definitions.length) {
+          expect(await page.locator("#explore").textContent()).toBe(
+            "No quantitative evidence recorded.",
+          );
+          expect(await page.locator("#view-0").count()).toBe(0);
+          continue;
+        }
         expect(await page.locator("#view-0").isChecked()).toBe(true);
         const shipped = await page
           .locator("#safety tbody tr")

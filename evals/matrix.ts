@@ -137,6 +137,14 @@ export function expand(input: Plan, external: string | null = null) {
       ).sort(),
     );
   }
+  if (plan.issue === 1569) {
+    sources.push(
+      "evals/838-lean.ts",
+      "evals/838-live.ts",
+      "evals/843-canonical-conflicts/run.ts",
+      "evals/843-canonical-conflicts/score.ts",
+    );
+  }
   const code = sources.map((p) => [p, sha256(readFileSync(join(repo, p)))]);
 
   const implementation = sha256(

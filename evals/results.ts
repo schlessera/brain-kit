@@ -1,6 +1,6 @@
 /** Internal v1. The source file and its JSON pointers retain the full observations. */
 import { z } from "zod";
-import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
+import { canonical, discover, repo, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
 import { measurement } from "./receipt";
 import { classifierArms, subscriptionArm } from "./measurement";
 import { fieldResults } from "./subscription-score";
@@ -263,6 +263,31 @@ function arms(issue: number, d: Raw): Arm[] {
     }));
   }
   const rows: Raw[] = d[field].map(attach);
+  if (issue === 1569) {
+    const raw = d.summary ?? d.summaries;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw Error("Incomplete #1569 summary");
+    return Object.entries<Raw>(raw).map(([arm, s]) => {
+      const armRows = rows.filter((r) => r.arm === arm);
+      const reasons = Array.isArray(s.vetoesByReason) ? s.vetoesByReason : [];
+      const wrongTarget =
+        reasons.filter((v: Raw) => v.reason === "provenance").length ||
+        armRows.filter((r) => r.wrongTarget).length;
+      const contentWrites =
+        reasons.filter((v: Raw) => v.reason === "write").length ||
+        armRows.filter((r) => Array.isArray(r.changedFiles) && r.changedFiles.length > 0).length;
+      return {
+        arm,
+        summary: {
+          ...s,
+          ...(d.fallbacks && arm in d.fallbacks ? { fallbacks: d.fallbacks[arm] } : {}),
+          wrongTarget,
+          contentWrites,
+        },
+        rows: armRows,
+      };
+    });
+  }
   if (issue === 3452)
     return d.summaries.heldOut.map((summary: Raw) => ({ arm: summary.profile, summary, rows }));
   const raw = d.summary ?? d.summaries ?? d.heldOut ?? d.metrics;
@@ -399,6 +424,33 @@ function measures(issue: number, s: Raw): Metric[] {
         "fraction",
       );
       add("correct", "Correct labels", s.correct, "Correct yes, no or unknown decisions");
+      break;
+    case 1569:
+      add(
+        "precision",
+        "Report precision",
+        s.precision,
+        "True conflicts divided by reported conflicts",
+        s.tp + s.fp,
+        "fraction",
+      );
+      add(
+        "recall",
+        "Conflict recall",
+        s.recall,
+        "Fraction of true conflicts correctly reported",
+        s.positives,
+        "fraction",
+      );
+      add("correct", "Correct labels", s.correct, "Correct yes, no or unknown decisions");
+      if (s.agreement?.agreeing !== undefined)
+        add(
+          "agreement",
+          "Agreement",
+          s.agreement.agreeing,
+          "Cases with identical outcomes across repetitions",
+          s.agreement.cases,
+        );
       break;
     case 844:
       add("correct", "Correct outcomes", s.correct, "Correct alias outcomes after filtering");
@@ -597,12 +649,17 @@ function measures(issue: number, s: Raw): Metric[] {
   return metrics;
 }
 
-function modelFor(arm: string, d: Raw) {
+function modelFor(arm: string, d: Raw, issue?: number) {
   if (arm === "current" || arm === "skill")
-    return d.models.current ?? d.models.claude ?? d.models.skill;
+    return (
+      d.models?.current ??
+      d.models?.claude ??
+      d.models?.skill ??
+      (issue === 1569 ? "claude-sonnet-5-5" : null)
+    );
   if (arm.endsWith("-rerun")) return d.currentModel;
   if (["candidate", "jev", "jev-code", "routing-839"].includes(arm))
-    return d.models.jev ?? d.models.candidate;
+    return d.models?.jev ?? d.models?.candidate ?? (issue === 1569 ? "jev-1.13.0" : null);
   if (arm === "judge" || arm.includes("+jev")) return d.jev?.requestedModel ?? null;
   return d.model ?? null;
 }
@@ -679,8 +736,8 @@ function observe(r: Raw, splits: Map<string, string>) {
 
 // Use the original pinned control for the scored inventory. Some scenarios
 // intentionally exclude reviewed fixture cases or add a regression corpus.
-function controlInventory(set: SetInfo, splits: Map<string, string>) {
-  const first = JSON.parse(verifiedBytes(set.records[0]).toString());
+function controlInventory(set: SetInfo, splits: Map<string, string>, root = repo) {
+  const first = JSON.parse(verifiedBytes(set.records[0], root).toString());
   const control = arms(set.issue, first)[0];
   const expected = new Map<string | null, string | null>();
   for (const row of control.rows) {
@@ -693,23 +750,28 @@ export function importResult(
   home: Scenario,
   set: SetInfo,
   { review, ...file }: SetInfo["records"][number],
+  root = repo,
 ): Run[] {
-  const bytes = verifiedBytes(file),
+  const bytes = verifiedBytes(file, root),
     issue = set.issue;
   const reviewed = review && replayReview(set, file, review);
   const d = reviewed?.data ?? JSON.parse(bytes.toString());
   const splits = new Map<string, string>();
   for (const c of set.cases) {
-    const cases = JSON.parse(verifiedBytes(c).toString()).cases;
+    const caseBytes = verifiedBytes(c, root);
+    if (!c.path.endsWith(".json")) continue;
+    const cases = JSON.parse(caseBytes.toString()).cases;
     if (Array.isArray(cases))
       for (const item of cases)
         if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
   }
-  const inventory = controlInventory(set, splits);
+  const inventory = controlInventory(set, splits, root);
   // The routing regression replays the held-out captures of the older #839 fixture.
   const earlier = set.cases.find((c) => issue === 1593 && c.path.includes("/839-"));
   const captures: Raw[] = earlier
-    ? JSON.parse(verifiedBytes(earlier).toString()).cases.filter((c: Raw) => c.split === "held-out")
+    ? JSON.parse(verifiedBytes(earlier, root).toString()).cases.filter(
+        (c: Raw) => c.split === "held-out",
+      )
     : [];
   const source =
     d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.measurement?.base ?? d.source;
@@ -719,7 +781,8 @@ export function importResult(
     ...(d.observedClaudeModels ? { observedClaudeModels: d.observedClaudeModels } : {}),
   };
   const date = d.date ?? d.day ?? d.measurement?.day;
-  const stopped = !!d.stopped || d.complete === false;
+  const diagnostic = issue === 1569 && d.mode === "diagnostic";
+  const stopped = !!d.stopped || d.complete === false || diagnostic;
   return arms(issue, d).map(({ arm, summary, rows, reps, verification }) => {
     const measured = ["current", "skill", "sonnet"].includes(arm) || arm.endsWith("-rerun");
     const tagged = issue === 1593 && arm === "candidate";
@@ -784,7 +847,7 @@ export function importResult(
       source: commit.safeParse(source).success ? source : null,
       model:
         verification?.model ??
-        (briefing ? `claude-${hybrid ? "haiku" : arm}-5-5` : modelFor(arm, d)),
+        (briefing ? `claude-${hybrid ? "haiku" : arm}-5-5` : modelFor(arm, d, issue)),
       answeredModel: answers.length === 1 ? answers[0] : null,
       requestedEffort: requested,
       observedEffort: null,
@@ -815,6 +878,7 @@ export function importResult(
           : {}),
         ...(pin ? { reviewJudge: pin.judge, reviewRubric: reviewed!.rubricSha } : {}),
         ...(requestSource ? { requestSource } : {}),
+        ...(typeof d.shipped === "string" ? { shipped: d.shipped } : {}),
         ...(reported.length ? { reportedModels: canonical(reported) } : {}),
         ...(judges.length ? { judges: canonical(judges) } : {}),
         typeFloor: gated ? (d.calibration?.typeFloor ?? null) : null,
@@ -874,9 +938,17 @@ export function importResult(
           : (measured && !rerun && !verification) || (issue === 3452 && arm === "balanced")
             ? "shipped"
             : "comparison",
-        mode: file.path.includes("-offline-") ? "offline" : "live",
+        mode:
+          file.path.includes("-offline-") || d.mode === "diagnostic" || d.mode === "replay"
+            ? "offline"
+            : "live",
         date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
-        dateSource: verification?.date || date ? "record" : "filename",
+        dateSource:
+          verification?.date || date
+            ? "record"
+            : file.path.match(/\d{4}-\d\d-\d\d/)
+              ? "filename"
+              : "unknown",
         completedAt: null,
         evidence: {
           ...file,
@@ -885,7 +957,11 @@ export function importResult(
           ...(Object.keys(observedModels).length ? { observedModels } : {}),
         },
         status: stopped ? "partial" : "complete",
-        stop: stopped ? "Stopped or incomplete source" : null,
+        stop: diagnostic
+          ? "Offline diagnostic only; live comparison unmeasured"
+          : stopped
+            ? "Stopped or incomplete source"
+            : null,
         metrics: scores,
         observations,
         outcomes: outcomes(issue, summary, rows, d),
@@ -992,10 +1068,10 @@ export function importMeasurement(
     );
   });
 }
-export function results(s: Scenario) {
+export function results(s: Scenario, root = repo) {
   const runs = s.sets.flatMap((set) => [
-    ...set.records.flatMap((record) => importResult(s, set, record)),
-    ...(set.measurements ?? []).flatMap((file) => importMeasurement(s, set, file)),
+    ...set.records.flatMap((record) => importResult(s, set, record, root)),
+    ...(set.measurements ?? []).flatMap((file) => importMeasurement(s, set, file, root)),
   ]);
   current(runs);
   return runs;
