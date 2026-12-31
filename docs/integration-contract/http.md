@@ -3338,7 +3338,11 @@ is 401, any other principal is 403, and a failure is a scoped 503
 - **The status read never contacts Google itself.** `account` is the host's
   credential check (`GoogleCredential.status`, which reaches no network) for
   the policy's account: `{ state, reason, detail, email, connectedAt,
-  scopes, write, policyWrites, revocation, disconnect }`. `scopes` lists every
+  scopes, write, policyWrites, revocation, disconnect, pendingConnect }`.
+  `pendingConnect` (additive, #6031) is true when the checked home holds a
+  saved remote connect attempt, even before the first token exists. Disconnect
+  can clear the file even after expiry. No attempt data is returned.
+  `scopes` lists every
   scope the grant holds or the policy needs (`{ scope, granted, needed }`):
   with Calendar on, the identity scopes and `calendar.calendarlist.readonly`,
   `calendar.events.readonly` and `calendar.events.freebusy` under
@@ -3396,7 +3400,9 @@ is 401, any other principal is 403, and a failure is a scoped 503
   refreshed): the transport's own retry for reads, unchanged. A catalog Google answers in
   pages is listed page by page, at most 33 pages, so one check sends one
   endpoint at most 2 requests per page: 2 for a one-page catalog, 66 at
-  most. Each request first asks the credential for a token.
+  most. Each request first asks the credential for a token. The live owner
+  check covers OAuth refreshes too, including a refresh after a rejected
+  token (#6031).
 - **The check runs under the disconnect fence** ([disconnect](#google-disconnect)),
   as one of the tools host's calls: while a fence stands it refuses
   `disconnected` before it asks for a token, whatever the credential answers;
@@ -3425,8 +3431,18 @@ is 401, any other principal is 403, and a failure is a scoped 503
   and `null` for any other state. Live tools the allow-list does not name are
   never reported. The names are the allow-list's own, never Google's
   text. The status read keeps the last check's lists.
-- **Policy edits** never write policy. `edit` is the complete new value of
-  one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
+- **Policy edits** propose a change for review. The strict `edit` union
+  (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`)
+  accepts `{ enabled: boolean }` (additive, #6015). It accepts no address or
+  other field alongside the switch. Enabling takes the validated address
+  from a fresh local credential read and proposes `services: [gmail]`.
+  It sets all three class modes and `standalone.reversible` to `deny`,
+  removes operation overrides and empties `gmail.send_to`, including on
+  re-enable. Hidden labels, limits and other settings stay in place.
+  Disabling changes only `enabled` and needs no token. Asking for the
+  current state returns 409 `unchanged`. Enabling without an available
+  connection and valid address returns 409 `google_unavailable`.
+  Each other edit supplies one complete value, either
   `{ modes }` (all three class modes), `{ operations }` (the whole override
   map with an empty map removing the key), `{ send_to }`, `{ hidden_labels }`
   or `{ invite }`, each passing the policy schema's rule for its key.

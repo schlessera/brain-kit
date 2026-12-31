@@ -29,11 +29,13 @@
  *   starts one.
  * - **Editing** adds no policy writer, as Settings › Apify does not
  *   (`createApifyPolicyEdits`, `../apify/settings.ts`): a control names the
- *   complete new value of one key (`GOOGLE_POLICY_EDIT_SCHEMA`), this module
+ *   desired change (`GOOGLE_POLICY_EDIT_SCHEMA`), this module
  *   turns it into the complete proposed `governance.md` and hands it to the
  *   existing policy proposals, and only the owner's approval of that exact
  *   review writes it, inside a `user` journal window.
  */
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   checkGovernancePolicy,
   GOVERNANCE_POLICY_PATH,
@@ -44,6 +46,7 @@ import {
   CALENDAR_WRITE_SCOPE,
   effectiveGoogleMode,
   hasCalendarScope,
+  isGoogleAccountAddress,
   type CalendarScopeKind,
   GOOGLE_OPERATIONS,
   parseGoogleMailbox,
@@ -57,7 +60,10 @@ import {
   type McpFetch,
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
-import { GOOGLE_GMAIL_WRITE_SCOPE } from "@schlessera/brain-common/internal/google-token";
+import {
+  GOOGLE_GMAIL_WRITE_SCOPE,
+  GOOGLE_PENDING_FILE,
+} from "@schlessera/brain-common/internal/google-token";
 import type {
   GoogleEndpointRead,
   GoogleEndpointState,
@@ -198,6 +204,19 @@ function googleScopeReads(
   return reads;
 }
 
+/** A saved remote attempt can be cleared even after expiry. Never open it or expose its contents. */
+function hasPendingConnect({ home }: GoogleAvailabilityStatus): boolean {
+  if (!home.path || home.check !== "ok") return false;
+  try {
+    return (
+      lstatSync(join(home.path, GOOGLE_PENDING_FILE), { throwIfNoEntry: false })?.isFile() === true
+    );
+  } catch {
+    // An unreadable directory cannot establish a pending attempt.
+    return false;
+  }
+}
+
 /** The account as the section draws it, from the host's credential check and the policy in force. */
 function googleSettingsAccount(
   status: GoogleAvailabilityStatus,
@@ -205,6 +224,7 @@ function googleSettingsAccount(
 ): GoogleSettingsAccountRead {
   return {
     state: status.state,
+    pendingConnect: hasPendingConnect(status),
     reason: status.reason,
     detail: status.detail,
     email: status.account?.email ?? null,
@@ -352,9 +372,10 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
               server: service,
               ...(options.fetch ? { fetch: options.fetch } : {}),
               ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-              accessToken: (tokenSignal) => options.credential.accessToken(tokenSignal, account),
+              accessToken: (tokenSignal) =>
+                options.credential.accessToken(tokenSignal, account, undefined, authorized),
               onInvalidToken: (tokenSignal) =>
-                options.credential.onInvalidToken(tokenSignal, account),
+                options.credential.onInvalidToken(tokenSignal, account, authorized),
               admitRequest: () => (authorized() ? null : "not_authorized"),
             },
             stop,
@@ -513,13 +534,46 @@ export async function readGoogleSettings(
 
 /**
  * The complete proposed policy with one Settings edit to its `google` block
- * (`editPolicyBlock`): the edit's key takes its complete new value, and every
- * other key and byte stays. An empty `operations` map removes the key.
+ * (`editPolicyBlock`). Enabling starts Gmail from a fresh credential read
+ * and denies all operations, including on re-enable. Every other edit
+ * replaces one key. An empty `operations` map removes the key.
  */
-export function editGooglePolicy(current: string | null, edit: GooglePolicyEdit): string {
+export function editGooglePolicy(
+  current: string | null,
+  edit: GooglePolicyEdit,
+  connection?: GoogleAvailabilityStatus,
+): string {
   try {
     return editPolicyBlock(current, "google", (after) => {
-      if ("modes" in edit) after.modes = { ...edit.modes };
+      if ("enabled" in edit) {
+        if ((after.enabled === true) === edit.enabled)
+          throw new GoogleSettingsError(
+            409,
+            "unchanged",
+            "The policy already says this. Nothing was proposed.",
+          );
+        after.enabled = edit.enabled;
+        if (!edit.enabled) return after;
+
+        const email = connection?.account?.email;
+        if (connection?.state !== "available" || !isGoogleAccountAddress(email))
+          throw new GoogleSettingsError(
+            409,
+            "google_unavailable",
+            "Connect a Google account before turning Gmail on. Nothing was proposed.",
+          );
+        after.account = email;
+        after.services = ["gmail"];
+        after.modes = { read: "deny", reversible: "deny", irreversible: "deny" };
+        // A disabled block may still contain explicit grants that outrank the class modes.
+        delete after.operations;
+        after.standalone = { reversible: "deny" };
+        const gmail = after.gmail;
+        after.gmail = {
+          ...(gmail && typeof gmail === "object" && !Array.isArray(gmail) ? gmail : {}),
+          send_to: [],
+        };
+      } else if ("modes" in edit) after.modes = { ...edit.modes };
       else if ("operations" in edit) {
         const overrides = Object.fromEntries(
           GOOGLE_OPERATIONS.flatMap((id) => {
@@ -559,6 +613,10 @@ const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : 
 
 /** The one-line rationale the review shows: fixed words, modes and counts only, never an address or a label. */
 function googleEditRationale(edit: GooglePolicyEdit): string {
+  if ("enabled" in edit)
+    return edit.enabled
+      ? "Turn Gmail on for the connected account with all reads and changes denied."
+      : "Turn Google off without changing the connection.";
   if ("modes" in edit)
     return `Settings: set Google reads to ${MODE_WORDS[edit.modes.read]}, reversible changes to ${MODE_WORDS[edit.modes.reversible]} and irreversible changes to ${MODE_WORDS[edit.modes.irreversible]}.`;
   if ("operations" in edit)
@@ -572,6 +630,7 @@ function googleEditRationale(edit: GooglePolicyEdit): string {
 
 interface GooglePolicyEditsOptions {
   root: string;
+  credential: Pick<GoogleCredential, "status">;
   proposals: PolicyProposals;
   journal: OwnerPolicyJournal;
   /** The live Google-owner check; an edit loses its approval the moment it fails. */
@@ -601,9 +660,12 @@ export function createGooglePolicyEdits(options: GooglePolicyEditsOptions) {
       edit: GooglePolicyEdit,
       baseHash: string | null,
     ): Promise<GooglePolicyProposalRead> {
+      // A disabled policy may name an old account. Only the local token names this one.
+      const connection =
+        "enabled" in edit && edit.enabled ? await options.credential.status() : undefined;
       return reviews.propose(
         principalId,
-        (current) => editGooglePolicy(current, edit),
+        (current) => editGooglePolicy(current, edit, connection),
         baseHash,
         googleEditRationale(edit),
         "The proposed policy did not validate, so nothing was proposed",

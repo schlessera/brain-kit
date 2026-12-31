@@ -2645,6 +2645,7 @@ signatures (every public export and the types it is made of)
   GooglePolicyControlsProps (packages/ui-kit/src/google/GooglePolicyControls.tsx)
     export interface GooglePolicyControlsProps {
         policy: GooglePolicyView;
+        enabled?: boolean;
         editable?: boolean;
         readOnlyReason?: string;
         pending?: GooglePolicyField | null;
@@ -2655,6 +2656,8 @@ signatures (every public export and the types it is made of)
     }
   GooglePolicyEdit (packages/ui-kit/src/google/google-settings.ts)
     export type GooglePolicyEdit = {
+        enabled: boolean;
+    } | {
         modes: GooglePolicyModesView;
     } | {
         operations: Record<string, GooglePolicyModeView>;
@@ -2666,7 +2669,7 @@ signatures (every public export and the types it is made of)
         hidden_labels: string[];
     };
   GooglePolicyField (packages/ui-kit/src/google/google-settings.ts)
-    export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
+    export type GooglePolicyField = "enabled" | "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
   GooglePolicyModeView (packages/ui-kit/src/google/google-settings.ts)
     export type GooglePolicyModeView = "deny" | "ask" | "allow";
   GooglePolicyModesView (packages/ui-kit/src/google/google-settings.ts)

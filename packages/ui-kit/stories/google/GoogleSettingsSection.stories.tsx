@@ -377,7 +377,7 @@ export const DisconnectUnfinishedNarrow = DisconnectUnfinished.extend({ ...narro
 /** No account is connected: how to connect one, and no endpoint in use. */
 export const NotConnected = meta.story({
   ...desktop,
-  args: { account: fx.notConnected(), endpoints: [] },
+  args: { account: fx.notConnected(), endpoints: [], onOpenDisconnect: undefined },
   play: async (context) => {
     await holdsTogether(context, { controls: 0 });
     const canvas = section(context.canvasElement);
@@ -388,6 +388,22 @@ export const NotConnected = meta.story({
   },
 });
 export const NotConnectedNarrow = NotConnected.extend({ ...narrow });
+
+/** A remote first connect has saved an attempt but has no token yet (#6031). */
+export const PendingConnect = meta.story({
+  ...desktop,
+  args: { account: fx.notConnected(), endpoints: [] },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 1 });
+    const canvas = section(context.canvasElement);
+    await expect(canvas.getByText("Disconnect to cancel the pending connection.")).toBeTruthy();
+    const before = callsOf(context.args.onOpenDisconnect).length;
+    await userEvent.click(canvas.getByRole("button", { name: "Disconnect Google…" }));
+    await expect(callsOf(context.args.onOpenDisconnect).length).toBe(before + 1);
+    blurActive();
+  },
+});
+export const PendingConnectNarrow = PendingConnect.extend({ ...narrow });
 
 /**
  * Google was never set up on this host (#6014): no Google home, so no token
@@ -425,7 +441,7 @@ export const NotSetUp = meta.story({
       "Create that home before the server starts: a directory of its own, mode 0700, owned by the user the server runs as.",
       "Restart the server.",
       "Connect your account from the host's shell: brain google connect <address>.",
-      "Turn Google on in your policy: add a google block to context/policies/governance.md.",
+      "Return here, choose Turn Gmail on and review the policy change.",
     ]);
     await expect(root.querySelector("[data-google-setup-guide]")).toHaveAttribute(
       "href",
@@ -457,6 +473,7 @@ export const OffInPolicy = meta.story({
       <GooglePolicyControls
         policy={fx.defaultPolicy()}
         editable={false}
+        enabled={false}
         readOnlyReason={fx.POLICY_OFF_REASON}
         checkSendTo={fx.checkSendTo}
         checkHiddenLabel={fx.checkHiddenLabel}
@@ -465,13 +482,16 @@ export const OffInPolicy = meta.story({
     ),
   },
   play: async (context) => {
-    // Disconnect, seven mode segments, the per-operation toggle, two fields and two Adds.
-    await holdsTogether(context, { controls: 13 });
+    // Disconnect, Turn Gmail on, seven mode segments, the per-operation toggle, two fields and two Adds.
+    await holdsTogether(context, { controls: 14 });
     const root = drawn(context.canvasElement);
     await expect(root.querySelector("[data-google-account-connected]")!.textContent).toBe(
       "Connected Mon 6 Jul",
     );
     await expect(root.querySelector("[data-google-account-email]")!.textContent).toBe(fx.ODYSSEUS);
+    await expect(
+      section(context.canvasElement).getByRole("button", { name: "Turn Gmail on" }),
+    ).toBeTruthy();
     const off = root.querySelector<HTMLElement>("[data-google-policy-off]");
     await expect(off, "OFF_SAYS_SO").not.toBeNull();
     await expect(off!.textContent).toContain("Google is off in your policy.");
@@ -511,6 +531,7 @@ export const JustEnabled = meta.story({
     children: (
       <GooglePolicyControls
         policy={fx.policy()}
+        enabled
         checkSendTo={fx.checkSendTo}
         checkHiddenLabel={fx.checkHiddenLabel}
         onPropose={unanswered()}
@@ -518,8 +539,11 @@ export const JustEnabled = meta.story({
     ),
   },
   play: async (context) => {
-    await holdsTogether(context, { controls: 14 });
+    await holdsTogether(context, { controls: 15 });
     const root = drawn(context.canvasElement);
+    await expect(
+      section(context.canvasElement).getByRole("button", { name: "Turn Google off" }),
+    ).toBeTruthy();
     await expect(root.querySelector("[data-google-endpoint-state]")!.textContent).toBe(
       "Not checked yet",
     );

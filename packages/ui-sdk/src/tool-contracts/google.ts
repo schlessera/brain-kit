@@ -901,7 +901,9 @@ export const GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA = /* @__PURE__ */ lazySchema(()
 
 /**
  * Settings › Google (#4218): one control's change to the `google` policy
- * block, as `POST /api/google/policy` takes it. Each is the complete new
+ * block, as `POST /api/google/policy` takes it. The enabled switch takes
+ * only a boolean. The host supplies the connected identity and restrictive
+ * Gmail defaults on enable. Each other edit is the complete new
  * value of one key, never a delta: the three class modes, the whole
  * `operations` map (an operation with no override is absent), or the whole
  * `calendar.invite`, `gmail.send_to` or `gmail.hidden_labels` list. Every value passes the
@@ -914,6 +916,7 @@ export const GOOGLE_POLICY_EDIT_SCHEMA = /* @__PURE__ */ lazySchema(() => {
   const googlePolicyKeys = GooglePolicySchema.shape;
   const googleGmailKeys = googlePolicyKeys.gmail.unwrap().shape;
   return z.union([
+    z.strictObject({ enabled: z.boolean() }),
     z.strictObject({
       modes: z.strictObject({
         read: z.enum(GOOGLE_CLASS_MODES.read),

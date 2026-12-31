@@ -268,15 +268,17 @@ export function policyView(policy: GoogleSettingsPolicyRead): GooglePolicyView {
 
 /** The key an edit changes. */
 export const editField = (edit: GooglePolicyEdit): GooglePolicyField =>
-  "modes" in edit
-    ? "modes"
-    : "operations" in edit
-      ? "operations"
-      : "send_to" in edit
-        ? "send_to"
-        : "invite" in edit
-          ? "invite"
-          : "hidden_labels";
+  "enabled" in edit
+    ? "enabled"
+    : "modes" in edit
+      ? "modes"
+      : "operations" in edit
+        ? "operations"
+        : "send_to" in edit
+          ? "send_to"
+          : "invite" in edit
+            ? "invite"
+            : "hidden_labels";
 
 /** Why `entry` cannot join `gmail.send_to` or `calendar.invite`: the policy schema's own rule, and its bound. */
 export function checkSendTo(entry: string, list: readonly string[]): string | null {

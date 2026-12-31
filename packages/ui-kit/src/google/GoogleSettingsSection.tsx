@@ -297,8 +297,7 @@ function NotSetUpCard({ setupGuide }: { setupGuide?: string }) {
             <Command>{"brain google connect <address>"}</Command>.
           </li>
           <li>
-            Turn Google on in your policy: add a <Command>google</Command> block to{" "}
-            <Command>context/policies/governance.md</Command>.
+            Return here, choose <strong>Turn Gmail on</strong> and review the policy change.
           </li>
         </ol>
         <p style={note} data-google-setup-key="">
@@ -338,6 +337,19 @@ function AccountCard({
   off: boolean;
   onOpenDisconnect?: () => void;
 }) {
+  const disconnectButton = onOpenDisconnect ? (
+    <div>
+      <Button
+        label="Disconnect…"
+        tone="quiet"
+        size="sm"
+        block={false}
+        reach
+        ariaLabel={`Disconnect ${account?.email ?? "Google"}…`}
+        onClick={onOpenDisconnect}
+      />
+    </div>
+  ) : null;
   if (!account || notConnected(account)) {
     return (
       <Surface emphasis="hairline" pad={13}>
@@ -347,9 +359,15 @@ function AccountCard({
         >
           <p style={text}>No Google account is connected.</p>
           <p style={note}>
-            Connect one on the host with <Command>brain google connect</Command>, then name it in
-            your policy.
+            Connect one on the host with <Command>{"brain google connect <address>"}</Command>, then
+            return here to review your Google policy.
           </p>
+          {account && disconnectButton ? (
+            <>
+              <p style={note}>Disconnect to cancel the pending connection.</p>
+              {disconnectButton}
+            </>
+          ) : null}
           {account?.detail ? (
             <p style={note} data-google-account-detail="">
               {account.detail}
@@ -474,19 +492,7 @@ function AccountCard({
           showGmailWrite && <WriteLine write={account.write} policyWrites={account.policyWrites} />
         )}
 
-        {onOpenDisconnect && !restricted ? (
-          <div>
-            <Button
-              label="Disconnect…"
-              tone="quiet"
-              size="sm"
-              block={false}
-              reach
-              ariaLabel={`Disconnect ${account.email ?? "Google"}…`}
-              onClick={onOpenDisconnect}
-            />
-          </div>
-        ) : null}
+        {!restricted && disconnectButton}
       </div>
     </Surface>
   );
@@ -583,11 +589,7 @@ function scopeKind(scope: GoogleScopeView, off: boolean): string {
   return scope.needed ? "missing" : "absent";
 }
 
-/**
- * Google is off in the policy (#6014): Brain doesn't use the account, and
- * how to turn it on, by the hosted route. Settings cannot write the first
- * `google` block, so this offers no control.
- */
+/** Keep the repository route visible even when the owner cannot propose an edit here. */
 function PolicyOff() {
   return (
     <div
@@ -603,11 +605,11 @@ function PolicyOff() {
           Brain doesn't use this account until your policy turns it on.
         </p>
         <p style={note}>
-          To turn it on, commit a <Command>google</Command> block with{" "}
-          <Command>enabled: true</Command> to <Command>context/policies/governance.md</Command> in
-          your brain's repository, sync the brain, and approve the incoming policy change.
+          Once connected, choose Turn Gmail on below to review the change. You can also commit a{" "}
+          <Command>google</Command> block with <Command>enabled: true</Command> to{" "}
+          <Command>context/policies/governance.md</Command> in your brain's repository, sync the
+          brain, and approve the incoming policy change.
         </p>
-        {/* #6015: Settings' own way to turn Gmail on goes here, under the words. */}
       </div>
     </div>
   );

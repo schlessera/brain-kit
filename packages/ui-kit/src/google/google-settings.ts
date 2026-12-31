@@ -65,13 +65,15 @@ export interface GooglePolicyView {
 
 /**
  * One proposed policy edit: the complete new value of the one key it
- * changes, never a delta. `modes` is the whole `google.modes` object,
+ * changes, never a delta. Enabling asks the host to build the Gmail block
+ * from the connection and restrictive defaults. `modes` is the whole `google.modes` object,
  * `operations` the whole `google.operations` map (an operation with no
  * override is absent), and `send_to` and `hidden_labels` the whole
  * `google.gmail` list. `invite` replaces `google.calendar.invite`. The container hands it to the policy proposals, and
  * nothing changes until the owner approves the review.
  */
 export type GooglePolicyEdit =
+  | { enabled: boolean }
   | { modes: GooglePolicyModesView }
   | { operations: Record<string, GooglePolicyModeView> }
   | { invite: string[] }
@@ -79,7 +81,13 @@ export type GooglePolicyEdit =
   | { hidden_labels: string[] };
 
 /** The key an edit changes. */
-export type GooglePolicyField = "modes" | "operations" | "send_to" | "invite" | "hidden_labels";
+export type GooglePolicyField =
+  | "enabled"
+  | "modes"
+  | "operations"
+  | "send_to"
+  | "invite"
+  | "hidden_labels";
 
 export const MODE_WORDS: Record<GooglePolicyModeView, string> = {
   deny: "Deny",

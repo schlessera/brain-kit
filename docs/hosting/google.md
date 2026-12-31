@@ -242,9 +242,25 @@ directory is `VOLUME` below.
 
 ## The policy
 
-Google is off until the brain's governance policy turns it on. Add a top-level
-`google` block to the YAML frontmatter of `context/policies/governance.md`,
-beside the keys already there:
+Google stays off until you approve a policy change. After you
+[connect](#connect), open **Settings › Accounts › Google** and choose
+**Turn Gmail on**. Check the address and the exact diff, then choose
+**Approve and write**. The server takes the address from the connected
+token. You cannot type a different account into the review.
+
+This starts with Gmail alone. Reads, reversible changes, irreversible changes
+and standalone changes are all denied. Turning Gmail back on also clears
+operation overrides and `gmail.send_to`, so old permissions cannot take
+effect again. Hidden labels and limits stay in place. Review a separate
+mode or operation change to allow the access you want.
+
+**Turn Google off** goes through the same review. It disables all Google
+services in the policy and leaves the connection alone. Use
+[Disconnect](#disconnect) to remove the connection.
+
+You can also edit the top-level `google` block in the YAML frontmatter of
+`context/policies/governance.md`. This example allows reads and asks before
+changes, so it grants more access than **Turn Gmail on**.
 
 ```yaml
 schema_version: 1
@@ -293,11 +309,8 @@ turn reads reaches the model provider. The
 [policy reference](../supported-inputs.md#governance-policy) lists every key,
 mode, override and limit.
 
-Write the block by hand the first time: Settings cannot turn Google on or name
-the account. Until the policy turns Google on, **Settings › Accounts ›
-Google** says Google is off in your policy and holds its policy controls. On
-a hosted brain the policy file is protected, so the first block arrives
-through the brain's repository and the sync's policy review:
+To bring a hand-edited policy into a hosted brain, use the protected
+sync review.
 
 1. Commit the block to `context/policies/governance.md` in the brain's
    repository, and push it to the remote the host syncs with.
@@ -308,7 +321,7 @@ through the brain's repository and the sync's policy review:
    as it arrived, and the next turn reads it.
 4. Sync again: this time the sync completes.
 
-After that, **Settings › Accounts › Google** changes the three
+While Google is on, **Settings › Accounts › Google** can change the three
 class modes, the per-operation overrides, `calendar.invite`, `gmail.send_to`
 and `gmail.hidden_labels`.
 Each change opens the policy-change review with the exact diff, and only
