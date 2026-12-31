@@ -1,4 +1,5 @@
 /** #525: resolve a local geo artifact before the actual network-denied document export. */
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -16,10 +17,7 @@ import type { GeoRenderReceipt } from "./helpers/geo-render-observer.js";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((path) => path && existsSync(path) && statSync(path).isFile());
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("BRAIN_REQUIRE_CHROME=1, but Chrome/Chromium was not found.");

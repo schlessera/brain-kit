@@ -1,5 +1,5 @@
 /**
- * RSS/Atom item extraction.
+ * RSS item extraction. Atom's `<entry>` is not read.
  *
  * Ported from the regex implementation that lived on `module-jobs`'s
  * `BaseAdapter`, where every adapter inherited it whether it consumed feeds or
@@ -30,7 +30,9 @@ function unwrapCdata(value: string): string {
  */
 export function parseRssItems(xml: string): FeedItem[] {
   const items: FeedItem[] = [];
-  const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
+  // The tag may carry attributes, and a quoted one may hold a `>`. `<items>`
+  // and `<item-foo>` are other elements.
+  const itemRegex = /<item(?:\s(?:[^>"']|"[^"]*"|'[^']*')*)?>([\s\S]*?)<\/item\s*>/gi;
   let match: RegExpExecArray | null;
 
   while ((match = itemRegex.exec(xml)) !== null) {
