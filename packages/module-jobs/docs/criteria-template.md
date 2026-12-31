@@ -30,7 +30,7 @@ scoring:
 
     - name: seniority
       weight: 15
-      match: title            # only look at the job title for this group
+      match: title # only look at the job title for this group
       # A flat `keywords` list (no tiers) scores the full `weight` on any match.
       keywords: [staff, principal, architect, lead, head of, director]
 

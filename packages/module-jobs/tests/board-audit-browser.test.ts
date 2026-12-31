@@ -17,12 +17,17 @@ import { tempDirs } from "../../../tests/helpers/temp";
 import { ADAPTERS } from "../src/scrape";
 import {
   BROWSER_BOARDS,
+  LITERAL_HTML,
   UNKNOWN_PAY,
   type BoardAudit,
   answers,
   auditRun,
   expectedRows,
   fixture,
+  jobPage,
+  keptLiteral,
+  literalBoard,
+  literalRows,
   page,
   storedIdentity,
   undescribed,
@@ -77,7 +82,7 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     try {
       const db = join(tempDir("board-audit-browser-"), "jobs.db");
       const audited = await auditRun(board, answers(board, replace), db);
-      return { ...audited, listed: hits.filter((hit) => hit === path) };
+      return { ...audited, db, listed: hits.filter((hit) => hit === path) };
     } finally {
       if (saved === undefined) delete process.env.SCRAPE_CHROME_URL;
       else process.env.SCRAPE_CHROME_URL = saved;
@@ -259,6 +264,22 @@ describe.skipIf(!executablePath)("browser boards (real runner and Chrome)", () =
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain("BuiltIn: 1 jobs stored without a description");
   });
+
+  test.each(each)(
+    "%s: tags and entities written as text are decoded once (#1816)",
+    async (_, b) => {
+      const board = literalBoard(b);
+      // BuiltIn describes its cards in the listing, the others on the job page.
+      const captured = page(Object.values(board.listing)[0]);
+      const listing = board.detail
+        ? captured
+        : captured.replace(/(?<="description": ")Architect and operate[^"]*/, () => LITERAL_HTML);
+      expect(listing.includes(LITERAL_HTML)).toBe(!board.detail);
+      const { rows, db } = await run(board, { listing, detail: jobPage(LITERAL_HTML) });
+
+      expect(literalRows(rows, db)).toEqual(board.rows.map((row) => keptLiteral(row.source_id)));
+    },
+  );
 
   test.each(each)("%s: a refused listing is never opened", async (_, board) => {
     const audited = await run(board, {}, "reporting/robots-refused.txt");

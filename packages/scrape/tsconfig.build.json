@@ -15,7 +15,5 @@
     "types": ["bun"]
   },
   "include": ["src/**/*.ts"],
-  "references": [
-    { "path": "../common/tsconfig.build.json" }
-  ]
+  "references": [{ "path": "../common/tsconfig.build.json" }]
 }

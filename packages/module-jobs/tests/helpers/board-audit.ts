@@ -420,3 +420,53 @@ export const undescribed = (board: BoardAudit, rows: StoredRow[]) =>
     const text = row.description_text?.toLowerCase() ?? "";
     return !phrase || !text.includes(phrase) || row.described !== SCORED;
   });
+
+/**
+ * A description a reader sees as exactly this: a tag and entities written as
+ * text (#1816). Decoding it twice loses `<Navigator>` or changes an entity.
+ */
+export const LITERAL_TEXT = "Use <Navigator> on C&amp;C, escape &lt;oar&gt; as text & row";
+
+/** The same sentence as a page or a feed has to write it. */
+export const LITERAL_HTML = `<p>${Bun.escapeHTML(LITERAL_TEXT)}</p>`;
+
+/** A job page whose `JobPosting` carries `description`. */
+export const jobPage = (description: string): string =>
+  `<script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting", description })}</script>`;
+
+/** The board, scored on the tag that only `LITERAL_TEXT` holds. */
+export const literalBoard = (board: BoardAudit): BoardAudit => ({
+  ...board,
+  rows: board.rows.map((row) => ({ ...row, describedBy: "<navigator>" })),
+});
+
+/** The rows that hold `LITERAL_TEXT`: what is stored, scored and found by search. */
+export function literalRows(rows: StoredRow[], dbPath: string) {
+  const db = openDatabase(dbPath);
+  try {
+    // `lt` is a word of the text only while `&lt;` is still written out.
+    const found = db
+      .query(
+        `SELECT source_id FROM jobs WHERE id IN
+           (SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'description_text:(navigator AND lt)')`,
+      )
+      .all() as Array<{ source_id: string }>;
+    const ids = new Set(found.map((row) => row.source_id));
+    return rows.map((row) => ({
+      source_id: row.source_id,
+      text: row.description_text,
+      scored: row.described === SCORED,
+      found: ids.has(row.source_id),
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+/** What `literalRows` gives for a row that kept the sentence. */
+export const keptLiteral = (source_id: string) => ({
+  source_id,
+  text: LITERAL_TEXT,
+  scored: true,
+  found: true,
+});

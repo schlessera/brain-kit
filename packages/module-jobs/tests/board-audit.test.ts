@@ -14,11 +14,17 @@ import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
   BROWSER_BOARDS,
   HTTP_BOARDS,
+  LITERAL_HTML,
+  LITERAL_TEXT,
   UNKNOWN_PAY,
   answers,
   auditRun,
   expectedRows,
   fixture,
+  jobPage,
+  keptLiteral,
+  literalBoard,
+  literalRows,
   page,
   storedIdentity,
   undescribed,
@@ -923,6 +929,86 @@ describe("a feed posting with no description (#6864)", () => {
     expect(dry.result.jobs_found).toBe(2);
     expect(off.rows[0].description_text).toBeNull();
     expect([...dry.result.errors, ...off.result.errors]).toEqual([]);
+  });
+});
+
+describe("a description that writes tags and entities as text (#1816)", () => {
+  const board = (source: string) =>
+    literalBoard(HTTP_BOARDS.find((entry) => entry.source === source)!);
+
+  test.each(["remoteok", "remotive", "weworkremotely", "workingnomads"])(
+    "%s: a feed's description is decoded once",
+    async (source) => {
+      const feed = board(source);
+      const [url, path] = Object.entries(feed.listing)[0];
+      const listing = page(path).replace(/<p>Lead the hull review.*?<\/p>/, () => LITERAL_HTML);
+      expect(listing).toContain(LITERAL_HTML);
+      const db = dbPath();
+      const base = answers(feed);
+      const { rows } = await auditRun(feed, (asked) => (asked === url ? listing : base(asked)), db);
+
+      expect(literalRows(rows, db)[0]).toEqual(keptLiteral(feed.rows[0].source_id));
+    },
+  );
+
+  test.each(["simplyhired", "jobgether"])(
+    "%s: a job page's description is decoded once",
+    async (source) => {
+      const listed = board(source);
+      const db = dbPath();
+      const answer = answers(listed, { detail: jobPage(LITERAL_HTML) });
+      const { rows } = await auditRun(listed, answer, db);
+
+      expect(literalRows(rows, db)).toEqual(listed.rows.map((row) => keptLiteral(row.source_id)));
+    },
+  );
+
+  const remotely = board("remotelyde");
+  const [featured, ...plain] = remotely.rows;
+  /** The board with `teaser` as the markup of its one featured card. */
+  const teased = (teaser: string, detail?: string) => {
+    const [url, path] = Object.entries(remotely.listing)[0];
+    const listing = page(path).replace(/Werden Sie Audio Transcriber[^<]*/, () => teaser);
+    expect(listing).toContain(teaser);
+    const base = answers(remotely, { detail });
+    return (asked: string) => (asked === url ? listing : base(asked));
+  };
+
+  test.each([
+    ["job pages answer", jobPage(LITERAL_HTML), undefined],
+    ["job pages carry no description", fixture("reporting/detail-no-description.html"), undefined],
+    ["enrichment is off", undefined, { maxDetailPages: 0 }],
+  ] as const)("remotelyde: a card's teaser is kept when %s", async (name, detail, enrichment) => {
+    const db = dbPath();
+    const answer = teased(Bun.escapeHTML(LITERAL_TEXT), detail);
+    const { rows, requests } = await auditRun(remotely, answer, db, { enrichment });
+
+    const [teaser, ...others] = literalRows(rows, db);
+    expect(teaser).toEqual(keptLiteral(featured.source_id));
+    // A card that has a teaser is described, so its own page is never asked for.
+    expect(requests).not.toContain(featured.url);
+    expect(others).toEqual(
+      name === "job pages answer"
+        ? plain.map((row) => keptLiteral(row.source_id))
+        : plain.map(({ source_id }) => ({ source_id, text: null, scored: false, found: false })),
+    );
+  });
+
+  test("remotelyde: a teaser stored wrongly is corrected when it is listed again", async () => {
+    const db = dbPath();
+    await auditRun(remotely, teased("Use on C&amp;C, escape &lt;oar&gt; as text &amp; row"), db);
+    const { rows } = await auditRun(remotely, teased(Bun.escapeHTML(LITERAL_TEXT)), db);
+
+    expect(literalRows(rows, db)[0]).toMatchObject({ text: LITERAL_TEXT, found: true });
+  });
+
+  test.each([
+    ["markup does not split a word", "Build <b>C</b><!-- -->++ ra<i>fts</i>", "Build C++ rafts"],
+    ["a no-break space is a space", "Rafts&nbsp;for K&uuml;sten", "Rafts for K\u00fcsten"],
+  ])("remotelyde: in a teaser, %s", async (_, teaser, text) => {
+    const { rows } = await auditRun(remotely, teased(teaser), dbPath());
+
+    expect(rows[0].description_text).toBe(text);
   });
 });
 

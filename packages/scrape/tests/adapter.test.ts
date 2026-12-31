@@ -160,6 +160,11 @@ describe("stripHtml", () => {
       ),
     ).toBe("A & B\n\n<port> \"row\" 'oar'/ship");
   });
+
+  test("an entity written as text is decoded once (#1816)", () => {
+    const written = "&amp; &lt; &gt; &quot; &#39; &nbsp; &#x27; &#x2F;";
+    expect(stripHtml(`<p>${written.replaceAll("&", "&amp;")}</p>`)).toBe(written);
+  });
 });
 
 describe("parseRssItems", () => {

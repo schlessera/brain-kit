@@ -68,12 +68,12 @@ Ask for anything missing before writing.
      ```yaml
      type: opportunity
      title: "{Company} — {Round} Prep ({Interviewer}, {D Mon})"
-     created: {YYYY-MM-DD}
-     updated: {YYYY-MM-DD}
+     created: { YYYY-MM-DD }
+     updated: { YYYY-MM-DD }
      tags: [job-search, interview-prep]
      relevance: primary
      status: active
-     deadline: {interview date}
+     deadline: { interview date }
      summary: "{One line: what the call is, when, with whom}"
      ```
    - Minimum content: a "The call" section (when, format, interviewer, what is
@@ -90,18 +90,21 @@ Ask for anything missing before writing.
 ## References
 
 ### Files to read
+
 - `{opportunities}/{company-slug}/status.md` — current state, timeline,
   contacts
 - `{opportunities}/{company-slug}/research.md` — prep source material, if
   it exists
 
 ### Files to write or modify
+
 - Modify: `{opportunities}/{company-slug}/status.md`
 - Run: `brain jobs pipeline`, which regenerates `{opportunities}/_index.md`
 - Modify: the canonical current-focus document
 - Create or modify: `{opportunities}/{company-slug}/interview-prep.md`
 
 ### Workflow position
+
 - **Before**: `/research-opportunity` — the opportunity must already be tracked
 - **After**: a prep session before the call; record the outcome afterwards in
   `status.md`'s fields: the next round's `next_step` and `deadline`, or

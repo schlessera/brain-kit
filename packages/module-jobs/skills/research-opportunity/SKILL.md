@@ -55,7 +55,7 @@ Every path below writes the directory you resolved as `{opportunities}`.
    - The criteria file named by the jobs module's `criteria` config (for
      example `{opportunities}/search-criteria.md`) — must-haves, strong
      preferences, dealbreakers. Its `scoring:` frontmatter is what
-     `brain jobs score` uses; the prose below it is what *you* use.
+     `brain jobs score` uses; the prose below it is what _you_ use.
    - Your identity/positioning doc (the taxonomy's canonical `identity`, e.g.
      `me/identity.md`).
    - Your expertise index, if you keep one, for honest depth levels.
@@ -75,12 +75,12 @@ Every path below writes the directory you resolved as `{opportunities}`.
      ```yaml
      type: opportunity
      title: "{Company Name} — {Role Title}"
-     created: {YYYY-MM-DD}
-     updated: {YYYY-MM-DD}
+     created: { YYYY-MM-DD }
+     updated: { YYYY-MM-DD }
      tags: [job-search]
      relevance: primary
      stage: researching
-     fit: {strong | medium | weak}
+     fit: { strong | medium | weak }
      summary: "{Role Title} at {Company Name} — {one line}"
      ```
      Where it stands lives in these fields, not in prose (see Pipeline fields
@@ -121,21 +121,25 @@ Every path below writes the directory you resolved as `{opportunities}`.
 ## References
 
 ### Files to read
+
 - The criteria file from the module's `criteria` config (fit assessment)
 - `{opportunities}/_index.md` (duplicate check)
 - Your identity doc (current positioning)
 - Your expertise index, if you keep one (gap analysis)
 
 ### Files to write or modify
+
 - Create: `{opportunities}/{company-slug}/status.md`
 - Create (optional): `{opportunities}/{company-slug}/research.md`
 - Run: `brain jobs pipeline`, which regenerates `{opportunities}/_index.md`
 
 ### External sources (WebFetch/WebSearch)
+
 - The job listing URL, the company website, funding databases, professional
   networks, news coverage
 
 ### Workflow position
+
 - **Before**: a role turns up — manually, or from `brain jobs review`
 - **After**: if pursuing, prepare materials; when a call is booked, use
   `/interview-scheduled`

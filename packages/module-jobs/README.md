@@ -40,13 +40,13 @@ the jobs DB.
 
 Where an opportunity stands lives in its `status.md` frontmatter, not in prose:
 
-| Field | Values | Meaning |
-| --- | --- | --- |
-| `stage` | `researching`, `applied`, `screening`, `interviewing`, `offer`, `closed` | Where it is in the pipeline. |
-| `fit` | `strong`, `medium`, `weak` | The fit assessment's verdict. |
-| `applied` | a date | When the application went out. |
-| `next_step` | a string | What happens next. Its date goes in the core `deadline` field, which `brain briefing` lists. |
-| `closed_reason` | a string | Why it ended. A closed opportunity also sets `relevance: historical`. |
+| Field           | Values                                                                   | Meaning                                                                                      |
+| --------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `stage`         | `researching`, `applied`, `screening`, `interviewing`, `offer`, `closed` | Where it is in the pipeline.                                                                 |
+| `fit`           | `strong`, `medium`, `weak`                                               | The fit assessment's verdict.                                                                |
+| `applied`       | a date                                                                   | When the application went out.                                                               |
+| `next_step`     | a string                                                                 | What happens next. Its date goes in the core `deadline` field, which `brain briefing` lists. |
+| `closed_reason` | a string                                                                 | Why it ended. A closed opportunity also sets `relevance: historical`.                        |
 
 `brain jobs pipeline` gives `<opportunitiesDir>/_index.md` a `registry:` spec
 (creating the index if needed): an **Active** table and a **Closed** table of
@@ -94,12 +94,12 @@ Score breakdowns are keyed by **your** group names.
 
 ```yaml
 scoring:
-  groups:                       # each contributes up to `weight` points
+  groups: # each contributes up to `weight` points
     - name: distributed-systems # becomes a key in the score breakdown
       weight: 25
-      match: all                # "all" (title+desc+tags+location, default) | "title"
-      titleBoost: 1.2           # optional: multiply a tier's points on a title match
-      tiers:                    # graded lists, strongest first; best match wins
+      match: all # "all" (title+desc+tags+location, default) | "title"
+      titleBoost: 1.2 # optional: multiply a tier's points on a title match
+      tiers: # graded lists, strongest first; best match wins
         - points: 25
           keywords: [distributed systems, consensus]
         - points: 15
@@ -107,16 +107,16 @@ scoring:
     - name: seniority
       weight: 15
       match: title
-      keywords: [staff, principal, lead]   # flat list => full weight on any match
-  location:                     # word-boundary matched ("uk"/"eu" stay safe)
+      keywords: [staff, principal, lead] # flat list => full weight on any match
+  location: # word-boundary matched ("uk"/"eu" stay safe)
     weight: 20
     preferred: [remote, europe, worldwide] # any match => full weight
-    excluded:  [us only, united states only] # any match => location scores 0
-  excludeTitles: [sales, recruiter]        # title match => whole job scores 0
-  compensationBenchmark: 15000000          # optional; EUR minor units (cents), annual
+    excluded: [us only, united states only] # any match => location scores 0
+  excludeTitles: [sales, recruiter] # title match => whole job scores 0
+  compensationBenchmark: 15000000 # optional; EUR minor units (cents), annual
   compensationWeight: 10
-  queueThreshold: 60            # score >= => queued for review
-  dismissThreshold: 35          # score <  => auto-dismissed
+  queueThreshold: 60 # score >= => queued for review
+  dismissThreshold: 35 # score <  => auto-dismissed
 ```
 
 Scoring algorithm: for each group, the best matching tier's points (clamped to
@@ -127,13 +127,13 @@ marker (or 0 if an excluded marker matches); the compensation dimension compares
 
 ## Config schema
 
-| Key                | Type       | Default                                                     | Meaning                                      |
-| ------------------ | ---------- | ----------------------------------------------------------- | -------------------------------------------- |
-| `criteria`         | `string`   | *(required)*                                                | Path to the scoring criteria markdown file.  |
-| `opportunitiesDir` | `string`   | `career/opportunities`                                      | Where `scaffold` writes opportunity dirs.    |
-| `boards`           | `string[]` | `["remoteok", "weworkremotely", "workingnomads", "remotelyde"]` | Boards scraped when no source is given.      |
-| `queries`          | `string[]` | `["software engineer", "backend engineer", "platform …"]`   | Search terms for query-driven boards.        |
-| `dbPath`           | `string?`  | `<root>/jobs.db`                                             | Jobs database location (gitignore it).       |
+| Key                | Type       | Default                                                         | Meaning                                     |
+| ------------------ | ---------- | --------------------------------------------------------------- | ------------------------------------------- |
+| `criteria`         | `string`   | _(required)_                                                    | Path to the scoring criteria markdown file. |
+| `opportunitiesDir` | `string`   | `career/opportunities`                                          | Where `scaffold` writes opportunity dirs.   |
+| `boards`           | `string[]` | `["remoteok", "weworkremotely", "workingnomads", "remotelyde"]` | Boards scraped when no source is given.     |
+| `queries`          | `string[]` | `["software engineer", "backend engineer", "platform …"]`       | Search terms for query-driven boards.       |
+| `dbPath`           | `string?`  | `<root>/jobs.db`                                                | Jobs database location (gitignore it).      |
 
 When `boards` is omitted from both brain config and `settings/jobs.json`, jobs
 selects the four curated boards above. Each board's declaration owns its default
@@ -176,12 +176,12 @@ WAL database whose `-shm` index cannot be created there is read as immutable
 when no `-wal` holds unmerged content, and refused when one does. The tool
 reaches no external service.
 
-| Input | Default | Meaning |
-| --- | --- | --- |
-| `status` | `queued` | `pending`, `queued`, `interested`, `starred`, `dismissed`, `archived`, `applied`, or `all`. |
-| `min_score` | Unset | Inclusive minimum relevance score. |
-| `limit` | `20` | Positive integer; values above 50 are clamped to 50. |
-| `source` | Unset | One of `remoteok`, `remotive`, `weworkremotely`, `workingnomads`, `builtin`, `nodesk`, `simplyhired`, `jobgether`, `dice`, `remotelyde`. |
+| Input       | Default  | Meaning                                                                                                                                  |
+| ----------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`    | `queued` | `pending`, `queued`, `interested`, `starred`, `dismissed`, `archived`, `applied`, or `all`.                                              |
+| `min_score` | Unset    | Inclusive minimum relevance score.                                                                                                       |
+| `limit`     | `20`     | Positive integer; values above 50 are clamped to 50.                                                                                     |
+| `source`    | Unset    | One of `remoteok`, `remotive`, `weworkremotely`, `workingnomads`, `builtin`, `nodesk`, `simplyhired`, `jobgether`, `dice`, `remotelyde`. |
 
 The strict result is `{ jobs: JobSummary[] }`, ordered by descending relevance
 then publication date, excluding duplicates. Each summary contains `id`,
@@ -232,12 +232,12 @@ and the runner supplies a browser when one of the selected boards wants it.
 There is no second pass and no second pipeline — these two flags just select
 sources.
 
-| Invocation                        | Runs                                        |
-| --------------------------------- | ------------------------------------------- |
-| `brain jobs scrape`               | the configured boards                       |
-| `brain jobs scrape --all`         | every board                                 |
-| `brain jobs scrape --browser`     | the configured boards **plus** the browser ones |
-| `brain jobs scrape --browser-only`| only the browser ones                       |
+| Invocation                         | Runs                                            |
+| ---------------------------------- | ----------------------------------------------- |
+| `brain jobs scrape`                | the configured boards                           |
+| `brain jobs scrape --all`          | every board                                     |
+| `brain jobs scrape --browser`      | the configured boards **plus** the browser ones |
+| `brain jobs scrape --browser-only` | only the browser ones                           |
 
 Chrome comes from `@schlessera/brain-scrape`, which launches and owns it — the
 old requirement to start Chrome yourself on port 9222 is gone. Install the
@@ -270,12 +270,12 @@ A board that parsed nothing used to look exactly like a board that had nothing
 to offer: both said `0 found, 0 errors`. So a run reports a **state** per board
 as well as a count, in the summary and in `--json`:
 
-| State | What it means |
-| --- | --- |
-| `ok` | Rows came out. Pages that drifted are still listed in `errors`, so this does not mean "no errors". |
-| `empty` | **Every** page the board attempted came back readable, and said **in the board's own terms** that it holds no postings. One page that failed, or that was not recognised, denies the board this. The only zero-row state allowed to carry no errors. |
-| `unparseable` | A page arrived, did not say it was empty, and yielded nothing: selector drift, a challenge page, or markup from another site. |
-| `not_run` | Nothing readable arrived at all — never invoked, or every page failed before a body could be parsed (a `robots.txt` refusal, an HTTP 410, no Chrome). |
+| State         | What it means                                                                                                                                                                                                                                        |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ok`          | Rows came out. Pages that drifted are still listed in `errors`, so this does not mean "no errors".                                                                                                                                                   |
+| `empty`       | **Every** page the board attempted came back readable, and said **in the board's own terms** that it holds no postings. One page that failed, or that was not recognised, denies the board this. The only zero-row state allowed to carry no errors. |
+| `unparseable` | A page arrived, did not say it was empty, and yielded nothing: selector drift, a challenge page, or markup from another site.                                                                                                                        |
+| `not_run`     | Nothing readable arrived at all — never invoked, or every page failed before a body could be parsed (a `robots.txt` refusal, an HTTP 410, no Chrome).                                                                                                |
 
 A board may only claim `empty` from a positive signal: an API answering with
 its own envelope and an empty record list, a feed with a channel and no item
@@ -309,12 +309,14 @@ not be read stops advancing its cursor. The exact `--json` shape is in
 ## Descriptions and detail pages
 
 Scoring reads a job's description, and five boards publish none on their
-listings: `nodesk`, `simplyhired`, `dice`, `remotelyde` and `jobgether`. For
-their rows, a scrape follows the job to its own page on the board and takes the
-description from the `JobPosting` structured data there. It fetches only rows
-that have no description yet, so a feed's description is never replaced and a
-row described by an earlier run is not fetched again. `builtin` reads its
-descriptions off its own listing's structured data and needs no detail page.
+listings: `nodesk`, `simplyhired`, `dice`, `jobgether` and most `remotelyde`
+cards. A featured `remotelyde` card has a short teaser, which is kept as its
+description. For the other rows, a scrape follows the job to its own page on
+the board and takes the description from the `JobPosting` structured data
+there. It fetches only rows that have no description yet, so a feed's
+description is never replaced and a row described by an earlier run is not
+fetched again. `builtin` reads its descriptions off its own listing's
+structured data and needs no detail page.
 
 Only the board's own page for a job is followed: its `source_url`, and only on
 the hosts the adapter names for its job pages, never an apply link on another
@@ -380,9 +382,9 @@ to touch `process.env`.
 
 <!-- env:begin -->
 
-| Variable | What it controls | Unset |
-| --- | --- | --- |
-| `CHROME_CDP_URL` | Legacy alias for SCRAPE_CHROME_URL: the DevTools endpoint of an already-running Chrome used for browser-only boards. Kept so an existing deployment keeps working; SCRAPE_CHROME_URL wins when both are set. Unreachable or absent Chrome downgrades the browser boards and leaves the rest of the scrape alone. | — |
+| Variable         | What it controls                                                                                                                                                                                                                                                                                                 | Unset |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
+| `CHROME_CDP_URL` | Legacy alias for SCRAPE_CHROME_URL: the DevTools endpoint of an already-running Chrome used for browser-only boards. Kept so an existing deployment keeps working; SCRAPE_CHROME_URL wins when both are set. Unreachable or absent Chrome downgrades the browser boards and leaves the rest of the scrape alone. | —     |
 
 Generated from `packages/module-jobs/src/config/env.ts` by `bun run env-docs`. Edit the descriptor, not this table.
 <!-- env:end -->
