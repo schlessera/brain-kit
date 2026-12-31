@@ -44,7 +44,7 @@ import {
   toPhoto,
   toSheet,
 } from "./photo-sets.js";
-import { FILE_ID, PoolTotalMissing, type AttachmentRow } from "./store.js";
+import { FILE_ID, logPoolCorrection, PoolTotalMissing, type AttachmentRow } from "./store.js";
 
 /**
  * Photo-set routes (#6581, docs/decisions/photo-capture.md): a set for a
@@ -358,7 +358,8 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         return c.json(read());
       } catch (error) {
         if (!(error instanceof PoolTotalMissing)) throw error;
-        await store.correctPoolTotal();
+        const corrected = await store.correctPoolTotal();
+        if (corrected) logPoolCorrection(deps.log, corrected, "read");
         // The repair waited for the write worker: the set and the login are asked again, as for a new read.
         await deps.readableRow(setId, principalId);
         if (!deps.principalValid(c.get("principal")!)) throw new DraftAuthError();

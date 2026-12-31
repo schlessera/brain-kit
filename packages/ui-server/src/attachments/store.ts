@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import {
   ATTACHMENT_DIR,
   ATTACHMENT_GRACE_MS,
@@ -339,6 +340,31 @@ export function correctPoolTotal(db: Database, at: number): PoolCorrection | nul
      ON CONFLICT (id) DO UPDATE SET bytes = ?1, corrected_at = ?2, corrected_bytes = ?3`,
   ).run(actual, at, actual - (stored ?? 0));
   return { from: stored, to: actual };
+}
+
+/**
+ * Tell the owner a committed correction happened, once, in the same line wherever it was found: at `startup`, by a
+ * `write` or by a photo set's `read`. Sizes only. A log that fails never fails what found the total wrong.
+ */
+export function logPoolCorrection(
+  log: Logger | undefined,
+  { from, to }: PoolCorrection,
+  callSite: "startup" | "write" | "read",
+): void {
+  try {
+    log?.emit({
+      severityText: "WARN",
+      body: "the attachment pool's stored total was wrong and was corrected",
+      attributes: {
+        "attachment_pool.missing": from === null,
+        "attachment_pool.stored_bytes": from ?? 0,
+        "attachment_pool.actual_bytes": to,
+        "attachment_pool.call_site": callSite,
+      },
+    });
+  } catch {
+    // `attachment_pool` keeps the correction itself.
+  }
 }
 
 /**

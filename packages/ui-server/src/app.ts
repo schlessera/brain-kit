@@ -1411,6 +1411,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       db,
       { attachmentPoolBytes: config.attachmentPoolBytes },
       writer,
+      observability.logger("attachments"),
     );
     // Composer originals (#3153): one instance id per process, so reservations
     // an earlier process left are discarded at boot. Reconciliation and sweep

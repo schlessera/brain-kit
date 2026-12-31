@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -9,16 +9,18 @@ import { addRef, draftReferencedBytes, insertAttachment } from "../src/attachmen
 import { reconcileAttachments } from "../src/attachments/sweep";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
-import { createDraftStore, DraftAuthError } from "../src/drafts/store";
+import { openSqliteWriter } from "../src/db/write-worker";
+import { createDraftStore, DraftAuthError, DraftError } from "../src/drafts/store";
+import { createDraftWrites } from "../src/drafts/writes";
 import { addPhoto, addSheet, openSet } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 // The byte totals attachment admission reads. No file is written. Odysseus
 // fixtures only.
 
-const cleanups: Array<() => void> = [];
-afterEach(() => {
-  for (const c of cleanups.splice(0).reverse()) c();
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
 });
 
 const original = (fileId: string, bytes: number) => ({
@@ -290,4 +292,119 @@ test("boot restores a lost total too, and finds nothing left to correct after a 
   upload("chart", 70);
   expect(await boot()).toEqual([]);
   expect(pool(db)[0]!.bytes).toBe(570);
+});
+
+/** The app's own draft writes over a database file, committing on the write worker or inline, and what they log. */
+async function writing(inline: boolean, emit?: () => never) {
+  const dir = mkdtempSync(join(tmpdir(), "brain-pool-writes-"));
+  const db = createUiDb(join(dir, "ui.db"));
+  const owner = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus phone",
+    ttlSeconds: 3600,
+  }).id;
+  const writer = openSqliteWriter(db, { inline });
+  expect(writer.offloop).toBe(!inline);
+  const logged: unknown[] = [];
+  const log = { emit: emit ?? ((record: unknown) => void logged.push(record)) } as never;
+  const drafts = createDraftWrites(db, { attachmentPoolBytes: 1000 }, writer, log);
+  cleanups.push(async () => {
+    await writer.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  insertAttachment(db, "draft-ithaca", original("log", 500), owner, 1);
+  const reserve = async (bytes: number) =>
+    drafts.reserveAttachment(owner, "draft-ithaca", { bytes, instanceId: "test" });
+  const refusal = (bytes: number) =>
+    reserve(bytes).then(
+      () => new Error("nothing was refused"),
+      (error: Error) => error,
+    );
+  return { dir, db, drafts, log, logged, reserve, refusal };
+}
+const reported = (callSite: string, stored: number | null, actual: number) => ({
+  severityText: "WARN",
+  body: "the attachment pool's stored total was wrong and was corrected",
+  // Every attribute there is: sizes, and no name, id or path.
+  attributes: {
+    "attachment_pool.missing": stored === null,
+    "attachment_pool.stored_bytes": stored ?? 0,
+    "attachment_pool.actual_bytes": actual,
+    "attachment_pool.call_site": callSite,
+  },
+});
+
+describe.each([
+  ["on the write worker", false],
+  ["inline", true],
+])("draft writes %s report a repaired total (#6886)", (_name, inline) => {
+  test("once, whether the write that found it is refused or answered", async () => {
+    const { dir, db, drafts, log, logged, reserve, refusal } = await writing(inline);
+    const full = await refusal(501);
+    expect(full).toBeInstanceOf(DraftError);
+    expect(logged, "ROUTINE_REFUSAL_IS_SILENT").toEqual([]);
+    lose(db);
+    const refused = await refusal(501);
+    expect(logged, "REFUSED_WRITE_REPORTS_ITS_REPAIR").toEqual([reported("write", null, 500)]);
+    // The refusal is the one a stored total gives, and carries nothing of the report.
+    expect(refused).toBeInstanceOf(DraftError);
+    expect({ ...refused }, "REFUSAL_UNCHANGED").toEqual({ ...full });
+    expect(await refusal(501)).toBeInstanceOf(DraftError);
+    lose(db);
+    expect(await reserve(100), "ANSWER_UNCHANGED").toEqual({ reservationId: expect.any(String) });
+    expect(logged, "ANSWERED_WRITE_REPORTS_ITS_REPAIR").toEqual([
+      reported("write", null, 500),
+      reported("write", null, 500),
+    ]);
+    await reserve(1);
+    await reconcileAttachments(dir, drafts, "test", log);
+    expect(logged, "NOTHING_LEFT_TO_REPORT").toHaveLength(2);
+  });
+
+  test("once, when several writes find it missing together", async () => {
+    const { db, logged, reserve } = await writing(inline);
+    lose(db);
+    await Promise.all([reserve(1), reserve(2), reserve(3)]);
+    expect(logged, "ONE_REPAIR_ONE_REPORT").toEqual([reported("write", null, 500)]);
+  });
+
+  test("also when the login ended meanwhile, and not when the repair itself failed", async () => {
+    const { db, logged, refusal } = await writing(inline);
+    db.run(
+      "CREATE TRIGGER no_repair BEFORE INSERT ON attachment_pool BEGIN SELECT RAISE(ABORT, 'the raft sank'); END",
+    );
+    lose(db);
+    expect((await refusal(1)).message).toContain("the raft sank");
+    expect(logged, "UNCOMMITTED_REPAIR_IS_NOT_REPORTED").toEqual([]);
+    db.run("DROP TRIGGER no_repair");
+    db.run(
+      "CREATE TRIGGER while_repairing AFTER INSERT ON attachment_pool BEGIN UPDATE principals SET revoked_at = 1; END",
+    );
+    expect(await refusal(1)).toBeInstanceOf(DraftAuthError);
+    expect(logged, "REVOKED_WRITE_REPORTS_ITS_REPAIR").toEqual([reported("write", null, 500)]);
+  });
+
+  test("and answer as before when the log fails", async () => {
+    const { dir, db, drafts, log, reserve, refusal } = await writing(inline, () => {
+      throw new Error("the log sank");
+    });
+    lose(db);
+    expect(await refusal(501), "FAILED_LOG_KEEPS_THE_REFUSAL").toBeInstanceOf(DraftError);
+    lose(db);
+    expect(await reserve(1), "FAILED_LOG_KEEPS_THE_ANSWER").toEqual({
+      reservationId: expect.any(String),
+    });
+    lose(db);
+    await reconcileAttachments(dir, drafts, "test", log);
+    expect(pool(db)[0]!.bytes, "FAILED_LOG_KEEPS_THE_BOOT_REPAIR").toBe(500);
+  });
+});
+
+test("boot reports a drifted total through the app's writes once, as startup (#6886)", async () => {
+  const { dir, db, drafts, log, logged } = await writing(false);
+  db.run("UPDATE attachment_pool SET bytes = 620");
+  await reconcileAttachments(dir, drafts, "test", log);
+  await reconcileAttachments(dir, drafts, "test", log);
+  expect(logged, "BOOT_REPORTS_ONCE").toEqual([reported("startup", 620, 500)]);
 });

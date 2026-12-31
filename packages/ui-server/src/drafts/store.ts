@@ -446,6 +446,8 @@ export interface DraftStoreOptions {
   limits?: Partial<SessionDraftLimits>;
   /** The host attachment pool (`BRAIN_UI_ATTACHMENT_POOL_BYTES`); defaults to 1 GiB. */
   attachmentPoolBytes?: number;
+  /** Called once a write's own repair of the pool's total has committed, before that write runs again (#6886). */
+  onPoolCorrected?: (correction: PoolCorrection) => void;
 }
 
 export function createDraftStore(db: Database, options: DraftStoreOptions = {}): DraftStore {
@@ -1659,7 +1661,8 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           return write.apply(store, args);
         } catch (error) {
           if (!(error instanceof PoolTotalMissing)) throw error;
-          store.correctPoolTotal();
+          const corrected = store.correctPoolTotal();
+          if (corrected) options.onPoolCorrected?.(corrected);
           return write.apply(store, args);
         }
       },

@@ -13,7 +13,7 @@ import {
   unlinkInSet,
 } from "./files.js";
 import { photoNumber, sheetNumber } from "./photo-sets.js";
-import type { NewAttachment } from "./store.js";
+import { logPoolCorrection, type NewAttachment } from "./store.js";
 
 /** How often the sweep runs while the server is up (§6.7). */
 export const ATTACHMENT_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
@@ -87,16 +87,7 @@ export async function reconcileAttachments(
 ): Promise<{ adopted: string[]; missing: string[] }> {
   await store.discardReservations(instanceId);
   const corrected = await store.correctPoolTotal();
-  if (corrected)
-    log?.emit({
-      severityText: "WARN",
-      body: "the attachment pool's stored total was wrong and was corrected",
-      attributes: {
-        "attachment_pool.missing": corrected.from === null,
-        "attachment_pool.stored_bytes": corrected.from ?? 0,
-        "attachment_pool.actual_bytes": corrected.to,
-      },
-    });
+  if (corrected) logPoolCorrection(log, corrected, "startup");
   const { published, partials } = await listAttachmentDirs(brainRoot);
   for (const name of partials) await removePartial(brainRoot, name);
   const inventory = new Map(store.attachmentInventory().map((r) => [r.fileId, r]));
