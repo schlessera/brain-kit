@@ -208,6 +208,13 @@ describe("parseSalaryRange", () => {
     ["$75 - $90 CAD per hour", 156_000, 187_200],
     ["C$75 - C$90 per hour", 156_000, 187_200],
     ["KRW 15,000 - 20,000 per hour", 31_200_000, 41_600_000],
+    ["JPY 1,500 - 2,000 per hour", 3_120_000, 4_160_000],
+    ["EUR 75.50 - 90.50 per hour", 157_040, 188_240],
+    ["EUR 75.5 - 90.5 per hour", 157_040, 188_240],
+    ["EUR75 - EUR90 per hour", 156_000, 187_200],
+    ["eur75 - 90 per hour", 156_000, 187_200],
+    ["75EUR - 90EUR per hour", 156_000, 187_200],
+    ["CAD75-CAD90/hr", 156_000, 187_200],
   ];
   test.each(foreign)("hourly pay in another currency: %s", (raw, min, max) => {
     expect(parseSalaryRange(raw)).toEqual({ min, max, annualizedFromHourly: true });
@@ -224,7 +231,49 @@ describe("parseSalaryRange", () => {
     },
   );
 
+  const grouped: Array<[string, number, number]> = [
+    ["EUR 75,000.50 - 90,000.50", 75_000.5, 90_000.5],
+    ["EUR 1,250,000 - 1,500,000", 1_250_000, 1_500_000],
+    ["EUR 75000 - 90000", 75_000, 90_000],
+    ["₹12,00,000 - ₹15,00,000 a year", 1_200_000, 1_500_000],
+    ["INR 1,200,000 - 1,500,000", 1_200_000, 1_500_000],
+  ];
+  test.each(grouped)("grouped digits in another currency: %s", (raw, min, max) => {
+    expect(parseSalaryRange(raw)).toEqual({ min, max, annualizedFromHourly: false });
+  });
+
+  // Each of these read the comma as grouping, whatever stood after it.
+  const separators = [
+    "EUR 75,50 - 90,50 per hour",
+    "€75,50 – €90,50/hour",
+    "EUR 12,34 - 56,78 per hour",
+    "EUR 75,5 - 90,5 per hour",
+    "75,50 EUR - 90,50 EUR per hour",
+    "75,50€ - 90,50€ per hour",
+    "EUR75,50 - EUR90,50 per hour",
+    "$75,50 - $90,50 CAD per hour",
+    "EUR 75 - 90,50 per hour",
+    "EUR 75,50 - 9,000 per hour",
+    "EUR 7,5K - 9,5K",
+    "EUR 75, - 90, per hour",
+    "EUR 75,,000 - 90,,000",
+    "EUR 75,0000 - 90,0000",
+    "EUR 7500,000 - 9000,000",
+    "EUR 0,750 - 0,900 per hour",
+    "EUR 75.5000 - 90.5000 per hour",
+    "EUR 75.000,50 - 90.000,50",
+    "EUR 75 000 - 90 000",
+    "EUR 12,00,000 - 15,00,000",
+    "₹75,50 - ₹90,50 per hour",
+  ];
+  test.each(separators)("a separator that can be a decimal mark gives no range: %s", (raw) => {
+    expect(parseSalaryRange(raw)).toEqual({ annualizedFromHourly: false });
+    expect(salaryFields(raw)).toEqual({});
+  });
+
   const refused = [
+    "EUR 75 - 90 EUR50 per hour",
+    "EURX75 - EURX90 per hour",
     "EUR 75 - $90 per hour",
     "$75 - €90 per hour",
     "$75 - 90 EUR per hour",
@@ -279,6 +328,8 @@ describe("salaryFields", () => {
     "EUR 100,000 - 120,000",
     "EUR 75 - 90 per hour",
     "€75–€90/hour",
+    "EUR75 - EUR90 per hour",
+    "$75CAD - $90CAD per hour",
     "75 - 90 Euros per hour",
     "278KCAD - 300KCAD",
     "EUR 75 - $90 per hour",

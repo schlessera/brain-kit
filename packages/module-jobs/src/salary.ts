@@ -93,7 +93,7 @@ interface ParsedSalaryRange {
 
 const FIGURE = String.raw`(\d[\d,]*(?:\.\d+)?)(?![.,]?\d)\s*(k\b)?`;
 const DOLLARS = String.raw`(?:USD\s*\$?|US\$|\$)`;
-const FOREIGN = String.raw`(?:(?:${DOLLAR_CODES})\s*\$|(?:${FOREIGN_CODES})\b|${FOREIGN_DOLLARS}|${FOREIGN_SYMBOLS})`;
+const FOREIGN = String.raw`(?:(?:${DOLLAR_CODES})\s*\$|(?:${FOREIGN_CODES})(?![a-z])|${FOREIGN_DOLLARS}|${FOREIGN_SYMBOLS})`;
 const CURRENCY = String.raw`(?:(${DOLLARS}|${FOREIGN})\s*)?`;
 const PERIOD = String.raw`((?:${HOUR}|${YEAR}|${OTHER})?)`;
 const LABEL = String.raw`((?:(?:estimated|annual|hourly|base|target|salary|pay|compensation|wage|rate|range)[\s:]+)*)`;
@@ -112,6 +112,15 @@ const RANGE_RE = new RegExp(
     String.raw`${CURRENCY}(?!401\s*\(?k)${FIGURE}\s*(USD\b|${FOREIGN})?\s*${PERIOD}${END}`,
   "i",
 );
+
+/**
+ * A figure of another currency that reads one way only: commas between groups
+ * of three digits, and at most two decimals after a dot. "75,50" and "75.000"
+ * mean something else where the comma is the decimal mark.
+ */
+const AMOUNT_RE = /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{1,2})?$/;
+/** The same for rupees, which also group as `12,00,000`. */
+const LAKH_AMOUNT_RE = /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d?(?:,\d{2})+,\d{3})(?:\.\d{1,2})?$/;
 
 /**
  * The one currency that the marks around a range name: `""` for none, and
@@ -211,9 +220,13 @@ export function parseSalaryRange(raw: string): ParsedSalaryRange {
   if (!period && [HOURLY_RE, OTHER_PERIOD_RE, PIECE_RE].some((unit) => unit.test(raw))) return none;
   const tail = raw.slice(range[0].length);
   if (!isPayTail(tail, period)) return none;
-  // "75.000" is 75 or 75,000, and "EUR 75 - 90 (USD)" is two currencies.
-  if (foreign && (/\.\d{3}$/.test(low) || /\.\d{3}$/.test(high) || /\busd\b/i.test(tail)))
-    return none;
+  if (foreign) {
+    // A decimal comma read as grouping would make "75,50" a hundred times too high.
+    const amount = /^(?:INR|₹)$/.test(currency) ? LAKH_AMOUNT_RE : AMOUNT_RE;
+    if (!amount.test(low) || !amount.test(high)) return none;
+    // "EUR 75 - 90 (USD)" is two currencies.
+    if (/\busd\b/i.test(tail)) return none;
+  }
   const hourly = HOURLY_RE.test(period);
   if ([label, lowPeriod, highPeriod].some((named) => disagree(named, period))) return none;
 
