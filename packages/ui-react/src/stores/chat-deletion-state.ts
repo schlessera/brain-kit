@@ -727,10 +727,11 @@ export function createChatDeletions(env: StoreEnvironment) {
     const previous = login;
     login = msg.principalKey ?? null;
     named = true;
+    // Set first: the hello that brings chat deletion can also be a login change.
+    if (principal) capable = true;
     // Work and handles kept without authority still belong to their login.
     const foreign =
       !old.principal && previous !== undefined && previous !== login && supportedHost();
-    if (principal) capable = true;
     const changed = principal !== old.principal || foreign;
     const switched = changed && (!!old.principal || foreign);
     // On the first capable hello, older devices have no remembered
