@@ -51,6 +51,12 @@ the repository. Sign-in, status, Settings, plain file browsing and recorded
 session navigation work. Everything else is refused before any effect, with a
 stable reason.
 
+The same holds for the developer's accounts: no request leaves for one because
+of what the repository says. Its policy is shown as a file. An account's own
+state is shown without comparing it with the policy, a result that depends on
+the policy is withheld with the reason, and an action the policy directs is
+refused. Taking consent back and disconnecting an account stay possible.
+
 ### 4. After trust, a turn may run with less OS isolation, and says so
 
 - Interactive Claude and pi turns, and the host tasks of a live voice

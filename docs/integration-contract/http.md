@@ -1751,7 +1751,8 @@ a body or has an effect:
 | Queue, share, schedule changes and the internal Queue poke | Always | `unattended`, `disabled_in_local_mode` |
 | Undo, code restoration, attachment removal, Keep in brain, and policy edits, all of which need the turn journal | Always | `undo`, `snapshot_unavailable` |
 | Every route that is not known to work on data alone | Repository not trusted | `repository_code`, `pre_trust` |
-| The same routes | Brain directory replaced since the server started | `repository_code`, `identity_changed` |
+| `POST /api/google/endpoints/check`, `POST /api/google/training-confirmations/confirm` and `GET /api/sessions/:id/google/gmail/messages/:message/body`, which act in an account as the repository's policy directs | Repository not trusted | `repository_code`, `pre_trust` |
+| Every route the two rows above name | Brain directory replaced since the server started | `repository_code`, `identity_changed` |
 
 A refused read never answers as an empty success. Accounts, settings, status,
 recorded sessions, activity and file reads need no trust. Over the WebSocket a
@@ -3408,7 +3409,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/google/status` | none | `{ account, endpoints, checking, policy, voice }` |
+| `GET /api/google/status` | none | `{ account, endpoints, checking, policy, voice, refusal? }` |
 | `POST /api/google/endpoints/check` | strict JSON `{}` | `{ endpoints }`; 409 `{ error, code: "google_unavailable", reason }` when it checked nothing or kept nothing |
 | `POST /api/google/policy` | strict JSON `{ edit, baseHash }` | `{ turn_id, request_id, review }`, the pending review |
 | `POST /api/google/policy/:turnId/:requestId` | strict JSON `{ approve: boolean }` | the review's `PolicyChangeReview` |
@@ -3458,6 +3459,18 @@ is 401, any other principal is 403, and a failure is a scoped 503
   that sees no change starts nothing, a running check that lists an endpoint
   settles that endpoint's change, and a check that fails or refuses is not
   repeated until the next change.
+- **In local mode nothing asks Google until the repository is trusted**
+  (additive, #3136), nor once another directory took its place. The status read
+  then carries `refusal`, the `CapabilityRefusal` the refused routes answer
+  ([local mode](#local-development-mode-additive-3136)). `policy`, `voice.account`
+  and what `account.scopes` and `account.policyWrites` say of the policy are only
+  what its file says. `account` is read without comparing it with the policy's
+  account, every endpoint is `unchecked` whatever an earlier check found, and the
+  read starts no check. The endpoint check and the voice confirmation answer 503
+  with the same refusal. Trust is read again after the body, before each request
+  leaves and before the answer, so a check that was running stops, keeps nothing
+  and answers the refusal. Withdrawing, revoking and the disconnect stay open. A
+  hosted server never sends `refusal`.
 - **The endpoint check** lists each turned-on endpoint's tool catalog once
   (`tools/list`, compared with the allow-list as `brain google status
   --catalog` compares it, `checkGoogleMcpCatalog`,

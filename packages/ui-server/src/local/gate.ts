@@ -71,17 +71,28 @@ const DATA_ONLY: readonly Rule[] = [
   ["GET", /^\/api\/voice\/(?:personas|personas\/[^/]+|providers|capabilities)$/u],
   ["GET PUT", /^\/api\/voice\/dictation\/settings$/u],
   ["GET PUT DELETE", /^\/api\/secrets(?:\/|$)/u],
-  ["GET POST", /^\/api\/google\//u],
+  // The account's own state and what the owner takes back. What the policy directs waits for trust.
+  ["GET", /^\/api\/google\//u],
+  ["POST", /^\/api\/google\/(?:disconnect|approvals\/revoke|training-confirmations\/withdraw)$/u],
   ["GET", /^\/api\/apify$/u],
   ["POST", /^\/api\/apify\/actors\/revoke$/u],
+];
+
+/** Reads under a listed path that ask an outside account for what the repository's policy allows. */
+const POLICY_DIRECTED: readonly Rule[] = [
+  ["GET", /^\/api\/sessions\/[^/]+\/google\/gmail\/messages\/[^/]+\/body$/u],
 ];
 
 // Hono answers HEAD from the GET route.
 const verbOf = (method: string) => (method === "HEAD" ? "GET" : method);
 
-/** Whether an API request can run the repository's code, so its route asks for `repository_code`. */
+/**
+ * Whether an API request can run the repository's code, or act in an outside
+ * account as its policy directs, so its route asks for `repository_code`.
+ */
 export const needsCode = (method: string, path: string): boolean =>
-  path.startsWith("/api/") && !matches(DATA_ONLY, verbOf(method), path);
+  path.startsWith("/api/") &&
+  (matches(POLICY_DIRECTED, verbOf(method), path) || !matches(DATA_ONLY, verbOf(method), path));
 
 /** The refusal of an API request, or undefined when its route may answer. */
 export function refuseRequest(

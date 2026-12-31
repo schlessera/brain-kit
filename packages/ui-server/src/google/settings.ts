@@ -59,6 +59,7 @@ import {
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
 import { GOOGLE_GMAIL_WRITE_SCOPE } from "@schlessera/brain-common/internal/google-token";
+import type { CapabilityUnavailableError } from "../capabilities/resolver.js";
 import type {
   GoogleEndpointRead,
   GoogleEndpointState,
@@ -464,6 +465,17 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
 }
 export type GoogleEndpointCheck = ReturnType<typeof createGoogleEndpointCheck>;
 
+/** An endpoint with nothing said about it. */
+const unchecked = ({ service, url }: GoogleEndpointRead): GoogleEndpointRead => ({
+  service,
+  url,
+  state: "unchecked",
+  reason: null,
+  missingTools: null,
+  incompatibleTools: null,
+  checkedAt: null,
+});
+
 /* ── The read ───────────────────────────────────────────────────────────── */
 
 interface GoogleSettingsReadOptions {
@@ -478,6 +490,8 @@ interface GoogleSettingsReadOptions {
    * under it; the answer itself never waits on Google.
    */
   authorized?: () => boolean;
+  /** Why nothing the repository's policy says is in force now (#3136); absent on a hosted server. */
+  refusal?: () => CapabilityUnavailableError | undefined;
 }
 
 /** The policy in force, as the host's tools and the voice check read it. */
@@ -488,17 +502,29 @@ export const googlePolicyInForce = (brainPath: string): GooglePolicy =>
  * What the section draws. The read itself never sends Google a request: a
  * change it sees may start the endpoint check (`observe`), which the answer
  * reports as `checking` and does not wait for.
+ *
+ * While `refusal` answers (#3136), the policy is a file to show and nothing
+ * more: the account is read on its own, no check starts, and each endpoint
+ * reads as unchecked whatever an earlier check found.
  */
 export async function readGoogleSettings(
   options: GoogleSettingsReadOptions,
 ): Promise<GoogleSettingsRead> {
   const policy = googlePolicyInForce(options.brainPath);
-  const status = await options.credential.status(googlePolicyAccount(policy) ?? undefined);
-  if (options.authorized)
+  const before = options.refusal?.();
+  const status = await options.credential.status(
+    before ? undefined : (googlePolicyAccount(policy) ?? undefined),
+  );
+  const refusal = options.refusal?.();
+  // Replaced, or put back, while the account was read: what was read belongs to the other repository.
+  if (Boolean(refusal) !== Boolean(before)) return readGoogleSettings(options);
+  if (options.authorized && !refusal)
     options.endpoints.observe(policy, status.state === "available", options.authorized);
+  const endpoints = options.endpoints.views(policy);
   return {
+    ...(refusal ? { refusal: refusal.toRefusal() } : {}),
     account: googleSettingsAccount(status, policy),
-    endpoints: options.endpoints.views(policy),
+    endpoints: refusal ? endpoints.map(unchecked) : endpoints,
     checking: options.endpoints.checking(),
     policy: readGoogleSettingsPolicy(options.brainPath),
     voice: {

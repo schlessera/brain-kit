@@ -21,6 +21,10 @@
  *   endpoint's tool catalog once. One check runs at a time per host: a
  *   request while one runs joins it and gets its answer. While the
  *   credential is unavailable it sends nothing and refuses (409).
+ * - In local mode (#3136), while the repository is not trusted or was
+ *   replaced, the read starts no check and says why (`refusal`), and the
+ *   check answers that refusal (503) before it sends anything. Trust is read
+ *   again before each request leaves.
  * - `POST /google/policy`, strict JSON `{ edit, baseHash }`, turns one
  *   control's complete new value into a complete proposed `governance.md`
  *   for the existing policy-change review; `POST /google/policy/:turnId/:requestId`,
@@ -33,6 +37,7 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { GOOGLE_POLICY_EDIT_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AppEnv } from "../app-env.js";
+import type { CapabilityUnavailableError } from "../capabilities/resolver.js";
 import type { GoogleCredential } from "../google/credential.js";
 import {
   GoogleSettingsError,
@@ -68,6 +73,11 @@ interface GoogleSettingsRoutesDeps {
   voiceProviders(): readonly string[];
   /** Whether the principal is the brain's Google owner now. Asked again after the work. */
   authorized(principalId: string): boolean;
+  /**
+   * Local mode (#3136): why nothing the repository's policy says is in force
+   * now, read live. Absent on a hosted server.
+   */
+  refusal?(): CapabilityUnavailableError | undefined;
 }
 
 export function createGoogleSettingsRoutes(deps: GoogleSettingsRoutesDeps): Hono<AppEnv> {
@@ -82,6 +92,9 @@ export function createGoogleSettingsRoutes(deps: GoogleSettingsRoutesDeps): Hono
   /** Authority lost while the body was read or the work ran: nothing starts, and the caller learns nothing. */
   const still = (c: Context<AppEnv>, principal: { id: string }) =>
     deps.authorized(principal.id) ? null : c.json({ error: OWNER_ONLY }, 403);
+  /** Whether a request may leave for this caller: its authority and the repository's trust, both live. */
+  const mayAsk = (principal: { id: string }) => () =>
+    deps.authorized(principal.id) && !deps.refusal?.();
   const refused = (c: Context<AppEnv>, error: unknown) =>
     error instanceof GoogleSettingsError
       ? c.json({ error: error.message, code: error.code }, error.status)
@@ -98,7 +111,8 @@ export function createGoogleSettingsRoutes(deps: GoogleSettingsRoutesDeps): Hono
         endpoints: deps.endpoints,
         voiceProviders: deps.voiceProviders,
         // A check this read starts asks again before each request, as the owner's Check again does.
-        authorized: () => deps.authorized(principal.id),
+        authorized: mayAsk(principal),
+        refusal: () => deps.refusal?.(),
       });
     } catch (error) {
       return refused(c, error);
@@ -115,17 +129,20 @@ export function createGoogleSettingsRoutes(deps: GoogleSettingsRoutesDeps): Hono
       return c.json({ error: "Expected {}: a check takes no arguments.", code: "invalid" }, 400);
     const revoked = still(c, principal);
     if (revoked) return revoked;
+    const untrusted = deps.refusal?.();
+    if (untrusted) return c.json(untrusted.toRefusal(), 503);
     let answer;
     try {
-      // The check asks again before each request leaves: it sends nothing once no caller it answers is the owner.
-      answer = await deps.endpoints.check(googlePolicyInForce(deps.brainPath), () =>
-        deps.authorized(principal.id),
-      );
+      // The check asks again before each request leaves: it sends nothing once no caller it answers may ask.
+      answer = await deps.endpoints.check(googlePolicyInForce(deps.brainPath), mayAsk(principal));
     } catch (error) {
       return refused(c, error);
     }
     const lost = still(c, principal);
     if (lost) return lost;
+    // The repository was replaced while the check ran: what it found is not this one's.
+    const replaced = deps.refusal?.();
+    if (replaced) return c.json(replaced.toRefusal(), 503);
     if (!Array.isArray(answer))
       return c.json(
         {

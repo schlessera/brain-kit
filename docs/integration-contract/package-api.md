@@ -2153,7 +2153,8 @@ no compatibility guarantee; these exports type them.
 
 `@schlessera/brain-ui-sdk/protocol` exports, from
 `packages/ui-sdk/src/google-settings.ts`: `GoogleSettingsRead` (`GET
-/api/google/status`: `{ account, endpoints, checking, policy, voice }`),
+/api/google/status`: `{ account, endpoints, checking, policy, voice }`, and
+additively `refusal?: CapabilityRefusal`, #3136),
 `GoogleSettingsAccountRead`, `GoogleScopeRead`, `GoogleRevocationRead`,
 `GoogleEndpointRead` and `GoogleEndpointState` (`"unchecked" | "answered" |
 "not_answered" | "refused"`), `GoogleEndpointCheckRead`,

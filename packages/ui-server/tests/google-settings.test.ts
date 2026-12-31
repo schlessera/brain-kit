@@ -25,6 +25,7 @@ import { GOOGLE_MCP_ENDPOINTS } from "@schlessera/brain-common/internal/google-m
 import { calendarCatalog } from "./fixtures/google-host-fixture.js";
 import { fakeMcp, fixture, type Listed, type Step } from "../../common/tests/support/google-mcp.js";
 import type { AppEnv } from "../src/app-env.js";
+import { CapabilityUnavailableError } from "../src/capabilities/resolver.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
 import type { OwnerPolicyJournal } from "../src/brain/owner-policy-reviews.js";
@@ -215,6 +216,7 @@ function settings(
     authorized?: (id: string) => boolean;
     edits?: Pick<GooglePolicyEdits, "propose" | "decide">;
     shutdown?: AbortSignal;
+    refusal?: () => CapabilityUnavailableError | undefined;
   } = {},
 ) {
   const cred = options.credential ?? credential();
@@ -256,6 +258,7 @@ function settings(
       edits,
       voiceProviders: () => ["gemini-live", "ithaca-voice", "gpt-live"],
       authorized: options.authorized ?? ((id) => id === "odysseus"),
+      ...(options.refusal ? { refusal: options.refusal } : {}),
     }),
   );
   const post = (url: string, body: unknown, type = "application/json") =>
@@ -969,6 +972,63 @@ describe("the endpoint check behind the disconnect fence (review F2)", () => {
       { tokens: s.cred.asked.tokens, requests: s.fake.requests.length },
       "GOOGLE_CHECK_AFTER_SHUTDOWN_SENDS_NOTHING",
     ).toEqual(atShutdown);
+  });
+});
+
+describe("a local server's trust is current at dispatch (#3136)", () => {
+  const REPLACED = new CapabilityUnavailableError("repository_code", "identity_changed");
+
+  test("a repository replaced while the status reads the account: the account is read again on its own, and no check starts", async () => {
+    let refusal: CapabilityUnavailableError | undefined;
+    const s = settings({ refusal: () => refusal });
+    const release = s.cred.hold();
+    const reading = s.read();
+    await until(() => s.cred.asked.status.length === 1, "the first account read");
+    refusal = REPLACED;
+    release();
+    const read = await reading;
+    expect(read.refusal, "GOOGLE_STATUS_REPLACED").toEqual(REPLACED.toRefusal());
+    // Strict: `toEqual` reads a missing second read as an undefined one.
+    expect(s.cred.asked, "GOOGLE_STATUS_HOST_ACCOUNT").toStrictEqual({
+      status: [ODYSSEUS, undefined],
+      tokens: 0,
+      invalid: 0,
+    });
+    expect(s.endpoints.checking()).toBe(false);
+    expect(s.fake.requests).toEqual([]);
+  });
+
+  test("a repository replaced while the request's token loads: the request never leaves", async () => {
+    let refusal: CapabilityUnavailableError | undefined;
+    const s = settings({ refusal: () => refusal });
+    const release = s.cred.holdToken();
+    const checking = s.check();
+    await until(() => s.cred.asked.tokens === 1, "the token request");
+    refusal = REPLACED;
+    release();
+    const answer = await checking;
+    expect(s.fake.requests, "GOOGLE_CHECK_REPLACED_SENDS_NOTHING").toEqual([]);
+    expect([answer.status, await answer.json()]).toEqual([503, REPLACED.toRefusal()]);
+  });
+
+  test("a check is refused before the account is read for the policy's name", async () => {
+    const s = settings({ refusal: () => REPLACED });
+    const answer = await s.check();
+    expect([answer.status, await answer.json()]).toEqual([503, REPLACED.toRefusal()]);
+    expect(s.cred.asked, "GOOGLE_CHECK_REFUSED_FIRST").toStrictEqual({
+      status: [],
+      tokens: 0,
+      invalid: 0,
+    });
+  });
+
+  test("the owner is checked first: another principal learns nothing of it", async () => {
+    const s = settings({ refusal: () => REPLACED });
+    s.as("eurymachus");
+    for (const answer of [await s.app.request("/api/google/status"), await s.check()]) {
+      expect(answer.status, "GOOGLE_REFUSAL_OWNER_FIRST").toBe(403);
+      expect(await answer.json()).not.toHaveProperty("reason");
+    }
   });
 });
 

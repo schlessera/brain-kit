@@ -177,7 +177,9 @@ can open it**. On a shared machine set `AUTH_MODE=password` and
 
 This is manual use with real accounts, and it can cost money. Automated tests
 never do this. A missing account affects only what needs it, and an account does
-nothing before trust.
+nothing for the repository before trust. Status and Settings then still show the
+account itself. A connected Google account is not asked anything: its services
+stay unchecked, and Settings says why. You can still disconnect it.
 
 | Account     | How the server finds it                                                                                                                                                                                                                               |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

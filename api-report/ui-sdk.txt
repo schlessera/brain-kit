@@ -17079,6 +17079,7 @@ signatures (every public export and the types it is made of)
             account: string | null;
             providers: string[];
         };
+        refusal?: CapabilityRefusal;
     }
   GoogleToolCall (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolCall = {

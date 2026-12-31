@@ -13,6 +13,7 @@ registerGoogleStandingDom();
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
 import { googleOperationModes, GOOGLE_SETTINGS_CLASS_MODES } from "@schlessera/brain-ui-kit";
+import { CAPABILITY_REASONS, type CapabilityRefusal } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   GoogleDisconnectPreviewRead,
   GoogleDisconnectResultRead,
@@ -387,6 +388,41 @@ describe("the section's read", () => {
     ).toBeTruthy();
     expect(s.$("[data-google-settings] [data-google-approvals-section]")).toBeTruthy();
   });
+
+  for (const reason of ["pre_trust", "identity_changed"] as const)
+    test(`a local server that does nothing the policy says (${reason}): the reason and the remedy, and nothing that would ask Google (#3136)`, async () => {
+      const refusal = {
+        error: "capability_unavailable",
+        capabilityId: "repository_code",
+        reason,
+        ...CAPABILITY_REASONS[reason],
+      } satisfies CapabilityRefusal;
+      answer("GET /api/google/status", () => ({ body: { ...status(), refusal } }));
+      const s = mount();
+      await flush();
+      expect(s.$("[data-google-refusal]").textContent, "GOOGLE_SECTION_REFUSAL").toBe(
+        `Brain doesn't use Google here. ${refusal.message} Restart the server with this repository trusted.`,
+      );
+      const text = s.view.container.textContent;
+      expect(text).toContain(ODYSSEUS);
+      expect(text).toContain("Not checked");
+      const controls = [
+        ...s.view.container.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim());
+      expect(controls, "GOOGLE_SECTION_REFUSAL_NO_CHECK").not.toContain("Check again");
+      expect(
+        s.view.container.querySelector("[data-google-voice-give]"),
+        "GOOGLE_SECTION_REFUSAL_NO_VOICE",
+      ).toBeNull();
+      expect(
+        s.view.container.querySelector("[data-google-policy-readonly]"),
+        "GOOGLE_SECTION_REFUSAL_HOLDS_POLICY",
+      ).toBeTruthy();
+      expect(controls).toContain(
+        `Withdraw the confirmation for Anthropic (Claude · subscription) and ${ODYSSEUS}`,
+      );
+      expect(after(FIRST_READS.length).filter(([method]) => method !== "GET")).toEqual([]);
+    });
 
   test("restricted: the cause, the purge and taking consent back, and nothing that would contact Google", async () => {
     answer("GET /api/google/status", () => ({ body: RESTRICTED }));

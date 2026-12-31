@@ -2996,6 +2996,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         settled: () => host.historySettled(),
       }),
     );
+    // Local mode (#3136): why the repository's policy directs no account now, read live by each route.
+    const policyRefusal = local ? { refusal: () => local.codeRefusal() } : {};
     // The Gmail display route (#4207): a returned message's full body for the
     // owner, decided again under the brain's current policy, never provider context.
     app.route(
@@ -3015,6 +3017,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         },
         settled: () => host.historySettled(),
         log: brainLog,
+        ...policyRefusal,
       }),
     );
     app.route(
@@ -3055,6 +3058,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         voice: {
           account: () => governancePolicyReaderFor(config.brainPath).load().policy.google?.account,
           status: (account) => google.status(account),
+          ...policyRefusal,
         },
       }),
     );
@@ -3083,6 +3087,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         edits: googlePolicyEdits,
         voiceProviders: () => host.liveProviders.providers.map((provider) => provider.id),
         authorized: googleSettingsOwner,
+        ...policyRefusal,
       }),
     );
     app.route(
