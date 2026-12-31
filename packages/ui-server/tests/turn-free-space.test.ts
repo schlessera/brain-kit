@@ -97,6 +97,23 @@ describe("turn fixture free-space prerequisite", () => {
     expect((failure as Error).message).toContain("more free space");
   });
 
+  test("a brain kept in the checkout is told to move the checkout, not TMPDIR (#6835)", () => {
+    for (const reading of [
+      stats(3 * GiB, 2 * GiB - 1),
+      quotaStats(16 * GiB, 3 * GiB, 12 * GiB, 12 * GiB),
+    ]) {
+      let failure: unknown;
+      try {
+        requireTurnFreeSpace(brainPath, () => reading, "checkout");
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(TurnFixtureFreeSpaceError);
+      expect((failure as Error).message).toContain("Run from a checkout on");
+      expect((failure as Error).message).not.toContain("Point TMPDIR");
+    }
+  });
+
   test("statfs failure propagates instead of claiming capacity", () => {
     const failure = new Error("Odysseus brain is unavailable");
     expect(() =>

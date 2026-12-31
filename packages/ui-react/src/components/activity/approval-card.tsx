@@ -421,7 +421,7 @@ export function ApprovalCard(p: ApprovalCardProps) {
     // only with Google's choices. A write card answers to the keys the chat binds for it
     // (`googleApprovalKeys`), and prints them only where the chat does: with a fine pointer (#5560).
     const writeKeys =
-      mail || calendar ? googleApprovalKeys(mail ? mail.effect : "irreversible") : null;
+      mail || calendar ? googleApprovalKeys(mail?.effect ?? "irreversible", mail?.operation) : null;
     const onWriteKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (!writeKeys || !p.keys || sending) return;
       const key = singleKey(event);

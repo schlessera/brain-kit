@@ -48,10 +48,19 @@ describe("Google catalog", () => {
       "gmail.draft.get": "brain_google_gmail_read read none",
       "gmail.labels.list": "brain_google_gmail_read read none",
       "gmail.modify": "brain_google_gmail_modify reversible action",
-      "gmail.trash": "brain_google_gmail_trash irreversible none",
+      "gmail.trash": "brain_google_gmail_trash reversible none",
       "gmail.draft.save": "brain_google_gmail_draft reversible drafts",
       "gmail.draft.send": "brain_google_gmail_send irreversible never_remembered",
     });
+  });
+
+  test("only a trash is governed by another class than its own (#6003)", () => {
+    expect(
+      Object.entries(GOOGLE_OPERATION_SPECS)
+        .filter(([, spec]) => spec.mode_class !== undefined)
+        .map(([operation, spec]) => [operation, spec.base, spec.mode_class]),
+      "GOVERNING_CLASS_TRASH_ONLY",
+    ).toEqual([["gmail.trash", "reversible", "irreversible"]]);
   });
 
   test("the nine Google tools each have a schema", () => {

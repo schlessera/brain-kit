@@ -903,6 +903,36 @@ export const Reads = meta.story({
 export const ReadsNarrow = Reads.extend(narrow);
 
 /**
+ * An undo that may have run, in the chat's own list (#5968): the reads it
+ * answered are drawn under the messages it may have touched, as under its
+ * journal row, since the list also holds changes no row reaches.
+ */
+export const UnknownReads = meta.story({
+  render: () => (
+    <GoogleUnknownChanges
+      changes={[{ ...UNKNOWN[1]!, reads: UNDONE_WITH_READS[0]!.undo!.reads! }, UNKNOWN[0]!]}
+    />
+  ),
+  play: async ({ canvasElement }) => {
+    const root = canvasElement.querySelector<HTMLElement>("[data-google-unknown-changes]")!;
+    await expect(
+      [...root.querySelectorAll<HTMLElement>("[data-google-unknown-change]")].map((el) =>
+        [...el.querySelectorAll("[data-google-answered-toggle]")].map((line) => line.textContent),
+      ),
+      "one answered line per read, under its own change",
+    ).toEqual([
+      [
+        "Google asked to read an email: allowed with the change",
+        "Google asked to read a thread: not allowed",
+      ],
+      [],
+    ]);
+    await readsHold(root);
+  },
+});
+export const UnknownReadsNarrow = UnknownReads.extend(narrow);
+
+/**
  * An undo whose authority ended while Google waited for its answer: Brain
  * chose Allow once for the read of its own message, and that answer never
  * left. The line says withheld, in red, and its details say Google never
