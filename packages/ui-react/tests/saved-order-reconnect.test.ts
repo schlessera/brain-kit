@@ -1838,6 +1838,57 @@ for (const backend of BACKENDS) {
       });
 }
 
+for (const backend of BACKENDS) {
+  test(`#6832 a question without its call stays with the approval and text of its reply, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Row", "elsewhere");
+    h.request("harbour");
+    h.approval(h.call("wind", "Bash", { command: "row" }));
+    await h.history();
+    expect(h.drawn(), "QUESTION_KEPT").toEqual(["> Row", "[wind]{harbour}"]);
+    h.say("Oars out. ");
+    await h.history();
+    expect(h.drawn(), "ONE_REPLY").toEqual(["> Row", "[wind]Oars out. {harbour}"]);
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+  });
+
+  test(`#6832 a reply runs on when its call has the ID of a saved one, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail", "elsewhere");
+    h.ask("harbour");
+    h.leave();
+    await h.end();
+    h.greet();
+    h.prompt("two", "Row", "elsewhere");
+    h.call("harbour");
+    await h.history();
+    expect(h.drawn(), "EACH_TURN_ONCE").toEqual([
+      "> Set sail",
+      "[harbour]{harbour}",
+      "> Row",
+      "[harbour]",
+    ]);
+    expect(h.buffer().messages.at(-1), "RUNS").toMatchObject({ isStreaming: true });
+  });
+
+  test(`#6832 an ended reply that history has in full is the saved one, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.call("wind");
+    h.say("Oars out. ");
+    h.leave();
+    h.say("Past the rocks we go again. ");
+    await h.end();
+    h.greet(false);
+    await h.history();
+    expect(h.drawn().join(""), "TEXT_ONCE").toBe(
+      "> Set sail[wind]Oars out. Past the rocks we go again. ",
+    );
+    expect(h.buffer().messages[1], "SAVED_REPLY").toMatchObject({ fromHistory: true });
+    expect(h.buffer().messages.some((m) => m.isStreaming)).toBe(false);
+  });
+}
+
 for (const backend of BACKENDS)
   test(`#6832 a short middle piece between two saved calls is drawn once with text below it, ${backend}`, async () => {
     const h = voyage(backend);
@@ -1858,3 +1909,37 @@ for (const backend of BACKENDS)
       "> Set sail[oars]Aye. Row. Mast up. [sail]Past the rocks. ",
     );
   });
+
+test("#6832 an approval keeps its own row when Claude saves its prompt with the one before", async () => {
+  const h = voyage("claude");
+  h.leave();
+  h.prompt("one", "Set sail");
+  h.prompt("two", "Row", "elsewhere");
+  h.ask("harbour");
+  h.lag();
+  h.approval(h.call("wind", "Bash", { command: "row" }));
+  h.greet(false);
+  await h.history();
+  expect(h.drawn(), "OWN_ROW").toEqual(["> Set sail\n\nRow", "[harbour]{harbour}", "[wind]"]);
+  expect(h.buffer().messages.at(-1), "OWN_TURN").toMatchObject({ turnId: "two" });
+});
+
+test("#6832 another client's reply does not take the send of a prompt that Claude saves with its own", async () => {
+  const h = voyage("claude");
+  h.prompt("one", "Set sail", "elsewhere");
+  h.call("sail");
+  h.leave();
+  await h.end();
+  h.greet(false);
+  h.prompt("two", "Row", "elsewhere");
+  h.say("Mast up. ");
+  h.prompt("three", "Beach the ship");
+  await h.history();
+  expect(h.drawn(), "IN_ORDER").toEqual([
+    "> Set sail",
+    "[sail]",
+    "> Row\n\nBeach the ship",
+    "Mast up. ",
+  ]);
+  expect(h.buffer().messages.at(-1)!.requestId, "OTHER_SEND").toBeUndefined();
+});
