@@ -65,7 +65,8 @@ export type Review = {
 type Hooks = {
   purge(key: string, local: boolean, confirmed: boolean): void;
   retainedKeys(): string[];
-  refresh(switched?: boolean): void;
+  /** `same`: the login is unchanged, only its host's support for deletion. */
+  refresh(switched?: boolean, same?: boolean): void;
   /** The first hello that offers deletion: a list asked for before it may be old. */
   relist(): void;
   resume(key: string): void;
@@ -760,7 +761,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     // A missing capability answers nothing. Every stored request stays
     // hidden, whichever login made it, until its host answers.
     if (!principal) quarantine();
-    if (switched || hadHandles) hooks?.refresh(switched);
+    if (switched || hadHandles) hooks?.refresh(switched, previous === login);
     else if (changed && principal) hooks?.relist();
     if (!principal && !switched) legacy();
     handshake = true;
@@ -870,6 +871,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!candidates.length) return;
     const enabled = supportedHost();
     if (!enabled && (handshake || source !== "restore")) return;
+    // A lock lets go of every masked chat. One this sign-in restores is its own.
+    for (const key of candidates) if (!state.getState().validating.has(key)) owners.delete(key);
     state.setState((s) => ({ validating: new Set([...s.validating, ...candidates]) }));
     if (!enabled) return;
     // Draft recovery can join a reconnect check. Share both its verdict and
@@ -913,6 +916,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     beforeLock,
     drop() {
       handshake = false;
+      // The page's content goes with this login, so the next sign-in's hello is
+      // a first one. A switch would take down the view that sign-in restores.
+      login = undefined;
       named = false;
       epoch++;
       resetChecks();

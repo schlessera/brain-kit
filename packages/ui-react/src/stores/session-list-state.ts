@@ -129,6 +129,8 @@ export function createSessionListStore(
       refreshFailed: false,
       warning: null,
       refresh() {
+        // A reset or superseded list still waits for the read in flight.
+        if (inFlight && !store.getState().loading) set({ loading: true });
         if (followUp) return followUp;
         const guard = verifiedSessions(env.api);
         if (!inFlight) return start(guard);
@@ -141,6 +143,18 @@ export function createSessionListStore(
     };
   });
   return Object.assign(store, {
+    /**
+     * A new connection of the same login: a read begun before it can no longer
+     * change the list. The rows stay until the next read answers, except those
+     * hidden since. Follow with `refresh()`.
+     */
+    supersede() {
+      ++latest;
+      const sessions = visible(store.getState().sessions);
+      onList?.(sessions);
+      store.setState({ sessions });
+    },
+    /** Another login's list: nothing of it may stay in view. */
     reset() {
       ++latest;
       store.setState(store.getInitialState(), true);

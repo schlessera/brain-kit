@@ -93,7 +93,8 @@ export function createWebSocketClient(root: BrainUiServices) {
           message.capabilities?.chatDeletion
             ? message.runningSessionIds
             : undefined;
-        handleStatusChange("connected", { running });
+        const same = message.type === "server_hello" && message.principalKey === principal;
+        handleStatusChange("connected", { running, same });
       }
       receive(message);
       services.frameSeen();
@@ -289,10 +290,11 @@ export function createWebSocketClient(root: BrainUiServices) {
       purgeChat(root, key, local, true, active, gone);
       root.localWork?.retire?.(key, gone);
     },
-    refresh(switched) {
+    refresh(switched, same) {
       const { sessions, handoff } = root.stores;
-      if (switched) {
-        root.stores.chat.setState({ composerInsert: null });
+      if (switched) root.stores.chat.setState({ composerInsert: null });
+      if (switched && same) sessions.supersede();
+      else if (switched) {
         sessions.reset();
         handoff.getState().setLinks([]);
       }
@@ -343,7 +345,10 @@ export function createWebSocketClient(root: BrainUiServices) {
   });
 
   /** `first` is what a deferred connection's first frame said. */
-  function handleStatusChange(status: ConnectionStatus, first?: { running?: string[] }): void {
+  function handleStatusChange(
+    status: ConnectionStatus,
+    first?: { running?: string[]; same?: boolean },
+  ): void {
     // An open transport cannot authorize replay of a prior login's session.
     // Count it for stale network polls, but defer the connected callbacks.
     waitingForLogin =
@@ -368,13 +373,18 @@ export function createWebSocketClient(root: BrainUiServices) {
       void deletions.validate(retainedKeys().filter((key) => key !== live));
       // The desktop list can stay mounted throughout a disconnect. Supersede
       // the previous connection's page walk after capturing its retained keys.
+      // The same login keeps its rows until the new read answers. Each of them
+      // is checked above, and one whose chat is gone leaves with its chat.
       const { sessions, handoff } = root.stores;
       if (
         deletions.getState().principal &&
         (sessions.getState().loaded || sessions.getState().loading)
       ) {
-        sessions.reset();
-        handoff.getState().setLinks([]);
+        if (first?.same) sessions.supersede();
+        else {
+          sessions.reset();
+          handoff.getState().setLinks([]);
+        }
         void sessions.getState().refresh();
       }
     }

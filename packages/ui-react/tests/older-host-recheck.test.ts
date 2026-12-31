@@ -6,6 +6,7 @@
  * real stores; only the socket and the host's answers are scripted.
  */
 import { afterEach, expect, test } from "bun:test";
+import type { LocalWork } from "../src/lib/local-work.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 
 const target = "ithaca";
@@ -137,6 +138,8 @@ function boot(storage: Storage | null = null, greet: unknown = hello("odysseus",
     requests,
     down,
     up,
+    /** The socket a new sign-in opened by itself, before its first frame. */
+    signedInSocket: () => (socket = open()),
     async reconnect(first: unknown) {
       down();
       up().deliver(first);
@@ -386,6 +389,28 @@ test("an unanswered deletion stays hidden and unasked on the older host", async 
   expect(storage.getItem(operationKey)).not.toBeNull();
 });
 
+test("the rows a login keeps on the older host leave out a chat with a stored deletion", async () => {
+  const storage = deviceStorage();
+  const page = boot(storage);
+  const { sessions, handoff } = page.root.stores;
+  page.host.list = () =>
+    Response.json({
+      sessions: [{ id: target }, { id: other, handoffFrom: { sessionId: target, title: marker } }],
+    });
+  await sessions.getState().refresh();
+  await settle();
+  const rows = () => sessions.getState().sessions.map((s) => s.id);
+  expect(rows()).toEqual([target, other]);
+  expect(handoff.getState().from[other]?.sessionId).toBe(target);
+  // Another login asked for it in another tab. Its handle is not shown here.
+  storage.setItem(operationKey.replace("odysseus", "telemachus"), operation);
+  page.host.list = () => new Response(null, { status: 503 });
+  page.host.history = () => new Response(null, { status: 503 });
+  await page.reconnect(hello("odysseus"));
+  expect(rows()).toEqual([other]);
+  expect(handoff.getState().from, "nor is it named as another chat's source").toEqual({});
+});
+
 test("a stored deletion alone tells the page its host could delete chats", async () => {
   const page = boot(deviceStorage({ [operationKey]: operation }), hello("odysseus"));
   await settle();
@@ -477,4 +502,57 @@ test("a page disposed during the older host's check ignores its answer", async (
   await settle();
   expect(page.hidden()).toBe(true);
   expect(page.sent()).toHaveLength(sent);
+});
+
+/** Locks the page, then signs the same account in again: a new login each time. */
+async function signInAgain(page: ReturnType<typeof boot>) {
+  const { root } = page;
+  root.stores.connection.getState().setVpnStatus("connected", "ithaca-household");
+  root.localWork = {
+    ...{ snapshotNow: async () => {}, lock() {}, loginChanged() {}, dispose() {} },
+    // What the device kept is checked, then put back into the view.
+    resume: async () => {
+      await root.stores.deletions.validate([target], "restore");
+      root.stores.chat.getState().setActiveSession(target);
+      return true;
+    },
+  } as unknown as LocalWork;
+  await root.authLock.expire();
+  root.authLock.dropContext();
+  expect(root.stores.chat.getState().activeSessionId, "the lock drops the view").toBeNull();
+  expect(await root.authLock.signedIn("ithaca-household"), "SIGNED_IN_AGAIN").toBe(true);
+  await settle();
+}
+
+for (const capable of [true, false])
+  test(`the chat a new sign-in restores is not taken for the earlier login's, chat deletion ${capable}`, async () => {
+    const page = boot();
+    await settle();
+    if (!capable) await page.reconnect(hello("odysseus"));
+    const { deletions } = page.root.stores;
+    const epoch = deletions.getState().loginEpoch;
+    await signInAgain(page);
+    expect(page.hidden(), "checked while it was restored").toBe(false);
+    const covered: boolean[] = [];
+    const stop = deletions.subscribe(() => covered.push(page.previous()));
+    page.signedInSocket().deliver(hello("odysseus-again", capable));
+    await settle();
+    stop();
+    expect(covered, "a cover would unmount the restored composer").not.toContain(true);
+    expect(page.hidden()).toBe(false);
+    expect(deletions.getState().loginEpoch).toBe(capable ? epoch : 0);
+    // From here on a different login is a switch again.
+    await page.reconnect(hello("telemachus"));
+    expect([page.hidden(), page.previous()]).toEqual([true, true]);
+  });
+
+test("a chat held for an earlier login is this sign-in's once the device restores it", async () => {
+  const page = boot();
+  await settle();
+  await page.reconnect(hello("telemachus"));
+  expect([page.hidden(), page.previous()], "kept for Odysseus").toEqual([true, true]);
+  await signInAgain(page);
+  page.signedInSocket().deliver(hello("odysseus-again"));
+  await settle();
+  expect([page.hidden(), page.previous()]).toEqual([false, false]);
 });

@@ -1998,6 +1998,62 @@ test("the mounted desktop list revalidates a list-only row after a disconnected 
   expect(document.body.innerHTML).not.toContain(marker);
 });
 
+for (const width of [1280, 390])
+  test(`the mounted list keeps its rows through a reconnect whose reads are slow and then fail, ${width} px`, async (ctx) => {
+    const s = await scene(ctx, width);
+    const { sessions, connection } = s.ui.stores;
+    const rows = () =>
+      [...document.querySelectorAll<HTMLElement>("[data-session]")]
+        .filter((el) => el.getClientRects().length)
+        .map((el) => el.dataset.session);
+    const says = (words: string) => document.body.textContent!.includes(words);
+    await expect.poll(rows).toEqual([target, control]);
+    // Whatever the pane shows between two frames counts, not only the end.
+    const seen = new Set<string>();
+    const watch = new MutationObserver(() => {
+      seen.add(rows().join());
+      if (says("No sessions")) seen.add("placeholder");
+    });
+    const slow = Promise.withResolvers<Response>();
+    const next = Promise.withResolvers<Response>();
+    s.model.list = () => slow.promise;
+    void sessions.getState().refresh();
+    await frame();
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    try {
+      s.net.drop();
+      await expect.poll(() => connection.getState().wsStatus).not.toBe("connected");
+      s.model.list = () => next.promise;
+      s.net.recover();
+      s.ui.connection.reconnectNow();
+      await expect.poll(() => connection.getState().wsStatus).toBe("connected");
+      await frame();
+      expect(sessions.getState().loading, "still waiting for the earlier read").toBe(true);
+      expect(rows()).toEqual([target, control]);
+      slow.resolve(Response.json({ sessions: [row(target, "Read before the drop")] }));
+      next.resolve(new Response(null, { status: 503 }));
+      await expect.poll(() => says("Could not refresh sessions. Please retry.")).toBe(true);
+      expect(rows()).toEqual([target, control]);
+    } finally {
+      watch.disconnect();
+      slow.resolve(new Response(null, { status: 503 }));
+      next.resolve(new Response(null, { status: 503 }));
+    }
+    expect([...seen], "EMPTIED_BETWEEN_FRAMES").toEqual([`${target},${control}`]);
+    expect(says("Read before the drop")).toBe(false);
+    s.model.list = () => Response.json({ sessions: [row(control, "Telemachus returns")] });
+    await sessions.getState().refresh();
+    await expect.poll(rows).toEqual([control]);
+    // Another login starts from nothing, and says it is loading rather than empty.
+    const other = Promise.withResolvers<Response>();
+    s.model.list = () => other.promise;
+    s.net.socket()!.deliver(hello("telemachus"));
+    await expect.poll(rows).toEqual([]);
+    expect(says("No sessions"), "not an empty account yet").toBe(false);
+    other.resolve(Response.json({ sessions: [] }));
+    await expect.poll(() => says("No sessions yet")).toBe(true);
+  });
+
 test("final confirmation has a deadline for the principal read and ignores its late success", async (ctx) => {
   const s = await scene(ctx);
   await review();
