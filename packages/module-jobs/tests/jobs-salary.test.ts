@@ -365,6 +365,7 @@ describe("salaryFields", () => {
     "$100,000 - $120,000 plus up to$5,000 bonus",
     "$100,000 - $120,000 plus copay, a decade of scads and parsers",
     "$100,000 - $120,000 plus bonus at an Academy",
+    "$100,000 - $120,000 plus bonus after 2 years",
   ])("ordinary words are not a currency: %s", (raw) => {
     expect(salaryFields(raw)).toEqual({
       salary_raw: raw,
