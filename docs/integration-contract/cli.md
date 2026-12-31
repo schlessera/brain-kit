@@ -2130,7 +2130,7 @@ blank `""` deadlines, archived files and files outside that directory untouched,
 and refusing generated content, invalid deadlines or files with `updated` later
 than `on`). Optional `next_step` (absent, `null` or whitespace-only) and
 optional `deadline` (absent, `null` or `""`) normalize as absent across
-`status.md`, `interview-prep.md`, `currentFocus`, `_index.md` and siblings while
+`status.md`, `interview-prep.md`, `currentFocus`, `<dir>/_index.md` and siblings while
 preserving consistency checks and refusing non-string/falsy (`false`, `0`,
 lists) or malformed values. Closure records `closed_reason` and historical relevance. When `currentFocus` has no link to the opportunity, a closure or final
 cancellation leaves `currentFocus` byte-identical, while an event that needs a
@@ -2157,11 +2157,24 @@ outside the generated region; a custom `where` filter may hide the updated
 opportunity, and parent-directory registries above `<dir>` are not refreshed.
 An invalid `registry:` spec refuses as `unsupported-registry` and malformed
 region markers refuse as `invalid-registry-region`, each naming `<dir>/_index.md`
-and pointing to `brain registry --check`. See the
+and pointing to `brain registry --check`. Under the default pipeline spec, an
+anomalous non-blank `stage` on another child (such as an unsupported stage
+string, a list stage or a non-status note with `stage`) does not block the
+target opportunity: the index renders with parity to `brain jobs pipeline`,
+leaving that source file untouched, and `preview`, `applied` and `interrupted`
+responses attach an optional deterministic `warnings` array of
+`{path, reason: "review-pipeline-stage"}` entries sorted by `path` (never
+echoing YAML values or naming excluded/hidden paths; omitted for absent, `null`
+or `""` stages and for custom registry specs). Fixing the flagged file's
+`stage` and running `brain jobs pipeline` or `brain registry` restores or
+removes its generated row. An unsupported `stage` on the target opportunity
+still refuses as `invalid-stage`, and an unparseable child still refuses as
+`invalid-source`. See the
 [supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
 
 Success exits 0 with `{status: "preview" | "applied", kind, opportunity,
-paths: string[], previewToken: string, applied: string[]}`. Paths are
+paths: string[], previewToken: string, applied: string[], warnings?:
+Array<{path: string, reason: "review-pipeline-stage"}>}`. Paths are
 brain-relative in publication order. The opaque token binds the event,
 config, source inventory and bytes and projections. A preview writes nothing.
 The same already-recorded event is a successful no-op. A reused ID with
@@ -2177,8 +2190,8 @@ recovery?: string, applied: []}`. Per-file failures attach the root-relative
 and configuration refusals omit `path`. Publication errors can also carry the
 preview fields and optional `path`. The command checks sources again before
 each file replacement. A later failure exits 1 with the preview fields,
-`status: "interrupted"`, `reason`, optional `path` and the completed `applied`
-paths. Each file publishes separately, with the status event marker last.
+`status: "interrupted"`, `reason`, optional `path`, optional `warnings` and the
+completed `applied` paths. Each file publishes separately, with the status event marker last.
 There is no batch lock or rollback. Inspect completed paths and reconcile
 them with current owner edits before previewing again. A crash can leave a
 partial update without a response.

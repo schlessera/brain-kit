@@ -93,7 +93,15 @@ eligible Markdown children under `<opportunitiesDir>` with the same layout as
 `brain jobs pipeline` (a custom `where` filter may hide the opportunity, and
 parent-directory registries are not refreshed); an invalid spec refuses as
 `unsupported-registry` and malformed region markers refuse as
-`invalid-registry-region`, each pointing to `brain registry --check`. An interruption lists
+`invalid-registry-region`, each pointing to `brain registry --check`. Under the
+default pipeline spec, another child with an anomalous non-blank `stage` (such
+as an unsupported value, list stage or non-status note with `stage`) does not
+block the target opportunity: the index matches `brain jobs pipeline` while
+`preview`, `applied` and `interrupted` responses report
+`warnings: [{ path, reason: "review-pipeline-stage" }]` (fixing the file's
+`stage` and running `brain jobs pipeline` or `brain registry` restores or
+removes its generated row; absent/`null`/`""` stages and custom specs emit no
+warnings, target `invalid-stage` and unparseable `invalid-source` still refuse). An interruption lists
 completed paths in `applied` and the failing `path` when applicable. Inspect
 those files and preserve newer edits when reconciling, then request a fresh
 preview. There is no multi-file rollback. See the

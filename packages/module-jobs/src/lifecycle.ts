@@ -64,7 +64,14 @@ function config(root: string) {
   requireFact(raw !== null, "missing-config");
   return [name, raw];
 }
-function pipeline(files: Map<string, string>, dir: string, path: string, on: string) {
+type LifecycleWarning = { path: string; reason: "review-pipeline-stage" };
+
+function pipeline(
+  files: Map<string, string>,
+  dir: string,
+  path: string,
+  on: string,
+): { next: string; warnings: LifecycleWarning[] } {
   let index: string;
   try {
     index = pipelineSource(path, files.get(path) ?? null, on);
@@ -78,6 +85,7 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
     data.updated instanceof Date ? data.updated.toISOString().slice(0, 10) : String(data.updated);
   const indexDate = currentUpdated > on ? currentUpdated : on;
   const children: RegistryChild[] = [];
+  const warnings: LifecycleWarning[] = [];
   for (const [p, raw] of files) {
     if (posix.basename(p) === "_index.md" || posix.relative(dir, p).startsWith("../")) continue;
     let fields: Record<string, unknown>;
@@ -87,18 +95,18 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
     } catch {
       throw invalidSource(p);
     }
-    if (isDefaultPipeline && fields.stage !== undefined) {
-      requireFact(
+    const stageAbsent = fields.stage === undefined || fields.stage === null || fields.stage === "";
+    if (isDefaultPipeline && !stageAbsent) {
+      const validPipelineChild =
         posix.basename(p) === "status.md" &&
-          fields.type === "opportunity" &&
-          typeof fields.stage === "string" &&
-          PIPELINE_SPEC.where.stage.includes(fields.stage),
-        "invalid-pipeline-child",
-        p,
-      );
+        fields.type === "opportunity" &&
+        typeof fields.stage === "string" &&
+        PIPELINE_SPEC.where.stage.includes(fields.stage);
+      if (!validPipelineChild) warnings.push({ path: p, reason: "review-pipeline-stage" });
     }
     children.push({ path: p, data: fields });
   }
+  warnings.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const regenerated = regenerateRegistry(index, children, dir, indexDate);
   if (!regenerated.ok) {
     const reason =
@@ -109,13 +117,16 @@ function pipeline(files: Map<string, string>, dir: string, path: string, on: str
       `Run \`brain registry --check\` to inspect and repair ${path} before previewing again.`,
     );
   }
-  if (regenerated.next === null) return index;
+  if (regenerated.next === null) return { next: index, warnings };
   // Keep the index author's scalar style and comments, including the updated line.
-  return updateFields(
-    splitFrontmatterBlock(index).frontmatter + splitFrontmatterBlock(regenerated.next).body,
-    { updated: indexDate },
-    path,
-  );
+  return {
+    next: updateFields(
+      splitFrontmatterBlock(index).frontmatter + splitFrontmatterBlock(regenerated.next).body,
+      { updated: indexDate },
+      path,
+    ),
+    warnings,
+  };
 }
 
 async function mapping(message: string, targets: string[]) {
@@ -231,7 +242,12 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
   }
   const before = new Map(files);
   const changed = project(event, base, focus, files);
-  if (changed) files.set(index, pipeline(files, dir, index, event.on));
+  let warnings: LifecycleWarning[] = [];
+  if (changed) {
+    const pipe = pipeline(files, dir, index, event.on);
+    files.set(index, pipe.next);
+    warnings = pipe.warnings;
+  }
   // The status carries the idempotency marker and is published last.
   const writes = [...files.keys()]
     .filter((p) => files.get(p) !== before.get(p))
@@ -247,7 +263,8 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
     previewToken,
     applied,
   };
-  if (dry) return { ...response, status: "preview" };
+  const withWarnings = warnings.length > 0 ? { warnings } : {};
+  if (dry) return { ...response, ...withWarnings, status: "preview" };
   if (!changed) return { ...response, status: "applied" };
   requireFact(options[token + 1] === previewToken, "stale-preview");
   const verify = () => {
@@ -277,6 +294,7 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
       error instanceof Refusal && error.path !== undefined ? error.path : currentPath;
     return {
       ...response,
+      ...(applied.length ? withWarnings : {}),
       status: applied.length ? "interrupted" : "refused",
       reason: error instanceof Refusal ? error.message : "publication-failed",
       ...(failedPath !== undefined ? { path: failedPath } : {}),
@@ -285,7 +303,7 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
         : {}),
     };
   }
-  return { ...response, status: "applied" };
+  return { ...response, ...withWarnings, status: "applied" };
 }
 
 export async function lifecycle(args: string[], ctx: CommandContext<JobsConfig>) {

@@ -1,4 +1,4 @@
-import { afterEach, expect, test, spyOn } from "bun:test";
+import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import {
   mkdirSync,
   readFileSync,
@@ -293,8 +293,6 @@ for (const [name, damage] of Object.entries({
   "malformed next step": () =>
     write(status, statusText.replace("stage: applied", "stage: applied\nnext_step: [watch]")),
   "incomplete pipeline source": () => write(dir + "/pylos/status.md", "---\nstage: applied\n"),
-  "unsupported pipeline stage": () =>
-    write(dir + "/pylos/status.md", statusText.replace("stage: applied", "stage: unknown")),
   "generated focus": () =>
     write(
       focus,
@@ -324,7 +322,11 @@ for (const [name, damage] of Object.entries({
     brain();
     damage();
     const before = snapshot();
-    expect(await cli(scheduled, undefined, 1)).toMatchObject({ status: "refused", applied: [] });
+    const res = await cli(scheduled, undefined, 1);
+    expect(res).toMatchObject({ status: "refused", applied: [] });
+    if (name === "malformed status") {
+      expect(res).toMatchObject({ reason: "invalid-stage", path: status });
+    }
     expect(snapshot()).toEqual(before);
   });
 }
@@ -1694,5 +1696,159 @@ test("non-placeholder contact notes, wrong role and duplicate rows refuse confli
       recovery: expect.any(String),
     });
     expect(snapshot()).toEqual(before);
+  }
+});
+
+test("anomalous default-spec pipeline children proceed with pipeline parity, warnings and recovery", async () => {
+  setSystemTime(new Date("2026-07-12T12:00:00Z"));
+  try {
+    // 1. Seed default pipeline via brain jobs pipeline with owner prose & table outside markers.
+    brain();
+    const pipeInit = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+    expect(pipeInit.code, pipeInit.stderr).toBe(0);
+    const ownerProse =
+      "\nOwner note outside region.\n\n| Col | Val |\n| --- | --- |\n| Keep | me |\n";
+    write(
+      pipeline,
+      raw(pipeline).replace(
+        "<!-- brain:generated:registry -->",
+        ownerProse + "\n<!-- brain:generated:registry -->",
+      ),
+    );
+    expect(raw(pipeline)).toContain("voyage/roles/pylos/status");
+
+    // Change pylos stage to unsupported "aplied": ithaca event succeeds with warning, pylos stays byte-identical.
+    const pylosPath = dir + "/pylos/status.md";
+    const badPylos = statusText.replace("stage: applied", "stage: aplied");
+    write(pylosPath, badPylos);
+    const plan = await cli(scheduled);
+    expect(plan.status).toBe("preview");
+    expect(plan.warnings).toEqual([{ path: pylosPath, reason: "review-pipeline-stage" }]);
+    expect(Object.keys(plan.warnings[0]).sort()).toEqual(["path", "reason"]);
+    expect(JSON.stringify(plan)).not.toContain("aplied");
+
+    const applied = await cli(scheduled, plan.previewToken);
+    expect(applied.status).toBe("applied");
+    expect(applied.warnings).toEqual([{ path: pylosPath, reason: "review-pipeline-stage" }]);
+    expect(raw(pylosPath)).toBe(badPylos);
+    const afterApply = raw(pipeline);
+    expect(afterApply).not.toContain("voyage/roles/pylos/status");
+    expect(afterApply).toContain("Owner note outside region.");
+    expect(afterApply).toContain("| Keep | me |");
+
+    // Parity: brain jobs pipeline leaves _index.md byte-identical.
+    const pipeAfter = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+    expect(pipeAfter.code, pipeAfter.stderr).toBe(0);
+    expect(raw(pipeline)).toBe(afterApply);
+
+    // Restoring pylos stage and running brain jobs pipeline restores the generated row.
+    write(pylosPath, statusText);
+    const pipeRestored = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+    expect(pipeRestored.code, pipeRestored.stderr).toBe(0);
+    expect(raw(pipeline)).toContain("voyage/roles/pylos/status");
+
+    // 2. Missing, null and blank "" stage on another child emit NO warnings and match pipeline parity.
+    for (const stageReplacement of ["", "stage:\n", 'stage: ""\n']) {
+      cleanup(root);
+      brain();
+      write(pylosPath, statusText.replace("stage: applied\n", stageReplacement));
+      const p = await cli(scheduled);
+      expect(p.status).toBe("preview");
+      expect(p.warnings).toBeUndefined();
+      const a = await cli(scheduled, p.previewToken);
+      expect(a.status).toBe("applied");
+      expect(a.warnings).toBeUndefined();
+      const beforePipe = raw(pipeline);
+      expect(beforePipe).not.toContain("voyage/roles/pylos/status");
+      const pipeCheck = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+      expect(pipeCheck.code, pipeCheck.stderr).toBe(0);
+      expect(raw(pipeline)).toBe(beforePipe);
+    }
+
+    // 3. List stage on another opportunity and non-status notes with supported stage in both target & sibling dirs.
+    cleanup(root);
+    brain();
+    const ithacaNote = prefix + "notes.md";
+    const pylosNote = dir + "/pylos/notes.md";
+    const hiddenNote = dir + "/hidden-bad.md";
+    const cfg = JSON.parse(raw("brain.config.json"));
+    cfg.exclude = { files: [hiddenNote] };
+    write("brain.config.json", JSON.stringify(cfg));
+    write(pylosPath, statusText.replace("stage: applied", "stage: [applied]"));
+    write(ithacaNote, doc("note", "Target note.\n", "stage: applied\n"));
+    write(pylosNote, doc("note", "Other note.\n", "stage: applied\n"));
+    write(hiddenNote, doc("note", "Excluded bad stage.\n", "stage: aplied\n"));
+    const expectedWarnings = [ithacaNote, pylosNote, pylosPath]
+      .sort()
+      .map((path) => ({ path, reason: "review-pipeline-stage" }));
+    const multiPlan = await cli(scheduled);
+    expect(multiPlan.status).toBe("preview");
+    expect(multiPlan.warnings).toEqual(expectedWarnings);
+    expect(JSON.stringify(multiPlan)).not.toContain(hiddenNote);
+    const multiApplied = await cli(scheduled, multiPlan.previewToken);
+    expect(multiApplied.status).toBe("applied");
+    expect(multiApplied.warnings).toEqual(expectedWarnings);
+    const afterMulti = raw(pipeline);
+    expect(afterMulti).toContain("voyage/roles/ithaca/notes");
+    expect(afterMulti).toContain("voyage/roles/pylos/notes");
+    expect(afterMulti).not.toContain("hidden-bad");
+    const pipeMulti = await runCliInProcess(root, ["jobs", "pipeline", "--json"]);
+    expect(pipeMulti.code, pipeMulti.stderr).toBe(0);
+    expect(raw(pipeline)).toBe(afterMulti);
+
+    // 4. Custom registry spec emits NO warnings even when another child has an unsupported stage.
+    cleanup(root);
+    brain();
+    write(pylosPath, badPylos);
+    write(pipeline, doc("index", "Custom view.\n", "registry:\n  columns: [link, stage]\n"));
+    const customPlan = await cli(scheduled);
+    expect(customPlan.status).toBe("preview");
+    expect(customPlan.warnings).toBeUndefined();
+    const customApplied = await cli(scheduled, customPlan.previewToken);
+    expect(customApplied.status).toBe("applied");
+    expect(customApplied.warnings).toBeUndefined();
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("anomalous default-spec child stays stale-bound and warnings propagate on interrupted publication", async () => {
+  brain();
+  const pylosPath = dir + "/pylos/status.md";
+  write(pylosPath, statusText.replace("stage: applied", "stage: aplied"));
+  const plan = await cli(scheduled);
+  expect(plan.status).toBe("preview");
+  expect(plan.warnings).toEqual([{ path: pylosPath, reason: "review-pipeline-stage" }]);
+
+  // Editing the anomalous child after preview refuses stale-preview with no writes.
+  write(pylosPath, statusText.replace("stage: applied", "stage: aplied\nfit: strong"));
+  const beforeStale = snapshot();
+  const staleRes = await cli(scheduled, plan.previewToken, 1);
+  expect(staleRes).toMatchObject({ status: "refused", reason: "stale-preview", applied: [] });
+  expect(staleRes.warnings).toBeUndefined();
+  expect(snapshot()).toEqual(beforeStale);
+
+  // Interrupted publication includes the deterministic warning alongside completed paths.
+  const freshPlan = await cli(scheduled);
+  const real = fs.renameSync;
+  let tripped = false;
+  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    real(from, to);
+    if (to === join(root, freshPlan.paths[0]) && !tripped) {
+      tripped = true;
+      write(status, raw(status) + "\nConcurrent edit.\n");
+    }
+  });
+  try {
+    const interrupted = await cli(scheduled, freshPlan.previewToken, 1);
+    expect(interrupted).toMatchObject({
+      status: "interrupted",
+      reason: "stale-source",
+      path: status,
+      applied: [freshPlan.paths[0]],
+      warnings: [{ path: pylosPath, reason: "review-pipeline-stage" }],
+    });
+  } finally {
+    spy.mockRestore();
   }
 });
