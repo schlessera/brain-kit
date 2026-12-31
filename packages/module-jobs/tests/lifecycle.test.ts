@@ -1922,3 +1922,118 @@ test("booking links research.md only when present in non-excluded inventory, wit
   expect(raw(prep)).toContain(`- ${researchLink}`);
   expect(raw(prep)).toContain(link);
 });
+
+test("EROFS exits 2 with read_only_brain before writes, preserves interrupted envelope after partial write, and keeps EACCES exit 1", async () => {
+  const erofs = (target: unknown) =>
+    Object.assign(new Error(`EROFS: read-only file system, open '${String(target)}'`), {
+      code: "EROFS",
+      path: String(target),
+    });
+  const eacces = (target: unknown) =>
+    Object.assign(new Error(`EACCES: permission denied, open '${String(target)}'`), {
+      code: "EACCES",
+      path: String(target),
+    });
+
+  // 1. EROFS on first staged write: exit 2, core read_only_brain envelope, every byte unchanged.
+  brain();
+  const plan1 = await cli(scheduled);
+  const before1 = snapshot();
+  const realOpen = fs.openSync;
+  const spyOpen1 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) throw erofs(target);
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "jobs",
+      "lifecycle",
+      "--input",
+      JSON.stringify(scheduled),
+      "--apply",
+      "--expect-preview",
+      plan1.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(2);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed).toMatchObject({
+      schema_version: 1,
+      ok: false,
+      error: { code: "read_only_brain" },
+    });
+  } finally {
+    spyOpen1.mockRestore();
+  }
+  expect(snapshot()).toEqual(before1);
+
+  // 2. EROFS after first published file: exit 2, single interrupted JSON with applied prefix, failing path and warnings.
+  cleanup(root);
+  brain();
+  const pylosPath = dir + "/pylos/status.md";
+  write(pylosPath, statusText.replace("stage: applied", "stage: aplied"));
+  const plan2 = await cli(scheduled);
+  expect(plan2.paths.length).toBeGreaterThanOrEqual(2);
+  let staged = 0;
+  const spyOpen2 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) {
+      if (staged >= 1) throw erofs(target);
+      staged++;
+    }
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "jobs",
+      "lifecycle",
+      "--input",
+      JSON.stringify(scheduled),
+      "--apply",
+      "--expect-preview",
+      plan2.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(2);
+    const parsed = JSON.parse(res.stdout);
+    expect(parsed).toMatchObject({
+      status: "interrupted",
+      reason: "read-only-path",
+      applied: [plan2.paths[0]],
+      path: plan2.paths[1],
+      warnings: [{ path: pylosPath, reason: "review-pipeline-stage" }],
+    });
+  } finally {
+    spyOpen2.mockRestore();
+  }
+
+  // 3. EACCES on first staged write: still exit 1 with refused / publication-failed.
+  cleanup(root);
+  brain();
+  const plan3 = await cli(scheduled);
+  const before3 = snapshot();
+  const spyOpen3 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) throw eacces(target);
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "jobs",
+      "lifecycle",
+      "--input",
+      JSON.stringify(scheduled),
+      "--apply",
+      "--expect-preview",
+      plan3.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      status: "refused",
+      reason: "publication-failed",
+      applied: [],
+    });
+  } finally {
+    spyOpen3.mockRestore();
+  }
+  expect(snapshot()).toEqual(before3);
+});

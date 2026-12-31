@@ -22,6 +22,7 @@ import {
 import { renderRegistry } from "./index-registry.js";
 import { getMarkdownFiles, indexAll } from "./indexer.js";
 import { isIsoDate } from "./iso-date.js";
+import { isReadOnlyFileSystemError } from "./module-state.js";
 import { recordMtimes } from "./mtime-operations.js";
 import { safeResolve } from "./safe-path.js";
 import { contentHash } from "./tags-apply.js";
@@ -330,6 +331,7 @@ export async function mechanicalHygiene(
       documentCount(db);
     } catch (e) {
       closeQuietly(db);
+      if (isReadOnlyFileSystemError(e)) throw e;
       warnings.push(`cannot open the index (${(e as Error).message}); nothing was written`);
       return {
         ...result,
@@ -350,6 +352,7 @@ export async function mechanicalHygiene(
 
   const writtenDates = new Map<string, string>();
   let publishFailed = false;
+  let publishErofs = false;
   let indexFailed = false;
   try {
     try {
@@ -360,7 +363,11 @@ export async function mechanicalHygiene(
         applied.push(source.path);
         if (acknowledge) writtenDates.set(source.path, contentHash(after));
       }
-    } catch {
+    } catch (e) {
+      if (isReadOnlyFileSystemError(e)) {
+        if (applied.length === 0) throw e;
+        publishErofs = true;
+      }
       publishFailed = true;
     }
 
@@ -395,8 +402,10 @@ export async function mechanicalHygiene(
     return {
       ...result,
       status: applied.length ? ("interrupted" as const) : ("refused" as const),
-      reason: "Source or configuration changed, or safe publication failed",
-      exitCode: indexFailed ? 2 : 1,
+      reason: publishErofs
+        ? "Read-only path prevented safe publication"
+        : "Source or configuration changed, or safe publication failed",
+      exitCode: publishErofs || indexFailed ? 2 : 1,
     };
   }
   return { ...result, status: "applied" as const, exitCode: indexFailed ? 2 : 0 };

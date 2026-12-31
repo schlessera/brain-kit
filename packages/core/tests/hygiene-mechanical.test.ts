@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import * as dbModule from "../src/lib/db";
 import * as indexer from "../src/lib/indexer";
 import { cleanup, makeTempBrain } from "./cli-harness";
 import { runCliInProcess } from "./cli-in-process-runner";
@@ -828,4 +829,170 @@ test("explicit unsupported status stays manual, statusless detail never edits a 
     "| [Raft](raft.md) | active | 2026-07-10 |",
   );
   expect(readFileSync(join(root, "context/_index.md"), "utf8")).not.toContain("status:");
+});
+
+test("EROFS exits 2 with read_only_brain before writes, preserves interrupted envelope and date ack on partial write, and keeps EACCES exit 1", async () => {
+  const erofs = (target: unknown) =>
+    Object.assign(new Error(`EROFS: read-only file system, open '${String(target)}'`), {
+      code: "EROFS",
+      path: String(target),
+    });
+  const eacces = (target: unknown) =>
+    Object.assign(new Error(`EACCES: permission denied, open '${String(target)}'`), {
+      code: "EACCES",
+      path: String(target),
+    });
+  const revA = [
+    "---",
+    "type: context",
+    "title: Alpha",
+    "status: active",
+    "created: 2026-07-10",
+    "updated: 2026-07-05",
+    "---",
+    "",
+    "Alpha notes.",
+    "",
+  ].join("\n");
+  const revB = [
+    "---",
+    "type: context",
+    "title: Beta",
+    "status: active",
+    "created: 2026-07-10",
+    "updated: 2026-07-05",
+    "---",
+    "",
+    "Beta notes.",
+    "",
+  ].join("\n");
+
+  // 1. EROFS on opening index before writes: exit 2, read_only_brain, bytes unchanged.
+  brain({ "context/a.md": revA }, "2026-07-10T12:00:00Z");
+  const pDb = await run();
+  const beforeDb = snapshot({ "context/a.md": revA });
+  const spyDb = spyOn(dbModule, "openDatabase").mockImplementation((path) => {
+    throw erofs(path);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "hygiene",
+      "mechanical",
+      "--now",
+      day,
+      "--apply",
+      "--expect-preview",
+      pDb.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(2);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      schema_version: 1,
+      ok: false,
+      error: { code: "read_only_brain" },
+    });
+  } finally {
+    spyDb.mockRestore();
+  }
+  expect(snapshot({ "context/a.md": revA })).toEqual(beforeDb);
+
+  // 2. EROFS on first staged write: exit 2, read_only_brain, bytes unchanged.
+  cleanup(root);
+  brain({ "context/a.md": revA }, "2026-07-10T12:00:00Z");
+  const p1 = await run();
+  const before1 = snapshot({ "context/a.md": revA });
+  const realOpen = fs.openSync;
+  const spyOpen1 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) throw erofs(target);
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "hygiene",
+      "mechanical",
+      "--now",
+      day,
+      "--apply",
+      "--expect-preview",
+      p1.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(2);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      schema_version: 1,
+      ok: false,
+      error: { code: "read_only_brain" },
+    });
+  } finally {
+    spyOpen1.mockRestore();
+  }
+  expect(snapshot({ "context/a.md": revA })).toEqual(before1);
+
+  // 3. EROFS after first published file: exit 2, interrupted with applied prefix, and first date repair is still acknowledged.
+  cleanup(root);
+  brain({ "context/a.md": revA, "context/b.md": revB }, "2026-07-10T12:00:00Z");
+  const p2 = await run();
+  expect(p2.proposals).toHaveLength(2);
+  let staged = 0;
+  const spyOpen2 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) {
+      if (staged >= 1) throw erofs(target);
+      staged++;
+    }
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "hygiene",
+      "mechanical",
+      "--now",
+      day,
+      "--apply",
+      "--expect-preview",
+      p2.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(2);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      status: "interrupted",
+      applied: [p2.proposals[0].path],
+    });
+  } finally {
+    spyOpen2.mockRestore();
+  }
+  const rec = await runCliInProcess(root, ["hygiene", "reconcile", "--dry-run", "--json"]);
+  expect(rec.code, rec.stderr).toBe(0);
+  const silentEdits = JSON.parse(rec.stdout).detected.filter(
+    (d: { category: string; path: string }) =>
+      d.category === "silent-edit" && d.path === p2.proposals[0].path,
+  );
+  expect(silentEdits).toEqual([]);
+
+  // 4. EACCES on first staged write: still exit 1 with refused.
+  cleanup(root);
+  brain({ "context/a.md": revA }, "2026-07-10T12:00:00Z");
+  const p3 = await run();
+  const spyOpen3 = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+    if (String(target).endsWith(".tmp")) throw eacces(target);
+    return realOpen(target, flags, mode as never);
+  });
+  try {
+    const res = await runCliInProcess(root, [
+      "hygiene",
+      "mechanical",
+      "--now",
+      day,
+      "--apply",
+      "--expect-preview",
+      p3.previewToken,
+      "--json",
+    ]);
+    expect(res.code, res.stderr).toBe(1);
+    expect(JSON.parse(res.stdout)).toMatchObject({
+      status: "refused",
+      applied: [],
+    });
+  } finally {
+    spyOpen3.mockRestore();
+  }
 });

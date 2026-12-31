@@ -105,7 +105,11 @@ block the target opportunity: the index matches `brain jobs pipeline` while
 `stage` and running `brain jobs pipeline` or `brain registry` restores or
 removes its generated row; absent/`null`/`""` stages and custom specs emit no
 warnings, target `invalid-stage` and unparseable `invalid-source` still refuse). An interruption lists
-completed paths in `applied` and the failing `path` when applicable. Inspect
+completed paths in `applied` and the failing `path` when applicable. An `EROFS`
+failure exits 2 (emitting core's `read_only_brain` envelope when nothing was
+written, or the `interrupted` envelope with `reason: "read-only-path"`, `path`,
+optional `warnings` and completed `applied` paths after a partial write), while
+other write errors such as `EACCES` still exit 1 with `publication-failed`. Inspect
 those files and preserve newer edits when reconciling, then request a fresh
 preview. There is no multi-file rollback. See the
 [CLI contract](../../docs/integration-contract/cli.md#jobs-lifecycle) for

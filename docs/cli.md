@@ -760,7 +760,11 @@ reconciliation does not flag the repair as a silent edit; an edit made after
 publication is left unacknowledged with a `warnings` entry, and an index that cannot
 be opened refuses before writing. If reindexing fails after writes, the command keeps
 `applied` accurate, warns with `brain index` and `brain accept-mtime <path>` recovery
-steps, and exits `2`. Check `applied` for completed paths after an interruption
+steps, and exits `2`. An `EROFS` failure before any write (including opening the
+index) emits core's `read_only_brain` envelope and exits `2`; an `EROFS` failure
+after a partial write returns `interrupted` with `applied` (still acknowledging
+completed date repairs) and exits `2`, while non-`EROFS` write errors such as
+`EACCES` exit `1`. Check `applied` for completed paths after an interruption
 (completed date repairs are still acknowledged). Reconciliation owns the log. Pass
 matching applied proposals as `--fixed` and manual findings as `--extra` to
 `brain hygiene reconcile`.

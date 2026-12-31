@@ -26,6 +26,9 @@ import {
   updateFields,
 } from "./lifecycle-event.js";
 
+const isErofs = (error: unknown) =>
+  Boolean(error && typeof error === "object" && (error as NodeJS.ErrnoException).code === "EROFS");
+
 function location(root: string, path: string, reportPath = true) {
   const full = safeResolve(root, path);
   requireFact(
@@ -264,8 +267,8 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
     applied,
   };
   const withWarnings = warnings.length > 0 ? { warnings } : {};
-  if (dry) return { ...response, ...withWarnings, status: "preview" };
-  if (!changed) return { ...response, status: "applied" };
+  if (dry) return { ...response, ...withWarnings, status: "preview" as const, exitCode: 0 };
+  if (!changed) return { ...response, status: "applied" as const, exitCode: 0 };
   requireFact(options[token + 1] === previewToken, "stale-preview");
   const verify = () => {
     requireFact(isDeepStrictEqual(config(ctx.root), sourceConfig), "stale-config");
@@ -290,28 +293,38 @@ async function execute(args: string[], ctx: CommandContext<JobsConfig>) {
       before.set(path, next);
     }
   } catch (error) {
+    const erofs = isErofs(error);
+    if (erofs && applied.length === 0) throw error;
     const failedPath =
       error instanceof Refusal && error.path !== undefined ? error.path : currentPath;
     return {
       ...response,
       ...(applied.length ? withWarnings : {}),
-      status: applied.length ? "interrupted" : "refused",
-      reason: error instanceof Refusal ? error.message : "publication-failed",
+      status: applied.length ? ("interrupted" as const) : ("refused" as const),
+      reason:
+        error instanceof Refusal ? error.message : erofs ? "read-only-path" : "publication-failed",
       ...(failedPath !== undefined ? { path: failedPath } : {}),
       ...(error instanceof Refusal && error.recovery !== undefined
         ? { recovery: error.recovery }
         : {}),
+      exitCode: erofs ? 2 : 1,
     };
   }
-  return { ...response, ...withWarnings, status: "applied" };
+  return { ...response, ...withWarnings, status: "applied" as const, exitCode: 0 };
 }
 
 export async function lifecycle(args: string[], ctx: CommandContext<JobsConfig>) {
   try {
     const result = await execute(args, ctx);
+    if ("exitCode" in result) {
+      const { exitCode, ...body } = result;
+      console.log(JSON.stringify(body, null, 2));
+      return exitCode;
+    }
     console.log(JSON.stringify(result, null, 2));
-    return ["preview", "suggestion", "applied"].includes(result.status) ? 0 : 1;
+    return 0;
   } catch (error) {
+    if (isErofs(error)) throw error;
     console.log(
       JSON.stringify({
         status: "refused",
