@@ -979,7 +979,8 @@ describe("notifications the inbox leaves out as damaged", () => {
         return rule(principal);
       },
     });
-    const ask = async (principal: Principal, method: string, path: string) => {
+    /** Checks the status before it decodes: an error answer need not be JSON. */
+    const ask = async (principal: Principal, method: string, path: string, status: number) => {
       const response = await new Hono<AppEnv>()
         .use("*", async (c, next) => {
           c.set("principal", principal);
@@ -987,6 +988,7 @@ describe("notifications the inbox leaves out as damaged", () => {
         })
         .route("/", routes)
         .request(path, { method });
+      expect(response.status, `${method}_${path}_ANSWERS_${status}`).toBe(status);
       return { status: response.status, body: (await response.json()) as any };
     };
     const refused = { status: 403, body: { error: "Owner access required" } };
@@ -1002,7 +1004,7 @@ describe("notifications the inbox leaves out as damaged", () => {
     ] as const;
     records.length = 0;
     for (const [method, path] of OWNER_ONLY)
-      expect(await ask(odysseus, method, path), `UNREADABLE_OWNER_${method}_${path}`).toEqual(
+      expect(await ask(odysseus, method, path, 403), `UNREADABLE_OWNER_${method}_${path}`).toEqual(
         refused,
       );
     expect(
@@ -1015,22 +1017,26 @@ describe("notifications the inbox leaves out as damaged", () => {
 
     unreadable = false;
     records.length = 0;
-    const inbox = await ask(odysseus, "GET", "/activity/inbox");
+    const inbox = await ask(odysseus, "GET", "/activity/inbox", 200);
     expect([inbox.status, ids(inbox.body.intents)], "INBOX_GOES_ON").toEqual([200, ["aeolus"]]);
-    const runs = await ask(odysseus, "GET", "/activity/runs");
+    const runs = await ask(odysseus, "GET", "/activity/runs", 200);
     expect([runs.status, ids(runs.body.history)], "RUNS_GO_ON").toEqual([200, ["aeolus"]]);
     expect(
       records.map((record) => record.body),
       "EACH_DAMAGED_ROW_REPORTED",
     ).toEqual(["damaged stored row left out", "damaged stored row left out"]);
-    expect(await ask(mentor, "GET", "/activity/inbox"), "NEVER_ANOTHER_ACCOUNTS").toEqual(refused);
-    expect((await ask(odysseus, "POST", "/activity/inbox/ack-all")).body).toEqual({
+    expect(await ask(mentor, "GET", "/activity/inbox", 403), "NEVER_ANOTHER_ACCOUNTS").toEqual(
+      refused,
+    );
+    expect((await ask(odysseus, "POST", "/activity/inbox/ack-all", 200)).body).toEqual({
       acknowledged: 1,
     });
 
     for (const repair of repairs) repair();
-    expect(ids((await ask(odysseus, "GET", "/activity/inbox")).body.intents)).toEqual(["circe"]);
-    expect(ids((await ask(odysseus, "GET", "/activity/runs")).body.history).sort()).toEqual([
+    expect(ids((await ask(odysseus, "GET", "/activity/inbox", 200)).body.intents)).toEqual([
+      "circe",
+    ]);
+    expect(ids((await ask(odysseus, "GET", "/activity/runs", 200)).body.history).sort()).toEqual([
       "aeolus",
       "circe",
     ]);
