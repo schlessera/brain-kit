@@ -2178,6 +2178,11 @@ export class ConversationHost {
     return conversation;
   }
 
+  /** Whether this connection holds that conversation. */
+  holds(connection: ConnectionState, conversationId: string): boolean {
+    return this.byConnection.get(connection)?.id === conversationId;
+  }
+
   /** The live epoch a capture frame belongs to; a stale epoch is ignored. */
   private current(
     ws: WSContext,

@@ -1849,6 +1849,7 @@ export function createConversationClient(
       !message.failure &&
       (message.code === "SESSION_NOT_FOUND" ||
         message.code === "SESSION_LOAD_ERROR" ||
+        message.code === "CAPABILITY_UNAVAILABLE" ||
         message.code.startsWith("CONVERSATION_"));
     if (openingRejected && (!state.getState().active || openingEntry !== entryLifetime)) {
       // Settle the request that owns this rejection even after selection/entry
@@ -1877,7 +1878,11 @@ export function createConversationClient(
       // restoration handle the selected chat failure after consuming it here.
       return openingRejected ? { ...message, requestId: undefined } : message;
     }
-    if (message.type === "error" && message.code.startsWith("CONVERSATION_")) {
+    // This server starts no voice conversation now (#3136). Only a refusal that names this
+    // opening is one: any other message may be refused with the same code.
+    const unavailable =
+      openingRejected && message.type === "error" && message.code === "CAPABILITY_UNAVAILABLE";
+    if (message.type === "error" && (unavailable || message.code.startsWith("CONVERSATION_"))) {
       if (message.requestId && message.requestId !== openingId) return null;
       openingId = undefined;
       pause(true, true, false);

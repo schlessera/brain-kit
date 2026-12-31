@@ -6512,13 +6512,15 @@ refused form, with its own ids, and no `error`:
 | `follow_up_withdraw`, `follow_up_hold`, `follow_up_replace`, `follow_up_move` | `follow_up_refused` with the code `unavailable`, for a client that declares `followUpActions` |
 | `network_rule_prepare` | `network_rule_review` with `refused: { code: "unavailable" }` |
 | An `ask_user*_response` with a `submissionId` | `ask_answer_receipt` with `state: "closed"` and `reason: "refused"`. The receipt has no text for the reason. |
+| `conversation_commit` | `conversation_work` with `state: "refused"` and `delivery: "discarded"`; `submitted` has the words (#3137) |
+| `conversation_audio`, `conversation_endpoint`, `conversation_playback` | If this connection holds that conversation it is stopped, resumable, as `conversation_stop` does (#3137) |
 
 Every other refused message, and one of these without what its answer needs, gets
 the `error`. It echoes no other correlation field: `sourceSessionId` and
 `conversationId` are not in it. After the `error` for a `tool_approval`,
 `tool_denial` or `ask_user_cancel` that is still pending, the server sends that
 card or question to the connection again, because a client may have removed it.
-When the repository
+An `error` whose `requestId` is that of a `conversation_start` ends the start. When the repository
 is trusted, chat turns and voice host tasks run (#3137). An `error` with this code
 and neither `requestId` nor `turnId` ends no reply that is running: the message
 it answers had no effect, and nothing else changed. `handoff_prepare` is refused

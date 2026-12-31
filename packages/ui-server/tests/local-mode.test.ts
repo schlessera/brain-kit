@@ -937,8 +937,20 @@ describe("a refused message is answered with what its sender waits for (#3136)",
         requestId: "spoken-1",
         text: "Mend the sails",
       },
-      null,
+      (reason) => ({
+        type: "conversation_work",
+        conversationId: "talk",
+        epoch: 1,
+        utteranceId: "one",
+        requestId: "spoken-1",
+        state: "refused",
+        delivery: "discarded",
+        recognized: "",
+        submitted: "Mend the sails",
+        reason,
+      }),
     ],
+    // A conversation this connection does not hold.
     [
       {
         type: "conversation_audio",
@@ -1153,6 +1165,73 @@ describe("a refused message is answered with what its sender waits for (#3136)",
     );
     client.close();
   });
+
+  test("a live conversation ends when the directory is replaced, and does not listen on", async () => {
+    const repository = hostileRepository("talk");
+    const live = fakeLiveProvider();
+    const { server } = await start(
+      repository,
+      { BRAIN_UI_LOCAL_TRUST: repository.brain },
+      {
+        registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
+        conversationProvider: live.provider,
+      },
+    );
+    const client = await connection(server);
+    client.send({
+      type: "conversation_start",
+      requestId: "opening-1",
+      disclosed: client.hello.conversationProfile,
+    });
+    await until(
+      () => client.got.some((f) => f.type === "conversation_opened" || f.type === "error"),
+      "the opening",
+    );
+    const opened = client.got.find((f) => f.type === "conversation_opened");
+    expect(opened, JSON.stringify(client.got)).toBeDefined();
+    await client.answered();
+    replaceDirectory(repository.brain);
+    const { conversationId, epoch } = opened!;
+    const audio = {
+      type: "conversation_audio",
+      conversationId,
+      epoch,
+      utteranceId: "one",
+      sequence: 0,
+      rate: 16_000,
+      pcm: SILENCE,
+    };
+    // Another tab does not hold it, so what that one sends ends nothing here.
+    const other = await connection(server);
+    other.send(audio);
+    expect(await other.answered(), "NOT_ITS_CONVERSATION").toStrictEqual([
+      { type: "error", code: "CAPABILITY_UNAVAILABLE", message: REPLACED },
+    ]);
+    other.close();
+    expect(live.sessions[0]!.closed).toBe(false);
+    client.send(audio);
+    const answers = await client.answered();
+    expect(answers, "THE_CONVERSATION_IS_CLOSED").toContainEqual(
+      expect.objectContaining({
+        type: "conversation_closed",
+        conversationId,
+        epoch,
+        reason: "stopped",
+      }),
+    );
+    expect(live.sessions[0]!.closed).toBe(true);
+    expect(live.sessions[0]!.audio, "NOTHING_WAS_HEARD").toEqual([]);
+    client.send({ type: "conversation_start", requestId: "opening-2", conversationId });
+    expect(await client.answered()).toStrictEqual([
+      {
+        type: "error",
+        code: "CAPABILITY_UNAVAILABLE",
+        message: REPLACED,
+        requestId: "opening-2",
+      },
+    ]);
+    client.close();
+  });
 });
 
 describe("this package's own client against a server that refuses (#3136)", () => {
@@ -1234,11 +1313,11 @@ describe("this package's own client against a server that refuses (#3136)", () =
       ]);
     });
 
-    test(`${when}: a retry and an exchange kept here each end with the reason`, async () => {
+    test(`${when}: a retry, an exchange kept here and a voice start each end with the reason`, async () => {
       const repository = hostileRepository("asker");
       recordSession(repository.brain);
       const { server } = await talking(repository, trusted);
-      const { root } = await browser(server);
+      const { root, of } = await browser(server);
       const chat = () => root.stores.chat.getState();
       chat().setActiveSession(SESSION);
       await until(() => !restorationOf(chat()), "the chat is restored");
@@ -1277,6 +1356,19 @@ describe("this package's own client against a server that refuses (#3136)", () =
         chat().buffers[SESSION]!.messages.find((each) => each.localExchange)?.localExchange;
       await until(() => marked()?.saved === "unsaved", "EXCHANGE_IS_NOT_SAVED");
       expect(marked()!.reason).toBe(reason);
+
+      const voice = root.connection.conversation;
+      voice.enter();
+      voice.start();
+      await until(() => voice.state.getState().notice === reason, "VOICE_START_ENDS");
+      expect(of("conversation_start")).toHaveLength(1);
+      // An opening that still waited would send no other: each one is answered.
+      for (const tries of [2, 3])
+        await until(() => {
+          voice.start();
+          return of("conversation_start").length === tries;
+        }, "A_START_IS_POSSIBLE_AGAIN");
+      voice.leave();
     });
   }
 });

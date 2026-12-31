@@ -147,6 +147,34 @@ export function answerRefusedFrame(
         redeliverApproval(host, ws, pending);
       return;
     }
+    case "conversation_commit":
+      // The words come back to whoever wrote them, as from an epoch that has ended.
+      host.sendMessage(ws, {
+        type: "conversation_work",
+        conversationId: msg.conversationId,
+        epoch: msg.epoch,
+        utteranceId: msg.utteranceId,
+        requestId: msg.requestId,
+        state: "refused",
+        delivery: "discarded",
+        recognized: "",
+        submitted: msg.text,
+        reason: message,
+      });
+      return;
+    case "conversation_audio":
+    case "conversation_endpoint":
+    case "conversation_playback":
+      // A conversation still open here would go on listening to a voice service
+      // for nothing. It is stopped, as `conversation_stop` may always do.
+      if (host.conversations?.holds(connection, msg.conversationId))
+        host.conversations.stop(ws, connection, {
+          type: "conversation_stop",
+          conversationId: msg.conversationId,
+          resumable: true,
+        });
+      else error();
+      return;
     default:
       error();
   }
