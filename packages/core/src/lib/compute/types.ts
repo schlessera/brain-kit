@@ -1,7 +1,7 @@
 /**
  * Host-owned external compute types: callers, the durable job record and the
- * service surface. First-party only (exported through `./internal` for the
- * CLI, MCP and hosted layers); the public seam is in ../seams.ts.
+ * service surface. The host entry exposes caller-facing results. The job
+ * record and service stay internal. The provider seam is in ../seams.ts.
  */
 
 import type { EffectiveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
@@ -125,7 +125,7 @@ export interface ComputeJobRecord {
   command: { intentAt: number | null; handle: CommandHandle | null; startedAt: number | null };
   stageAttempts: number;
   collectAttempts: number;
-  exit: { code: number | null; signal: string | null; reason: ComputeJobExitReason } | null;
+  exit: ComputeJobView["exit"];
   output: {
     stdout: ComputeOutputRecord | null;
     stderr: ComputeOutputRecord | null;
@@ -151,8 +151,8 @@ export interface ComputeJobRecord {
     settlementPending?: true;
   };
   cancelRequested: boolean;
-  uncertain: { step: "allocate" | "exec"; reason: string } | null;
-  terminal: { state: ComputeTerminalState; at: number; reason: string } | null;
+  uncertain: ComputeJobView["uncertain"];
+  terminal: ComputeJobView["terminal"];
   receipts: ComputeReceipt[];
 }
 
@@ -166,7 +166,7 @@ export interface ComputeJobView {
   updatedAt: number;
   lease: { seconds: number; deadline: number };
   source: { hash: string; files: number };
-  exit: ComputeJobRecord["exit"];
+  exit: { code: number | null; signal: string | null; reason: ComputeJobExitReason } | null;
   artifacts: {
     path: string;
     status: ComputeArtifactRecord["status"];
@@ -176,8 +176,8 @@ export interface ComputeJobView {
   cleanup: { state: ComputeCleanupState; retainedUntil: number | null; lastError: string | null };
   cost: JobCost;
   cancelRequested: boolean;
-  uncertain: ComputeJobRecord["uncertain"];
-  terminal: ComputeJobRecord["terminal"];
+  uncertain: { step: "allocate" | "exec"; reason: string } | null;
+  terminal: { state: ComputeTerminalState; at: number; reason: string } | null;
   /**
    * Why this visit could not advance the job although no live process holds
    * it: its instance is unavailable, names another provider, or was

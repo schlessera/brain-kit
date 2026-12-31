@@ -1,9 +1,8 @@
 /**
  * Builds brain.db fixtures with raw SQL.
  *
- * ui-server reads brain.db as a documented contract and has no dependency on
- * core, so the fixtures spell the schema out instead of importing a migration —
- * if core ever drifts from the contract, these tests are meant to notice.
+ * Stage internal layouts, including incomplete and older indexes, for core's
+ * optional query peer. The integration suite also runs the real indexer.
  */
 
 import { Database } from "bun:sqlite";

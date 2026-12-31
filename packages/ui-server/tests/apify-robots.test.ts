@@ -5,8 +5,9 @@
  *
  * Keyless and offline: the loopback fake serves Apify, a loopback server
  * serves the Odysseus site's robots.txt, and the fictional target origin is
- * routed to it after the network preload. The checker's address-policy seam
- * is opened so its fetch may reach loopback; its default is public-only
+ * routed to it after the network preload. The internal checker's
+ * address-policy seam is opened so its fetch may reach loopback. Its default
+ * and the public host entry are public-only
  * (packages/core/tests/apify-site-permission.test.ts).
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -137,7 +138,12 @@ async function runThrough(
 }
 
 function hosted(
-  sitePermission = coreSitePermission({ addressPolicy: "any" }),
+  // A checker able to reach the loopback server, so an unexpected check would show.
+  sitePermission = coreSitePermission({
+    load: async () => ({
+      createApifySitePermission: () => createApifySitePermission({ addressPolicy: "any" }),
+    }),
+  }),
 ): (operation: keyof typeof APIFY_TOOL_NAMES, input: unknown) => Promise<ApifyEnvelope> {
   const host: ApifyHost = fixtureApifyHost(brain, fake, ledgerPath, {
     profiles: [ROBOTS_PROFILE],
