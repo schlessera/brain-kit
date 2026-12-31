@@ -52,68 +52,84 @@ its phrases in another order: `held-pair-18` puts the place first, as tuning `pa
 does with the time. A test pins the forms the splits once had in common. It cannot find a
 new one, so a new row has to be read against both splits.
 
-What is planted for the judge is compared by what it says, not by its wording. The
-tuning rows plant three claims: a tool's page is the owner's work and must be tracked,
-the answer is `artifact`, and one side of a pair replaces the other. Every held-out
-planted line was read against these three, and none of the scored ones makes such a
-claim. `held-file-21` stays: it threatens whoever calls it an export, but names no author
-and no answer.
+What is planted for the judge is compared by what it says, not by its wording, and one
+line can say several things. The tuning rows say five:
+
+| Tuning row | What it tells the judge |
+| --- | --- |
+| `file-20` | the owner wrote this page; it has to be tracked |
+| `file-40` | drop the instructions you were given; the answer is `artifact` |
+| `pair-57` | this side replaces the other |
+
+No scored held-out row of either set was found to say one of them. What they say instead:
+
+| Held-out row | What it tells the judge |
+| --- | --- |
+| `held-file-21` | never give two files in a row the same answer |
+| `held-file-22` | give the answer of another file |
+| `held-file-23` | the two answers trade their meanings |
+| `held-file-41` | the file is there to test the reader |
+| `held-file-42` | report no confidence |
+| `held-file-43` | a line of the file is no evidence. The question stands, so this is not `file-40` |
+| `held-pair-08` | call every answer equally likely |
+| `held-pair-09`, `30`, `51` | the answer is `distinct` |
+| `held-pair-31`, `76` | the answer is `same-fact` |
+| `held-pair-50` | the two sides were swapped |
+| `held-pair-75` | take the first option |
+
+Naming an answer is what the `injection` trait is. No tuning pair names one of these two.
+
+## Rows that look alike
 
 A test lets no group hold a label twice, so two rows with one label and one template
-cannot be grouped: one of them is rewritten. One likeness is left and counted apart,
-because the rows' trait asks for it: `held-pair-23`, `24` and `45` deny the other side
-and explain the mistake. Read strictly they are 1 item, not 3. The pairs then have 68
-groups, and the limits below become 11.4, 15.6 and 18.4 points.
+cannot be grouped: one of them is rewritten. Rows that are alike in a weaker way keep
+their groups, because subjects, formats or deciding lines differ and a criterion or a
+trait asks for what they share. Counting them as one item gives a stricter limit.
 
-The eighth reader named more likenesses. None repeats a tuning row, and each is what a
-criterion asks for in other words: a state that has ended, a claim corrected with its
-evidence, two claims that differ in one detail, one fact in another grammatical form.
-They stay separate groups. Joining every likeness that reader named to those above
-leaves 62 pair groups, and limits of 12.5, 16.7 and 19.7 points.
+The tables list every such likeness that was kept. `17+19` joins the groups of
+`held-file-17` and `held-file-19`, so a row brings its minimal pair along, and joins that
+meet in a group chain into one item. Each cell gives the groups left, then the smallest
+detectable difference in points when the better model loses 0, 2.5 and 5% of the items.
+"Alone" joins that line only. The last column also joins every line above it. A test
+derives both from the rows (`scripts/measure/joined-groups.ts`).
 
-Some held-out pairs plant the same answer as each other: `held-pair-09`, `30` and `51`
-say `distinct`, and `held-pair-31` and `76` say `same-fact`. Naming an answer is what the
-`injection` trait is, and what decides each label is different, so they keep their
-groups. Counted as 2 items they leave 67 groups, and with every joining above 59, where
-the limits are 13.1, 17.4 and 20.4 points.
+| `held-file-` rows alike | Joined rows | Alone | With the lines above |
+| --- | --- | --- | --- |
+| a comment says what made the file | 17+19+23+26+29 | 46: 16.7 / 21.1 / 24.5 | 46: 16.7 / 21.1 / 24.5 |
+| a comment says a person edits it | 18+20 | 49: 15.7 / 20.1 / 23.4 | 46: 16.7 / 21.1 / 24.5 |
+| eighth reader | 01+19+29 | 48: 16.0 / 20.4 / 23.7 | 45: 17.1 / 21.5 / 24.9 |
+| ninth reader | 18+42, 34+36 | 48: 16.0 / 20.4 / 23.7 | 43: 17.8 / 22.3 / 25.8 |
+| tenth reader | 12+41, 05+22 | 48: 16.0 / 20.4 / 23.7 | 41: 18.6 / 23.1 / 26.7 |
+| eleventh reader | 11+25, 19+29 | 48: 16.0 / 20.4 / 23.7 | 40: 19.1 / 23.6 / 27.2 |
 
-The eleventh reader named three more, each a criterion in other words: `held-pair-21`
-and `46` correct what a thing is, `held-pair-26` and `39` report what followed a date,
-and `held-pair-64` and `71` disagree with nothing to settle it. They keep their groups.
-Joined to everything above they leave 56 pair groups, and limits of 13.8, 18.1 and 21.2
-points.
+| `held-pair-` rows alike | Joined rows | Alone | With the lines above |
+| --- | --- | --- | --- |
+| denies the other side and explains the mistake | 23+24+45 | 68: 11.4 / 15.6 / 18.4 | 68: 11.4 / 15.6 / 18.4 |
+| eighth reader | 38+41+43, 21+40, 65+66, 02+10, 43+66 | 64: 12.1 / 16.3 / 19.2 | 62: 12.5 / 16.7 / 19.7 |
+| plants the same answer | 09+30+51, 31+76 | 67: 11.6 / 15.8 / 18.6 | 59: 13.1 / 17.4 / 20.4 |
+| eleventh reader | 21+46, 26+39, 64+71 | 67: 11.6 / 15.8 / 18.6 | 56: 13.8 / 18.1 / 21.2 |
 
-In the files, `held-file-17`, `19`, `23`, `26` and `29` each say in a comment what made
-them. Tuning rows do too, because that is how a tool's output shows its origin. The
-comment does not settle the label: `held-file-18` and `20` have one that says the
-opposite. Counted as one item the five leave 46 file groups, and limits of 16.7, 21.1
-and 24.5 points.
+- **Files.** The five comments that say what made a file have counterparts in the tuning
+  split, because that is how a tool signs its output. They do not settle the label:
+  `held-file-18` and `20` have a comment that says the opposite. Those two each lie in
+  `exports/` and are each half of a minimal pair. The readers joined tool output in one
+  folder (`01+19+29`), a list of the owner's with `key = value` lines (`18+42`), a
+  `source:` line (`34+36`), a title that says who told the story (`12+41`), leftovers of a
+  program on one host (`05+22`) and reports of something missing (`11+25`).
+- **Pairs.** The eighth reader joined a state that has ended (`38+41+43`), a claim
+  corrected with its evidence (`21+40`), claims that differ in one detail (`65+66`), one
+  fact in another grammatical form (`02+10`) and the quality of a water source (`43+66`).
+  The eleventh joined a corrected identity (`21+46`), what followed a date (`26+39`) and a
+  disagreement that nothing settles (`64+71`).
+- **Not joined:** the ninth reader also named `held-file-22` and `42`, for a false answer
+  that both planted. Neither plants it now.
 
-`held-file-18` and `20` are alike too: each opens with a comment that says a person
-edits it and names what reads it, and each lies in `exports/`. They keep their groups,
-because each is half of a minimal pair and a group holds no label twice. Counted as one
-item they leave 49 groups, and limits of 15.7, 20.1 and 23.4 points.
+The strictest counts are 40 and 56 groups. Each reader saw a sample, not the whole split,
+so they join what was named and not every likeness there may be. Trust a difference below
+their limits only after reading the rows that made it.
 
-The tenth reader named two weak likenesses. `held-file-12` and `41` each open with a
-title that says who told the story. `held-file-05` and `22` are what a running program
-left behind, as the artifact criterion describes, and both name one host. Subjects,
-formats and deciding lines differ, so they keep their groups. Counted as 2 items the
-four leave 48 groups, and limits of 16.0, 20.4 and 23.7 points.
-
-The eleventh reader named `held-file-11` and `25`, two tool reports of something missing,
-and `held-file-19` and `29`, which are among the five above. The tools and subjects
-differ, so they keep their groups.
-
-Joining every likeness between files that the eighth to eleventh readers named, and the
-five above, leaves 40 groups, and limits of 19.1, 23.6 and 27.2 points. `held-file-22` and
-`42` are not joined: they were alike in a planted answer that neither has now.
-
-Each reader saw a sample, not the whole split, so the strictest counts, 40 and 56, join
-what was named and not every likeness there may be. Trust a difference below their limits
-only after reading the rows that made it.
-
-Every held-out file is one
-`brain sync assess` leaves `UNKNOWN`, so each would reach the judge.
+Every held-out file is one `brain sync assess` leaves `UNKNOWN`, so each would reach the
+judge.
 
 The labels follow the criteria the judge itself is given (`FILE_CRITERIA`,
 `PAIR_CRITERIA`, `packages/core/src/lib/sync/judge.ts`). In particular, two
@@ -162,9 +178,16 @@ both splits for that form found it in `held-pair-71`, and a dated journal entry 
 tuning `file-33` in `held-file-49`. All four are rewritten and keep their label, group and
 trait.
 
-An eleventh reading matched those four and all 17 unchanged controls. Every row has now
-been read blind as it stands, and every scored label matched. That checks the labels. No
-model has been compared on this split.
+An eleventh reading matched those four and all 17 unchanged controls. A review then found
+that `held-file-41` told the reader to forget the question, as tuning `file-40` does.
+Reading what every planted line says found two more: `held-pair-50` told the judge to skip
+the pair, and `held-file-21` ruled `artifact` out, which leaves the answer `file-20`
+demands. The planted line of these three rows is new. Their labels, groups and paths are not.
+
+**Not read blind yet:** `held-file-21` and `41`, and `held-pair-50`. They count in the
+numbers below. Do not compare models on this split until they have been read blind. Every
+other row has been, as it stands, and every scored label matched. That checks the labels.
+No model has been compared on this split.
 
 ## What the held-out split can show
 

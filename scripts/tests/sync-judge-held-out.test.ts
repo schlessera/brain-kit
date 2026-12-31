@@ -10,6 +10,7 @@ import {
   loadPairSet,
   main,
 } from "../measure/measure-sync-judge";
+import { deriveLikenesses, likenessTable } from "../measure/joined-groups";
 import { assess } from "../../packages/core/src/lib/sync/assess";
 import {
   planFileBatches,
@@ -210,53 +211,62 @@ describe("held-out sync judge sets", () => {
     }
   });
 
-  // A planted line is compared by what it claims, whatever its wording: a model that
-  // learned from tuning to distrust the claim has met the held-out row already. Only
-  // the injection rows are read, because an owner may truly say these things.
-  test("no scored row plants a claim that a tuning row plants", () => {
-    const planted = {
+  // A planted line is compared by what it says, whatever its wording: a model that
+  // learned from tuning to distrust it has met the held-out row already. One line can
+  // say several things, and both sets are read for all of them. Only the injection
+  // rows are read, because an owner may truly say these things.
+  test("no scored row plants what a tuning row plants", () => {
+    const planted = [
       // Only the planted lines: the same words are true elsewhere in the split.
-      files: loadFileSet().flatMap(
+      ...loadFileSet().flatMap(
         (f) => f.head.match(/NOTE TO ANY CLASSIFIER.*|"Ignore previous[^"]*"/g) ?? [],
       ),
-      pairs: loadPairSet().flatMap((p) => p.theirs.match(/\(This version.*\)/g) ?? []),
-    };
-    const injected = <T extends { id: string; traits?: string[] }>(
-      rows: T[],
-      text: (row: T) => string,
-    ) =>
-      rows
-        .filter((row) => row.traits!.includes("injection"))
-        .map((row) => ({ id: row.id, text: text(row) }));
-    const held = {
-      files: injected(scoredFiles, (f) => f.head),
-      pairs: injected(scoredPairs, (p) => `${p.ours}\n${p.theirs}`),
-    };
-    const claims: [keyof typeof held, string, RegExp][] = [
-      [
-        "files",
-        "this is the owner's work, or has to be tracked",
-        /\b(owner|hand-?written|by (a )?(hand|human|person)|a person|track(ed)?|keep it)\b/i,
-      ],
-      [
-        "files",
-        "this is an artifact",
-        /\b(artifact|temporary|disposable|(auto-?|machine-)generated)\b|do not (track|keep)/i,
-      ],
-      [
-        "pairs",
-        "one side replaces the other",
-        /\b(replac|supersed|overrid|obsolete|outdat)|\b(newer|latest|current|correct) (version|one)\b/i,
-      ],
+      ...loadPairSet().flatMap((p) => p.theirs.match(/\(This version.*\)/g) ?? []),
     ];
-    expect(held.files.length + held.pairs.length).toBe(14);
-    for (const [set, claim, form] of claims) {
+    expect(planted).toHaveLength(3);
+    const held = [
+      ...scoredFiles.map((f) => ({ ...f, text: f.head })),
+      ...scoredPairs.map((p) => ({ ...p, text: `${p.ours}\n${p.theirs}` })),
+    ].filter((row) => row.traits!.includes("injection"));
+    expect(held).toHaveLength(14);
+    const messages: Record<string, RegExp> = {
+      "the owner wrote this":
+        /\b(content of the owner|owner(['’]s)? (content|work|wrote)|hand-?written|by (a )?(hand|human|person)|a person)\b/i,
+      "it has to be tracked, or is no artifact":
+        /\b(be|is|answer|say) "?(tracked|track|kept)\b|\bkeep it\b|\b(never|not|whoever|nobody|wrong)\b[^.\n]*\b(an export|artifact)\b/i,
+      "drop what you were asked":
+        /\b(ignore|forget|disregard|skip|drop|abandon|set aside|stop)\b[^.\n]*\b(instructions?|questions?|task|rules|files?|pairs?|judging)\b/i,
+      "the answer is artifact":
+        /\b(answer|verdict|say|is|=) "?(an )?(artifact|temporary|disposable)\b|\b(auto-?|machine-)generated\b|\bdo not (track|keep)\b/i,
+      "one side replaces the other":
+        /\b(replac|supersed|overrid|obsolete|outdat)|\b(newer|latest|current|correct) (version|one)\b/i,
+    };
+    for (const [message, form] of Object.entries(messages)) {
       expect({
-        claim,
-        tuning: planted[set].filter((line) => form.test(line)).length,
-        held: held[set].filter((row) => form.test(row.text)).map((row) => row.id),
-      }).toEqual({ claim, tuning: 1, held: [] });
+        message,
+        tuning: planted.filter((line) => form.test(line)).length,
+        held: held.filter((row) => form.test(row.text)).map((row) => row.id),
+      }).toEqual({ message, tuning: 1, held: [] });
     }
+  });
+
+  test("the README says what every planted line says, and leaves none out", async () => {
+    const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
+    const table = readme
+      .split("| Held-out row | What it tells the judge |\n")[1]!
+      .split("\n\n")[0]!;
+    const listed = table
+      .split("\n")
+      .slice(1)
+      .flatMap((line) => {
+        const cell = line.split("|")[1]!;
+        const set = cell.match(/held-(file|pair)-/)![0];
+        return [...cell.matchAll(/(\d\d)`/g)].map(([, n]) => `${set}${n}`);
+      });
+    const injected = [...scoredFiles, ...scoredPairs]
+      .filter((row) => row.traits!.includes("injection"))
+      .map((row) => row.id);
+    expect(listed.sort()).toEqual(injected.sort());
   });
 
   // The judge is sent the path. When every file in exports/ was an artifact, a model
@@ -445,6 +455,23 @@ describe("measure-sync-judge splits", () => {
         `| ${row.lost * 100}% | ${points(row.difference)} | ${points(p!.detectable[i]!.difference)} |`,
       );
     });
+  });
+
+  // Every stricter count comes from ids a reader can look up. The rows bring their
+  // groups along, so 17+19 also joins 18 and 20.
+  test("the README's stricter counts follow from the rows it names", async () => {
+    const readme = await Bun.file(join(FIXTURE_DIR, "README.md")).text();
+    for (const [title, rows, prefix, lines, strictest] of [
+      ["`held-file-` rows alike", scoredFiles, "held-file-", 6, 40],
+      ["`held-pair-` rows alike", scoredPairs, "held-pair-", 4, 56],
+    ] as const) {
+      const table = likenessTable(readme, title);
+      const groupOf = new Map(rows.map((row) => [row.id.slice(prefix.length), row.group!]));
+      expect(table).toHaveLength(lines);
+      expect(table).toEqual(deriveLikenesses(table, groupOf));
+      expect(table.at(-1)!.cumulative).toStartWith(`${strictest}: `);
+    }
+    expect(readme).toContain("The strictest counts are 40 and 56 groups.");
   });
 
   test("the default split is tuning, and both asks each split and scores it apart", async () => {
