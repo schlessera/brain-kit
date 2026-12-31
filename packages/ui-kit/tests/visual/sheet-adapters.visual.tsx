@@ -39,7 +39,7 @@ const selector = (site: Site) =>
 const sheet = (site: Site) => host!.querySelector<HTMLDialogElement>(selector(site));
 const stops = (site: Site) => [
   ...sheet(site)!.querySelectorAll<HTMLElement>(
-    '[role="button"], [data-pending-row], input[tabindex="0"]:not(:disabled)',
+    'button.bk-row, [role="button"], [data-pending-row], input[tabindex="0"]:not(:disabled)',
   ),
 ];
 const opener = (site: Site) =>

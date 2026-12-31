@@ -1,6 +1,6 @@
-import { useId, type CSSProperties, type KeyboardEvent } from "react";
+import { useRef, type CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { useListRowTrailingDiagnostic } from "../internal/native-button-dev.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Toggle } from "../primitives/Toggle.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -95,10 +95,11 @@ export function ListRow(p: ListRowProps) {
 
 function StandardRow(p: ListRowProps) {
   const v = p.variant || "group";
-  const titleId = useId();
   const tone = (accent[p.iconTone || "neutral"] ?? accent.neutral).ink;
   const selected = p.selected === true;
   const act = Boolean(p.onClick);
+  const rowRef = useRef<HTMLButtonElement>(null);
+  useListRowTrailingDiagnostic(act, rowRef, p);
 
   const skins: Record<ListRowVariant, CSSProperties> = {
     group: { padding: "12px 13px", borderBottom: p.last ? "none" : `1px solid ${color.line}` },
@@ -154,29 +155,23 @@ function StandardRow(p: ListRowProps) {
     font: p.valueMono !== false ? `500 10.5px/1 ${font.mono}` : `600 11px/1 ${font.body}`,
     color: accent[p.valueTone || "neutral"]?.ink || color.inkMute,
   };
+  const decorativeActionStyle: CSSProperties = {
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    boxSizing: "border-box",
+    flex: "0 0 auto",
+    padding: "6px 12px",
+    borderRadius: 9,
+    font: `600 11.5px/1.25 ${font.body}`,
+    background: "transparent",
+    border: `1px solid ${color.edge}`,
+    color: color.inkDim,
+    userSelect: "none",
+  };
 
-  // A role="button" that cannot be operated from the keyboard is worse than no
-  // role. The design's key table gives ListRow Enter; Space is added because
-  // every role="button" in this kit takes both, and a button that ignores Space
-  // is a defect a user meets before they meet the table.
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
-  return (
-    <div
-      style={box}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? (p.tabStop === false ? -1 : 0) : undefined}
-      aria-current={act && selected ? true : undefined}
-      aria-label={p.name}
-      onClick={p.onClick}
-      onFocus={act ? p.onFocus : undefined}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
+  const content = (
+    <>
       {p.icon ? (
         <Icon
           icon={p.icon}
@@ -185,55 +180,60 @@ function StandardRow(p: ListRowProps) {
         />
       ) : null}
       <span style={textWrap}>
-        <span style={titleStyle} id={titleId} title={p.title ?? "Tomorrow morning"}>
+        <span style={titleStyle} title={p.title ?? "Tomorrow morning"}>
           {p.title ?? "Tomorrow morning"}
         </span>
         {p.subtitle ? <span style={subStyle}>{p.subtitle}</span> : null}
       </span>
       {p.value ? <span style={valueStyle}>{p.value}</span> : null}
-      {/* Named by the row's own visible title, as the fourth drop draws it —
-          the switch is pure geometry, so it points at the text a sighted user
-          reads as its label. Still decorative here (no handler, so no role);
-          the name is what an operable switch composed the same way would take. */}
+      {/* Decorative presentation-only switch and action badge: the whole row
+          is the native button, so neither renders a button, input or role. */}
       {p.toggle !== undefined ? (
-        <Toggle on={p.toggle === true} tone={p.toggleTone || "amber"} labelledBy={titleId} />
+        <Toggle on={p.toggle === true} tone={p.toggleTone || "amber"} />
       ) : null}
-      {p.actionLabel ? <Button label={p.actionLabel} tone="ghost" size="sm" block={false} /> : null}
+      {p.actionLabel ? <span style={decorativeActionStyle}>{p.actionLabel}</span> : null}
       {p.chevron === true ? <Icon icon="next" size={16} color={color.inkMute} /> : null}
-    </div>
+    </>
+  );
+
+  if (!act) {
+    return <div style={box}>{content}</div>;
+  }
+
+  return (
+    <button
+      ref={rowRef}
+      type="button"
+      style={box}
+      className="bk-row"
+      tabIndex={p.tabStop === undefined ? undefined : p.tabStop ? 0 : -1}
+      aria-current={selected ? true : undefined}
+      aria-label={p.name}
+      onClick={p.onClick}
+      onFocus={p.onFocus}
+    >
+      {content}
+    </button>
   );
 }
 
 /**
  * The pill body. Kept apart from the row above because it shares the
- * interaction contract (the `.bk-row` states, Enter and Space, no role without
- * a handler) and none of the layout. The one- or two-line switch lives in
- * `tokens.css` under `.bk-pill`, as a container query on the enclosing half.
+ * interaction contract (the `.bk-row` states, native button activation, no
+ * button without a handler) and none of the layout. The one- or two-line
+ * switch lives in `tokens.css` under `.bk-pill`, as a container query on the
+ * enclosing half.
  */
 function PillRow(p: ListRowProps) {
   const act = Boolean(p.onClick);
   const tone = (accent[p.iconTone || "neutral"] ?? accent.neutral).ink;
+  const pillRef = useRef<HTMLButtonElement>(null);
+  useListRowTrailingDiagnostic(act, pillRef, p);
   // The box itself is `.bk-pill` in `tokens.css`, shared with the strip's
   // summaries; only the hover value is per-element, as for every `.bk-row`.
   const box = { "--hv-bg": act ? color.raised : color.surface } as CSSProperties;
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-  return (
-    <div
-      style={box}
-      className={act ? "bk-row bk-pill" : "bk-pill"}
-      role={act ? "button" : undefined}
-      tabIndex={act ? (p.tabStop === false ? -1 : 0) : undefined}
-      aria-label={p.name}
-      aria-describedby={p.describedBy}
-      data-pill=""
-      onClick={p.onClick}
-      onFocus={act ? p.onFocus : undefined}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
+  const content = (
+    <>
       {p.icon ? <Icon icon={p.icon} size={Number(p.iconSize) || 15} color={tone} /> : null}
       <span className="bk-pill-text">
         <span className="bk-pill-title" data-pill-title="" title={p.title}>
@@ -249,6 +249,35 @@ function PillRow(p: ListRowProps) {
           </span>
         ) : null}
       </span>
-    </div>
+    </>
+  );
+  if (!act) {
+    return (
+      <div
+        style={box}
+        className="bk-pill"
+        aria-label={p.name}
+        aria-describedby={p.describedBy}
+        data-pill=""
+      >
+        {content}
+      </div>
+    );
+  }
+  return (
+    <button
+      ref={pillRef}
+      type="button"
+      style={box}
+      className="bk-row bk-pill"
+      tabIndex={p.tabStop === undefined ? undefined : p.tabStop ? 0 : -1}
+      aria-label={p.name}
+      aria-describedby={p.describedBy}
+      data-pill=""
+      onClick={p.onClick}
+      onFocus={p.onFocus}
+    >
+      {content}
+    </button>
   );
 }

@@ -16,6 +16,10 @@ import { InlineToast } from "../../src/conversation/InlineToast.js";
 import { RelatedFiles } from "../../src/conversation/RelatedFiles.js";
 import { StreamingAnswer } from "../../src/conversation/StreamingAnswer.js";
 import { SuggestionChips } from "../../src/conversation/SuggestionChips.js";
+import { IconButton } from "../../src/primitives/IconButton.js";
+import { ListRow } from "../../src/rows/ListRow.js";
+import { QueueItemRow } from "../../src/rows/QueueItemRow.js";
+import { Placeholder } from "../../src/states/Placeholder.js";
 import "../../src/styles.css";
 
 let root: Root | undefined;
@@ -301,6 +305,142 @@ describe("Conversation native buttons (#2760)", () => {
         <RelatedFiles items={[{ path: "voyage/ithaca.md" }]} />
         <InlineToast text="Filed" target="voyage/log.md" />
         <AttachmentRow kind="doc" label="route-plan.md" />
+      </div>,
+    );
+    expect(stage.querySelectorAll("button")).toHaveLength(0);
+    expect(stage.querySelectorAll('[role="button"]')).toHaveLength(0);
+    expect(stage.querySelectorAll("[tabindex]")).toHaveLength(0);
+  });
+});
+
+describe("Rows and Placeholder native buttons (#2761)", () => {
+  test("ListRow standard row and pill render native buttons with single activation and roving tabStop", async () => {
+    const onRow = vi.fn();
+    const onPill = vi.fn();
+    const stage = mount(
+      <div>
+        <ListRow title="First light tomorrow" value="05:30" onClick={onRow} />
+        <ListRow density="pill" title="Ithaca harbour" value="working" onClick={onPill} />
+        <ListRow title="Roving off" tabStop={false} onClick={() => {}} />
+        <ListRow title="Roving on" tabStop={true} onClick={() => {}} />
+      </div>,
+    );
+
+    const rows = [...stage.querySelectorAll<HTMLElement>(".bk-row")];
+    expect(rows).toHaveLength(4);
+    expectNativeButton(rows[0]!, "ListRow standard");
+    await expectSingleActivation(rows[0]!, onRow, "ListRow standard");
+
+    expectNativeButton(rows[1]!, "ListRow pill");
+    await expectSingleActivation(rows[1]!, onPill, "ListRow pill");
+
+    expectNativeButton(rows[2]!, "ListRow roving off", { roving: true });
+    expect(rows[2]!.getAttribute("tabindex")).toBe("-1");
+    expectNativeButton(rows[3]!, "ListRow roving on", { roving: true });
+    expect(rows[3]!.getAttribute("tabindex")).toBe("0");
+  });
+
+  test("ListRow decorative trailing Toggle/actionLabel stay noninteractive and sibling trailing action works independently", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const onToggleRow = vi.fn();
+      const onActionRow = vi.fn();
+      const onMainRow = vi.fn();
+      const onSiblingAction = vi.fn();
+      const stage = mount(
+        <div>
+          <ListRow title="Push alerts" toggle={true} onClick={onToggleRow} />
+          <ListRow title="Filed note" actionLabel="Undo" onClick={onActionRow} />
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <ListRow title="Ithaca voyage" onClick={onMainRow} />
+            <IconButton name="More actions" icon="more" onClick={onSiblingAction} />
+          </div>
+        </div>,
+      );
+
+      const rows = [...stage.querySelectorAll<HTMLElement>("button.bk-row")];
+      expect(rows).toHaveLength(3);
+      for (const row of rows) {
+        expect(
+          row.querySelectorAll('button, input, [role="button"], [role="switch"], [tabindex]'),
+          "no nested interactive controls inside ListRow button",
+        ).toHaveLength(0);
+      }
+
+      await expectSingleActivation(rows[0]!, onToggleRow, "ListRow decorative toggle");
+      await expectSingleActivation(rows[1]!, onActionRow, "ListRow decorative actionLabel");
+      await expectSingleActivation(rows[2]!, onMainRow, "ListRow with sibling action");
+
+      const sibling = stage.querySelector<HTMLElement>('button[aria-label="More actions"]')!;
+      await expectSingleActivation(sibling, onSiblingAction, "independent sibling action");
+      expect(onMainRow, "sibling action does not trigger row").toHaveBeenCalledTimes(3);
+      expect(
+        warn,
+        "no diagnostic for decorative trailing or sibling action",
+      ).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("ListRow development diagnostic warns for interactive trailing content in an actionable row and not otherwise", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const stage = mount(
+        <ListRow
+          title="Bad row"
+          onClick={() => {}}
+          {...({ trailing: <button type="button">Nested</button> } as Record<string, unknown>)}
+        />,
+      );
+      expect(stage.querySelector("button.bk-row")).not.toBeNull();
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toContain("ListRow");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("QueueItemRow renders a native button with single activation and phrasing descendants", async () => {
+    const onOpen = vi.fn();
+    const stage = mount(
+      <QueueItemRow
+        state="blocked"
+        subject="edit · voyage/_index.md"
+        meta="4m"
+        note="Waiting for approval"
+        link="Open approval"
+        onClick={onOpen}
+      />,
+    );
+    const row = stage.querySelector<HTMLElement>(".bk-row");
+    expectNativeButton(row, "QueueItemRow");
+    expect(row!.querySelectorAll("div")).toHaveLength(0);
+    await expectSingleActivation(row!, onOpen, "QueueItemRow");
+  });
+
+  test("Placeholder retry renders a native button with single activation", async () => {
+    const onAction = vi.fn();
+    const stage = mount(
+      <Placeholder
+        variant="error"
+        message="Could not reach the oracle"
+        actionLabel="Retry"
+        onAction={onAction}
+      />,
+    );
+    const retry = stage.querySelector<HTMLElement>(".bk-control");
+    expectNativeButton(retry, "Placeholder Retry");
+    await expectSingleActivation(retry!, onAction, "Placeholder Retry");
+  });
+
+  test("static rows and Placeholder render no buttons or roles", () => {
+    const stage = mount(
+      <div>
+        <ListRow title="Static row" toggle={true} actionLabel="Undo" />
+        <ListRow density="pill" title="Static pill" value="working" />
+        <QueueItemRow state="ready" subject="index · omens/" />
+        <Placeholder variant="error" message="Offline" actionLabel="Retry" />
       </div>,
     );
     expect(stage.querySelectorAll("button")).toHaveLength(0);

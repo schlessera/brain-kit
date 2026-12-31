@@ -54,16 +54,16 @@ export const SessionsPane = memo(function SessionsPane({
     if (!request || !pane) return;
     // Wait for rows while the list has not arrived yet, so focus lands on
     // the selected row rather than on New conversation.
-    const rows = pane.querySelector('[data-session-item] [role="button"]');
+    const rows = pane.querySelector("[data-session-item] button.bk-row");
     if (!rows && !answered) return;
     take();
     scrollToStart(pane);
     const row = (sel: string) => pane.querySelector<HTMLElement>(sel);
     focusFirst(
       [
-        row('[data-session-item] [role="button"][aria-current="true"]'),
-        row('[data-working-row] [role="button"]'),
-        row('[data-session-item] [role="button"]'),
+        row('[data-session-item] button.bk-row[aria-current="true"]'),
+        row("[data-working-row] button.bk-row"),
+        row("[data-session-item] button.bk-row"),
         row("[data-new-conversation] [data-bk-button]"),
       ],
       request.keyboard,

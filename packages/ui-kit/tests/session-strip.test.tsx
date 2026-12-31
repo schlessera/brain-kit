@@ -99,9 +99,7 @@ describe("the state vocabulary", () => {
 
 describe("the strip's markup", () => {
   const items = (doc: Document) => [
-    ...doc.querySelectorAll(
-      '[data-session-strip] [data-pill][role="button"], [data-strip-summary]',
-    ),
+    ...doc.querySelectorAll("[data-session-strip] button[data-pill], [data-strip-summary]"),
   ];
 
   test("no sessions draws nothing at all", () => {

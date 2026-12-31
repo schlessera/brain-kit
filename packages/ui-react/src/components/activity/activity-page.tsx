@@ -960,14 +960,14 @@ export function ActivityPage() {
             ? all(`${list} [data-decision-id="${CSS.escape(detailActionId)}"]`)
             : []),
           ...(queueReceiptId
-            ? all(`${list} [data-queue-row="${CSS.escape(queueReceiptId)}"] [role="button"]`)
+            ? all(`${list} [data-queue-row="${CSS.escape(queueReceiptId)}"] button.bk-row`)
             : []),
           // A Queue item with a run opens that run, so its row is found by it.
           ...(detailRunId
             ? Object.values(inboxItems)
                 .filter((item) => item.queue === "queue" && item.runId === detailRunId)
                 .flatMap((item) =>
-                  all(`${list} [data-queue-row="${CSS.escape(item.id)}"] [role="button"]`),
+                  all(`${list} [data-queue-row="${CSS.escape(item.id)}"] button.bk-row`),
                 )
             : []),
           heading,

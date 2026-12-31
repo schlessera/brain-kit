@@ -1149,10 +1149,10 @@ export async function send(run: Run, page: Page, text: string) {
 export function trackerControl(run: Run, page: Page, sessionId: string) {
   return wide(run)
     ? page.locator(
-        `section[data-sessions-pane] [data-working-row][data-session="${sessionId}"] [role="button"]`,
+        `section[data-sessions-pane] [data-working-row][data-session="${sessionId}"] button.bk-row`,
       )
     : page.locator(
-        `[data-row-half="left"] [data-session-strip] [data-session="${sessionId}"] [role="button"]`,
+        `[data-row-half="left"] [data-session-strip] [data-session="${sessionId}"] button[data-pill]`,
       );
 }
 /** The trackers drawn now, as session ids, in order. */
@@ -1171,7 +1171,7 @@ export async function openTracker(run: Run, page: Page, sessionId: string) {
   await press(run, page.locator('[data-row-half="left"] [data-strip-summary]').first());
   await press(
     run,
-    page.locator(`[data-working-sheet] [data-session="${sessionId}"] [role="button"]`).first(),
+    page.locator(`[data-working-sheet] [data-session="${sessionId}"] button.bk-row`).first(),
   );
 }
 /** Opens a session through the Sessions destination's own row: the drawer below 1280, the pane from 1280. */
@@ -1188,7 +1188,7 @@ export async function openFromSessions(run: Run, page: Page, sessionId: string) 
     run,
     page
       .locator(
-        `[data-session-row][data-session="${sessionId}"] [data-session-main] [role="button"], [data-working-row][data-session="${sessionId}"] [role="button"]`,
+        `[data-session-row][data-session="${sessionId}"] [data-session-main] button.bk-row, [data-working-row][data-session="${sessionId}"] button.bk-row`,
       )
       .locator("visible=true")
       .first(),
@@ -1268,7 +1268,7 @@ export async function neverDone(run: Run, page: Page, sessionIds: string[]) {
     .locator(
       wide(run)
         ? "section[data-sessions-pane] [data-working-row] [role=button]"
-        : '[data-row-half="left"] [data-session-strip] [role="button"]',
+        : '[data-row-half="left"] [data-session-strip] button[data-pill]',
     )
     .evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? ""));
   for (const id of sessionIds) {

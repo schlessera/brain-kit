@@ -445,7 +445,7 @@ describe("SessionDrawer recovery", () => {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
       const rows = () =>
-        [...view.baseElement.querySelectorAll<HTMLElement>('[data-draft-row] [role="button"]')].map(
+        [...view.baseElement.querySelectorAll<HTMLElement>("[data-draft-row] button.bk-row")].map(
           (el) => el.getAttribute("aria-label"),
         );
       expect(rows()).toEqual([

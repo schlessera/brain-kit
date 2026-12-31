@@ -122,7 +122,7 @@ export interface SessionListProps {
 }
 
 const ITEM =
-  '[data-session-item] > [role="button"], [data-session-item] [data-session-main] > [role="button"]';
+  "[data-session-item] > button.bk-row, [data-session-item] [data-session-main] > button.bk-row";
 
 const OFFSCREEN_SESSION_ROW_STYLE: CSSProperties = {
   contentVisibility: "auto",
@@ -170,7 +170,7 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
     if (!inList.current || !list || document.activeElement !== document.body) return;
     const id = typeof CSS !== "undefined" && tabStop ? CSS.escape(tabStop) : null;
     const target =
-      (id ? list.querySelector<HTMLElement>(`[data-session="${id}"] [role="button"]`) : null) ??
+      (id ? list.querySelector<HTMLElement>(`[data-session="${id}"] button.bk-row`) : null) ??
       list.querySelector<HTMLElement>(ITEM);
     target?.focus({ preventScroll: true });
   });

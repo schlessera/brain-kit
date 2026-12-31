@@ -681,7 +681,7 @@ export function GoogleSection({
   if (layout === "row")
     // The row exists while loading, so Back can return focus to it at once.
     return (
-      <div data-google-drill className="[&_[role=button]]:min-h-11">
+      <div data-google-drill className="[&_button.bk-row]:min-h-11">
         <ListRow
           variant="card"
           icon="mail"

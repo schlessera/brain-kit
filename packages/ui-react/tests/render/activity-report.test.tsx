@@ -547,7 +547,7 @@ describe("opening never navigates or sends", () => {
     expect(useChatStore.getState().activeSessionId).toBeNull();
     fireEvent.click(buttonIn(dialog()!, "Close review"));
     await waitFor(() => expect(dialog()).toBeNull());
-    fireEvent.click(page.getByText("Ask about the loom order").closest("[role=button]")!);
+    fireEvent.click(page.getByText("Ask about the loom order").closest("button.bk-row")!);
     expect(useUIStore.getState().activeView).toBe("chat");
     expect(useChatStore.getState().activeSessionId).toBe("session-telemachus");
   });

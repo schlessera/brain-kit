@@ -1,5 +1,5 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useId, useRef, type CSSProperties } from "react";
 
 import {
   GhostDot,
@@ -105,7 +105,7 @@ export function QueueItemRow(p: QueueItemRowProps) {
   const s = STATES[state] || STATES.claimed;
   const view = p.view || "ready";
   const loading = view === "loading";
-  const frame = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLElement>(null);
   const arriving = useArrival(loading, frame);
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
@@ -197,6 +197,7 @@ export function QueueItemRow(p: QueueItemRowProps) {
     seed: `${id}:${slot}`,
   });
   const noteStyle: CSSProperties = {
+    display: "block",
     position: "relative",
     marginTop: 6,
     font: `400 11px/1.5 ${font.body}`,
@@ -212,24 +213,9 @@ export function QueueItemRow(p: QueueItemRowProps) {
   };
   const linkChevron: CSSProperties = { marginLeft: "auto", display: "flex" };
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
-  return (
-    <div
-      ref={frame}
-      style={{ ...box, position: "relative" }}
-      aria-busy={loading ? true : undefined}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={act ? p.onClick : undefined}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
-      <div style={topRow}>
+  const content = (
+    <>
+      <span style={topRow}>
         {loading ? <GhostDot size={7} /> : <StatusDot tone={s.dot} pulse={s.pulse} size={7} />}
         <b style={stateStyle}>
           <Ghosted loading={loading} arriving={arriving} ghost={ghost("state", lengths.state, 0)}>
@@ -252,9 +238,9 @@ export function QueueItemRow(p: QueueItemRowProps) {
             </Ghosted>
           </span>
         ) : null}
-      </div>
+      </span>
       {(loading ? lengths.note : p.note) ? (
-        <div style={noteStyle}>
+        <span style={noteStyle}>
           <Ghosted
             loading={loading}
             arriving={arriving}
@@ -262,10 +248,10 @@ export function QueueItemRow(p: QueueItemRowProps) {
           >
             {p.note}
           </Ghosted>
-        </div>
+        </span>
       ) : null}
       {(loading ? lengths.link : p.link) ? (
-        <div style={linkRow}>
+        <span style={linkRow}>
           <Icon icon="link" size={12} />
           <span style={{ position: "relative" }}>
             <Ghosted
@@ -279,9 +265,33 @@ export function QueueItemRow(p: QueueItemRowProps) {
           <span style={linkChevron}>
             <Icon icon="next" size={12} color={color.inkMute} />
           </span>
-        </div>
+        </span>
       ) : null}
       <GhostBand loading={loading} arriving={arriving} />
-    </div>
+    </>
+  );
+
+  if (!act) {
+    return (
+      <div
+        ref={frame as React.RefObject<HTMLDivElement | null>}
+        style={{ ...box, position: "relative" }}
+        aria-busy={loading ? true : undefined}
+      >
+        {content}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      ref={frame as React.RefObject<HTMLButtonElement | null>}
+      type="button"
+      style={{ ...box, position: "relative", display: "block" }}
+      className="bk-row"
+      onClick={p.onClick}
+    >
+      {content}
+    </button>
   );
 }

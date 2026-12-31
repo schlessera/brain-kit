@@ -1,5 +1,5 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useId, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useId, useRef, type CSSProperties, type ReactNode } from "react";
 
 import {
   DEFAULT_SIZE,
@@ -222,12 +222,6 @@ export function Placeholder(p: PlaceholderProps) {
 
   const act = Boolean(p.onAction);
 
-  function onKeyDown(event: KeyboardEvent<HTMLSpanElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onAction?.();
-  }
-
   return (
     <div
       ref={frame}
@@ -258,16 +252,13 @@ export function Placeholder(p: PlaceholderProps) {
             {p.detail ? <span style={detailStyle}>{p.detail}</span> : null}
           </span>
           {actionLabel ? (
-            <span
-              style={actionStyle}
-              className={act ? "bk-control" : undefined}
-              role={act ? "button" : undefined}
-              tabIndex={act ? 0 : undefined}
-              onClick={p.onAction}
-              onKeyDown={act ? onKeyDown : undefined}
-            >
-              {actionLabel}
-            </span>
+            act ? (
+              <button type="button" style={actionStyle} className="bk-control" onClick={p.onAction}>
+                {actionLabel}
+              </button>
+            ) : (
+              <span style={actionStyle}>{actionLabel}</span>
+            )
           ) : null}
         </div>
       ) : null}

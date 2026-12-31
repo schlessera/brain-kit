@@ -193,7 +193,7 @@ async function mount(opts: {
   };
 }
 
-const ITEMS = '[data-session-strip] [data-pill][role="button"], [data-strip-summary]';
+const ITEMS = "[data-session-strip] button[data-pill], [data-strip-summary]";
 const items = () => [...host!.querySelectorAll<HTMLElement>(ITEMS)];
 const rect = (el: Element) => el.getBoundingClientRect();
 const sheet = () => document.body.querySelector<HTMLElement>("[data-working-sheet]");
@@ -398,7 +398,7 @@ for (const theme of ["dark", "light"]) {
       summary.focus();
       await userEvent.keyboard("{Enter}");
       await expect.poll(() => sheet(), { message: "the sheet opens" }).not.toBeNull();
-      const rows = [...sheet()!.querySelectorAll<HTMLElement>('[role="button"]')];
+      const rows = [...sheet()!.querySelectorAll<HTMLElement>("button.bk-row")];
       expect(rows, "the sheet opens every session").toHaveLength(5);
       for (const row of rows)
         expect(rect(row).height, "44px sheet row target").toBeGreaterThanOrEqual(44);
@@ -449,7 +449,7 @@ for (const theme of ["dark", "light"]) {
       items()[1]!.focus();
       await userEvent.keyboard(" ");
       await expect.poll(() => sheet()).not.toBeNull();
-      const last = [...sheet()!.querySelectorAll<HTMLElement>('[role="button"]')][4]!;
+      const last = [...sheet()!.querySelectorAll<HTMLElement>("button.bk-row")][4]!;
       last.focus();
       await userEvent.keyboard("{Enter}");
       await expect.poll(() => sheet()).toBeNull();
@@ -629,7 +629,7 @@ for (const theme of ["dark", "light"]) {
       items()[1]!.focus();
       await userEvent.keyboard("{Enter}");
       await expect.poll(() => sheet()).not.toBeNull();
-      const rows = () => [...sheet()!.querySelectorAll<HTMLElement>('[role="button"]')];
+      const rows = () => [...sheet()!.querySelectorAll<HTMLElement>("button.bk-row")];
       rows()[1]!.focus();
       const leaving = sheet()!.querySelectorAll<HTMLElement>("[data-session]")[1]!.dataset.session;
       draw(live.filter((s) => s.id !== leaving));

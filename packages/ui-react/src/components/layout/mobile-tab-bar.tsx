@@ -155,7 +155,7 @@ export function MobileTabBar() {
                   thumb target, so each is at least 44px. */}
         <div
           ref={(node) => {
-            firstRow.current = node?.querySelector<HTMLElement>('[role="button"]') ?? null;
+            firstRow.current = node?.querySelector<HTMLElement>("button.bk-row") ?? null;
           }}
           className="flex flex-col [&>*]:min-h-11"
         >

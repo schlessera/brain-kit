@@ -143,12 +143,12 @@ async function mount(opts: {
 const rect = (el: Element) => el.getBoundingClientRect();
 const pendingItems = () => [
   ...host!.querySelectorAll<HTMLElement>(
-    '[data-pending-follow-ups] [data-pill][role="button"], [data-pending-summary]',
+    "[data-pending-follow-ups] button[data-pill], [data-pending-summary]",
   ),
 ];
 const workingItems = () => [
   ...host!.querySelectorAll<HTMLElement>(
-    '[data-session-strip] [data-pill][role="button"], [data-strip-summary]',
+    "[data-session-strip] button[data-pill], [data-strip-summary]",
   ),
 ];
 const popovers = () => [...host!.querySelectorAll<HTMLElement>("[data-follow-up-text]")];

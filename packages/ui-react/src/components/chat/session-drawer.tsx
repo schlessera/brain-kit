@@ -42,9 +42,9 @@ export function SessionDrawer({
     const row = (sel: string) => panel.querySelector<HTMLElement>(sel);
     focusFirst(
       [
-        row('[data-working-row] [role="button"]'),
-        row('[data-session-row] [role="button"][aria-current="true"]'),
-        row('[data-session-row] [role="button"]'),
+        row("[data-working-row] button.bk-row"),
+        row('[data-session-row] button.bk-row[aria-current="true"]'),
+        row("[data-session-row] button.bk-row"),
         row("[data-destination-heading]"),
       ],
       keyboard,

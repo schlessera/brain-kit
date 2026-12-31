@@ -90,9 +90,7 @@ for (const [backend, name] of [
       );
       expect(view.container.querySelectorAll('[data-block="files"]')).toHaveLength(1);
       expect(
-        [...view.container.querySelectorAll('.bk-row[role="button"]')].map(
-          (row) => row.textContent,
-        ),
+        [...view.container.querySelectorAll("button.bk-row")].map((row) => row.textContent),
       ).toEqual([
         "knowledge/scylla.mdNames the cost in men.",
         "people/circe.mdGives the directions for the crossing.",

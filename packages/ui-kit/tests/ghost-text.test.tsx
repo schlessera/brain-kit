@@ -750,13 +750,19 @@ describe("the five components", () => {
       let clicks = 0;
       const m = await mount((loading) => render(loading, () => (clicks += 1)));
       const root = m.host.firstElementChild as HTMLElement;
+      expect(root.tagName).toBe("DIV");
       expect(root.getAttribute("role")).toBeNull();
       expect(root.getAttribute("tabindex")).toBeNull();
       await act(async () => root.click());
       expect(clicks).toBe(0);
       await m.land();
       const ready = m.host.firstElementChild as HTMLElement;
-      expect(ready.getAttribute("tabindex")).toBe("0");
+      if (name === "QueueItemRow") {
+        expect(ready.tagName).toBe("BUTTON");
+        expect(ready.getAttribute("tabindex")).toBeNull();
+      } else {
+        expect(ready.getAttribute("tabindex")).toBe("0");
+      }
       await act(async () => ready.click());
       expect(clicks).toBe(1);
       await m.unmount();

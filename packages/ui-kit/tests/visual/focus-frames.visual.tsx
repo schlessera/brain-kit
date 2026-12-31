@@ -244,7 +244,7 @@ for (const theme of ["dark", "light"] as const)
                 e.textContent?.includes(name === "tools-first" ? "Inspect fleet" : "Inspect route"),
               )!
             : name.startsWith("graph-")
-              ? [...host.querySelectorAll<HTMLElement>('[role="button"]')].find((e) =>
+              ? [...host.querySelectorAll<HTMLElement>("button.bk-row")].find((e) =>
                   e.textContent?.includes(name === "graph-first" ? "Show links" : "Show islands"),
                 )!
               : host.querySelector<HTMLElement>(selector)!;
