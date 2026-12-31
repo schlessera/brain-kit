@@ -4,8 +4,8 @@
  * whole file does not give that. Up to Bun 1.4.3 it drops the runtime error of
  * every statement except one that ends the text, so a failed table copy went on
  * to drop its source and was recorded as applied. Bun 1.4.4 reports the error,
- * so these cases can only fail for that reason on an older Bun, such as the
- * one CI pins.
+ * so the rollback cases can fail for that reason only on an older Bun, such as
+ * the one CI pins.
  *
  * Every case runs the real factory over the real migrations, with one trial
  * migration added last, and reads the files back through separate connections.
@@ -31,12 +31,15 @@ import { join } from "node:path";
 import { journalDatabasePath } from "../src/db/journal-database.js";
 
 const MIGRATIONS = join(import.meta.dir, "../migrations");
-const shipped = readdirSync(MIGRATIONS).filter((file) => file.endsWith(".sql"));
+const shipped = readdirSync(MIGRATIONS)
+  .filter((file) => file.endsWith(".sql"))
+  .sort();
 
 let root: string;
 let seed: string;
 let path: string;
 let openSharedUiDb: typeof import("../src/db/client.js").openSharedUiDb;
+let createUiDb: typeof import("../src/db/client.js").createUiDb;
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), "odysseus-migration-rollback-"));
@@ -45,7 +48,7 @@ beforeAll(async () => {
     copyFileSync(join(import.meta.dir, "../src/db", file), join(root, "src/db", file));
   symlinkSync(join(import.meta.dir, "../src/governance"), join(root, "src/governance"));
   cpSync(MIGRATIONS, join(root, "migrations"), { recursive: true });
-  ({ openSharedUiDb } = await import(join(root, "src/db/client.ts")));
+  ({ createUiDb, openSharedUiDb } = await import(join(root, "src/db/client.ts")));
   // An already migrated database, closed so that a copy needs no WAL.
   seed = join(root, "seed.db");
   openSharedUiDb(seed).close();
@@ -80,9 +83,7 @@ function using<T>(file: string, body: (db: Database) => T): T {
 function trialReceipts(): { main: string[]; journal: string[] } {
   const read = (file: string, table: string) =>
     using(file, (db) =>
-      (
-        db.query(`SELECT filename FROM ${table} ORDER BY filename`).all() as { filename: string }[]
-      )
+      (db.query(`SELECT filename FROM ${table} ORDER BY filename`).all() as { filename: string }[])
         .map((row) => row.filename)
         .filter((name) => !shipped.includes(name)),
     );
@@ -183,7 +184,8 @@ describe.each(["main", "journal"] as const)("a failed migration of the %s file",
     // repeated copy would fail or add rows.
     for (const open of ["first", "second"]) {
       expect(openError(), `ROLLBACK_UPGRADE_CORRECTED_OPENS ${open}`).toBeUndefined();
-      const { trial_source, trial_dest } = trialState(schema).rows;
+      const { trial_source, trial_dest }: { trial_source?: unknown; trial_dest?: unknown } =
+        trialState(schema).rows;
       expect({ trial_source, trial_dest }, `ROLLBACK_UPGRADE_COPIED_ONCE ${open}`).toEqual({
         trial_source: undefined,
         trial_dest: [[11], [12]],
@@ -210,10 +212,9 @@ describe.each(["main", "journal"] as const)("a failed migration of the %s file",
     provide(file, inSchema(`${prepare}${CORRECTED} ${DROP}`, schema));
     for (const open of ["first", "second"]) {
       expect(openError(), `ROLLBACK_FIRST_BOOT_CORRECTED_OPENS ${open}`).toBeUndefined();
-      expect(
-        trialState(schema).rows.trial_dest,
-        `ROLLBACK_FIRST_BOOT_COPIED_ONCE ${open}`,
-      ).toEqual([[11], [12]]);
+      expect(trialState(schema).rows.trial_dest, `ROLLBACK_FIRST_BOOT_COPIED_ONCE ${open}`).toEqual(
+        [[11], [12]],
+      );
       expect(trialReceipts()[schema], `ROLLBACK_FIRST_BOOT_ONE_RECEIPT ${open}`).toEqual([file]);
     }
   });
@@ -267,6 +268,45 @@ test.each([
     trial_ship: [[1, 1, "Ἀργώ; ?1"]],
   });
   expect(trialReceipts()[schema], "ROLLBACK_VALID_RECEIPT").toEqual([trialFile(schema)]);
+});
+
+test.each([
+  ["first boot", shipped[0]!],
+  ["upgrade", "999_trial.sql"],
+])("a process that loses a race on %s takes the winner's migrations", (boot, raced) => {
+  if (boot === "upgrade") {
+    copyFileSync(seed, path);
+    copyFileSync(journalDatabasePath(seed), journalDatabasePath(path));
+  }
+  // Repeating any of these statements fails, so the loser meets the error and
+  // must find that the file is already applied.
+  provide(
+    "999_trial.sql",
+    `${SETUP} CREATE TABLE $trial_dest(a); ${CORRECTED} ${DROP}`.replaceAll("$", ""),
+  );
+  // The runner announces a file before its first write. The winner migrates
+  // the whole database at that moment.
+  const winners: unknown[] = [];
+  const log = {
+    emit(record: { attributes?: Record<string, unknown> }) {
+      if (record.attributes?.file !== raced || winners.length) return;
+      winners.push("started");
+      winners.push(openError() ?? "migrated");
+    },
+  };
+  createUiDb(path, { log: log as never }).close();
+
+  expect(winners, "ROLLBACK_RACE_WON_BY_THE_OTHER").toEqual(["started", "migrated"]);
+  expect(trialState("main").rows, "ROLLBACK_RACE_COPIED_ONCE").toEqual({
+    trial_dest: [[11], [12]],
+  });
+  const applied = using(path, (db) =>
+    db.query("SELECT filename FROM _migrations WHERE filename NOT GLOB '*.journal.sql'").values(),
+  ).flat();
+  expect(applied, "ROLLBACK_RACE_ONE_RECEIPT_EACH").toEqual([
+    ...shipped.filter((file) => !file.endsWith(".journal.sql")),
+    "999_trial.sql",
+  ]);
 });
 
 test.each([
