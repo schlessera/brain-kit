@@ -1,8 +1,19 @@
 import { BaseAdapter, newestPublished } from "./base.js";
 import type { RawJob } from "../types.js";
-import { parseRssItemsWithHtmlDescription, type AdapterRunOptions } from "@schlessera/brain-scrape";
+import {
+  parseRssItems,
+  parseRssItemsDecoded,
+  type AdapterRunOptions,
+} from "@schlessera/brain-scrape";
 
 const RSS_URL = "https://weworkremotely.com/remote-jobs.rss";
+
+/** "Company: Job Title" in two. A title with no company stays whole. */
+function splitTitle(title = ""): { company: string; title: string } {
+  const colon = title.indexOf(": ");
+  if (colon <= 0) return { company: "", title };
+  return { company: title.slice(0, colon).trim(), title: title.slice(colon + 2).trim() };
+}
 
 export class WeWorkRemotelyAdapter extends BaseAdapter {
   readonly source = "weworkremotely" as const;
@@ -23,19 +34,18 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
         }),
       );
 
-      const items = parseRssItemsWithHtmlDescription(page.body);
+      // Each posting twice: as the feed says it, and as the feed wrote it. The
+      // second is the stored identity, whose escaping must not change (#6912).
+      const written = parseRssItems(page.body);
+      const items = parseRssItemsDecoded(page.body).map((item, index) => ({
+        item,
+        written: written[index],
+      }));
       // The FULL feed is ingested every run (single cheap request) so the
       // upsert refreshes last_seen_at on jobs that are still live. The cursor
       // only tracks the newest publication date for run metadata.
-      jobs = pages.postings(RSS_URL, items, (item, date) => {
-        // Extract company from title pattern "Company: Job Title"
-        let title = item.title || "";
-        let company = "";
-        const colonIdx = title.indexOf(": ");
-        if (colonIdx > 0) {
-          company = title.substring(0, colonIdx).trim();
-          title = title.substring(colonIdx + 2).trim();
-        }
+      jobs = pages.postings(RSS_URL, items, ({ item, written }, date) => {
+        const { company, title } = splitTitle(item.title);
 
         // Determine job type
         let jobType: RawJob["job_type"] = "full_time";
@@ -61,7 +71,8 @@ export class WeWorkRemotelyAdapter extends BaseAdapter {
           : undefined;
 
         // Generate source_id from guid or link
-        const sourceId = item.guid || item.link || `${company}-${title}`;
+        const named = splitTitle(written.title);
+        const sourceId = written.guid || written.link || `${named.company}-${named.title}`;
 
         return {
           source: "weworkremotely",

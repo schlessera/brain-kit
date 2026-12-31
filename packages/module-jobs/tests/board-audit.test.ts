@@ -6,10 +6,13 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
+import { parseRssItems } from "@schlessera/brain-scrape";
+
 import { tempDirs } from "../../../tests/helpers/temp";
 import { getAdapterOptions } from "../src/boards";
 import { getLastCursor, openDatabase } from "../src/db";
-import { ADAPTERS, runScrape } from "../src/scrape";
+import { computeFingerprint } from "../src/dedup";
+import { ADAPTERS, ingestJobs, runScrape } from "../src/scrape";
 import { ALL_SOURCES, RETIRED_SOURCES, SOURCES } from "../src/types";
 import {
   BROWSER_BOARDS,
@@ -1170,6 +1173,182 @@ describe("a description with HTML entities (#6911)", () => {
     expect(rows.map(({ source_id, title, company }) => [source_id, title, company])).toEqual([
       [row.source_id, "K\u00fcstenwache \u2013 Pylos", "Odysseus\u2019 Crew"],
     ]);
+  });
+});
+
+describe("weworkremotely: XML escaping in the other fields (#6912)", () => {
+  const board = HTTP_BOARDS.find((entry) => entry.source === "weworkremotely")!;
+  const [feedUrl] = Object.keys(board.listing);
+  const TEXT = {
+    title: "Row & Sail <Pylos>: R&D Rigger",
+    link: "https://weworkremotely.com/remote-jobs/rigger?a=1&b=2",
+    guid: "https://weworkremotely.com/remote-jobs/rigger?id=1&v=2",
+    region: "Pylos & Ithaca",
+    country: "Greece & Isles",
+    category: "Rigging & Sails",
+    skills: "R&D, Knots & Oars",
+  };
+  type Fields = Partial<Record<keyof typeof TEXT, string>>;
+  const cdata = (text: string) => `<![CDATA[${text}]]>`;
+  const numbered = (mark: (code: number) => string) => (text: string) =>
+    text.replace(/[&<>]/g, (sign) => mark(sign.charCodeAt(0)));
+  const fields = (write: (text: string) => string, of: Fields = TEXT): Fields =>
+    Object.fromEntries(Object.entries(of).map(([name, text]) => [name, write(text)]));
+  const feed = (...items: Fields[]) =>
+    `<rss><channel>${items
+      .map((item) => {
+        const tags = Object.entries(item).map(([name, value]) => `<${name}>${value}</${name}>`);
+        return `<item>${tags.join("")}<description>${cdata("<p>Mind the oars.</p>")}</description></item>`;
+      })
+      .join("")}</channel></rss>`;
+
+  async function stored(xml: string, path = dbPath()) {
+    const { result } = await auditRun(board, (url) => (url === feedUrl ? xml : undefined), path);
+    const db = openDatabase(path);
+    try {
+      const rows = db
+        .query(
+          `SELECT id, source_id, title, company, url, source_url, location, category, tags,
+                  fingerprint, title_normalized, is_duplicate FROM jobs ORDER BY id`,
+        )
+        .all() as Array<Record<string, string | number | null>>;
+      const search = db.query(
+        "SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'title:(r AND d AND rigger) AND company:pylos NOT amp'",
+      );
+      return { result, rows, found: search.all().length };
+    } finally {
+      db.close();
+    }
+  }
+
+  const read = {
+    title: "R&D Rigger",
+    company: "Row & Sail <Pylos>",
+    url: TEXT.link,
+    source_url: TEXT.guid,
+    location: "Pylos & Ithaca, Greece & Isles",
+    category: TEXT.category,
+    tags: JSON.stringify(["r&d", "knots & oars"]),
+    fingerprint: computeFingerprint("Row & Sail <Pylos>", "R&D Rigger"),
+    title_normalized: "rdrigger",
+  };
+
+  test.each([
+    ["CDATA", cdata],
+    ["named references", Bun.escapeHTML],
+    ["decimal references", numbered((code) => `&#${code};`)],
+    ["hexadecimal references", numbered((code) => `&#x${code.toString(16)};`)],
+    ["two CDATA sections", (text: string) => cdata(text.slice(0, 5)) + cdata(text.slice(5))],
+    [
+      "CDATA and references",
+      (text: string) => cdata(text.slice(0, 5)) + Bun.escapeHTML(text.slice(5)),
+    ],
+  ])("%s: every field is stored as a reader sees it, under the id as written", async (_, write) => {
+    const sent = fields(write);
+    const { rows, result, found } = await stored(feed(sent));
+
+    // `parseRssItems` is what gave the id before, so a stored job keeps it.
+    const [{ guid }] = parseRssItems(feed(sent));
+    expect(rows).toEqual([expect.objectContaining({ ...read, source_id: guid })]);
+    expect(result).toMatchObject({ status: "ok", jobs_found: 1, jobs_new: 1, errors: [] });
+    expect(found).toBe(1);
+  });
+
+  const { guid: _guid, ...unguided } = TEXT;
+  const { link: _link, ...untitled } = unguided;
+  const { guid, link, title } = fields(Bun.escapeHTML) as Record<string, string>;
+  const [company, role] = title.split(": ");
+  test.each([
+    ["guid, escaped", fields(Bun.escapeHTML), guid],
+    ["guid, in CDATA", fields(cdata), TEXT.guid],
+    ["link, escaped", fields(Bun.escapeHTML, unguided), link],
+    ["link, in CDATA", fields(cdata, unguided), TEXT.link],
+    ["link after an empty guid", { ...fields(Bun.escapeHTML), guid: "" }, link],
+    ["company and title, escaped", fields(Bun.escapeHTML, untitled), `${company}-${role}`],
+    ["company and title, in CDATA", fields(cdata, untitled), "Row & Sail <Pylos>-R&D Rigger"],
+  ])("a job stored before under its %s is updated, not added again", async (_, sent, id) => {
+    const path = dbPath();
+    const db = openDatabase(path);
+    try {
+      // The row as it was stored before: every field with the escaping it was sent with.
+      ingestJobs(db, [
+        {
+          source: "weworkremotely",
+          source_id: id,
+          title: role,
+          company,
+          url: sent.link && link,
+          source_url: sent.guid ? guid : sent.link && link,
+          location: "Pylos &amp; Ithaca",
+          category: "Rigging &amp; Sails",
+          tags: ["r&amp;d"],
+        },
+      ]);
+      db.run("UPDATE jobs SET review_status = 'shortlisted', reviewed_at = '2026-07-11'");
+    } finally {
+      db.close();
+    }
+    const { rows, result } = await stored(feed(sent), path);
+
+    expect(result).toMatchObject({ jobs_new: 0, jobs_updated: 1 });
+    const { title, company: employer, location, fingerprint } = read;
+    expect(rows).toEqual([
+      expect.objectContaining({
+        id: 1,
+        source_id: id,
+        title,
+        company: employer,
+        location,
+        fingerprint,
+      }),
+    ]);
+    // Ingestion never changes these two on a stored row.
+    expect(rows[0]).toMatchObject({ category: "Rigging &amp; Sails", tags: '["r&amp;d"]' });
+    expect(String(rows[0].url ?? "") + String(rows[0].source_url ?? "")).not.toContain("a=1&amp;");
+  });
+
+  test("the same job on another board is recognised as a duplicate", async () => {
+    const path = dbPath();
+    const db = openDatabase(path);
+    try {
+      ingestJobs(db, [
+        { source: "remotive", source_id: "7", title: read.title, company: read.company },
+      ]);
+    } finally {
+      db.close();
+    }
+    const { rows } = await stored(feed(fields(Bun.escapeHTML)), path);
+
+    expect(rows.map((row) => row.fingerprint)).toEqual([read.fingerprint, read.fingerprint]);
+    expect(rows.map((row) => row.is_duplicate).sort()).toEqual([0, 1]);
+  });
+
+  test("text that is escaped twice is decoded once", async () => {
+    const { rows } = await stored(feed(fields((text) => Bun.escapeHTML(Bun.escapeHTML(text)))));
+
+    expect(rows[0]).toMatchObject({
+      title: "R&amp;D Rigger",
+      company: "Row &amp; Sail &lt;Pylos&gt;",
+      url: Bun.escapeHTML(TEXT.link),
+    });
+  });
+
+  test("a malformed item keeps its text and does not shift the ones after it", async () => {
+    const { rows, result } = await stored(
+      feed(
+        { title: "Row & Sail: Oar <maker &amp; mender", guid: "a&amp;1" },
+        { title: "No company &amp; no job", guid: "a&amp;2" },
+        { title: "Ithaca &amp; Co: <![CDATA[Cook", guid: "a&amp;3" },
+        { title: "Pylos &amp; Sons: Cook &oar; &#0;", guid: "a&amp;4" },
+      ),
+    );
+
+    expect(rows.map((row) => [row.source_id, row.company, row.title, row.source_url])).toEqual([
+      ["a&amp;1", "Row & Sail", "Oar <maker &amp; mender", "a&1"],
+      ["a&amp;3", "Ithaca &amp; Co", "<![CDATA[Cook", "a&3"],
+      ["a&amp;4", "Pylos & Sons", "Cook &oar; &#0;", "a&4"],
+    ]);
+    expect(result.errors).toEqual([expect.stringContaining("1 posting(s) carried no company")]);
   });
 });
 

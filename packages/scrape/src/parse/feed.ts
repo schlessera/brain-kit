@@ -15,6 +15,8 @@
  * `parseRssItemsWithHtmlDescription` reads the same items and gives the HTML that
  * `description` carries (#1816). The other fields stay escaped there too: a
  * caller may already store a `guid` or a `link` as it is written.
+ * `parseRssItemsDecoded` undoes the escaping of every field (#6912). Only this
+ * parser can: once CDATA is unwrapped, nothing says whether `&amp;` was escaped.
  */
 
 /** One feed item, as a flat map of tag name to text content. */
@@ -54,10 +56,10 @@ function decodeXml(text: string): string {
 }
 
 /**
- * The HTML in a `description`. Text outside CDATA is unescaped, unless it holds
- * a `<`: then the feed wrote its markup straight in, and it is HTML already.
+ * What a value says: text in CDATA as it is, text outside it unescaped. If that
+ * holds a `<`, the feed wrote markup straight in and nothing in it is escaped.
  */
-function descriptionHtml(value: string): string {
+function decodeValue(value: string): string {
   const [head, ...sections] = value.split("<![CDATA[");
   if (head.includes("<")) return value;
   let html = decodeXml(head);
@@ -80,7 +82,7 @@ function descriptionHtml(value: string): string {
  * A value that is one CDATA section is unwrapped. Any other XML escaping stays.
  */
 export function parseRssItems(xml: string): FeedItem[] {
-  return readItems(xml, unwrapCdata);
+  return readItems(xml, unwrapCdata, (url) => url);
 }
 
 /**
@@ -89,10 +91,28 @@ export function parseRssItems(xml: string): FeedItem[] {
  * result. A function of its own, so `parseRssItems` stays usable in `map`.
  */
 export function parseRssItemsWithHtmlDescription(xml: string): FeedItem[] {
-  return readItems(xml, descriptionHtml);
+  return readItems(
+    xml,
+    (value, name) => (name === "description" ? decodeValue(value) : unwrapCdata(value)),
+    (url) => url,
+  );
 }
 
-function readItems(xml: string, readDescription: (value: string) => string): FeedItem[] {
+/**
+ * `parseRssItems`, with the XML escaping of every value undone once, so each is
+ * what the feed says however it wrote it. `description` is its HTML. The items
+ * are the same ones in the same order: read an identity that was stored as it
+ * was written, such as a `guid`, from the item at the same index there.
+ */
+export function parseRssItemsDecoded(xml: string): FeedItem[] {
+  return readItems(xml, decodeValue, decodeXml);
+}
+
+function readItems(
+  xml: string,
+  readValue: (value: string, name: string) => string,
+  readUrl: (attribute: string) => string,
+): FeedItem[] {
   const items: FeedItem[] = [];
   // The tag may carry attributes, and a quoted one may hold a `>`. `<items>`
   // and `<item-foo>` are other elements.
@@ -107,15 +127,14 @@ function readItems(xml: string, readDescription: (value: string) => string): Fee
     let tagMatch: RegExpExecArray | null;
     while ((tagMatch = tagRegex.exec(itemXml)) !== null) {
       const name = tagMatch[1].replace(":", "_");
-      const value = tagMatch[2].trim();
-      item[name] = name === "description" ? readDescription(value) : unwrapCdata(value);
+      item[name] = readValue(tagMatch[2].trim(), name);
     }
 
     const selfClosingRegex = /<([\w:-]+)\s+([^>]*?)\/>/g;
     let scMatch: RegExpExecArray | null;
     while ((scMatch = selfClosingRegex.exec(itemXml)) !== null) {
       const urlMatch = scMatch[2].match(/url="([^"]+)"/);
-      if (urlMatch) item[`${scMatch[1].replace(":", "_")}_url`] = urlMatch[1];
+      if (urlMatch) item[`${scMatch[1].replace(":", "_")}_url`] = readUrl(urlMatch[1]);
     }
 
     items.push(item);
