@@ -163,6 +163,13 @@ async function ready(root: BrainUiRoot) {
   // Whatever else was asked has been answered too.
   wire.send(JSON.stringify({ type: "ping", probeId: `end-${wires.length}` }));
   await until(() => wire.got("pong").length > 0, "the pong");
+  // The page asks the host's list whether its chats are still there, and holds
+  // what the new socket says about them until that answer. It is no socket frame.
+  // A host without a hello names no login, so there the check stays open.
+  await until(
+    () => age === "without a hello" || root.stores.deletions.getState().validating.size === 0,
+    "the chat check",
+  );
   return wire;
 }
 async function reconnect(root: BrainUiRoot) {
