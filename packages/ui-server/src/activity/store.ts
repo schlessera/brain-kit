@@ -727,10 +727,15 @@ export function createActivityStore(
       from = changeIdRow.one(rows.at(-1)).change_id;
     }
   }
-  /** Close one run of a sweep. A damaged row stops that run's closing, not the sweep's. */
+  /**
+   * Close one run of a sweep. A damaged row stops that run's closing, not the
+   * sweep's. The run closes whole or stays open whole, in its own savepoint:
+   * one with its spans ended and no rollup would never be swept again, so it
+   * would be missing from the totals after a repair too.
+   */
   function sweepRunInTx(runId: string, outcome: SpanOutcome, reason: string): number {
     try {
-      return closeRunInTx(runId, outcome, reason);
+      return db.transaction(() => closeRunInTx(runId, outcome, reason))();
     } catch (error) {
       leaveOut(error, skipped, { "run.id": runId });
       return 0;

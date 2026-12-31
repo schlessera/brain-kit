@@ -137,19 +137,59 @@ describe("activity store", () => {
     db.close();
   });
 
-  test("the boot sweep closes every other run", () => {
-    const { db, store, reported } = setup();
-    for (const run of ["aeolus", "circe", "scylla"]) start(store, run);
-    damageSpan(db, "circe");
-    store.sweepOwnOrphans();
-    const open = db.query("SELECT run_id FROM activity_spans WHERE outcome IS NULL").all();
-    const rolledUp = db.query("SELECT run_id FROM activity_run_rollups ORDER BY run_id").all();
-    expect(open).toEqual([]);
-    // The damaged run cannot be summed, so it has no rollup and the log says why.
-    expect(rolledUp).toEqual([{ run_id: "aeolus" }, { run_id: "scylla" }]);
-    expect(reported()).toEqual(["input_tokens"]);
-    db.close();
-  });
+  test.each(["boot", "stale"] as const)(
+    "the %s sweep closes every other run, and the damaged one whole once it is repaired",
+    (sweep) => {
+      const { db, store, log, reported } = setup();
+      for (const run of ["aeolus", "circe", "scylla"]) {
+        start(store, run);
+        store.startSpan({
+          spanId: `${run}:tool`,
+          runId: run,
+          parentSpanId: `${run}:root`,
+          name: "execute_tool",
+          kind: "tool",
+          origin: "session",
+          startedAt: NOW,
+        });
+      }
+      db.query(
+        "UPDATE activity_spans SET input_tokens = 7, cost_usd = 0.5 WHERE kind = 'turn'",
+      ).run();
+      // Another host's runs are the ones a stale sweep takes.
+      const sweeper = sweep === "boot" ? store : createActivityStore(db, { writer: "other", log });
+      const run = () =>
+        sweep === "boot" ? sweeper.sweepOwnOrphans() : sweeper.sweepStale(0, NOW + 1_000);
+      const spansOf = () =>
+        db.query("SELECT * FROM activity_spans WHERE run_id = 'circe' ORDER BY span_id").all();
+      const changes = () =>
+        db.query("SELECT COUNT(*) AS n FROM activity_changes WHERE run_id = 'circe'").get();
+      const rolledUp = () =>
+        db
+          .query("SELECT run_id, outcome, input_tokens FROM activity_run_rollups ORDER BY run_id")
+          .all();
+      const total = () =>
+        db.query("SELECT SUM(input_tokens) AS tokens FROM activity_run_rollups").get();
+      const closed = (run_id: string) => ({ run_id, outcome: "interrupted", input_tokens: 7 });
+
+      damageSpan(db, "circe", "cache_read_tokens");
+      const before = { spans: spansOf(), changes: changes() };
+      expect(run()).toBe(4);
+      expect(rolledUp()).toEqual([closed("aeolus"), closed("scylla")]);
+      // Nothing of the damaged run's closing stays, however often it is tried.
+      expect(run()).toBe(0);
+      expect({ spans: spansOf(), changes: changes() }, "DAMAGED_RUN_OPEN_WHOLE").toEqual(before);
+      expect(total()).toEqual({ tokens: 14 });
+
+      db.query("UPDATE activity_spans SET cache_read_tokens = NULL WHERE run_id = 'circe'").run();
+      expect(run(), "REPAIRED_RUN_SWEPT").toBe(2);
+      expect(rolledUp()).toEqual([closed("aeolus"), closed("circe"), closed("scylla")]);
+      expect(total()).toEqual({ tokens: 21 });
+      expect(run()).toBe(0);
+      expect(reported()).toEqual(["cache_read_tokens"]);
+      db.close();
+    },
+  );
 
   test("the boot sweep still quarantines a lifecycle record that is not text", () => {
     const { db, store } = setup();

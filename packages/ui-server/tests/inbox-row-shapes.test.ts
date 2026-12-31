@@ -5,8 +5,9 @@
  * qualified.
  */
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { Hono } from "hono";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RowShapeError } from "@schlessera/brain-common/internal/sqlite-rows";
@@ -17,7 +18,10 @@ import { ProviderThreadRefusedError } from "../src/brain/provider-mask-refusal.j
 import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import type { InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
+import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
+import { createPrincipal } from "../src/db/principals.js";
+import { createShareRoutes } from "../src/routes/share.js";
 import type { BrainClient } from "../src/brain/client.js";
 import { enforceInboxActionCap, sweepInboxLifecycle } from "../src/inbox/actions.js";
 import { createHygieneReview } from "../src/inbox/hygiene-review.js";
@@ -30,6 +34,7 @@ import { admitOriginThread, recordInboxProvenance } from "../src/inbox/provenanc
 import { createInboxStore } from "../src/inbox/store.js";
 import { registerInboxWrites } from "../src/inbox/write-runtime.js";
 import { completedCallsForRun } from "../src/inbox/yield.js";
+import { until } from "../../../tests/helpers/until.js";
 import { openTestSqliteWriter } from "./helpers/seed-ui-db.js";
 
 const NOW = Date.UTC(2026, 6, 12, 9);
@@ -198,6 +203,86 @@ test("a damaged intake receipt never frees its staged arrival for removal", asyn
     NOW * 2,
   );
   expect(() => intake.protectedIds()).toThrow(RowShapeError);
+});
+
+test("a share recorded beside a damaged receipt is answered, and cleanup resumes after the repair", async () => {
+  const { root, db } = setup();
+  const errors: string[] = [];
+  const log = {
+    emit: (record: LogRecord) => void errors.push(`${record.body}: ${record.attributes?.error}`),
+  } as unknown as Logger;
+  const intake = createInboxIntake(db, root, log);
+  cleanup.push(() => intake.close());
+  const principal = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus",
+    ttlSeconds: 86_400,
+  });
+  const app = new Hono<AppEnv>()
+    .use(async (c, next) => {
+      c.set("principal", principal);
+      await next();
+    })
+    .route(
+      "/",
+      createShareRoutes({ brainRoot: root, allowedOrigins: [], trustProxy: false, log, intake }),
+    );
+  const share = async (text: string) => {
+    const body = new FormData();
+    body.set("text", text);
+    const response = await app.request("/share", { method: "POST", body });
+    return { status: response.status, body: (await response.json()) as { id?: string } };
+  };
+  const staging = join(root, SHARE_STAGING_DIR);
+  const staged = () => readdirSync(staging).sort();
+  const expired = (name: string) => {
+    mkdirSync(join(staging, name), { recursive: true });
+    utimesSync(join(staging, name), new Date(0), new Date(0));
+  };
+  // One arrival nobody claims any more, and one whose claim cannot be read.
+  expired("unclaimed");
+  expired("staging-circe");
+  damage(
+    db,
+    `INSERT INTO inbox_intake_receipts
+       (staging_id, source, principal_id, dedup_key, content_hash, created_at, reconcile_after, state)
+     VALUES (?, 'share', 'odysseus', 'key', 'hash', 1, ?, 'preparing')`,
+    Buffer.from("staging-circe"),
+    Date.now() * 2,
+  );
+  const failed =
+    'share staging prune failed: The intake receipt row\'s column "staging_id" must be text, but it is a blob.';
+  const start = Date.now();
+  const clock = spyOn(Date, "now");
+  cleanup.push(() => clock.mockRestore());
+  const later = (minutes: number) => clock.mockImplementation(() => start + minutes * 60_000);
+
+  later(0);
+  const first = await share("The raft is ready.");
+  expect(first.status, "RECORDED_SHARE_ANSWERED").toBe(201);
+  // The same share again is the same arrival; another is its own.
+  expect(await share("The raft is ready.")).toEqual(first);
+  const second = await share("The mast is stepped.");
+  expect(second.status).toBe(201);
+  later(11);
+  const third = await share("The sail is bent on.");
+  expect(third.status).toBe(201);
+  const arrivals = [first, second, third].map((answer) => answer.body.id!);
+  expect(staged(), "NOTHING_PRUNED").toEqual(["staging-circe", "unclaimed", ...arrivals].sort());
+  // Once for each interval, not for each share.
+  expect(errors).toEqual([failed, failed]);
+
+  // A receipt's identifier never changes in place, so a readable copy replaces it.
+  db.run(`INSERT INTO inbox_intake_receipts
+            (staging_id, source, principal_id, dedup_key, content_hash, created_at, reconcile_after, state)
+          SELECT CAST(staging_id AS TEXT), source, principal_id, dedup_key, content_hash, created_at, reconcile_after, state
+            FROM inbox_intake_receipts WHERE typeof(staging_id) = 'blob'`);
+  db.run("DELETE FROM inbox_intake_receipts WHERE typeof(staging_id) = 'blob'");
+  later(22);
+  expect((await share("The raft is ready.")).body.id).toBe(first.body.id);
+  await until(() => !staged().includes("unclaimed"));
+  expect(staged()).toEqual(["staging-circe", ...arrivals].sort());
+  expect(errors).toHaveLength(2);
 });
 
 /** The columns a log says were damaged, in order. */
