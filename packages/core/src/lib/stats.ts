@@ -29,8 +29,11 @@ import { nullable, number, rowShape, text } from "@schlessera/brain-common/inter
 const countRow = rowShape("count", { count: number });
 const tableRow = rowShape("table definition", { name: text, sql: nullable(text) });
 const typeCountRow = rowShape("type count", { type: text, count: number });
-const statusCountRow = rowShape("status count", { status: text, count: number });
-const relevanceCountRow = rowShape("relevance count", { relevance: text, count: number });
+const statusCountRow = rowShape("status count", { status: nullable(text), count: number });
+const relevanceCountRow = rowShape("relevance count", {
+  relevance: nullable(text),
+  count: number,
+});
 const idRow = rowShape("id", { id: number });
 
 export interface StatsThresholds {
@@ -395,8 +398,8 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
   return {
     documents: docCount,
     byType: Object.fromEntries(typeBreakdown.map((r) => [r.type, r.count])),
-    byStatus: Object.fromEntries(statusBreakdown.map((r) => [r.status, r.count])),
-    byRelevance: Object.fromEntries(relevanceBreakdown.map((r) => [r.relevance, r.count])),
+    byStatus: Object.fromEntries(statusBreakdown.map((r) => [String(r.status), r.count])),
+    byRelevance: Object.fromEntries(relevanceBreakdown.map((r) => [String(r.relevance), r.count])),
     tags: tagCount,
     links: linkCount,
     brokenLinks,

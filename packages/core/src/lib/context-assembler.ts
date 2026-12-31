@@ -17,7 +17,7 @@ import {
 } from "./chunker.js";
 import { blocksWithCode, topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
 import { chunkMatchLinesByIds, hybridSearch } from "./search-engine.js";
-import type { ChunkMatch, SearchResult } from "./types.js";
+import type { ChunkMatch, IndexedResult } from "./types.js";
 import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 
 const pathRow = rowShape("path", { path: text });
@@ -282,7 +282,7 @@ function blockSafe(text: string): string {
 
 /** A hit's one-line header. Every field is flattened to one line, so a
  * multiline title or summary cannot open a section of its own. */
-function hitHeader(result: SearchResult): string {
+function hitHeader(result: IndexedResult): string {
   const facts = [`(${oneLine(result.path)})`];
   if (result.updated) facts.push(`updated ${oneLine(result.updated.slice(0, 10))}`);
   if (result.status) facts.push(oneLine(result.status));
@@ -583,7 +583,7 @@ export async function assembleContext(
     // on the budget, and only the budget left after all of them grows each
     // one, in rank order, into its best chunk's section. A hit whose section
     // would fit a larger budget therefore never pushes out a later hit.
-    const placedHits: Array<{ result: SearchResult; index: number }> = [];
+    const placedHits: Array<{ result: IndexedResult; index: number }> = [];
     for (const result of results) {
       if (included.has(result.path)) continue;
       if (budget < BUDGET_FLOOR) {
@@ -1139,7 +1139,7 @@ interface HitSection {
  * longer holds the chunk.
  */
 function hitSection(
-  result: SearchResult,
+  result: IndexedResult,
   best: ChunkMatch,
   matchLine: string | null,
   read: SourceReader,

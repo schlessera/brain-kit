@@ -50,7 +50,11 @@ const undescribedAssetRow = rowShape("undescribed asset", {
 });
 const documentIdRow = rowShape("document id", { document_id: number });
 const descriptionRow = rowShape("asset description", { content: text, content_hash: text });
-/** Every column of an asset's document and of its chunk, as any reader may take them. */
+/**
+ * Every column of an asset's document and of its chunk, as `assetRowWriter` leaves them:
+ * a row that differs is written again. It never leaves `status` or `relevance` NULL,
+ * which readers accept.
+ */
 const storedAssetRow = rowShape("asset", {
   path: text,
   title: text,

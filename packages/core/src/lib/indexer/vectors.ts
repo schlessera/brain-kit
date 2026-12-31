@@ -54,7 +54,7 @@ const staleFilterRow = rowShape("stale vector filter", {
 const tableRow = rowShape("table definition", { sql: text });
 const embeddedChunkRow = rowShape("embedded chunk", {
   content: text,
-  status: text,
+  status: nullable(text),
   type: text,
   path: text,
 });

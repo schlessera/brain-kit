@@ -14,12 +14,16 @@ import { join } from "path";
 import { upcomingDeadlines } from "../src/lib/briefing-reads";
 import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
+import { runGraphPrecompute } from "../src/lib/graph/precompute";
 import { getClusterGraph, getGraphStats } from "../src/lib/graph/queries";
 import { indexAll } from "../src/lib/indexer";
 import { classifyContent } from "../src/lib/ingestion";
+import { loadAuditDocs } from "../src/lib/auditor";
 import { lineSearch } from "../src/lib/line-search";
+import { listDocuments, searchDocuments } from "../src/lib/ops/read";
 import { filterSearch, hybridSearch } from "../src/lib/search-engine";
 import type { EmbeddingProvider } from "../src/lib/seams";
+import { collectStats } from "../src/lib/stats";
 import { checkIndexDrift } from "../src/lib/validate";
 import { listIndexDocuments } from "../src/queries/index";
 import { cleanup, makeTempBrain } from "./cli-harness";
@@ -155,6 +159,139 @@ describe("a damaged index row", () => {
   });
 });
 
+/**
+ * `documents.status` and `documents.relevance` may be NULL: the table allows it
+ * and the listing, its output schema and the queries API all answer null.
+ */
+describe("a document without a status or relevance", () => {
+  const RAFT = "projects/active/raft/status.md";
+  const unset = `UPDATE documents SET status = NULL, relevance = NULL WHERE path = '${RAFT}'`;
+  const NULLS = { path: RAFT, status: null, relevance: null };
+  const only = <T extends { path: string }>(results: T[]) =>
+    results.filter((result) => result.path === RAFT);
+
+  test("is listed with nulls once archives are included, and left out before", async () => {
+    await damaged(unset, (db) => {
+      const all = { includeArchived: true, limit: 500 };
+      expect(only(filterSearch(db, all))).toEqual([expect.objectContaining(NULLS)]);
+      expect(only(listDocuments(db, all).documents)).toEqual([expect.objectContaining(NULLS)]);
+      expect(filterSearch(db, all)).toHaveLength(
+        Number(Object.values(db.query("SELECT COUNT(*) AS n FROM documents").get() as object)[0]),
+      );
+      const current = filterSearch(db, { limit: 500 });
+      expect(current.length).toBeGreaterThan(0);
+      expect(only(current)).toEqual([]);
+      expect(only(filterSearch(db, { ...all, relevance: "primary" }))).toEqual([]);
+    });
+  });
+
+  test("is found by its text and by its exact title", async () => {
+    await damaged(unset, async (db, root) => {
+      const { title } = db.query("SELECT title FROM documents WHERE path = ?").get(RAFT) as {
+        title: string;
+      };
+      const ctx = await initContext({ root });
+      const input = {
+        mode: "fts" as const,
+        includeArchived: true,
+        assetsOnly: false,
+        limit: 50,
+        upcoming: false,
+      };
+      for (const query of ["raft timber", title]) {
+        const { results, warnings } = await searchDocuments(
+          { db, brain: ctx, embeddings: undefined },
+          { ...input, query },
+        );
+        expect(warnings, query).toEqual([]);
+        expect(only(results), query).toEqual([expect.objectContaining(NULLS)]);
+      }
+      // The full-text index no longer knows the document: only its name does.
+      db.run("DELETE FROM documents_fts WHERE rowid = (SELECT id FROM documents WHERE path = ?)", [
+        RAFT,
+      ]);
+      db.run("INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')");
+      const named = await hybridSearch(db, { query: title, mode: "fts", includeArchived: true });
+      expect(named.warnings).toEqual([]);
+      expect(named.results[0]).toMatchObject(NULLS);
+    });
+  });
+
+  test("ranks as one of secondary relevance that is not a draft", async () => {
+    const score = (relevance: string, status: string) =>
+      damaged(
+        `UPDATE documents SET relevance = ${relevance}, status = ${status} WHERE path = '${RAFT}'`,
+        async (db) => {
+          const { results } = await hybridSearch(db, {
+            query: "raft timber",
+            mode: "fts",
+            rerank: "heuristic",
+            includeArchived: true,
+            now: new Date("2026-07-12T00:00:00Z"),
+            limit: 50,
+          });
+          return only(results)[0]!.score;
+        },
+      );
+    const unranked = await score("NULL", "NULL");
+    expect(unranked).toBeCloseTo(await score("'secondary'", "'active'"), 4);
+    expect(unranked).toBeLessThan(await score("'primary'", "'active'"));
+    expect(unranked).toBeGreaterThan(await score("'historical'", "'active'"));
+  });
+
+  test("is counted, audited and placed in the graph", async () => {
+    await damaged(unset, async (db, root, dbPath) => {
+      const { taxonomy } = await initContext({ root });
+      const stats = await collectStats(db, { root, dbPath, taxonomy, config: null });
+      expect(stats.byStatus).toMatchObject({ null: 1 });
+      expect(stats.byRelevance).toMatchObject({ null: 1 });
+      expect(only(loadAuditDocs(db))).toEqual([expect.objectContaining(NULLS)]);
+      runGraphPrecompute(db, { root, taxonomy });
+      expect(only(getClusterGraph(db).nodes)).toHaveLength(1);
+    });
+  });
+
+  test.each(["status", "relevance"])("is not one whose %s is damaged", async (column) => {
+    const refused = (row: string) => refusal(row, column, "text or null", "a blob");
+    await damaged(
+      `UPDATE documents SET ${column} = CAST('primary' AS BLOB) WHERE path = '${RAFT}'`,
+      async (db, root, dbPath) => {
+        const { taxonomy } = await initContext({ root });
+        const all = { includeArchived: true, limit: 500 };
+        expect(() => filterSearch(db, all)).toThrow(refused("search result"));
+        const found = await hybridSearch(db, { ...all, query: "raft timber", mode: "fts" });
+        expect(found).toEqual({
+          results: [],
+          warnings: [expect.stringContaining(refused("search result"))],
+        });
+        expect(() => loadAuditDocs(db)).toThrow(refused("audit doc"));
+        const counted = collectStats(db, { root, dbPath, taxonomy, config: null });
+        let failure: unknown;
+        await counted.catch((error) => (failure = error));
+        expect(String(failure)).toContain(refused(`${column} count`));
+        if (column === "status")
+          expect(() => runGraphPrecompute(db, { root, taxonomy })).toThrow(refused("graph node"));
+        // A column that is not there is named too, never read as NULL.
+        db.run(`DROP INDEX idx_documents_${column}`);
+        db.run(`ALTER TABLE documents RENAME COLUMN ${column} TO former`);
+        expect(() => filterSearch(db, all)).toThrow(`no such column: d.${column}`);
+      },
+    );
+  });
+});
+
+test("a document without an asset type stops an index run before it deletes anything", async () => {
+  await damaged("UPDATE documents SET asset_type = NULL", async (db, root) => {
+    const { taxonomy } = await initContext({ root });
+    const count = () => db.query("SELECT COUNT(*) AS n FROM documents").get();
+    const before = count();
+    let failure: unknown;
+    await indexAll(db, { root, taxonomy, quiet: true }).catch((error) => (failure = error));
+    expect(String(failure)).toContain(refusal("indexed document", "asset_type", "text", "null"));
+    expect(count()).toEqual(before);
+  });
+});
+
 describe.skipIf(!vecAvailable)("vector rows", () => {
   async function embedded<T>(read: (db: Database, root: string) => Promise<T>): Promise<T> {
     const root = makeTempBrain();
@@ -184,6 +321,50 @@ describe.skipIf(!vecAvailable)("vector rows", () => {
           `vector search failed: ${refusal("chunk", "start_line", "a number or null", "text")}`,
         ],
       });
+    });
+  });
+
+  test("a document without a status or relevance is found by its vector", async () => {
+    await embedded(async (db) => {
+      db.run("UPDATE documents SET status = NULL, relevance = NULL");
+      for (const mode of ["vector", "hybrid"] as const) {
+        const { warnings, results } = await hybridSearch(
+          db,
+          { query: "raft", mode, includeArchived: true, limit: 3 },
+          { embeddings: fakeEmbeddingProvider() },
+        );
+        expect(warnings, mode).toEqual([]);
+        expect(results, mode).toHaveLength(3);
+        for (const result of results)
+          expect(result, mode).toMatchObject({ status: null, relevance: null });
+      }
+      db.run("UPDATE documents SET relevance = CAST('primary' AS BLOB)");
+      const refused = await hybridSearch(
+        db,
+        { query: "raft", mode: "vector", includeArchived: true, limit: 3 },
+        { embeddings: fakeEmbeddingProvider() },
+      );
+      expect(refused).toEqual({
+        results: [],
+        warnings: [
+          `vector search failed: ${refusal("vector hit", "relevance", "text or null", "a blob")}`,
+        ],
+      });
+    });
+  });
+
+  test("a document without a status gets its vector, as one that is not archived", async () => {
+    await embedded(async (db, root) => {
+      const before = db.query("SELECT COUNT(*) AS n FROM vec_chunks").get();
+      db.run("UPDATE documents SET status = NULL WHERE asset_type = 'markdown'");
+      db.run("DELETE FROM vec_chunks");
+      const { taxonomy } = await initContext({ root });
+      const provider = fakeEmbeddingProvider();
+      await indexAll(db, { root, taxonomy, quiet: true, embeddings: true, provider });
+      expect(db.query("SELECT COUNT(*) AS n FROM vec_chunks").get()).toEqual(before);
+      expect(db.query("SELECT DISTINCT is_archived FROM vec_chunks").all()).toEqual([
+        { is_archived: 0 },
+      ]);
     });
   });
 

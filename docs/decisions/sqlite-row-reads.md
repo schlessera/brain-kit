@@ -90,6 +90,13 @@ column, config, requests and pipe frames.
    allows it and a writer leaves it empty, or a join or aggregate produces it.
    Correct the row type when it says otherwise. Do not loosen a column to get
    past a failure without finding out who wrote the value.
+   `documents.status` and `documents.relevance` are nullable: the listing and its
+   output schema answer null for them. The indexer refuses a NULL
+   `documents.asset_type`, though the table allows it: an index run would take
+   that row for a deleted file.
+   The exported `SearchResult` type still says text for both, so internal readers use
+   `IndexedResult` (`packages/core/src/lib/types.ts`). Changing the exported type is
+   a contract change of its own.
 4. Use `oneOf` for a closed set the code branches on. Use `text` for a set that
    users or a later version can extend, such as a document type.
 5. Choose what a mismatch stops:

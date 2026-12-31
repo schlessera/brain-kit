@@ -9,7 +9,7 @@ const graphNodeRow = rowShape<GraphNodeRecord>("graph node", {
   path: text,
   title: text,
   type: text,
-  status: text,
+  status: nullable(text),
   updated: text,
 });
 const linkRow = rowShape("link", {
