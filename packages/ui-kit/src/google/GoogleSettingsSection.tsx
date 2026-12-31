@@ -443,7 +443,7 @@ function AccountCard({
                   label="Purge and disconnect…"
                   tone="danger"
                   size="sm"
-                  block={false}
+                  center
                   reach
                   onClick={onOpenDisconnect}
                 />
@@ -480,7 +480,7 @@ function AccountCard({
               label="Disconnect…"
               tone="quiet"
               size="sm"
-              block={false}
+              center
               reach
               ariaLabel={`Disconnect ${account.email ?? "Google"}…`}
               onClick={onOpenDisconnect}
@@ -881,7 +881,7 @@ function Endpoints({
             icon="retry"
             tone="ghost"
             size="sm"
-            block={false}
+            center
             reach
             ariaDisabled={held}
             onClick={() => {

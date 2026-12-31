@@ -153,7 +153,9 @@ export function NodeCard(p: NodeCardProps) {
                 tone="meta"
                 style={{ marginLeft: 8 }}
                 onClick={() => {
-                  expandHost.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+                  expandHost.current
+                    ?.querySelector<HTMLElement>('button, [role="button"]')
+                    ?.focus();
                   (p.onRetry ?? p.onExpand)();
                 }}
               />

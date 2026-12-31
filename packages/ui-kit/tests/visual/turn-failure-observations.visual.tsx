@@ -283,10 +283,9 @@ for (const theme of ["dark", "light"])
         resetsAt: NOW + 3250,
       });
       const card = cards()[0];
-      expect(
-        action(card, "Retry")?.getAttribute("aria-disabled"),
-        "future reset disables Retry",
-      ).toBe("true");
+      expect(action(card, "Retry")?.hasAttribute("disabled"), "future reset disables Retry").toBe(
+        true,
+      );
       expect(action(card, "Retry")?.textContent?.trim()).toBe("Retry · in 4s");
       await userEvent.click(action(card, "Retry")!, { force: true });
       expect(retryFrames()).toHaveLength(0);
@@ -302,15 +301,15 @@ for (const theme of ["dark", "light"])
         path: `../../.vitest-attachments/failure-observations/waiting-${width}-${theme}.png`,
       });
       advance(2249);
-      expect(action(card, "Retry")?.getAttribute("aria-disabled")).toBe("true");
+      expect(action(card, "Retry")?.hasAttribute("disabled")).toBe(true);
       advance(1);
       expect(cards()[0], "expiry does not remount the failure card").toBe(card);
       expect(action(card, "Retry")?.textContent?.trim()).toBe("Retry");
-      expect(action(card, "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
+      expect(action(card, "Retry")?.hasAttribute("disabled")).toBe(false);
       expect(el.querySelectorAll('[role="alert"]')).toHaveLength(1);
       expect(announcement!.textContent).toBe(announced);
       expect(overflowing(el).filter((line) => !line.includes("bk-sr"))).toEqual([]);
-      for (const button of card.querySelectorAll<HTMLElement>('[role="button"]'))
+      for (const button of card.querySelectorAll<HTMLElement>('button, [role="button"]'))
         expect(button.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       await page.screenshot({
         element: el,
@@ -363,9 +362,9 @@ for (const theme of ["dark", "light"])
           resetsAt,
         );
         expect(
-          action(cards()[0], "Retry")?.getAttribute("aria-disabled"),
+          action(cards()[0], "Retry")?.hasAttribute("disabled"),
           "replayed future reset disables Retry",
-        ).toBe("true");
+        ).toBe(true);
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry · in 3s");
         expect(host!.querySelector('[role="alert"]')).toBeNull();
         const previousRoot = root;
@@ -378,16 +377,16 @@ for (const theme of ["dark", "light"])
           root!.stores.chat.getState().buffers[SESSION].messages.at(-1)!.failure?.resetsAt,
         ).toBe(resetsAt);
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry · in 3s");
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).toBe("true");
+        expect(action(cards()[0], "Retry")?.hasAttribute("disabled")).toBe(true);
         expect(host!.querySelector('[role="alert"]')).toBeNull();
         advance(2249);
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).toBe("true");
+        expect(action(cards()[0], "Retry")?.hasAttribute("disabled")).toBe(true);
         advance(1);
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
+        expect(action(cards()[0], "Retry")?.hasAttribute("disabled")).toBe(false);
         replay(saved);
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
-        expect(action(cards()[0], "Retry")?.getAttribute("aria-disabled")).not.toBe("true");
+        expect(action(cards()[0], "Retry")?.hasAttribute("disabled")).toBe(false);
       });
 
     if (oneTheme(width) === theme)
@@ -458,7 +457,7 @@ for (const theme of ["dark", "light"])
         };
         flushSync(() => root!.stores.chat.getState().setTurnRetry(SESSION, pending));
         advance(2000);
-        expect(action(cards()[0], "Retrying")?.getAttribute("aria-disabled")).toBe("true");
+        expect(action(cards()[0], "Retrying")?.hasAttribute("disabled")).toBe(true);
         expect(retryFrames()).toHaveLength(0);
         flushSync(() =>
           socket.deliver({

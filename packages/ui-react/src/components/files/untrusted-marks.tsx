@@ -501,7 +501,7 @@ function Actions({ cancelRef, children }: { cancelRef: Ref<HTMLDivElement>; chil
     </div>
   );
 }
-/** The kit Button is a `role="button"` element, not a native button. */
+/** Native buttons (including the kit Button) and `role="button"` controls. */
 const CONTROL = '[role="button"], button';
 
 function PhaseLine({ phase }: { phase: DialogPhase }) {

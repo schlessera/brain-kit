@@ -748,7 +748,7 @@ for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply
     const edit = failure !== "timeout";
     if (edit) await userEvent.fill(draft, DRAFT);
     expect.soft(sheet.textContent).not.toContain("the rest of this chat (0 messages)");
-    expect.soft(start.element().getAttribute("aria-disabled")).toBe("true");
+    expect.soft(start.element().hasAttribute("disabled")).toBe(true);
     expect(sheet.textContent).toContain("Retry earlier messages");
     if (failure !== "timeout with late reply") {
       await retry.click();
@@ -769,7 +769,7 @@ for (const failure of ["SESSION_LOAD_ERROR", "timeout", "timeout with late reply
     flushSync(() => deliverPage(s, 100));
     expect(resumes(s)).toHaveLength(before + 1);
     expect(resumes(s).at(-1)?.beforeIndex).toBe(100);
-    expect(start.element().getAttribute("aria-disabled")).toBe("true");
+    expect(start.element().hasAttribute("disabled")).toBe(true);
     flushSync(() => deliverPage(s, 0, resumes(s).at(-1)!, true));
     await expect.poll(() => sheet.textContent).toContain("the rest of this chat (300 messages)");
     expect(resumes(s)).toHaveLength(before + 1);

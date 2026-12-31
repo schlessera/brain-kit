@@ -165,7 +165,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     if (view.filtering && entering.current) findHeading.current?.focus();
     if (!view.filtering && leaving.current) {
       leaving.current = false;
-      findButton.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+      findButton.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
     }
   }, [view.filtering]);
   useEffect(() => {
@@ -175,7 +175,8 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     entering.current = false;
   }, [view.filtering, view.loading, view.files]);
   useEffect(() => {
-    if (confirmBack) keepButton.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+    if (confirmBack)
+      keepButton.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
   }, [confirmBack]);
 
   function enterFind() {
@@ -402,7 +403,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
                           setConfirmBack(false);
                           requestAnimationFrame(() =>
                             backButton.current
-                              ?.querySelector<HTMLElement>('[role="button"]')
+                              ?.querySelector<HTMLElement>('button, [role="button"]')
                               ?.focus(),
                           );
                         }}

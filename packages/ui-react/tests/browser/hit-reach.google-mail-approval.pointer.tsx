@@ -37,7 +37,9 @@ for (const width of [320, 1280])
       </div>,
     );
     const buttons = [
-      ...scene.host.querySelectorAll<HTMLElement>("[data-kit-approval-actions] [role=button]"),
+      ...scene.host.querySelectorAll<HTMLElement>(
+        "[data-kit-approval-actions] :is(button, [role=button])",
+      ),
     ];
     expect(buttons).toHaveLength(4);
     // These are full-size buttons. Their paint can meet the size floor even

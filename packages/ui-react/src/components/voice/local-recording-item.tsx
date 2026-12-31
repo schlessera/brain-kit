@@ -27,7 +27,7 @@ export function LocalRecordingItem({
   const playback = useRef<{ url: string; revoke(): void } | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    if (confirm) keep.current?.querySelector<HTMLElement>("[role=button]")?.focus();
+    if (confirm) keep.current?.querySelector<HTMLElement>("button, [role=button]")?.focus();
   }, [confirm]);
   useEffect(() => {
     mounted.current = true;

@@ -436,9 +436,7 @@ test("Refreshing guidance and measurement preserves selection, review and focus 
   await settled();
   await button("Find large files").click();
   await button(/^Ithaca-harbor\.pdf, .*inspect$/).click();
-  await expect
-    .poll(() => button("Select file").element().getAttribute("aria-disabled"))
-    .not.toBe("true");
+  await expect.poll(() => button("Select file").element().hasAttribute("disabled")).toBe(false);
   await button("Select file").click();
   const measure = button("Measure again");
   await measure.click();

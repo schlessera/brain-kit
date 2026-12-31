@@ -138,7 +138,7 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
                 inline
                 style={{ marginLeft: 8 }}
                 onClick={() => {
-                  [...detailsHost.current!.querySelectorAll<HTMLElement>('[role="button"]')]
+                  [...detailsHost.current!.querySelectorAll<HTMLElement>('button, [role="button"]')]
                     .find((el) => el.getAttribute("aria-label") === actions.expandName)
                     ?.focus();
                   actions.retry();

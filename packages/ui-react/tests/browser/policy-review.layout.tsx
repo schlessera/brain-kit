@@ -41,7 +41,8 @@ function record(stage: string, detail: Record<string, unknown> = {}, owner = evi
     ...detail,
   });
 }
-const approvalSelector = '[data-policy-change] [data-kit-approval-actions] [role="button"]';
+const approvalSelector =
+  '[data-policy-change] [data-kit-approval-actions] :is(button, [role="button"])';
 // Turn admission and journal observation are the real host's serial durable
 // work: each journal write checkpoints SQLite's WAL and commits with
 // synchronous=FULL. One approval waits on about 37 fsyncs and the first
@@ -273,7 +274,7 @@ async function scene(width = 320, theme = "dark", zoom = 1, mode = "", rejectRec
       (event) => {
         const target =
           event.target instanceof Element
-            ? event.target.closest('[data-kit-approval-actions] [role="button"]')
+            ? event.target.closest('[data-kit-approval-actions] :is(button, [role="button"])')
             : null;
         if (target)
           sceneRecord("approval-native-event", {
@@ -548,7 +549,9 @@ for (const width of [320, 1280])
         await expect.poll(() => document.activeElement?.textContent).toBe("Read full policy diff");
         const approve = page.getByRole("button", { name: "Approve and write", exact: true });
         const controls = [
-          ...host.querySelectorAll<HTMLElement>('[data-kit-approval-actions] [role="button"]'),
+          ...host.querySelectorAll<HTMLElement>(
+            '[data-kit-approval-actions] :is(button, [role="button"])',
+          ),
         ];
         for (const control of controls) {
           expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);

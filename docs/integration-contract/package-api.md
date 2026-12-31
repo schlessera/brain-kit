@@ -3,6 +3,49 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+<a id="ui-kit-native-actionable-button-breaking-0470-1474"></a>
+
+## UI-kit native actionable Button (breaking, 0.47.0, #1474)
+
+`@schlessera/brain-ui-kit`'s `Button` (`Button`,
+`packages/ui-kit/src/primitives/Button.tsx`) renders a native `<button>` with
+`type="button"` by default and requires an action on every call. Decision
+record: [native-button.md](../decisions/native-button.md).
+
+- **Native element and refs (breaking):** `Button` renders `<button>` instead
+  of `<div role="button">`, forwards `ref` as `HTMLButtonElement`, and retains
+  `buttonRef?: Ref<HTMLButtonElement>` (both receive the same element).
+  Explicit `type="submit"` and `type="reset"` participate in native form
+  submission and reset; `type` is never inferred from surrounding markup.
+  Supported ARIA attributes, `data-*` attributes (never replacing
+  `data-bk-button`), `id`, `title`, `tabIndex` (ignored when `disabled`),
+  `autoFocus`, and native form attributes (`form`, `name`, `value`,
+  `formAction`, `formEncType`, `formMethod`, `formNoValidate`, `formTarget`)
+  forward to the `<button>`, with `ariaLabel` and `ariaDescribedBy` taking
+  precedence over raw `aria-label` and `aria-describedby`. Inert `disabled`
+  sets HTML `disabled` and omits `aria-disabled`; focusable explanatory
+  `ariaDisabled` sets `aria-disabled="true"` without HTML `disabled`, keeps
+  focus and pointer reach, and prevents default form submit/reset while calling
+  `onClick`. When both are set, `disabled` wins. Custom `onKeyDown` synthesis
+  is removed so the browser fires native Enter and Space activation once.
+  - **Migration:** narrow `buttonRef` / `ref` types from `HTMLDivElement` to
+    `HTMLButtonElement`, update DOM/CSS selectors and test queries that assumed
+    `[role="button"]` to match native `<button>`, and check native `disabled`
+    (rather than `aria-disabled="true"`) on inert disabled `Button`s.
+- **Actionable-only contract (breaking):** `ButtonProps` requires either
+  `onClick` (with `type?: "button"`) or an explicit `type: "submit" | "reset"`
+  (with optional `onClick`). Dynamic/JavaScript callers passing an invalid
+  `type`, a non-function `onClick`, or omitting `onClick` on `type="button"`
+  receive a component-boundary error rather than a silent inert `<button>` or
+  fallback `<div>`. No new public decorative component or element-switching
+  prop is added.
+  - **Migration:** pass an `onClick` handler or explicit `type="submit"` /
+    `type="reset"` for interactive controls, or replace purely decorative
+    button visuals with noninteractive markup.
+
+Both breaking changes were approved by the maintainer on #1474 and ship
+together in pre-1.0 minor `0.47.0`.
+
 ## Transcript windows (additive, #6706)
 
 `@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
@@ -1656,13 +1699,13 @@ or component changes. This ships in a minor.
 
 ## UI-kit Button reach (additive #3252)
 
-`ButtonProps.reach?: boolean`, when the Button has `onClick`, adds the kit's
-`.bk-hit` class. Under `any-pointer: coarse` the target then reaches 44px on
-each axis, centred on the unchanged paint. Without the prop, without a handler
-or under a fine pointer, a Button renders and hit-tests exactly as before.
-Callers keep the gap to each interactive neighbour that the design-kit record
-states. The `.bk-hit` class is usable on any element with a handler, from the
-same stylesheet.
+`ButtonProps.reach?: boolean` adds the kit's `.bk-hit` class to `Button`. Under
+`any-pointer: coarse` the target then reaches 44px on each axis, centred on the
+unchanged paint. Without the prop or under a fine pointer, a Button renders and
+hit-tests exactly as before. Callers keep the gap to each interactive neighbour
+that the design-kit record states. The `.bk-hit` class is usable on any element
+with a handler, from the same stylesheet. (As of #1474, `Button` is always
+actionable.)
 
 ## UI-kit IconButton reach (additive, 0.46.0, #5243)
 
@@ -1767,8 +1810,9 @@ attributes, which stay implementation details.
 - `StatusIndicatorProps.triggerRef?: Ref<HTMLButtonElement>`: the trigger
   button while one is rendered, `null` while the slot is empty. A remounted
   indicator hands over its new trigger.
-- `ButtonProps.buttonRef?: Ref<HTMLDivElement>`: the button's role-bearing
-  element.
+- `ButtonProps.buttonRef?: Ref<HTMLButtonElement>`: the native `<button>`
+  element (narrowed from `HTMLDivElement` in 0.47.0, #1474; `Button` also
+  forwards `ref`).
 - `StartCardProps.startRef?: Ref<HTMLButtonElement>`: the Start button.
 - `VoiceFieldProps.controlsRef?: Ref<HTMLDivElement>`: the element holding
   `controls`, while they are shown.

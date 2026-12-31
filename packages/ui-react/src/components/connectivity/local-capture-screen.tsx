@@ -62,7 +62,9 @@ function LocalCaptureArea({
   const area = useRef<HTMLDivElement>(null);
   const record = useRef<HTMLDivElement>(null);
   const focusRecord = () =>
-    record.current?.querySelector<HTMLElement>('[role="button"]')?.focus({ preventScroll: true });
+    record.current
+      ?.querySelector<HTMLElement>('button, [role="button"]')
+      ?.focus({ preventScroll: true });
   useEffect(() => {
     heading.current?.focus();
     let live = true;

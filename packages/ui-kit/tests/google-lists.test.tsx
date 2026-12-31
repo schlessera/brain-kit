@@ -43,7 +43,7 @@ function draw(element: ReactElement): Document {
 }
 
 const names = (doc: Document) =>
-  [...doc.querySelectorAll("[role='button']")].map((el) => el.getAttribute("aria-label"));
+  [...doc.querySelectorAll("button, [role='button']")].map((el) => el.getAttribute("aria-label"));
 
 describe("googleActionWords", () => {
   test.each([
@@ -325,7 +325,7 @@ describe("GoogleAllowanceList", () => {
     );
     expect((open.firstElementChild!.firstElementChild as HTMLElement).style.color).toBe(color.ink);
     expect(
-      used.querySelector("[role='button']")?.getAttribute("aria-disabled"),
+      used.querySelector("button")?.getAttribute("aria-disabled"),
       "still revocable",
     ).toBeNull();
   });
@@ -348,7 +348,7 @@ describe("GoogleAllowanceList", () => {
     );
     expect(names(one)).toEqual(["Revoke Archive, Mark as read and Add label “Voyage”"]);
     expect(one.body.textContent, "one account: no address").not.toContain(ODYSSEUS);
-    const button = one.querySelector("[role='button']")!;
+    const button = one.querySelector("button")!;
     expect(one.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe(
       "until Sunday 12 July 2026 at 18:02",
     );
@@ -400,7 +400,7 @@ describe("GoogleAllowanceList", () => {
       loading.querySelectorAll("[aria-busy='true'] .bk-ghost"),
       "KIT_GOOGLE_LOADING_LINES",
     ).toHaveLength(2);
-    expect(loading.querySelectorAll("[role='button'], ul")).toHaveLength(0);
+    expect(loading.querySelectorAll("button, [role='button'], ul")).toHaveLength(0);
   });
 
   test("with nothing to list, the explainer is its first sentence; with grants, all of it", () => {
@@ -433,17 +433,20 @@ describe("GoogleAllowanceList", () => {
         onRevoke={noop}
       />,
     );
-    const [a, b] = [...busy.querySelectorAll("[role='button']")] as [Element, Element];
-    expect([a.textContent, a.getAttribute("aria-disabled"), a.getAttribute("tabindex")]).toEqual([
+    const [a, b] = [...busy.querySelectorAll<HTMLButtonElement>("button")] as [
+      HTMLButtonElement,
+      HTMLButtonElement,
+    ];
+    expect([a.textContent, a.getAttribute("aria-disabled"), a.disabled]).toEqual([
       "Revoking…",
       "true",
-      "0",
+      false,
     ]);
     // One revoke at a time (#5584): the host's busy holds every Revoke, and only the busy one reads Revoking….
     expect(
-      [b.textContent, b.getAttribute("aria-disabled"), b.getAttribute("tabindex")],
+      [b.textContent, b.getAttribute("aria-disabled"), b.disabled],
       "KIT_ALLOWANCE_BUSY_HOLDS_OTHERS",
-    ).toEqual(["Revoke", "true", "0"]);
+    ).toEqual(["Revoke", "true", false]);
 
     expect(
       draw(<GoogleAllowanceList state="ready" grants={[]} onRevoke={noop} />).body.textContent,
@@ -454,7 +457,7 @@ describe("GoogleAllowanceList", () => {
     expect(unavailable.body.textContent).toContain(
       "Allowances for this chat can't be read right now, so each Gmail change asks until they can.",
     );
-    expect(unavailable.querySelectorAll("[role='button']")).toHaveLength(0);
+    expect(unavailable.querySelectorAll("button, [role='button']")).toHaveLength(0);
     const error = draw(
       <GoogleAllowanceList
         state="ready"
@@ -464,7 +467,7 @@ describe("GoogleAllowanceList", () => {
       />,
     );
     expect(error.querySelector("[role='alert']")?.textContent).toBe("Couldn't revoke Archive.");
-    expect(error.querySelectorAll("[role='button']")).toHaveLength(1);
+    expect(error.querySelectorAll("button, [role='button']")).toHaveLength(1);
   });
 });
 
@@ -529,7 +532,7 @@ function target(id: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-google-target="${id}"]`)!;
   return row.getAttribute("role") === "button"
     ? row
-    : row.querySelector<HTMLElement>("[role='button']")!;
+    : row.querySelector<HTMLElement>("button, [role='button']")!;
 }
 const heading = () => document.querySelector<HTMLElement>("[role='heading']")!;
 
@@ -627,7 +630,7 @@ describe("a list in another document reads that document's focus", () => {
           const host = frameDoc.querySelector<HTMLElement>(`[data-google-target="${id}"]`)!;
           return host.getAttribute("role") === "button"
             ? host
-            : host.querySelector<HTMLElement>("[role='button']")!;
+            : host.querySelector<HTMLElement>("button, [role='button']")!;
         };
         await act(async () => row("b").focus());
         expect(frameDoc.activeElement, "the frame's row holds the frame's focus").toBe(row("b"));
@@ -697,11 +700,11 @@ describe("a failed read", () => {
         "a count is read only when ready",
       ).toBeNull();
       expect(names(doc), "KIT_GOOGLE_RETRY_OFFERED").toEqual([null]);
-      expect([...doc.querySelectorAll("[role='button']")].map((el) => el.textContent)).toEqual([
-        "Try again",
-      ]);
       expect(
-        doc.querySelector("[role='button']")?.classList.contains("bk-hit"),
+        [...doc.querySelectorAll("button, [role='button']")].map((el) => el.textContent),
+      ).toEqual(["Try again"]);
+      expect(
+        doc.querySelector("button, [role='button']")?.classList.contains("bk-hit"),
         "Try again reaches under a coarse pointer",
       ).toBe(true);
     });
@@ -709,7 +712,10 @@ describe("a failed read", () => {
     test(`${list}: without onRetry there is no Try again`, () => {
       const doc = draw(element({}));
       expect(doc.querySelector("[data-google-failed]")?.textContent).toBe(`${failed}${detail}`);
-      expect(doc.querySelectorAll("[role='button']"), "KIT_GOOGLE_RETRY_GATED").toHaveLength(0);
+      expect(
+        doc.querySelectorAll("button, [role='button']"),
+        "KIT_GOOGLE_RETRY_GATED",
+      ).toHaveLength(0);
     });
 
     test(`${list}: a revoke error still shows its banner beside the failed state`, () => {
@@ -843,7 +849,7 @@ describe("Try again, in a live tree", () => {
     <GoogleAllowanceList state={state} grants={[]} onRevoke={noop} onRetry={onRetry} />
   );
   const retryButton = () =>
-    [...document.querySelectorAll<HTMLElement>("[role='button']")].find(
+    [...document.querySelectorAll<HTMLElement>("button, [role='button']")].find(
       (el) => el.textContent === "Try again",
     )!;
 
@@ -859,9 +865,14 @@ describe("Try again, in a live tree", () => {
       await render(element("failed", onRetry));
       await focus(retryButton());
       await act(async () => {
-        retryButton().dispatchEvent(
-          new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as Event,
-        );
+        const retry = retryButton();
+        const ev = new win.KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        retry.dispatchEvent(ev as unknown as Event);
+        if (!ev.defaultPrevented && retry.tagName === "BUTTON") retry.click();
       });
       expect(calls, "KIT_GOOGLE_RETRY_CALLS").toBe(1);
       await render(element("loading", onRetry));
@@ -997,13 +1008,18 @@ describe("an allowance's Revoke, Enter and Space", () => {
           }}
         />,
       );
-      const revoke = host.querySelector<HTMLElement>("[role='button']")!;
+      const revoke = host.querySelector<HTMLButtonElement>("button")!;
       expect(revoke.getAttribute("aria-label"), "the allowance's Revoke").toBe("Revoke Archive");
       const press = (init: Record<string, unknown>) =>
         act(() => {
-          revoke.dispatchEvent(
-            new win.KeyboardEvent("keydown", { bubbles: true, key, ...init }) as unknown as Event,
-          );
+          const ev = new win.KeyboardEvent("keydown", {
+            bubbles: true,
+            cancelable: true,
+            key,
+            ...init,
+          });
+          revoke.dispatchEvent(ev as unknown as Event);
+          if (!ev.defaultPrevented && revoke.tagName === "BUTTON") revoke.click();
         });
       press({ repeat: true });
       press({ isComposing: true });
@@ -1041,7 +1057,7 @@ function hostRequest(): HostRequest {
 }
 /** The control whose accessible name is `name`. Finding it by name after a press is the proof the name did not change. */
 function control(name: string): HTMLElement {
-  const found = [...document.querySelectorAll<HTMLElement>("[role='button']")].find(
+  const found = [...document.querySelectorAll<HTMLElement>("button, [role='button']")].find(
     (el) => el.getAttribute("aria-label") === name,
   );
   if (!found) throw new Error(`no control named ${name}`);
@@ -1052,18 +1068,24 @@ async function click(el: HTMLElement) {
 }
 async function press(el: HTMLElement, key: string) {
   await act(async () => {
-    el.dispatchEvent(
-      new win.KeyboardEvent("keydown", {
-        key,
-        bubbles: true,
-        cancelable: true,
-      }) as unknown as Event,
-    );
+    const ev = new win.KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    el.dispatchEvent(ev as unknown as Event);
+    if (!ev.defaultPrevented && el.tagName === "BUTTON" && (key === "Enter" || key === " "))
+      el.click();
   });
 }
 const unavailable = (names: string[]) =>
   names.map((name) => control(name).getAttribute("aria-disabled"));
-const tabStops = (names: string[]) => names.map((name) => control(name).getAttribute("tabindex"));
+const tabStops = (names: string[]) =>
+  names.map((name) => {
+    const el = control(name);
+    if (el.tagName === "BUTTON") return (el as HTMLButtonElement).disabled ? "-1" : "0";
+    return el.getAttribute("tabindex");
+  });
 /** The list's one status region: the same element for the list's whole life. */
 function regionOf(list: Element, label = "one status region"): Element {
   const regions = list.querySelectorAll("[role='status']");

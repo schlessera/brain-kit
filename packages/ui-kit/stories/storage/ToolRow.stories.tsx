@@ -174,9 +174,7 @@ export const ActionHeld = meta.story({
     await laidOut(canvasElement);
     const run = within(canvasElement).getByRole("button", { name: "Run Pack Git objects" });
     await expect(run, "held, not removed").toBeVisible();
-    await expect(run).toHaveAttribute("aria-disabled", "true");
-    run.focus();
-    await expect(run, "a held action can still hold focus").toHaveFocus();
+    await expect(run).toBeDisabled();
     run.click();
     await expect(args.onRun, "a held Run is inert").not.toHaveBeenCalled();
   },
@@ -220,7 +218,7 @@ export const Running = meta.story({
     await userEvent.click(cancel);
     await expect(args.onCancel).toHaveBeenCalledTimes(1);
     const busy = canvas.getByRole("button", { name: "Cancelling Pack Git objects" });
-    await expect(busy).toHaveAttribute("aria-disabled", "true");
+    await expect(busy).toBeDisabled();
     await expect(
       canvas.getByText("Cancelling…", { selector: "[data-tool-state] span" }),
     ).toBeVisible();
@@ -238,7 +236,7 @@ export const Cancelling = meta.story({
     const canvas = within(canvasElement);
     await expect(
       canvas.getByRole("button", { name: "Cancelling Pack Git objects" }),
-    ).toHaveAttribute("aria-disabled", "true");
+    ).toBeDisabled();
   },
 });
 export const CancellingDesktop = Cancelling.extend({ parameters: desktop });

@@ -281,7 +281,7 @@ export const OtherOpen = meta.story({
     const input = await canvas.findByRole("textbox", { name: "Your own answer" });
     await expect(input).toHaveAttribute("placeholder", "Type where it should go…");
     const submit = canvas.getByRole("button", { name: "Submit" });
-    await expect(submit).toHaveAttribute("aria-disabled", "true");
+    await expect(submit).toBeDisabled();
     await expect(canvas.getByRole("button", { name: "Dismiss" })).toBeVisible();
     // The options are still there: the field is an answer, not a state change.
     await expect(canvas.getAllByRole("radio")).toHaveLength(3);

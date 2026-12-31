@@ -164,13 +164,14 @@ describe("what the card shows", () => {
     ).toBeNull();
   });
 
-  test("with no handler, Don't allow is drawn but cannot be pressed", () => {
+  test("with no handler, Don't allow is drawn as noninteractive markup and cannot be pressed", () => {
     const doc = draw(<GoogleUnreadableApprovalCard />);
-    expect(buttons(doc), "UNREADABLE_KIT_INERT_DRAWN").toEqual([
-      { name: "Don't allow", printed: "Don't allow" },
-    ]);
     expect(
-      doc.querySelectorAll("[role='button']"),
+      doc.querySelector("[data-google-unreadable-actions]")?.textContent,
+      "UNREADABLE_KIT_INERT_DRAWN",
+    ).toBe("Don't allow");
+    expect(
+      doc.querySelectorAll("button, [role='button'], [data-bk-button]"),
       "UNREADABLE_KIT_INERT_NOT_PRESSABLE",
     ).toHaveLength(0);
   });
@@ -220,48 +221,59 @@ describe("pressing Don't allow", () => {
     return host;
   }
 
-  test("a press calls the handler once, and a key press on the button does too", () => {
+  test("a press calls the handler once, and native button accepts fresh Enter/Space activation", () => {
     let denied = 0;
     const host = mount(() => {
       denied += 1;
     });
-    const deny = [...host.querySelectorAll<HTMLElement>("[role='button']")];
+    const deny = [...host.querySelectorAll<HTMLButtonElement>("button")];
     expect(
       deny.map((b) => b.getAttribute("aria-label")),
       "UNREADABLE_KIT_ONE_PRESSABLE",
     ).toEqual(["Don't allow"]);
     act(() => deny[0]!.click());
     expect(denied, "UNREADABLE_KIT_DENY_CALLS_ONCE").toBe(1);
-    act(() => {
-      deny[0]!.dispatchEvent(
-        new win.KeyboardEvent("keydown", { key: "Enter", bubbles: true }) as unknown as Event,
-      );
+    const enter = new win.KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
     });
-    expect(denied, "UNREADABLE_KIT_ENTER_CALLS_ONCE_MORE").toBe(2);
+    act(() => {
+      deny[0]!.dispatchEvent(enter as unknown as Event);
+    });
+    expect(enter.defaultPrevented, "UNREADABLE_KIT_FRESH_ENTER_ALLOWED").toBe(false);
   });
 
   // #5560: a held key's repeats, or a key inside a composition, are not presses.
-  test("Enter or Space held down, or pressed inside a composition, on Don't allow calls nothing", () => {
+  test("Enter or Space held down, or pressed inside a composition, on Don't allow is prevented", () => {
     let denied = 0;
     const host = mount(() => {
       denied += 1;
     });
-    const deny = host.querySelector<HTMLElement>("[role='button']")!;
+    const deny = host.querySelector<HTMLButtonElement>("button")!;
     for (const key of ["Enter", " "]) {
       for (const init of [{ repeat: true }, { isComposing: true }]) {
-        act(() => {
-          deny.dispatchEvent(
-            new win.KeyboardEvent("keydown", { key, bubbles: true, ...init }) as unknown as Event,
-          );
+        const ev = new win.KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ...init,
         });
+        act(() => {
+          deny.dispatchEvent(ev as unknown as Event);
+        });
+        expect(ev.defaultPrevented, `UNREADABLE_KIT_GUARD_STOPS_${key}`).toBe(true);
       }
     }
     expect(denied, "UNREADABLE_KIT_HELD_OR_COMPOSING_NOTHING").toBe(0);
-    act(() => {
-      deny.dispatchEvent(
-        new win.KeyboardEvent("keydown", { key: " ", bubbles: true }) as unknown as Event,
-      );
+    const fresh = new win.KeyboardEvent("keydown", {
+      key: " ",
+      bubbles: true,
+      cancelable: true,
     });
-    expect(denied, "UNREADABLE_KIT_FRESH_SPACE_ONCE").toBe(1);
+    act(() => {
+      deny.dispatchEvent(fresh as unknown as Event);
+    });
+    expect(fresh.defaultPrevented, "UNREADABLE_KIT_FRESH_SPACE_ALLOWED").toBe(false);
   });
 });

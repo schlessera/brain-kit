@@ -412,7 +412,9 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
     await set({ mode: "hold" });
     await apply();
     await expect.poll(() => current().textContent).toContain("Applying… checking the file first");
-    expect(current().querySelector('[data-disposition-bar] [aria-disabled="true"]')).not.toBeNull();
+    expect(
+      current().querySelector('[data-disposition-bar] :is(:disabled, [aria-disabled="true"])'),
+    ).not.toBeNull();
     await set({ mode: "unknown", release: true });
     await expect.poll(() => current().textContent).toContain("Didn't hear back.");
     await page.getByRole("button", { name: "Check again", exact: true }).click();
@@ -465,13 +467,12 @@ test("a multiline change must be fully revealed before Apply can submit", async 
   await chooseText();
   const applyButton = page.getByRole("button", { name: "Apply fix", exact: true });
   await expect.element(page.getByRole("button", { name: /^Show all 21 lines/ })).toBeVisible();
-  expect(
-    applyButton.element().getAttribute("aria-disabled"),
-    "hidden preview lines disable Apply",
-  ).toBe("true");
+  expect(applyButton.element().hasAttribute("disabled"), "hidden preview lines disable Apply").toBe(
+    true,
+  );
   expect(frames.filter((f) => f.type === "inbox_resolve")).toHaveLength(0);
   await page.getByRole("button", { name: /^Show all 21 lines/ }).click();
-  expect(applyButton.element().getAttribute("aria-disabled")).not.toBe("true");
+  expect(applyButton.element().hasAttribute("disabled")).toBe(false);
 });
 
 test("Later confirms the stored hygiene option and prints the server's waitUntil receipt", async () => {
@@ -657,17 +658,17 @@ for (const width of [320, 1280])
       if (width === 320) {
         const later = page.getByRole("button", { name: "Later ▾", exact: true });
         expect(
-          later.element().getAttribute("aria-disabled"),
+          later.element().hasAttribute("disabled"),
           "REST-only decision controls must be unavailable",
-        ).toBe("true");
+        ).toBe(true);
         (later.element() as HTMLElement).click();
         expect(host!.querySelector("[data-hygiene-later-confirm]")).toBeNull();
         expect(
           page
             .getByRole("button", { name: "Apply fix", exact: true })
             .element()
-            .getAttribute("aria-disabled"),
-        ).toBe("true");
+            .hasAttribute("disabled"),
+        ).toBe(true);
         expect(
           page.getByRole("radio", { name: "Keep the text, remove the link" }).element(),
         ).toBeDisabled();
@@ -761,9 +762,7 @@ for (const width of [320, 1280])
         if (width === 320) {
           for (const name of ["Done, check again", "Later ▾", "Dismiss"]) {
             const button = page.getByRole("button", { name, exact: true }).element() as HTMLElement;
-            expect(button.getAttribute("aria-disabled"), `${name} waits for replication`).toBe(
-              "true",
-            );
+            expect(button.hasAttribute("disabled"), `${name} waits for replication`).toBe(true);
             button.click();
           }
           title().focus();

@@ -215,7 +215,7 @@ function assertFits(width: number, label: string) {
     `${label}: page fits ${width}px`,
   ).toBeLessThanOrEqual(width);
   for (const element of document.querySelectorAll<HTMLElement>(
-    "[data-keep-in-brain] [role='button'], [data-scratch-notice] [role='button'], [data-keep-in-brain] input",
+    "[data-keep-in-brain] :is(button, [role='button']), [data-scratch-notice] :is(button, [role='button']), [data-keep-in-brain] input",
   )) {
     const rect = element.getBoundingClientRect();
     expect(

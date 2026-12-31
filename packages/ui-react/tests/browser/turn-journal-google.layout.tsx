@@ -228,7 +228,9 @@ for (const width of [320, 1280])
         "Gmail trash · Refused",
         `Gmail draft save · Approved · ${longestDraft}Undo`,
       ]);
-      for (const button of host.querySelectorAll<HTMLElement>("[data-google-undo] [role='button']"))
+      for (const button of host.querySelectorAll<HTMLElement>(
+        "[data-google-undo] :is(button, [role='button'])",
+      ))
         expect(
           button.getBoundingClientRect().right,
           `${button.getAttribute("aria-label")} fits its row`,
