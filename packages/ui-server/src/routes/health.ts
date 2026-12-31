@@ -86,7 +86,7 @@ interface StatusDeps {
   recoverSafetyRecording?(actor: string): SafetyRecovery | Promise<SafetyRecovery>;
   /**
    * Whether a principal is the host's owner (#5945), who alone sees
-   * `safetyRecording` and runs its recovery: the host's owner rule
+   * `safetyRecording` and `google` and runs its recovery: the host's owner rule
    * (`googlePrincipalKind(…) === "owner"`,
    * `packages/ui-server/src/google/authority.ts`), an owner login in every auth
    * mode and the operator under `none` and `tailscale`. `createApp` passes its
@@ -96,11 +96,11 @@ interface StatusDeps {
   /** Where a host's owner rule that cannot be read is logged, by class (#5945). */
   log?: Logger;
   /**
-   * The host's Google availability for the Google owner (#5124): its state, why
-   * it is unavailable, and a definite revocation's cause. Undefined for anyone
-   * else, or when it cannot be read.
+   * The host's Google availability (#5124): its state, why it is unavailable,
+   * and a definite revocation's cause. Asked for the host's owner only
+   * (`hostOwner`, #5972). A failed read omits the field.
    */
-  getGoogle?(principalId: string): Promise<GoogleHostStatus | undefined>;
+  getGoogle?(): Promise<GoogleHostStatus | undefined>;
 }
 
 /** The `google` field of `/api/status`: never a token, a secret or mail. */
@@ -117,6 +117,11 @@ export interface GoogleHostStatus {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    /** Whether its purge finished, or that this is unknown, and where to confirm the disconnect again (#5974). */
+    purge: {
+      state: "complete" | "unfinished" | "unknown";
+      confirm: ("host" | "cli")[];
+    };
   } | null;
 }
 
@@ -136,10 +141,12 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       // sees them (#5945), and a failed read omits only that diagnostic.
       let safetyRecording: SafetyRecordingStatus | undefined;
       let computeRecovery: SystemStatus["computeRecovery"];
-      if (
-        (deps.getSafetyRecording || deps.getComputeRecovery) &&
-        isHostOwnerRequest(c, deps.hostOwner, deps.log)
-      ) {
+      // One reading decides what is read for the owner; only an owner is asked about again below, so an unreadable
+      // rule is logged once (#5972).
+      const owner =
+        (deps.getSafetyRecording || deps.getComputeRecovery || deps.getGoogle) !== undefined &&
+        isHostOwnerRequest(c, deps.hostOwner, deps.log);
+      if (owner) {
         try {
           computeRecovery = deps.getComputeRecovery?.();
         } catch {
@@ -154,11 +161,10 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       const contentRenderers = await deps
         .getContentRenderers?.(c.req.raw.signal)
         .catch(() => undefined);
-      const principalId = c.get("principal")?.id;
+      const googleStatus = owner ? await deps.getGoogle?.().catch(() => undefined) : undefined;
+      // The owner rule is read again after both waits: an owner that lost it meanwhile gets no Google state (#5972).
       const google =
-        deps.getGoogle && principalId
-          ? await deps.getGoogle(principalId).catch(() => undefined)
-          : undefined;
+        googleStatus && isHostOwnerRequest(c, deps.hostOwner, deps.log) ? googleStatus : undefined;
       return c.json({
         ...(journalRecovery ? { journalRecovery } : {}),
         ...(nativeRecovery ? { nativeRecovery } : {}),
