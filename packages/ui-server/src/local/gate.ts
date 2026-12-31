@@ -74,8 +74,6 @@ const DATA_ONLY: readonly Rule[] = [
   // The account's own state and what the owner takes back. What the policy directs waits for trust.
   ["GET", /^\/api\/google\//u],
   ["POST", /^\/api\/google\/(?:disconnect|approvals\/revoke|training-confirmations\/withdraw)$/u],
-  ["GET", /^\/api\/apify$/u],
-  ["POST", /^\/api\/apify\/actors\/revoke$/u],
 ];
 
 /** Reads under a listed path that ask an outside account for what the repository's policy allows. */

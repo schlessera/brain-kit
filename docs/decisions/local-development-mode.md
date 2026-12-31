@@ -55,7 +55,9 @@ The same holds for the developer's accounts: no request leaves for one because
 of what the repository says. Its policy is shown as a file. An account's own
 state is shown without comparing it with the policy, a result that depends on
 the policy is withheld with the reason, and an action the policy directs is
-refused. Taking consent back and disconnecting an account stay possible.
+refused. Taking Google consent back and disconnecting an account stay possible.
+Settling or stopping an Apify run this server started earlier is owned cleanup,
+not the repository's direction, and continues.
 
 ### 4. After trust, a turn may run with less OS isolation, and says so
 

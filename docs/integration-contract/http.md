@@ -1751,11 +1751,12 @@ a body or has an effect:
 | Queue, share, schedule changes and the internal Queue poke | Always | `unattended`, `disabled_in_local_mode` |
 | Undo, code restoration, attachment removal, Keep in brain, and policy edits, all of which need the turn journal | Always | `undo`, `snapshot_unavailable` |
 | Every route that is not known to work on data alone | Repository not trusted | `repository_code`, `pre_trust` |
-| `POST /api/google/endpoints/check`, `POST /api/google/training-confirmations/confirm` and `GET /api/sessions/:id/google/gmail/messages/:message/body`, which act in an account as the repository's policy directs | Repository not trusted | `repository_code`, `pre_trust` |
+| `POST /api/google/endpoints/check`, `POST /api/google/training-confirmations/confirm`, `GET /api/sessions/:id/google/gmail/messages/:message/body`, and `GET /api/apify` and `POST /api/apify/actors/revoke`, which act in an account as the repository's policy directs | Repository not trusted | `repository_code`, `pre_trust` |
 | Every route the two rows above name | Brain directory replaced since the server started | `repository_code`, `identity_changed` |
 
 A refused read never answers as an empty success. Accounts, settings, status,
-recorded sessions, activity and file reads need no trust. Over the WebSocket a
+recorded sessions, activity and file reads need no trust, except the reads the
+table names. Over the WebSocket a
 refused message gets `error` with code `CAPABILITY_UNAVAILABLE`, the reason's
 `message` and the message's `requestId` and `sessionId` when it has them
 ([wire contract](wire.md#capability-refusal-additive-0470-3136)).
