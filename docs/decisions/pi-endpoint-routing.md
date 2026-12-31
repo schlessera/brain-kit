@@ -178,12 +178,12 @@ documents session configuration. Use the installed public SDK surface:
 
 The concrete adapter integration points are:
 
-| Existing boundary | Required integration |
-| --- | --- |
-| Declared-model validation (`export function toModel`, `packages/ui-backend-pi/src/profiles.ts`) | Keep built-in validation and identity refusal, then select the configured model from the inference runtime. The current function returns the raw catalog object. |
+| Existing boundary                                                                                             | Required integration                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Declared-model validation (`export function toModel`, `packages/ui-backend-pi/src/profiles.ts`)               | Keep built-in validation and identity refusal, then select the configured model from the inference runtime. The current function returns the raw catalog object.                                                                        |
 | Ordinary/autonomous new sessions (`async newSession`, `packages/ui-backend-pi/src/native-session-runtime.ts`) | Supply the native configured runtime and its selected model to the real `createAgentSession` call. The worker uses `SessionManager.inMemory`; the server persists ordinary JSONL over pipes, and autonomous turns remain nonpersistent. |
-| Ordinary persisted resumes (`async openSession`, `packages/ui-backend-pi/src/native-session-runtime.ts`) | Supply the configured runtime without a new model override; reject/dispose if `modelFallbackMessage` is present. |
-| Native resources (`const agentDir = getAgentDir()`, `packages/ui-backend-pi/src/session-resources.ts`) | Use the same native agent-directory discovery as settings/resources. Preserve loader failure refusal; managed workers use outer Agent hooks and host permission RPC with external extensions refused. |
+| Ordinary persisted resumes (`async openSession`, `packages/ui-backend-pi/src/native-session-runtime.ts`)      | Supply the configured runtime without a new model override; reject/dispose if `modelFallbackMessage` is present.                                                                                                                        |
+| Native resources (`const agentDir = getAgentDir()`, `packages/ui-backend-pi/src/session-resources.ts`)        | Use the same native agent-directory discovery as settings/resources. Preserve loader failure refusal; managed workers use outer Agent hooks and host permission RPC with external extensions refused.                                   |
 
 Runtime construction belongs at these concrete session boundaries. No runtime
 factory option, new public seam or authentication wrapper is needed. Each hosted turn reconstructs its native inference runtime inside a fresh
@@ -201,15 +201,15 @@ record disposable offline controls against installed pi 0.99.2 at main
 `1d1fcc72`. They are dated research receipts, not checked-in adapter regression
 tests or fresh inference runs performed for this documentation change.
 
-| Control | Observation | What it establishes |
-| --- | --- | --- |
-| Raw catalog model, native AgentSession, nonempty prompt | One non-fixture attempt refused before transport; zero fixture requests | The raw model can miss native endpoint configuration. |
-| Configured runtime/model, new native session | One loopback request and fixture assistant output | A viable configured-model SDK path. |
-| Reopen the saved in-memory native session without overriding its model | One additional loopback request; provider/model preserved | Native resume feasibility, not adapter persisted-resume proof. |
-| Bogus future-valid Copilot credential with a differing configured endpoint | One attempt at the native credential endpoint | Native per-request authentication precedence. The request was blocked, not successful inference. |
-| Replace that credential in the same session, prompt again | One attempt at the new native endpoint; zero configured-endpoint attempts | Credential changes can change destinations after startup. This did not exercise token refresh. |
-| Matching endpoints and no explicit configuration override | Native resolution controls passed without network attempts | Benign candidate inputs remain valid; full adapter transport controls are still required. |
-| Rejected alternative's disposable public `getAuth` guard | One guard invocation and expected conflict error; zero model requests | Bounded viability of conflict refusal, not the chosen behavior or full provenance/race proof. |
+| Control                                                                    | Observation                                                               | What it establishes                                                                              |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Raw catalog model, native AgentSession, nonempty prompt                    | One non-fixture attempt refused before transport; zero fixture requests   | The raw model can miss native endpoint configuration.                                            |
+| Configured runtime/model, new native session                               | One loopback request and fixture assistant output                         | A viable configured-model SDK path.                                                              |
+| Reopen the saved in-memory native session without overriding its model     | One additional loopback request; provider/model preserved                 | Native resume feasibility, not adapter persisted-resume proof.                                   |
+| Bogus future-valid Copilot credential with a differing configured endpoint | One attempt at the native credential endpoint                             | Native per-request authentication precedence. The request was blocked, not successful inference. |
+| Replace that credential in the same session, prompt again                  | One attempt at the new native endpoint; zero configured-endpoint attempts | Credential changes can change destinations after startup. This did not exercise token refresh.   |
+| Matching endpoints and no explicit configuration override                  | Native resolution controls passed without network attempts                | Benign candidate inputs remain valid; full adapter transport controls are still required.        |
+| Rejected alternative's disposable public `getAuth` guard                   | One guard invocation and expected conflict error; zero model requests     | Bounded viability of conflict refusal, not the chosen behavior or full provenance/race proof.    |
 
 The probes isolated agent/config/cache/credential stores, used bogus keys and
 empty tools/resources, disabled catalog refresh and retries, and ran with
@@ -230,15 +230,15 @@ credential refresh.
 isolated fixture stores, nonempty prompts and unchanged request destinations.
 Keyless loopback inference and guarded attempts are separate evidence:
 
-| Path/input | Required observation |
-| --- | --- |
-| Ordinary new turn, configured API-key model | Positive loopback request count and fixture response at the full configured destination; exact declared model identity and ordinary persisted history. |
-| Autonomous new turn, configured API-key model | Positive loopback count and response; unchanged exact tool authority and no persisted transcript, catalog entry or resumable identity. |
-| Ordinary persisted resume | Real on-disk reopen through the adapter with no new model override; positive configured-destination count and saved identity. Missing saved model/auth still refuses fallback. |
-| Native authentication supplies a different endpoint | Actual request attempts use that full endpoint; zero attempts at the conflicting configured URL. Block remote transport rather than claiming remote success. |
-| Changed and refreshed credentials | A later request in the same session follows the current native endpoint, including a separate controlled refresh case. A startup-only check or manual credential replacement alone is insufficient. |
-| Matching endpoint and no explicit override | Real adapter positive controls remain usable; preserve endpoint path semantics, native metadata and account/subscription ownership. |
-| Invalid declared built-in identity or unavailable saved identity | Actionable refusal before any model-bearing request; no ambient provider/model substitution. |
+| Path/input                                                       | Required observation                                                                                                                                                                                |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ordinary new turn, configured API-key model                      | Positive loopback request count and fixture response at the full configured destination; exact declared model identity and ordinary persisted history.                                              |
+| Autonomous new turn, configured API-key model                    | Positive loopback count and response; unchanged exact tool authority and no persisted transcript, catalog entry or resumable identity.                                                              |
+| Ordinary persisted resume                                        | Real on-disk reopen through the adapter with no new model override; positive configured-destination count and saved identity. Missing saved model/auth still refuses fallback.                      |
+| Native authentication supplies a different endpoint              | Actual request attempts use that full endpoint; zero attempts at the conflicting configured URL. Block remote transport rather than claiming remote success.                                        |
+| Changed and refreshed credentials                                | A later request in the same session follows the current native endpoint, including a separate controlled refresh case. A startup-only check or manual credential replacement alone is insufficient. |
+| Matching endpoint and no explicit override                       | Real adapter positive controls remain usable; preserve endpoint path semantics, native metadata and account/subscription ownership.                                                                 |
+| Invalid declared built-in identity or unavailable saved identity | Actionable refusal before any model-bearing request; no ambient provider/model substitution.                                                                                                        |
 
 Apply precedence coverage across ordinary/autonomous new turns and ordinary
 resumes, and exercise a subsequent request in a resident ordinary session.

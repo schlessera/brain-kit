@@ -23,9 +23,9 @@ Agent SDK 0.3.293) drives a template brain's new hosted chat through the
 production turn assembly, the governed worker and the loopback relay. Its first
 request carried 193,155 bytes before this change and 166,554 after:
 
-| Group | Before | After |
-| --- | ---: | ---: |
-| CLI built-in tool schemas | 40,570 (18 tools) | 19,727 (12 tools) |
+| Group                                  |             Before |                    After |
+| -------------------------------------- | -----------------: | -----------------------: |
+| CLI built-in tool schemas              |  40,570 (18 tools) |        19,727 (12 tools) |
 | Skill listing: runtime-bundled entries | 6,003 (13 entries) | 251 (`plugin-authoring`) |
 
 Every other group, and every remaining built-in's schema, kept its bytes. The
@@ -39,12 +39,12 @@ would have created it, and holds both differences exactly.
 `ui-react`, `ui-kit` or `ui-server` renders, approves or follows up any of
 them:
 
-| Built-in | Hosted reason |
-| --- | --- |
+| Built-in                        | Hosted reason                                                                                                                                                                                                                                                           |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `EnterPlanMode`, `ExitPlanMode` | Every hosted turn starts in `permissionMode: "default"`, so a plan mode ends with its turn, and the host has no plan-review card: `ExitPlanMode` would reach the owner as a generic permission request. A hosted turn that needs a decision ends on `ask_user` instead. |
-| `EnterWorktree`, `ExitWorktree` | The runtime's own worktree moves the session into a checkout the host does not track. Hosted worktrees are host-managed (`reference_worktree`), with their own generations, journal and application path. |
-| `Workflow` | A workflow runs in the background after the tool returns; the turn's worker and its processes end with the turn, like the native schedules and background agents already removed. |
-| `ReportFindings` | Its findings go to a code-review view the hosted UI does not have; the call reaches nobody. |
+| `EnterWorktree`, `ExitWorktree` | The runtime's own worktree moves the session into a checkout the host does not track. Hosted worktrees are host-managed (`reference_worktree`), with their own generations, journal and application path.                                                               |
+| `Workflow`                      | A workflow runs in the background after the tool returns; the turn's worker and its processes end with the turn, like the native schedules and background agents already removed.                                                                                       |
+| `ReportFindings`                | Its findings go to a code-review view the hosted UI does not have; the call reaches nobody.                                                                                                                                                                             |
 
 **The runtime's bundled skills and its workflows are pinned off.** A new hosted
 session runs with `CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1` and

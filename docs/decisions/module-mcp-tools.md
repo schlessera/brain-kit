@@ -115,23 +115,23 @@ export interface ModuleContribution<C = unknown> {
 
 export interface ModuleTool<C = unknown, I = unknown, O = unknown> {
   title?: string;
-  description: string;            // non-empty; states defaults and caps, as core's do
-  inputSchema: ZodObject;         // zod 4 object schema, .strict()
-  outputSchema: ZodObject;        // required: the result is validated against it
+  description: string; // non-empty; states defaults and caps, as core's do
+  inputSchema: ZodObject; // zod 4 object schema, .strict()
+  outputSchema: ZodObject; // required: the result is validated against it
   annotations: {
-    readOnlyHint: boolean;        // required, no default
-    destructiveHint?: boolean;    // required when readOnlyHint is false
+    readOnlyHint: boolean; // required, no default
+    destructiveHint?: boolean; // required when readOnlyHint is false
     idempotentHint?: boolean;
-    openWorldHint: boolean;       // required: does it reach outside the brain?
+    openWorldHint: boolean; // required: does it reach outside the brain?
   };
   run(input: I, ctx: ToolContext<C>): Promise<O>;
 }
 
 export interface ToolContext<C = unknown> {
   root: string;
-  config: C;                      // the owning module's validated block, as CommandContext has it
+  config: C; // the owning module's validated block, as CommandContext has it
   taxonomy: Taxonomy;
-  signal: AbortSignal;            // aborted when the client cancels the call
+  signal: AbortSignal; // aborted when the client cancels the call
 }
 
 export function defineModuleTool<C, I, O>(tool: ModuleTool<C, I, O>): ModuleTool<C, I, O>;
@@ -154,11 +154,11 @@ export function defineModuleTool<C, I, O>(tool: ModuleTool<C, I, O>): ModuleTool
 
 ### 2. Names
 
-| Part | Rule | Why |
-| --- | --- | --- |
+| Part                                        | Rule                                      | Why                                                                                                          |
+| ------------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | Module name (only when `tools` is declared) | `^[a-z][a-z0-9-]{0,30}$`, and not `brain` | No `_`, so the first `_` in a tool name always ends the module part. `brain` would produce core's namespace. |
-| Local name | `^[a-z][a-z0-9_]{0,31}$` | Snake case, like core's inputs. |
-| Canonical name | `<module>_<local>`, at most 64 characters | Composed by core, never by the module. |
+| Local name                                  | `^[a-z][a-z0-9_]{0,31}$`                  | Snake case, like core's inputs.                                                                              |
+| Canonical name                              | `<module>_<local>`, at most 64 characters | Composed by core, never by the module.                                                                       |
 
 - The character set is the intersection of what MCP recommends (letters,
   digits, `_`, `-`, `.`) and what the Claude API accepts for a tool name,
@@ -179,11 +179,11 @@ export function defineModuleTool<C, I, O>(tool: ModuleTool<C, I, O>): ModuleTool
 
 ### 3. Validation: when, and what a failure costs
 
-| When | What | On failure |
-| --- | --- | --- |
-| Load (every command) | The `tools` record: local-name regex, and the module-name rules of §2 when `tools` is non-empty; values are functions | A load error, the same as any invalid contribution (`const contributionSchema`, `packages/core/src/lib/module-loader.ts`). The CLI reports an invalid config. `brain mcp` starts in its existing degraded mode with no modules loaded (`const configWarning = configError`, `packages/core/src/mcp-server.ts`). |
-| `brain mcp` start | Each import resolves. The definition parses: description, zod 4 object schemas, the annotation rules of §1. Canonical names do not collide. | **That module's tools, all of them, are not registered.** Nothing else changes. Core tools and other modules' tools are served. The failure goes to stderr and into the `warnings` of the core tools that return them, the channel the config warning already uses (`toolWarnings: (...warnings)`, `packages/core/src/mcp-server.ts`). A module never contributes half its tools. |
-| `brain module lint <name>` | Everything `brain mcp` checks, plus §9 | A lint error, so the module's author sees it before a user does |
+| When                       | What                                                                                                                                        | On failure                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Load (every command)       | The `tools` record: local-name regex, and the module-name rules of §2 when `tools` is non-empty; values are functions                       | A load error, the same as any invalid contribution (`const contributionSchema`, `packages/core/src/lib/module-loader.ts`). The CLI reports an invalid config. `brain mcp` starts in its existing degraded mode with no modules loaded (`const configWarning = configError`, `packages/core/src/mcp-server.ts`).                                                                   |
+| `brain mcp` start          | Each import resolves. The definition parses: description, zod 4 object schemas, the annotation rules of §1. Canonical names do not collide. | **That module's tools, all of them, are not registered.** Nothing else changes. Core tools and other modules' tools are served. The failure goes to stderr and into the `warnings` of the core tools that return them, the channel the config warning already uses (`toolWarnings: (...warnings)`, `packages/core/src/mcp-server.ts`). A module never contributes half its tools. |
+| `brain module lint <name>` | Everything `brain mcp` checks, plus §9                                                                                                      | A lint error, so the module's author sees it before a user does                                                                                                                                                                                                                                                                                                                   |
 
 One module's bug does not take `brain_search` away from a voice client. That
 is why a definition failure degrades per module and does not fail the
@@ -275,13 +275,13 @@ types stay valid, and `brain module list` shows it. Its workflow leaves the
 context, and runtime unloading is out of scope, taking effect in the next
 session. For tools:
 
-| Situation | Behaviour |
-| --- | --- |
-| Module dormant when the server starts | Its tools are not registered and do not appear in `tools/list`. That is the point of dormancy: they cost no context. |
+| Situation                                                                                                                         | Behaviour                                                                                                                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Module dormant when the server starts                                                                                             | Its tools are not registered and do not appear in `tools/list`. That is the point of dormancy: they cost no context.                                                                                                                                                                                  |
 | A client calls a name this process did not register (a dormant module, a removed module, a handle cached from an earlier process) | The SDK's own tool error: an `isError` result whose text is `MCP error -32602: Tool <name> not found`, not a protocol error (see "Measured" below). This is deterministic, and it tells the model the tool is not available. The server does not guess whether the name belonged to a dormant module. |
-| Module made dormant while a server is running | The running process keeps serving its tools until it exits. The CLI answers the dormancy message from the next command on, because each CLI command is a new process. Dormancy is a context control, not a permission boundary. It is documented as such and never presented as revocation. |
-| A call in flight when the module changes state | It runs to completion. Nothing in core cancels it. |
-| A client cancels a call | `ctx.signal` aborts. A tool that can stop early should. Whatever it already did stays done. The tool is not rolled back, and its description must not claim otherwise. |
+| Module made dormant while a server is running                                                                                     | The running process keeps serving its tools until it exits. The CLI answers the dormancy message from the next command on, because each CLI command is a new process. Dormancy is a context control, not a permission boundary. It is documented as such and never presented as revocation.           |
+| A call in flight when the module changes state                                                                                    | It runs to completion. Nothing in core cancels it.                                                                                                                                                                                                                                                    |
+| A client cancels a call                                                                                                           | `ctx.signal` aborts. A tool that can stop early should. Whatever it already did stays done. The tool is not rolled back, and its description must not claim otherwise.                                                                                                                                |
 
 **Measured** on 2026-09-30, against the SDK the lockfile pins (1.30.1), with a
 real `Client` over an in-memory transport:
@@ -304,11 +304,11 @@ state, and it needs nothing of its own.
 
 ### 8. Compatibility: who owes what
 
-| Party | Obligation |
-| --- | --- |
-| Core | The declaration types, the naming rules, validation and failure behaviour (§2 to §3), result and error wrapping (§5), and lifecycle (§7). These are the module-authoring API. They are `@experimental` until 1.0, then stable under #537. The `brain_` namespace stays core's. |
+| Party                | Obligation                                                                                                                                                                                                                                                                             |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Core                 | The declaration types, the naming rules, validation and failure behaviour (§2 to §3), result and error wrapping (§5), and lifecycle (§7). These are the module-authoring API. They are `@experimental` until 1.0, then stable under #537. The `brain_` namespace stays core's.         |
 | A first-party module | Each tool it documents is contract surface. The integration contract lists it, the pinned input-schema snapshot covers it, and it is versioned like a core tool. Additive changes ship in a minor. A break needs a ruling, the `breaking` label and a changeset, and from 1.0 a major. |
-| A third-party module | The same policy, documented in its own package: the supported tool names, schemas and behaviour, and how the package versions them. The namespace keeps it from colliding with anything. It does not make the module's tools exempt. |
+| A third-party module | The same policy, documented in its own package: the supported tool names, schemas and behaviour, and how the package versions them. The namespace keeps it from colliding with anything. It does not make the module's tools exempt.                                                   |
 
 A module that stops shipping a documented tool is making a breaking change.
 
@@ -369,11 +369,11 @@ once, for both surfaces:
 
 **Its shape.**
 
-| | |
-| --- | --- |
-| Annotations | `readOnlyHint: true`, `openWorldHint: false` |
-| Inputs | `status?`: one of `REVIEW_STATUSES` or `"all"`, default `"queued"` (`export const REVIEW_STATUSES`, `packages/module-jobs/src/types.ts`). `min_score?`: a number. `limit?`: an integer from 1, default 20, capped at 50. `source?`: one of `ALL_SOURCES`. |
-| Result | `{ jobs: JobSummary[] }`, the same rows in the same order as `brain jobs review --json` for the same filters, each projected to the fields a spoken or chat answer uses: `id`, `title`, `company`, `location`, `remote_type`, `salary_raw`, `salary_min`, `salary_max`, `salary_currency`, `source`, `published_at`, `review_status`, `relevance_score`, `tags` (parsed to `string[]`), `url`. |
+|             |                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Annotations | `readOnlyHint: true`, `openWorldHint: false`                                                                                                                                                                                                                                                                                                                                                   |
+| Inputs      | `status?`: one of `REVIEW_STATUSES` or `"all"`, default `"queued"` (`export const REVIEW_STATUSES`, `packages/module-jobs/src/types.ts`). `min_score?`: a number. `limit?`: an integer from 1, default 20, capped at 50. `source?`: one of `ALL_SOURCES`.                                                                                                                                      |
+| Result      | `{ jobs: JobSummary[] }`, the same rows in the same order as `brain jobs review --json` for the same filters, each projected to the fields a spoken or chat answer uses: `id`, `title`, `company`, `location`, `remote_type`, `salary_raw`, `salary_min`, `salary_max`, `salary_currency`, `source`, `published_at`, `review_status`, `relevance_score`, `tags` (parsed to `string[]`), `url`. |
 
 The projection is the one exception to "same envelope". A row carries the
 listing's full `description` and `description_text`. Twenty of those are the
@@ -391,20 +391,20 @@ stdio server and an SDK `Client`, as `packages/core/tests/mcp-contract.test.ts`
 does. A test of the declaration alone proves nothing about what a client
 sees.
 
-| Test | Mutation that must turn it red |
-| --- | --- |
-| Two fixture modules' tools appear in `tools/list` with their composed names, annotations and JSON schemas, after core's eight, in config order | Register modules before core, or drop the module prefix |
-| Each tool receives its own module's config (two modules, each tool echoing `ctx.config`) | Pass the first module's config to every tool |
-| A module named `brain`, a module name with `_`, and an invalid local name each fail load with the §2 message | Delete the reserved-name check. Loosen the regex. |
-| A composed name that collides with a registered one fails with the §2 message, driven through the real registration function against a real `McpServer` | Remove the pre-check. The SDK's throw then surfaces with a different message. |
-| A module whose tool definition is invalid (no `outputSchema`) contributes no tools. Another module's tools and core's still list and run, and the warning is present. | Let the definition error propagate, so the server fails to start |
-| A tool returning a result that violates its `outputSchema` yields `isError` | Register without `outputSchema` |
-| An unknown input key yields `isError` | Make the input schema non-strict |
-| Calling a name this process did not register yields `isError` with `Tool <name> not found` | (pins SDK behaviour across an SDK upgrade) |
-| A dormant fixture module's tools are absent from `tools/list`, and a call yields `isError`; its CLI word still answers the dormancy message | Remove the dormancy filter at registration |
-| `jobs_review` and `brain jobs review --json` return the same ids in the same order for the same filters, on a seeded fixture `jobs.db`, and each tool entry equals the projection of the CLI row | Change the tool's default `status`, or its ordering |
-| `jobs_review` against a brain with no `jobs.db` returns `{ jobs: [] }` and creates no file | Restore `{ create: true }` on the read path |
-| `jobs_review`'s input schema matches the pinned snapshot | Rename an input |
+| Test                                                                                                                                                                                             | Mutation that must turn it red                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| Two fixture modules' tools appear in `tools/list` with their composed names, annotations and JSON schemas, after core's eight, in config order                                                   | Register modules before core, or drop the module prefix                       |
+| Each tool receives its own module's config (two modules, each tool echoing `ctx.config`)                                                                                                         | Pass the first module's config to every tool                                  |
+| A module named `brain`, a module name with `_`, and an invalid local name each fail load with the §2 message                                                                                     | Delete the reserved-name check. Loosen the regex.                             |
+| A composed name that collides with a registered one fails with the §2 message, driven through the real registration function against a real `McpServer`                                          | Remove the pre-check. The SDK's throw then surfaces with a different message. |
+| A module whose tool definition is invalid (no `outputSchema`) contributes no tools. Another module's tools and core's still list and run, and the warning is present.                            | Let the definition error propagate, so the server fails to start              |
+| A tool returning a result that violates its `outputSchema` yields `isError`                                                                                                                      | Register without `outputSchema`                                               |
+| An unknown input key yields `isError`                                                                                                                                                            | Make the input schema non-strict                                              |
+| Calling a name this process did not register yields `isError` with `Tool <name> not found`                                                                                                       | (pins SDK behaviour across an SDK upgrade)                                    |
+| A dormant fixture module's tools are absent from `tools/list`, and a call yields `isError`; its CLI word still answers the dormancy message                                                      | Remove the dormancy filter at registration                                    |
+| `jobs_review` and `brain jobs review --json` return the same ids in the same order for the same filters, on a seeded fixture `jobs.db`, and each tool entry equals the projection of the CLI row | Change the tool's default `status`, or its ordering                           |
+| `jobs_review` against a brain with no `jobs.db` returns `{ jobs: [] }` and creates no file                                                                                                       | Restore `{ create: true }` on the read path                                   |
+| `jobs_review`'s input schema matches the pinned snapshot                                                                                                                                         | Rename an input                                                               |
 
 The PR for each task records the mutation it ran and the assertion that
 failed.

@@ -29,7 +29,7 @@ of `index.ts`, `tokens.ts` and in the changeset.
 `src/` must be defined in `theme.css`, and no source file may contain a hex,
 `rgb(`, `hsl(` or `color-mix(`. Worth understanding why that test earns its
 keep — **the failure mode moved**. A hex typo renders the wrong colour loudly; a
-token typo renders *no declaration at all*, which can look plausible.
+token typo renders _no declaration at all_, which can look plausible.
 
 <a id="the-alpha-ramps-are-three-sets-not-one"></a>
 
@@ -54,7 +54,7 @@ control.
 
 The benefit is also smaller than it first appears: the payoff of derivation is
 "redefine the 14 base colours and every tint re-derives", but the light contract
-explicitly wants *different* alphas (tints use the fill hue at 8-14%, never the
+explicitly wants _different_ alphas (tints use the fill hue at 8-14%, never the
 ink hue), so the second theme overrides the derived tokens anyway. Direction
 given: precompute the 60 derived tokens as literals in `theme.css` unless there
 is a counter-argument. They stay tokens, stay in one place, stay overridable —
@@ -284,7 +284,6 @@ themes. And `text-primary/80` on the share block's format chip over a
 `bg-primary-fill/15` tint fell to 3.5–4:1; it is the full ink. The lesson for
 the gate: a class regex proves the theme reaches an element, not that the
 element reads once it does — contrast on paper still needs eyes or numbers.
-
 
 <a id="2026-09-19--d40-the-seventh-drops-rulings--canvas-palettes-are-tokens-the-diff-and-the-checkbox-are-the-kits"></a>
 

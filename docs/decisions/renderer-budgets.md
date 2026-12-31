@@ -41,11 +41,11 @@ one new renderer, the standard hardened launch arguments and the explicit
 `noSandbox` opt-in required for its root user. Each produced an actual PNG.
 No deployment image or data was used.
 
-| Phase | Samples (ms), in order | Median | Range |
-| --- | --- | --- | --- |
-| Browser launch | 208, 197, 189, 181, 180, 234, 189, 234, 180, 197 | 193 | 180–234 |
-| First render after launch | 129, 158, 133, 115, 141, 143, 124, 103, 149, 134 | 133.5 | 103–158 |
-| Total | 337, 355, 321, 296, 321, 377, 313, 337, 329, 331 | 330 | 296–377 |
+| Phase                     | Samples (ms), in order                           | Median | Range   |
+| ------------------------- | ------------------------------------------------ | ------ | ------- |
+| Browser launch            | 208, 197, 189, 181, 180, 234, 189, 234, 180, 197 | 193    | 180–234 |
+| First render after launch | 129, 158, 133, 115, 141, 143, 124, 103, 149, 134 | 133.5  | 103–158 |
+| Total                     | 337, 355, 321, 296, 321, 377, 313, 337, 329, 331 | 330    | 296–377 |
 
 These are the first browser launches in fresh containers, not cold disk-cache
 measurements: containers share the host's page cache. An initial pilot before
@@ -67,10 +67,10 @@ measured the phases before their test process warmed Chrome. Bun was 1.3.14;
 the sandbox remained enabled and the standard renderer flags were used.
 
 | Runner sample | Chrome version | Launch (ms) | First render (ms) | Total (ms) |
-| --- | --- | --- | --- | --- |
-| Test shard 1 | 153.0.8010.52 | 7563 | 1459 | 9022 |
-| Test shard 2 | 154.0.8037.57 | 1173 | 1136 | 2308 |
-| Test shard 3 | 153.0.8010.52 | 13483 | 1494 | 14977 |
+| ------------- | -------------- | ----------- | ----------------- | ---------- |
+| Test shard 1  | 153.0.8010.52  | 7563        | 1459              | 9022       |
+| Test shard 2  | 154.0.8037.57  | 1173        | 1136              | 2308       |
+| Test shard 3  | 153.0.8010.52  | 13483       | 1494              | 14977      |
 
 Launch median was 7563 ms (range 1173–13483), first-render median 1459 ms
 (range 1136–1494), and total median 9022 ms (range 2308–14977). The provisioned

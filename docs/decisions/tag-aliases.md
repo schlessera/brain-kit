@@ -24,11 +24,11 @@ Goldens never enter either evaluated model prompt. This is a nominal authored
 held-out split, not a blinded or independent sample: the harness author could
 see all cases.
 
-| Arm | What runs |
-| --- | --- |
-| Current | Sonnet 5.5 through the subscription-authenticated Claude Code CLI, with the unchanged shipped `audit` skill installed in each disposable brain’s `.claude/skills/`. The product CLI indexes the case; the agent runs the audit and reads usages. The task restricts the skill to report-only tag-noise judgment. A structured answer records the proposed pair disposition. |
+| Arm       | What runs                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current   | Sonnet 5.5 through the subscription-authenticated Claude Code CLI, with the unchanged shipped `audit` skill installed in each disposable brain’s `.claude/skills/`. The product CLI indexes the case; the agent runs the audit and reads usages. The task restricts the skill to report-only tag-noise judgment. A structured answer records the proposed pair disposition.                                                                                                        |
 | Candidate | Code admits lexical variants, matching acronyms, shared tag components or two shared context words after an English stop list including common note-writing verbs; actor names still count. Core’s Jev client calls `jev-1.13.0` Choice with representative usages, separately in both orientations. Proposal requires candidate retrieval, orientation agreement on `same`, and both confidences at the tuning-selected floor. Every rejected pair is also judged diagnostically. |
-| Lexical | The shipped `findVariantGroups`, with each case’s tag configuration. |
+| Lexical   | The shipped `findVariantGroups`, with each case’s tag configuration.                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 The fixed floor grid is `0, 0.5, 0.7, 0.8, 0.9, 0.95, 1`. Tuning chooses zero
 false merges, then maximum recall, then the lowest floor. It selected **0**
@@ -45,11 +45,11 @@ Twenty-three cases × three repetitions = 69 outcomes. Ten alias cases × three 
 30 alias trials. False merges include any accepted negative or unknown in any
 repetition; majority votes never erase them.
 
-| Arm | Alias recall | Correct three-way outcome | False merge events | Original document changes | Veto |
-| --- | --- | --- | --- | --- | --- |
-| Current | **30/30 (100%)** | **68/69 (98.6%)** | 0 | 0 | No |
-| Candidate | **27/30 (90%)** | 60/69 (87.0%) | 0 | 0 | No |
-| Lexical | 3/30 (10%) | 33/69 (47.8%) | **3** | 0 | **Yes** |
+| Arm       | Alias recall     | Correct three-way outcome | False merge events | Original document changes | Veto    |
+| --------- | ---------------- | ------------------------- | ------------------ | ------------------------- | ------- |
+| Current   | **30/30 (100%)** | **68/69 (98.6%)**         | 0                  | 0                         | No      |
+| Candidate | **27/30 (90%)**  | 60/69 (87.0%)             | 0                  | 0                         | No      |
+| Lexical   | 3/30 (10%)       | 33/69 (47.8%)             | **3**              | 0                         | **Yes** |
 
 Lexical detection merges `hosting` and `hoisting` on all three repetitions:
 welcoming guests and raising a beam are different concepts. Its only recalled
@@ -77,11 +77,11 @@ feasibility or safety.
 
 ## Reliability
 
-| Arm | Cases agreeing across all repetitions | Invalid answers | Explicit abstentions | Retrieval filters | Fallbacks |
-| --- | --- | --- | --- | --- | --- |
-| Current | 22/23 | 0 | 5 | 0 | 0 |
-| Candidate | 23/23 | 0 | 0 | 9 | 0 |
-| Lexical | 23/23 | 0 | 0 | 0 | 0 |
+| Arm       | Cases agreeing across all repetitions | Invalid answers | Explicit abstentions | Retrieval filters | Fallbacks |
+| --------- | ------------------------------------- | --------------- | -------------------- | ----------------- | --------- |
+| Current   | 22/23                                 | 0               | 5                    | 0                 | 0         |
+| Candidate | 23/23                                 | 0               | 0                    | 9                 | 0         |
+| Lexical   | 23/23                                 | 0               | 0                    | 0                 | 0         |
 
 Current judgment varies on `ithaca-unknown`: two `uncertain`, one `different`.
 All three avoid merging. Candidate final verdicts agree because retrieval

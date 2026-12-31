@@ -33,9 +33,9 @@ package.
 
 Measured, not guessed: candidate strings were run through the repo's own
 `leakagePattern()`. **9 of 23 tripped, and not one was a character name.** Every
-collision came from prose register — what a world lets you *describe*, not who
+collision came from prose register — what a world lets you _describe_, not who
 it lets you name. Matching is case-insensitive substring, per line, so a banned
-token only has to appear *inside* a longer word: base forms pass where their
+token only has to appear _inside_ a longer word: base forms pass where their
 inflections trip.
 
 The collision classes, named without quoting the strings (quoting them here
@@ -53,7 +53,7 @@ would fail the gate — that already happened once):
 **Style rules that follow, and they apply to all fixture prose forever:** prefer
 plain sightings over plumage description; avoid Stuart-era and heraldic
 register; check any French given name; and run a candidate cast and its
-vocabulary through the gate *before* adopting it, not after writing the fixtures.
+vocabulary through the gate _before_ adopting it, not after writing the fixtures.
 
 This also inverts the earlier assumption that any world with a clean canon is
 safe. The exposure is uneven and it is about subject matter: a world whose
@@ -72,7 +72,7 @@ Measured against `packages/core/fixtures/`:
   about corpus content. `brain.db` is **not tracked**. There are no snapshot or
   golden files anywhere.
 - **Adding to the corpus is expensive.** `packages/core/fixtures/README.md`
-  documents *global invariants*, not sample documents: exactly two intentional
+  documents _global invariants_, not sample documents: exactly two intentional
   unresolved links; exactly one orphan (`notes/loose-idea.md`), which the orphan
   test depends on; engineered basename ambiguity; and staleness windows computed
   against a pinned date with asserted day counts. Adding people, invoices and
@@ -118,7 +118,7 @@ screenshots, demo videos.
   services literally cover simulated case studies.
 - **The graph already exists.** People with real relationships, places, goals,
   conflicts, journeys, promises, memories, and — the useful part — a great many
-  *unresolved* problems. The story is structurally a backlog: hostile
+  _unresolved_ problems. The story is structurally a backlog: hostile
   stakeholders, dependencies, travel logistics and consequential bad decisions.
   Demo data can be dramatic without looking arbitrary.
 - **Instantly and unmistakably fictional**, which is the property that makes
@@ -129,7 +129,7 @@ screenshots, demo videos.
   conventional real-world candidate sites (Ogygia → Gozo, Scylla → Scilla in
   Calabria), so even those can be pinned honestly.
 - **It hosts 2026 dates without strain.** Unlike Baker Street 1889 or Verne
-  1872, the anachronism *is* the conceit, so no fixture needs re-dating and the
+  1872, the anachronism _is_ the conceit, so no fixture needs re-dating and the
   corpus's pinned-date problem never arises.
 
 <a id="gate-check--run-before-adopting-per-the-standing-rule"></a>
@@ -161,25 +161,25 @@ and demo videos.
 
 Mapping (from the maintainer's brief):
 
-| Feature | Fixture content |
-|---|---|
-| Goal | Return to Ithaca |
-| Project | Get home after Troy |
-| People | Penelope, Telemachus, Athena, Circe, Calypso, Poseidon |
-| Places | Ithaca, Troy, Aeaea, Ogygia, land of the Cyclopes |
-| Open loops | Crew safety, Poseidon's anger, supplies, route home |
-| Notes | "Do not tell Polyphemus my real name" |
-| Tasks | Repair mast, replenish water, avoid Scylla, check winds |
-| Journal | "Day 2,914 away from home" |
-| Reminders | "Tie me to the mast before the Sirens" |
-| Knowledge | Sirens — dangerous vocal lure; wax recommended |
-| Decisions | Scylla vs Charybdis |
-| Relationships | Athena — ally, intervention unpredictable |
-| Search | "Where did Circe warn me about Scylla?" |
-| AI summary | "What happened since leaving Troy?" |
-| Maps | Route across the Mediterranean |
-| Attachments | Charts, sketches, ship manifests |
-| Tags | #ithaca #crew #gods #danger |
+| Feature       | Fixture content                                         |
+| ------------- | ------------------------------------------------------- |
+| Goal          | Return to Ithaca                                        |
+| Project       | Get home after Troy                                     |
+| People        | Penelope, Telemachus, Athena, Circe, Calypso, Poseidon  |
+| Places        | Ithaca, Troy, Aeaea, Ogygia, land of the Cyclopes       |
+| Open loops    | Crew safety, Poseidon's anger, supplies, route home     |
+| Notes         | "Do not tell Polyphemus my real name"                   |
+| Tasks         | Repair mast, replenish water, avoid Scylla, check winds |
+| Journal       | "Day 2,914 away from home"                              |
+| Reminders     | "Tie me to the mast before the Sirens"                  |
+| Knowledge     | Sirens — dangerous vocal lure; wax recommended          |
+| Decisions     | Scylla vs Charybdis                                     |
+| Relationships | Athena — ally, intervention unpredictable               |
+| Search        | "Where did Circe warn me about Scylla?"                 |
+| AI summary    | "What happened since leaving Troy?"                     |
+| Maps          | Route across the Mediterranean                          |
+| Attachments   | Charts, sketches, ship manifests                        |
+| Tags          | #ithaca #crew #gods #danger                             |
 
 > **2026-09-30 — Corpus ruling.** D19’s former UI-only scope is historical.
 > [One Odysseus world](../example-corpus.md) now governs every example surface.

@@ -130,7 +130,7 @@ signatures (every public export and the types it is made of)
             sessionId?: string;
             limit?: number;
             visible?: VisiblePrincipals;
-        }): {
+        }, damaged?: (lifecycleId: string) => void): {
             lifecycles: ActivityTurnLifecycle[];
             highWaterSeq: Record<string, number>;
         };

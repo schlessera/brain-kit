@@ -19,15 +19,15 @@ least 95 % of its characters are read, and those of every larger size.
 The smallest writing read, as its font size in the photo and, in brackets, in
 its tile, all in pixels:
 
-| In a row | Photo in its tile | Sheet | Printed | Handwriting | Label | Low light |
-| --- | --- | --- | --- | --- | --- | --- |
-| 2 | 778 | 449 kB | 78 (15.1) | 64 (12.3) | 52 (10.0) | 64 (12.3) |
-| 3 | 516 | 535 kB | 78 (10.0) | 64 (8.2) | 52 (6.7) | 96 (12.3) |
-| 4 | 386 | 571 kB | 144 (13.8) | 118 (11.3) | 78 (7.5) | 118 (11.3) |
-| **5** | **307** | 619 kB | 144 (11.0) | 118 (9.0) | 96 (7.3) | 144 (11.0) |
-| 6 | 255 | 631 kB | 176 (11.1) | 144 (9.1) | 118 (7.5) | 176 (11.1) |
-| 7 | 218 | 672 kB | none | none | 144 (7.8) | 176 (9.5) |
-| 8 | 190 | 656 kB | none | none | 144 (6.8) | none |
+| In a row | Photo in its tile | Sheet  | Printed    | Handwriting | Label     | Low light  |
+| -------- | ----------------- | ------ | ---------- | ----------- | --------- | ---------- |
+| 2        | 778               | 449 kB | 78 (15.1)  | 64 (12.3)   | 52 (10.0) | 64 (12.3)  |
+| 3        | 516               | 535 kB | 78 (10.0)  | 64 (8.2)    | 52 (6.7)  | 96 (12.3)  |
+| 4        | 386               | 571 kB | 144 (13.8) | 118 (11.3)  | 78 (7.5)  | 118 (11.3) |
+| **5**    | **307**           | 619 kB | 144 (11.0) | 118 (9.0)   | 96 (7.3)  | 144 (11.0) |
+| 6        | 255               | 631 kB | 176 (11.1) | 144 (9.1)   | 118 (7.5) | 176 (11.1) |
+| 7        | 218               | 672 kB | none       | none        | 144 (7.8) | 176 (9.5)  |
+| 8        | 190               | 656 kB | none       | none        | 144 (6.8) | none       |
 
 **What this does not show.** No model was asked to read a sheet, and nobody
 measured that one can. No person was tested either. The photos are drawn by

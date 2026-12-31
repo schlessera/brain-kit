@@ -282,6 +282,7 @@ The epics assume these until the maintainer rules otherwise on #4201:
   > **2026-12-02 — Amended (the second sentence above).** It is no guarantee of
   > how a model reacts. These values pass a validator, but they remain
   > sender-influenced, low-bandwidth channels.
+
 - Label names created by another app, an IMAP client or a filter can carry text;
   ruling 5 accepts that.
 - A draft can be edited by another mail client between the send card and the
@@ -294,6 +295,7 @@ The epics assume these until the maintainer rules otherwise on #4201:
   > go with it ([transport decision](https://github.com/schlessera/brain-kit/issues/4201#issuecomment-7237568741)).
   > The send now binds fields rather than bytes, and a token file replaces the
   > keyring; both risks follow.
+
 - **Send binds fields, not bytes.** The send card shows the exact input of
   `send_message` (ruling 2), and Google composes the message from it, so the
   headers and encoding Google adds are not on the card. From is always the

@@ -6,14 +6,14 @@ the implementation; it introduces no scheduler, grant, executable endpoint or
 production dispatch. The [prepared consumer contracts](../integration-contract/package-api.md#scheduled-task-contract-preparation-913)
 name future interfaces, not capabilities of the installed packages.
 
-| Choice | Ruling | Rejected alternative |
-| --- | --- | --- |
-| Execution A | [One existing Queue/AgentBackend path](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974684125). | Independent cron/core-runner dispatch or an interim migration. |
-| Authority A | [Approve a bounded recurring envelope at creation](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974737271). | Approval before every occurrence or mandatory approval of every final effect as the default. |
-| Budget A | [Ten minutes per attempt, three model operations per occurrence](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974870223). | Two minutes/one operation as the default, separate unaccounted capacity. |
-| Timing A | [One latest catch-up within 24 hours](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974916570). | Skip every missed occurrence, replay every missed occurrence. |
-| Delivery A | [Success notices opt in per schedule](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5975000150). | Success notices on by default, including a one-off exception. |
-| Store B | [Markdown definitions and a host operational ledger](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5975512157). | Authoritative definitions in SQLite or an offline/core-runner fallback. |
+| Choice      | Ruling                                                                                                                                        | Rejected alternative                                                                         |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Execution A | [One existing Queue/AgentBackend path](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974684125).                           | Independent cron/core-runner dispatch or an interim migration.                               |
+| Authority A | [Approve a bounded recurring envelope at creation](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974737271).               | Approval before every occurrence or mandatory approval of every final effect as the default. |
+| Budget A    | [Ten minutes per attempt, three model operations per occurrence](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974870223). | Two minutes/one operation as the default, separate unaccounted capacity.                     |
+| Timing A    | [One latest catch-up within 24 hours](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5974916570).                            | Skip every missed occurrence, replay every missed occurrence.                                |
+| Delivery A  | [Success notices opt in per schedule](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5975000150).                            | Success notices on by default, including a one-off exception.                                |
+| Store B     | [Markdown definitions and a host operational ledger](https://github.com/schlessera/brain-kit/issues/913#issuecomment-5975512157).             | Authoritative definitions in SQLite or an offline/core-runner fallback.                      |
 
 ## Existing mechanics and the evidence boundary
 
@@ -154,11 +154,11 @@ scope:
   operation: "Report outstanding Ithaca checks"
   tools:
     - name: brain_read
-      inputs: {path: notes/ithaca.md}
+      inputs: { path: notes/ithaca.md }
   targets: [notes/ithaca.md]
   egress: []
   variableInputs: []
-limits: {attemptTimeoutMs: 600000, maxOperations: 3}
+limits: { attemptTimeoutMs: 600000, maxOperations: 3 }
 notifyOnSuccess: false
 ---
 Read notes/ithaca.md and report outstanding checks. Do not change files or use network tools.

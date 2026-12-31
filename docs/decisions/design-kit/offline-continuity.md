@@ -176,31 +176,31 @@ These are probe observations under this stop policy, not product guarantees.
 Main run: **seven runs per measured cell**; milliseconds **min / median / max**.
 Every row is from the linked V1 finding above.
 
-| Browser | Observed interruption | Index loss (ms) | Playable loss (ms) | Surviving storage, all seven runs |
-| --- | --- | --- | --- | --- |
-| Chromium desktop | Tab close, no unload | 24 / 436 / 789 | 22 / 437 / 785 | Index + some chunks |
-| Chromium desktop | Renderer crash (`Page.crash`) | 7 / 463 / 820 | 9 / 466 / 820 | Index + some chunks |
-| Chromium desktop | Whole browser SIGKILL | 109 / 453 / 739 | 111 / 452 / 741 | Index + some chunks |
-| Chromium desktop | Hidden behind another tab for 6 s, then SIGKILL | 119 / 415 / 822 | 122 / 412 / 821 | Index + some chunks |
-| Chromium desktop | Simulated capture-track end | −1 / −1 / −1 | −54 / −38 / −8 | Index + all chunks |
-| Chromium desktop | Full disk, stop on first failed write | 1018 / 1021 / 1026 | 1017 / 1022 / 1025 | Index + some chunks |
-| Firefox desktop | Tab close, no unload | 45 / 546 / 897 | 44 / 546 / 898 | Index + some chunks |
-| Firefox desktop | Tab content processes SIGKILL | 274 / 404 / 643 | 276 / 406 / 645 | Index + some chunks |
-| Firefox desktop | Whole browser SIGKILL | 53 / 361 / 743 | 53 / 362 / 746 | Index + some chunks |
-| Firefox desktop | Simulated capture-track end | −12 / −8 / −3 | −27 / −12 / −1 | Index + all chunks |
-| Firefox desktop | Full disk, stop on first failed write | 999 / 1000 / 1002 | 1002 / 1004 / 1006 | Index + some chunks |
+| Browser          | Observed interruption                           | Index loss (ms)    | Playable loss (ms) | Surviving storage, all seven runs |
+| ---------------- | ----------------------------------------------- | ------------------ | ------------------ | --------------------------------- |
+| Chromium desktop | Tab close, no unload                            | 24 / 436 / 789     | 22 / 437 / 785     | Index + some chunks               |
+| Chromium desktop | Renderer crash (`Page.crash`)                   | 7 / 463 / 820      | 9 / 466 / 820      | Index + some chunks               |
+| Chromium desktop | Whole browser SIGKILL                           | 109 / 453 / 739    | 111 / 452 / 741    | Index + some chunks               |
+| Chromium desktop | Hidden behind another tab for 6 s, then SIGKILL | 119 / 415 / 822    | 122 / 412 / 821    | Index + some chunks               |
+| Chromium desktop | Simulated capture-track end                     | −1 / −1 / −1       | −54 / −38 / −8     | Index + all chunks                |
+| Chromium desktop | Full disk, stop on first failed write           | 1018 / 1021 / 1026 | 1017 / 1022 / 1025 | Index + some chunks               |
+| Firefox desktop  | Tab close, no unload                            | 45 / 546 / 897     | 44 / 546 / 898     | Index + some chunks               |
+| Firefox desktop  | Tab content processes SIGKILL                   | 274 / 404 / 643    | 276 / 406 / 645    | Index + some chunks               |
+| Firefox desktop  | Whole browser SIGKILL                           | 53 / 361 / 743     | 53 / 362 / 746     | Index + some chunks               |
+| Firefox desktop  | Simulated capture-track end                     | −12 / −8 / −3      | −27 / −12 / −1     | Index + all chunks                |
+| Firefox desktop  | Full disk, stop on first failed write           | 999 / 1000 / 1002  | 1002 / 1004 / 1006 | Index + some chunks               |
 
 A separate confirmation invocation of the final probe ran **five runs per cell**
 under the same versions/timeslice/source conditions. Its **index-loss**
 distributions (ms, min / median / max), also from V1, are:
 
-| Browser | Case | Index loss (ms) |
-| --- | --- | --- |
-| Chromium desktop | Whole browser SIGKILL | 265 / 666 / 996 |
-| Chromium desktop | Hidden then SIGKILL | 86 / 541 / 857 |
-| Chromium desktop | Full disk | 1020 / 1022 / 1024 |
-| Firefox desktop | Whole browser SIGKILL | 317 / 525 / 789 |
-| Firefox desktop | Full disk | 999 / 1000 / 1000 |
+| Browser          | Case                  | Index loss (ms)    |
+| ---------------- | --------------------- | ------------------ |
+| Chromium desktop | Whole browser SIGKILL | 265 / 666 / 996    |
+| Chromium desktop | Hidden then SIGKILL   | 86 / 541 / 857     |
+| Chromium desktop | Full disk             | 1020 / 1022 / 1024 |
+| Firefox desktop  | Whole browser SIGKILL | 317 / 525 / 789    |
+| Firefox desktop  | Full disk             | 999 / 1000 / 1000  |
 
 No interrupted run lost its index or a previously committed chunk. **Index +
 some chunks** means a recoverable prefix missing the unsaved tail, not deletion
@@ -213,14 +213,14 @@ establishes a universal tail-loss bound or background-capture promise.
 
 Single capability reports per engine under those same V1 conditions found:
 
-| Primitive | Chromium 153.0.8010.12 | Firefox 155.0 | Playwright Linux WebKit 26.6 |
-| --- | --- | --- | --- |
-| MediaRecorder | Present | Present | Absent |
-| WebM/Opus support | Yes | Yes | No |
-| MP4 support | Yes (capability only; interruption runs used WebM) | No | No |
-| Default recorder container | WebM/Opus | Ogg/Opus (probe explicitly chose WebM) | None |
-| IndexedDB Blob round-trip | Passed | Passed | Passed |
-| Storage persistence request | Returned false | Did not settle within 3 s; prompt unanswered | Returned false |
+| Primitive                   | Chromium 153.0.8010.12                             | Firefox 155.0                                | Playwright Linux WebKit 26.6 |
+| --------------------------- | -------------------------------------------------- | -------------------------------------------- | ---------------------------- |
+| MediaRecorder               | Present                                            | Present                                      | Absent                       |
+| WebM/Opus support           | Yes                                                | Yes                                          | No                           |
+| MP4 support                 | Yes (capability only; interruption runs used WebM) | No                                           | No                           |
+| Default recorder container  | WebM/Opus                                          | Ogg/Opus (probe explicitly chose WebM)       | None                         |
+| IndexedDB Blob round-trip   | Passed                                             | Passed                                       | Passed                       |
+| Storage persistence request | Returned false                                     | Did not settle within 3 s; prompt unanswered | Returned false               |
 
 A separate single Chromium visibility capability trial delivered and committed
 **ten chunks in ten seconds hidden**, still at the requested **1000 ms**
@@ -246,31 +246,31 @@ Android, real OS interruption and screen-lock measurements; it does not expand
 to the desktop/storage omissions below, and Safari remains excluded by the
 ruling.
 
-| Cell | Finding and reason | Tracking |
-| --- | --- | --- |
-| Android Chromium, every capture/interruption cell | **NOT MEASURED**: no device in V1; emulator measurements not supplied | [#1236](https://github.com/schlessera/brain-kit/issues/1236) |
-| Safari macOS, every cell | **NOT MEASURED**: no available Apple device; Linux WebKit is not Safari | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
-| Safari iOS tab, every cell | **NOT MEASURED**: no available Apple device | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
-| Safari iOS installed PWA, every cell | **NOT MEASURED**: no available Apple device; no inference from tab/emulator behavior | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
-| Linux WebKit 26.6, every recording-interruption cell | **NOT MEASURED**: its MediaRecorder is absent | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 handoff](https://github.com/schlessera/brain-kit/issues/1236) |
-| Firefox hidden-then-kill / hidden delivery | **NOT MEASURED**: separate windows and no window manager prevented hiding a tab | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 handoff](https://github.com/schlessera/brain-kit/issues/1236) |
-| Real OS microphone interruption, any browser | **NOT MEASURED**: only track end was simulated; no call/OS event was produced | [#1236](https://github.com/schlessera/brain-kit/issues/1236) |
-| Screen lock / actual background freeze, any browser | **NOT MEASURED**: container cannot lock a real screen; Chromium ignored CDP freeze | [#1236](https://github.com/schlessera/brain-kit/issues/1236) |
-| Browser eviction and private-mode lifetime, per browser | **NOT MEASURED**: V1 neither provoked eviction nor ran private profiles | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236) |
-| User-cleared site data, per browser | **NOT MEASURED**: V1 did not clear the origin during its trials | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236) |
-| Origin quota lower than free disk, per browser | **NOT MEASURED**: runner could fill a disk but not impose an engine quota reflected by estimate | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236) |
+| Cell                                                    | Finding and reason                                                                              | Tracking                                                                                                                                                                       |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Android Chromium, every capture/interruption cell       | **NOT MEASURED**: no device in V1; emulator measurements not supplied                           | [#1236](https://github.com/schlessera/brain-kit/issues/1236)                                                                                                                   |
+| Safari macOS, every cell                                | **NOT MEASURED**: no available Apple device; Linux WebKit is not Safari                         | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
+| Safari iOS tab, every cell                              | **NOT MEASURED**: no available Apple device                                                     | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
+| Safari iOS installed PWA, every cell                    | **NOT MEASURED**: no available Apple device; no inference from tab/emulator behavior            | [#1236 scope exclusion](https://github.com/schlessera/brain-kit/issues/1236), [maintainer ruling](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6045077836) |
+| Linux WebKit 26.6, every recording-interruption cell    | **NOT MEASURED**: its MediaRecorder is absent                                                   | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 handoff](https://github.com/schlessera/brain-kit/issues/1236)                        |
+| Firefox hidden-then-kill / hidden delivery              | **NOT MEASURED**: separate windows and no window manager prevented hiding a tab                 | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 handoff](https://github.com/schlessera/brain-kit/issues/1236)                        |
+| Real OS microphone interruption, any browser            | **NOT MEASURED**: only track end was simulated; no call/OS event was produced                   | [#1236](https://github.com/schlessera/brain-kit/issues/1236)                                                                                                                   |
+| Screen lock / actual background freeze, any browser     | **NOT MEASURED**: container cannot lock a real screen; Chromium ignored CDP freeze              | [#1236](https://github.com/schlessera/brain-kit/issues/1236)                                                                                                                   |
+| Browser eviction and private-mode lifetime, per browser | **NOT MEASURED**: V1 neither provoked eviction nor ran private profiles                         | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236)              |
+| User-cleared site data, per browser                     | **NOT MEASURED**: V1 did not clear the origin during its trials                                 | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236)              |
+| Origin quota lower than free disk, per browser          | **NOT MEASURED**: runner could fill a disk but not impose an engine quota reflected by estimate | [V1](https://github.com/schlessera/brain-kit/issues/1010#issuecomment-6039141756), [#1236 measurement scope](https://github.com/schlessera/brain-kit/issues/1236)              |
 
 Eviction, private-mode lifetime and cleared site data are limitations, not
 measured loss distributions. Injected product tests establish what recovery
 can do with surviving data; they do not measure when a real browser evicts it:
 
-| Surviving evidence | Recovery boundary |
-| --- | --- |
-| Index + all chunks | Saved audio; an unfinished capture is marked interrupted |
-| Index + some chunks | Interrupted contiguous playable prefix; saved boundary is adjusted |
-| Index but no audio chunks or transcript | Persistent removed-recording notice |
-| Index and unaccepted transcript, but no audio chunks | Transcript-ready review with an audio-unavailable explanation; transcript is kept, with no added removed-recording count |
-| Neither index nor chunks (and no other surviving record) | Nothing can be listed or reported; no loss notice can be promised |
+| Surviving evidence                                       | Recovery boundary                                                                                                        |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Index + all chunks                                       | Saved audio; an unfinished capture is marked interrupted                                                                 |
+| Index + some chunks                                      | Interrupted contiguous playable prefix; saved boundary is adjusted                                                       |
+| Index but no audio chunks or transcript                  | Persistent removed-recording notice                                                                                      |
+| Index and unaccepted transcript, but no audio chunks     | Transcript-ready review with an audio-unavailable explanation; transcript is kept, with no added removed-recording count |
+| Neither index nor chunks (and no other surviving record) | Nothing can be listed or reported; no loss notice can be promised                                                        |
 
 Recovery uses the surviving index and ordered chunks
 (`async recover(partition)`, `packages/ui-react/src/lib/recordings.ts`).
@@ -278,7 +278,6 @@ The store tests force missing-chunk states, including a full origin that cannot
 repair metadata. Requesting `navigator.storage.persist()` is best effort; no
 copy calls it a guarantee. No unload callback can save data after a crash, and
 no local UI can report a recording after all evidence of it has disappeared.
-
 
 ### Recording clocks (2026-11-01, #3225)
 

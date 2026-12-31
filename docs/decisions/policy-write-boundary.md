@@ -115,12 +115,12 @@ production profiles. Implementation must publish exact architecture, runtime
 versions, backing filesystem and capability tuples and prove each supported row.
 An OS label or successful version check alone is insufficient.
 
-| Backend host | Architecture and runtime versions | Backing filesystem | Required capabilities and disposition |
-| --- | --- | --- | --- |
-| Linux | Exact architecture, kernel, Bun, sandbox launcher and installed Claude/pi adapter/runtime versions measured together | Exact authoritative and scratch filesystems, including alias and topology behavior | Establish the pre-initialization namespace/bubblewrap boundary, read-only brain, separate writable scratch and closed inherited authority; pass both adapters' integrated proof before declaring support. |
-| WSL2 | Exact WSL2 kernel/architecture and the same runtime dimensions as Linux | Exact brain/scratch locations and filesystem behavior; WSL2 presence is insufficient | Meet the same actual capability and integrated-proof requirements as Linux; otherwise visibly refuse. |
-| Native macOS / Windows | No supported tuple selected by this ruling | No backing filesystem qualified by this ruling | Backend hosting deferred; visibly refuse rather than use a weaker profile. |
-| Any unlisted or failed profile | Unknown or unverified tuple | Unknown or unverified behavior | Refuse before writer initialization; do not infer support from a similar measured row. |
+| Backend host                   | Architecture and runtime versions                                                                                    | Backing filesystem                                                                   | Required capabilities and disposition                                                                                                                                                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linux                          | Exact architecture, kernel, Bun, sandbox launcher and installed Claude/pi adapter/runtime versions measured together | Exact authoritative and scratch filesystems, including alias and topology behavior   | Establish the pre-initialization namespace/bubblewrap boundary, read-only brain, separate writable scratch and closed inherited authority; pass both adapters' integrated proof before declaring support. |
+| WSL2                           | Exact WSL2 kernel/architecture and the same runtime dimensions as Linux                                              | Exact brain/scratch locations and filesystem behavior; WSL2 presence is insufficient | Meet the same actual capability and integrated-proof requirements as Linux; otherwise visibly refuse.                                                                                                     |
+| Native macOS / Windows         | No supported tuple selected by this ruling                                                                           | No backing filesystem qualified by this ruling                                       | Backend hosting deferred; visibly refuse rather than use a weaker profile.                                                                                                                                |
+| Any unlisted or failed profile | Unknown or unverified tuple                                                                                          | Unknown or unverified behavior                                                       | Refuse before writer initialization; do not infer support from a similar measured row.                                                                                                                    |
 
 Before **each** interactive, voice or autonomous turn initializes any agent
 writer, verify that the required boundary can actually be established. An
@@ -242,9 +242,9 @@ and curated-tool guidance; no command is staged or replayed.
 > **2026-10-11 — Superseded for `governed` turns ([governed writable workers](governed-writable-workers.md#the-change-journal-and-reconciliation)).**
 > The CLI writes directly in a `governed` worker. The read-only diagnostic
 > remains the `strict` behavior. New hosted tool names
-and schemas are an additive contract change with a minor changeset. Bubblewrap
-0.9 remains eligible; writable overlays and copied scratch brains are declined.
-The three October 2 rulings, R31, R33, R35 and voice membership are unchanged.
+> and schemas are an additive contract change with a minor changeset. Bubblewrap
+> 0.9 remains eligible; writable overlays and copied scratch brains are declined.
+> The three October 2 rulings, R31, R33, R35 and voice membership are unchanged.
 
 The five implementation children of #51 separately own host setup, this application
 route, each runtime worker, and integrated escape proof. The route does not claim
@@ -547,22 +547,22 @@ host (`function* launchAgentWorkerSteps`,
 **Why not the alternatives** (measured 2026-10-11, Linux 7.2, bubblewrap 0.12.0
 native and 0.9.0 in Docker, Bun 1.4.2):
 
-- *A host-visible size-limited tmpfs per worker.* An unprivileged server cannot
+- _A host-visible size-limited tmpfs per worker._ An unprivileged server cannot
   mount one: `mount -t tmpfs -o size=64m` fails with "must be superuser". A
   mount made inside a user namespace exists only in that namespace; the host
   sees the plain directory under it. So a private mount plus a server-side route
   into it is the only unprivileged form.
-- *bubblewrap's own `--block-fd`/`--info-fd`.* The trusted bootstrap reaches
+- _bubblewrap's own `--block-fd`/`--info-fd`._ The trusted bootstrap reaches
   bubblewrap through Bun's `process.execve`, which closes every descriptor above
   2, and Bun itself marks inherited descriptors from 4 up close-on-exec. No
   extra descriptor survives to bubblewrap without loosening the bootstrap's
   descriptor rule, so the gate uses stdin, which already exists.
-- *A trusted keeper inside the sandbox streaming state through a pipe.* It
+- _A trusted keeper inside the sandbox streaming state through a pipe._ It
   would share the agent's uid and PID namespace: inside the sandbox a process
   killed a sibling with `kill -9` at once, so the agent could kill or trace the
   keeper. Its copy-out would also have to run while the agent's descendants are
   alive, giving up the no-writer property above.
-- *A host-side private directory, bind-mounted.* It is disk or `/dev/shm`
+- _A host-side private directory, bind-mounted._ It is disk or `/dev/shm`
   backed with no per-directory size limit for an unprivileged server, which is
   exactly the shared exhaustion this decision removes.
 
@@ -736,14 +736,14 @@ starts. After release, `--die-with-parent` ends the worker.
 
 **Alternatives rejected.**
 
-- *A trusted keeper holding the gate writer:* its own death reopens the hole
+- _A trusted keeper holding the gate writer:_ its own death reopens the hole
   (25/25 when killed with the server). It also needs a PID hand-off, and
   becomes a broker to close the hand-off gap.
-- *`--sync-fd`:* signals sandbox exit outwards. It is not a gate.
-- *`--userns-block-fd`:* gates before the mounts exist, needs the server to
+- _`--sync-fd`:_ signals sandbox exit outwards. It is not a gate.
+- _`--userns-block-fd`:_ gates before the mounts exist, needs the server to
   write the uid/gid maps, and fails closed only by accident or by hanging.
-- *A heartbeat gate:* needs an in-sandbox reader anyway and adds timers.
-- *A pre-frozen cgroup:* optional per host, with an unfrozen window from spawn
+- _A heartbeat gate:_ needs an in-sandbox reader anyway and adds timers.
+- _A pre-frozen cgroup:_ optional per host, with an unfrozen window from spawn
   to freeze.
 
 **Cost.** One extra shell exec: about 0.5 ms from release to payload start

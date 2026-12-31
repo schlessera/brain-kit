@@ -67,9 +67,9 @@ what a later turn read.
 
 **Numbers.** Claude backend, `claude-sonnet-5`, 102 completed turns of 108.
 
-*Quote this entry from the tables in this section and the always-loaded one
+_Quote this entry from the tables in this section and the always-loaded one
 below, never from a sentence — and give a figure that arrives from another
-record, another agent or a summary the same treatment before repeating it.*
+record, another agent or a summary the same treatment before repeating it._
 Five figures in this record had to be corrected within a day of writing it.
 Two were numbers restated in prose that drifted from the table they came from.
 **Three arrived from outside**: lifted from another document quoting an earlier
@@ -78,21 +78,21 @@ pooled data said otherwise. A figure is reconciled against its own primary
 table or it is not quoted, whoever sent it. The tables are the record; the
 prose cites them.
 
-| arm | turns | a `show_block` call | rate | no call, but a candidate the pass would see |
-| --- | --- | --- | --- | --- |
-| brief | 49 | 29 | **59%** | 6 (12%) |
-| no-brief | 53 | 1 | **2%** | 33 (62%) |
+| arm      | turns | a `show_block` call | rate    | no call, but a candidate the pass would see |
+| -------- | ----- | ------------------- | ------- | ------------------------------------------- |
+| brief    | 49    | 29                  | **59%** | 6 (12%)                                     |
+| no-brief | 53    | 1                   | **2%**  | 33 (62%)                                    |
 
 Split by whether the pass can reach the kind — it reaches eight of the eleven
 (comparison, table, steps, timeline, schedule, quote, receipt, stats) and has
 no route to `trend`, `bars` or `contact`:
 
-| kinds the pass reaches | arm | turns | calls | rate |
-| --- | --- | --- | --- | --- |
-| yes | brief | 35 | 21 | 60% |
-| yes | no-brief | 36 | 1 | 3% |
-| no | brief | 14 | 8 | 57% |
-| no | no-brief | 17 | 0 | 0% |
+| kinds the pass reaches | arm      | turns | calls | rate |
+| ---------------------- | -------- | ----- | ----- | ---- |
+| yes                    | brief    | 35    | 21    | 60%  |
+| yes                    | no-brief | 36    | 1     | 3%   |
+| no                     | brief    | 14    | 8     | 57%  |
+| no                     | no-brief | 17    | 0     | 0%   |
 
 > **2026-09-30 — Implementation context (D43's production deferral claim).** The
 > [bridge server before D44](https://github.com/schlessera/brain-kit/blob/70e7ed3808c81a6aa5d59ea316dec9888851c155/packages/ui-backend-claude/src/ask-user-tool.ts#L104-L108)
@@ -118,14 +118,14 @@ turns are counted and not how the model reached the tool. Each run's rows are
 printed by the harness itself under "`ToolSearch` against calls", so this is
 reproduced rather than hand-assembled, and either generation can be read alone:
 
-| run | arm | completed | ran `ToolSearch` | called `show_block` | called without searching |
-| --- | --- | --- | --- | --- | --- |
-| A (pre-budget) | brief | 54 | 33 | 33 | **0** |
-| A | no-brief | 54 | 1 | 0 | **0** |
-| B (enforced) | brief | 49 | 29 | 29 | **0** |
-| B | no-brief | 53 | 3 | 1 | **0** |
-| pooled | brief | 103 | 62 | 62 | **0** |
-| pooled | no-brief | 107 | 4 | 1 | **0** |
+| run            | arm      | completed | ran `ToolSearch` | called `show_block` | called without searching |
+| -------------- | -------- | --------- | ---------------- | ------------------- | ------------------------ |
+| A (pre-budget) | brief    | 54        | 33               | 33                  | **0**                    |
+| A              | no-brief | 54        | 1                | 0                   | **0**                    |
+| B (enforced)   | brief    | 49        | 29               | 29                  | **0**                    |
+| B              | no-brief | 53        | 3                | 1                   | **0**                    |
+| pooled         | brief    | 103       | 62               | 62                  | **0**                    |
+| pooled         | no-brief | 107       | 4                | 1                   | **0**                    |
 
 **No turn in either run ever called `show_block` without first running
 `ToolSearch`, and in the brief arm every turn that searched then called.** The
@@ -137,10 +137,10 @@ Forcing the tools into the prompt (`--always-load`, eight prompts x two arms x
 three reps, 44 completed turns) settles what the brief is doing. Same prompts,
 default configuration on the left:
 
-| `show_block` in the prompt? | brief | no-brief |
-| --- | --- | --- |
-| behind tool search — what shipped when this was measured | 23 of 43 (53%) | **1 of 47 (2%)** |
-| always loaded | 17 of 22 (77%) | **17 of 22 (77%)** |
+| `show_block` in the prompt?                              | brief          | no-brief           |
+| -------------------------------------------------------- | -------------- | ------------------ |
+| behind tool search — what shipped when this was measured | 23 of 43 (53%) | **1 of 47 (2%)**   |
+| always loaded                                            | 17 of 22 (77%) | **17 of 22 (77%)** |
 
 The two rows are a harness generation apart and it shows in the denominators:
 the top row is run B, with the turn budget enforced, and the always-loaded row
@@ -152,22 +152,22 @@ measured effect is discoverability, not persuasion.** Once the model can see
 the tool, the brief adds nothing at all **to the rate**. That qualifier is
 load-bearing and it is not a hedge: every figure in this entry scores whether a
 block was drawn and never which kind, while the brief's text is mostly about
-*which* kind to pick. Nothing here licenses deleting that text — see "What is
+_which_ kind to pick. Nothing here licenses deleting that text — see "What is
 not claimed" below, and #157, which is where it is decided.
 
 Per prompt in that loaded condition, which is the table the per-kind claims
 below cite:
 
-| prompt | brief | no-brief | combined |
-| --- | --- | --- | --- |
-| `compare-short` | 3/3 | 3/3 | 6/6 |
-| `compare-long` | 3/3 | 3/3 | 6/6 |
-| `table` | 3/3 | 3/3 | 6/6 |
-| `steps` | 3/3 | 3/3 | 6/6 |
-| `bars` | 3/3 | 3/3 | 6/6 |
-| `trend` | 1/1 | 1/1 | 2/2 |
-| `quote` | 0/3 | 1/3 | **1/6** |
-| `contact` | 1/3 | 0/3 | **1/6** |
+| prompt          | brief | no-brief | combined |
+| --------------- | ----- | -------- | -------- |
+| `compare-short` | 3/3   | 3/3      | 6/6      |
+| `compare-long`  | 3/3   | 3/3      | 6/6      |
+| `table`         | 3/3   | 3/3      | 6/6      |
+| `steps`         | 3/3   | 3/3      | 6/6      |
+| `bars`          | 3/3   | 3/3      | 6/6      |
+| `trend`         | 1/1   | 1/1      | 2/2      |
+| `quote`         | 0/3   | 1/3      | **1/6**  |
+| `contact`       | 1/3   | 0/3      | **1/6**  |
 
 `trend` has two turns rather than six because the rest exceeded the turn
 budget. `quote` and `contact` are the two kinds the loaded model declines, at
@@ -206,7 +206,7 @@ configuration the structural equivalent of this record's `--always-load`
 to have one: `block: "show_block"`,
 `packages/ui-backend-pi/src/session-resources.ts` passes the
 block brief unconditionally, where the four lines above it gate their briefs on
-a capability. So pi can corroborate the loaded *rate* and can say nothing at
+a capability. So pi can corroborate the loaded _rate_ and can say nothing at
 all about whether the brief matters; the 77%/77% here and #148's 76%/77% are
 one backend measured twice, not two backends agreeing. It is also not the
 Claude backend's configuration as this entry measured it, and `--always-load`
@@ -233,12 +233,12 @@ Claude backend adopts `alwaysLoad: true`, its numbers should move toward pi's
 87% rather than merely upward. **They landed at 76–77%, short of it.** In
 points, which is the only form that does not depend on a chosen baseline:
 
-| step | rate | moved |
-| --- | --- | --- |
-| Claude, deferred, no brief | 2% | — |
-| Claude, deferred, brief (this entry's headline) | 59% | +57, the brief |
-| Claude, always-loaded (#148, shipped) | 76–77% | +17 to +18, the loading |
-| pi, always-loaded by construction | 87% | **+10 to +11, unexplained** |
+| step                                            | rate   | moved                       |
+| ----------------------------------------------- | ------ | --------------------------- |
+| Claude, deferred, no brief                      | 2%     | —                           |
+| Claude, deferred, brief (this entry's headline) | 59%    | +57, the brief              |
+| Claude, always-loaded (#148, shipped)           | 76–77% | +17 to +18, the loading     |
+| pi, always-loaded by construction               | 87%    | **+10 to +11, unexplained** |
 
 Stated as a fraction it is whatever the denominator is chosen to be — an
 earlier revision of this entry said "roughly a third" without showing which,
@@ -265,7 +265,7 @@ long lines cost more than twelve short ones.
 "Shorten it to the kinds classification cannot reach" loses for the same
 reason, and more sharply than the split table alone would show: a brief naming
 only `trend`, `bars` and `contact` leaves the other eight kinds
-*undiscoverable*, not merely unencouraged. D42's own rule is that no code path
+_undiscoverable_, not merely unencouraged. D42's own rule is that no code path
 may depend on the classification pass having run — and where the pass cannot
 reach at all, its fallback is not a missing block but a wrong one: the
 `no-brief` turns on `trend` and `bars` left `table` candidates, which would
@@ -287,7 +287,7 @@ the prompt at all.
   changes the backend rather than the advertisement, which #45 scoped out.
 - `contact` is barely reachable by anything: 0 of 12 across both default arms
   and 1 of 6 with the tool loaded. It is not uniquely low — `quote` is also 1
-  of 6 loaded — but it is uniquely *consequential*, because a declined `quote`
+  of 6 loaded — but it is uniquely _consequential_, because a declined `quote`
   still reaches the reader through the classification pass and a declined
   `contact` reaches them as prose.
 - The pass has no route to `contact` or `trend`, though D42's decision 6
@@ -296,16 +296,15 @@ the prompt at all.
   discrepancy between this record and the code, not a measurement result.
 
 **What is not claimed, and this is the limit that matters most.** Every figure
-here scores *whether* a block was drawn, never *which kind*. A model that
+here scores _whether_ a block was drawn, never _which kind_. A model that
 reaches for `table` where `comparison` was right, or `timeline` where
 `schedule` was right, scores identically in all of it. So "the brief's entire
 measured effect is discoverability" is a claim about the **rate** and says
-nothing about whether its content — which is mostly *which* kind to pick —
+nothing about whether its content — which is mostly _which_ kind to pick —
 does work. Nothing measured anywhere yet answers that, on either backend.
 
 #50's kind-correctness pass on pi — 23 of 25 scorable turns drawing the right
-kind, with one systematic miss (`schedule` prescribed, `timeline` drawn, 2 of
-2) — is sometimes read as evidence the brief's content works. It is not, and
+kind, with one systematic miss (`schedule` prescribed, `timeline` drawn, 2 of 2) — is sometimes read as evidence the brief's content works. It is not, and
 this record refused the same move 100 lines above: pi has no no-brief arm, so
 every pi turn was measured **with the brief present** and a single-arm result
 cannot attribute anything to it. What that pass does establish is narrower and

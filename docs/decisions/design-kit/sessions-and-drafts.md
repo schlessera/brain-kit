@@ -64,6 +64,7 @@ build it, and #964 and #979 add the host contracts in §6.
   > destinations and their keys are now `const destinations` in
   > `packages/ui-react/src/components/layout/desktop-routes.ts`, shared by
   > the rail and the palette. The ruling still binds.
+
 - **Rail acts** sit under the destinations: Search, Add a note and Daily
   briefing (printing `spends`) when expanded; Search and Add when collapsed,
   where the briefing is reached through All commands. The act section holds
@@ -92,7 +93,7 @@ Stats are occasional (O). Actions and Settings have no class. No usage
 statistics were generated, and none should be cited as if they had been.
 
 **The row cap is placement, not classification.** When a fifth act
-qualifies for the rail, the least frequent act's *row* moves to the palette
+qualifies for the rail, the least frequent act's _row_ moves to the palette
 and More. Its class stays what it was, and the placement table marks it
 `D · rail full`. Today there are three acts, so nothing moves.
 
@@ -114,32 +115,32 @@ the briefing spends).
 
 **Phone, 320 and 390.**
 
-| Target | Empty Chat | Occupied Chat | Sessions | Actions | Graph | Files / Settings open |
-| --- | --- | --- | --- | --- | --- | --- |
-| Chat | 0 | 0 | 1 | 1 | 1 | 1 (panel closes) |
-| Sessions | 1 | 1 | 0 | 1 | 1 | 1 |
-| Actions | 1 | 1 | 1 | 0 | 1 | 1 |
-| Files | 1 | 1 | 1 | 1 | 1 | 0 / 1 |
-| Settings | 2 · More | 2 | 2 | 2 | 2 | 2 / 0 |
-| Graph | 2 · More | 2 | 2 | 2 | 0 | 2 |
-| New chat | 0 · already new | 1 · disc | 1 · New conversation | 2 · Sessions → New conversation | 2 | 2 |
-| Search | 1 · chip | 1 · disc | 2 · Chat → disc or chip | 2 | 2 | 2 · Chat → disc |
-| Add a note | 1 · chip | 2 · More | 2 | 2 | 2 | 2 |
-| Daily briefing | 1 · chip, `spends` | 2 · More | 2 | 2 | 2 | 2 |
-| Sync · Stats | 2 · More | 2 | 2 | 2 | 2 | 2 |
-| Open a session | 2 · Sessions → row | 2 | 1 | 2 | 2 | 2 |
-| Open a tracker | 1 · pill | 1 · pill | 1 · Working row | 2 · Chat → pill | 2 | 2 |
+| Target         | Empty Chat         | Occupied Chat | Sessions                | Actions                         | Graph | Files / Settings open |
+| -------------- | ------------------ | ------------- | ----------------------- | ------------------------------- | ----- | --------------------- |
+| Chat           | 0                  | 0             | 1                       | 1                               | 1     | 1 (panel closes)      |
+| Sessions       | 1                  | 1             | 0                       | 1                               | 1     | 1                     |
+| Actions        | 1                  | 1             | 1                       | 0                               | 1     | 1                     |
+| Files          | 1                  | 1             | 1                       | 1                               | 1     | 0 / 1                 |
+| Settings       | 2 · More           | 2             | 2                       | 2                               | 2     | 2 / 0                 |
+| Graph          | 2 · More           | 2             | 2                       | 2                               | 0     | 2                     |
+| New chat       | 0 · already new    | 1 · disc      | 1 · New conversation    | 2 · Sessions → New conversation | 2     | 2                     |
+| Search         | 1 · chip           | 1 · disc      | 2 · Chat → disc or chip | 2                               | 2     | 2 · Chat → disc       |
+| Add a note     | 1 · chip           | 2 · More      | 2                       | 2                               | 2     | 2                     |
+| Daily briefing | 1 · chip, `spends` | 2 · More      | 2                       | 2                               | 2     | 2                     |
+| Sync · Stats   | 2 · More           | 2             | 2                       | 2                               | 2     | 2                     |
+| Open a session | 2 · Sessions → row | 2             | 1                       | 2                               | 2     | 2                     |
+| Open a tracker | 1 · pill           | 1 · pill      | 1 · Working row         | 2 · Chat → pill                 | 2     | 2                     |
 
 **Collapsed rail, 480–899.**
 
-| Target | Empty Chat | Occupied Chat | Other view | Panel open |
-| --- | --- | --- | --- | --- |
-| Any destination | 1 (0 if current) | 1 | 1 | 1 |
-| Graph | 2 · All commands → Graph | 2 | 2 | 2 |
-| New chat | 0 | 1 · disc | 2 · Chat → disc (1 from Sessions) | 2 |
-| Search · Add | 1 · rail | 1 | 1 | 1 |
-| Daily briefing | 1 · chip | 2 · All commands → row | 2 | 2 |
-| Sync · Stats | 2 · All commands | 2 | 2 | 2 |
+| Target          | Empty Chat               | Occupied Chat          | Other view                        | Panel open |
+| --------------- | ------------------------ | ---------------------- | --------------------------------- | ---------- |
+| Any destination | 1 (0 if current)         | 1                      | 1                                 | 1          |
+| Graph           | 2 · All commands → Graph | 2                      | 2                                 | 2          |
+| New chat        | 0                        | 1 · disc               | 2 · Chat → disc (1 from Sessions) | 2          |
+| Search · Add    | 1 · rail                 | 1                      | 1                                 | 1          |
+| Daily briefing  | 1 · chip                 | 2 · All commands → row | 2                                 | 2          |
+| Sync · Stats    | 2 · All commands         | 2                      | 2                                 | 2          |
 
 **Expanded rail, 900–1279.** As 480–899, except the briefing is one
 activation from anywhere: a rail row printing `spends` at rest.
@@ -147,13 +148,13 @@ activation from anywhere: a rail row printing `spends` at rest.
 **1280 and 1440.** Chat carries the rail, the Sessions pane and the
 transcript. There is no disc and no tracker pill row.
 
-| Target | Chat (empty or occupied) | Actions / Files / Settings | Panel open |
-| --- | --- | --- | --- |
-| Rail Sessions | 1 · focus moves into the pane at the selected row; Chat stays the amber destination | 1 · Chat opens with the pane focused | 1 |
-| New chat | 1 · pane `New conversation`; in empty Chat it is `aria-disabled` with the reason `already a new chat` | 2 · Sessions → New conversation, or All commands → New chat | 2 |
-| Open a session or tracker | 1 · pane row | 2 | 1 |
-| Search · Add · briefing | 1 | 1 | 1 |
-| Graph · Sync · Stats | 2 · All commands | 2 | 2 |
+| Target                    | Chat (empty or occupied)                                                                              | Actions / Files / Settings                                  | Panel open |
+| ------------------------- | ----------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ---------- |
+| Rail Sessions             | 1 · focus moves into the pane at the selected row; Chat stays the amber destination                   | 1 · Chat opens with the pane focused                        | 1          |
+| New chat                  | 1 · pane `New conversation`; in empty Chat it is `aria-disabled` with the reason `already a new chat` | 2 · Sessions → New conversation, or All commands → New chat | 2          |
+| Open a session or tracker | 1 · pane row                                                                                          | 2                                                           | 1          |
+| Search · Add · briefing   | 1                                                                                                     | 1                                                           | 1          |
+| Graph · Sync · Stats      | 2 · All commands                                                                                      | 2                                                           | 2          |
 
 **Rules.**
 
@@ -170,6 +171,7 @@ transcript. There is no disc and no tracker pill row.
   > Chat's start is its latest turn, and on a phone focus stays on the Chat
   > tab unless a card is waiting. The addendum also says what "start" and
   > "the selected row" are for every destination and width.
+
 - **N4 · The adopted exceptions stand** (above).
 - **N5 · No New chat rail row at ≥1280:** an act takes no destination slot,
   and the pane has its one primary action.
@@ -181,16 +183,16 @@ gain `disabled` and `why` (§7).
 
 **Accessible names.**
 
-| Control | Name |
-| --- | --- |
-| Rail acts | `Search the brain` · `Add a note` · `Daily briefing, spends` (disabled: `…, unavailable: {why}`) |
-| Palette button | `All commands`, with `aria-keyshortcuts="Meta+K"` |
-| Discs | `Search the brain` · `New chat` · `Scroll to latest` |
-| Tracker pill | `{label}, {state}{, second line}. Open session.` |
-| Tracker summary pill | `{n} more working sessions: {counts}. Open list.` |
-| Keyboard-open tracker summary | `{n} working sessions: {counts}. Open list.` |
-| Pending pill | `Pending follow-up {n} of {total}: {label}. Not yet received by the agent.`, with the full text as its description |
-| Pending summary | `{n} pending follow-ups. Open list.` |
+| Control                       | Name                                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Rail acts                     | `Search the brain` · `Add a note` · `Daily briefing, spends` (disabled: `…, unavailable: {why}`)                   |
+| Palette button                | `All commands`, with `aria-keyshortcuts="Meta+K"`                                                                  |
+| Discs                         | `Search the brain` · `New chat` · `Scroll to latest`                                                               |
+| Tracker pill                  | `{label}, {state}{, second line}. Open session.`                                                                   |
+| Tracker summary pill          | `{n} more working sessions: {counts}. Open list.`                                                                  |
+| Keyboard-open tracker summary | `{n} working sessions: {counts}. Open list.`                                                                       |
+| Pending pill                  | `Pending follow-up {n} of {total}: {label}. Not yet received by the agent.`, with the full text as its description |
+| Pending summary               | `{n} pending follow-ups. Open list.`                                                                               |
 
 <a id="3-the-shared-row-above-the-composer-amends-d22"></a>
 
@@ -338,9 +340,9 @@ There is no global key.
 type TrackerRecord = {
   sessionId: string;
   requestId: string | null; // latest accepted request known when left
-  turnId: string | null;    // null while queued
-  revision: number | null;  // host accepted-work revision, if known
-  leftAt: number;           // client clock; ordering only
+  turnId: string | null; // null while queued
+  revision: number | null; // host accepted-work revision, if known
+  leftAt: number; // client clock; ordering only
   seen: {
     turnId: string;
     revision: number;
@@ -355,17 +357,17 @@ event deletes the whole set. Draft content never enters this record (§5).
 
 **States, in display order.**
 
-| # | State | Proof | Ink | Pill word | Second line |
-| --- | --- | --- | --- | --- | --- |
-| 1 | needs you | `pending[]` has an entry for this session | red | `needs you` | `approval` / `question` |
-| 2 | failed | terminal, failure outcome | red | `failed` · `interrupted` · `timed out` | `ended 09:41` |
-| 3 | unconfirmed | local send with no acceptance proof | amber | `unconfirmed` | `didn't hear back` |
-| 4 | running | `latest.state` is `running` | amber | `running · 2m`, from `startedAt` | — |
-| 5 | queued | `latest.state` is `queued` | amber, or red with a queue note | `queued` / `queued · busy` | the host's queue note, verbatim |
-| 6 | unknown | the host answered, but proof or linkage is missing, or a rollback was detected | ink-mute, dashed ring | `unknown` | `host can't confirm the latest turn` |
-| 7 | can't check | the read failed, is unsupported, or the session is missing | ink-mute | `can't check` | `host unreachable` / `host too old` / `session not found` |
-| 8 | done | terminal success; a pruned detail with a valid rollup counts | teal | `done · 4m`, from `endedAt` | `finished 09:41` |
-| 9 | cancelled | terminal cancelled or denied | ink-mute | `cancelled` / `denied` | `ended 09:02` |
+| #   | State       | Proof                                                                          | Ink                             | Pill word                              | Second line                                               |
+| --- | ----------- | ------------------------------------------------------------------------------ | ------------------------------- | -------------------------------------- | --------------------------------------------------------- |
+| 1   | needs you   | `pending[]` has an entry for this session                                      | red                             | `needs you`                            | `approval` / `question`                                   |
+| 2   | failed      | terminal, failure outcome                                                      | red                             | `failed` · `interrupted` · `timed out` | `ended 09:41`                                             |
+| 3   | unconfirmed | local send with no acceptance proof                                            | amber                           | `unconfirmed`                          | `didn't hear back`                                        |
+| 4   | running     | `latest.state` is `running`                                                    | amber                           | `running · 2m`, from `startedAt`       | —                                                         |
+| 5   | queued      | `latest.state` is `queued`                                                     | amber, or red with a queue note | `queued` / `queued · busy`             | the host's queue note, verbatim                           |
+| 6   | unknown     | the host answered, but proof or linkage is missing, or a rollback was detected | ink-mute, dashed ring           | `unknown`                              | `host can't confirm the latest turn`                      |
+| 7   | can't check | the read failed, is unsupported, or the session is missing                     | ink-mute                        | `can't check`                          | `host unreachable` / `host too old` / `session not found` |
+| 8   | done        | terminal success; a pruned detail with a valid rollup counts                   | teal                            | `done · 4m`, from `endedAt`            | `finished 09:41`                                          |
+| 9   | cancelled   | terminal cancelled or denied                                                   | ink-mute                        | `cancelled` / `denied`                 | `ended 09:02`                                             |
 
 - Order by `#`, then by newest `revision`. `unknown` and `can't check` sort
   above `done` because they may be hiding work.
@@ -424,7 +426,7 @@ its Sessions row. Nothing disappears silently.
 assistant message (the replay ends on the user's message), the transcript
 draws a **turn shell**: the `BRAIN` label at the turn's `startedAt` and the
 card, with no invented text. **R3:** a `restored` chip marks a restored
-*approval* card only. Its controls stay live only while the envelope's
+_approval_ card only. Its controls stay live only while the envelope's
 `pending[]` lists the request; otherwise it is read-only, with one of
 `answered on another device`, `ended with the turn` or
 `no longer yours to answer`. Rehydration never sends a reply. The four ask
@@ -436,11 +438,11 @@ kinds keep #910's rules and state footer, with no second indicator.
 > `lib/tracker-client.ts` and the observer is `hooks/use-tracker-seen.ts`.
 > Four readings of the text above:
 >
-> - *Leaving the foreground* is selecting another session, New chat, the
+> - _Leaving the foreground_ is selecting another session, New chat, the
 >   page's `pagehide`, or the document turning hidden. Switching to Actions
 >   or Graph does not leave the session in view, since the seen rule already
 >   requires Chat in the foreground.
-> - *Work in a session that is not being watched* is a live frame for a
+> - _Work in a session that is not being watched_ is a live frame for a
 >   session other than the one in view that starts or continues work: a
 >   queued status, a turn's `session_info` or progress, an approval or a
 >   question. A late `result`, a replay, or a resume's `session_info` that
@@ -451,7 +453,7 @@ kinds keep #910's rules and state footer, with no second indicator.
 >   announcements until it is.
 > - `Mark as seen` with no latest turn identity to store deletes the record,
 >   since there is nothing to acknowledge against.
-> - *(2026-11-03, #3406.)* An answer still being written is not the linked
+> - _(2026-11-03, #3406.)_ An answer still being written is not the linked
 >   turn, even when it carries the turn its live frames named. History links
 >   a turn only once it has ended, so a replay strips that turn from a
 >   running answer. Before #3406, reopening a running session could beat its
@@ -506,7 +508,7 @@ kinds keep #910's rules and state footer, with no second indicator.
 >   or made by leaving the session in view announces nothing then. Work that
 >   starts in a session nobody is watching announces its first settled view.
 >   Changes that arrive together are each announced.
->   *(2026-11-11, #3973; also #3414.)* Once a tracker has a baseline,
+>   _(2026-11-11, #3973; also #3414.)_ Once a tracker has a baseline,
 >   unavailable and unknown recovery observations do not replace it. Reading
 >   the same completion, failure or pending interaction again says nothing.
 >   A first settled view of `can't check` still establishes a baseline, so
@@ -549,27 +551,27 @@ behind. Host session acceptance binds only the matching original draft.
 
 **Draft entries in Sessions.**
 
-| Row | Title | Trailing | Subtitle | Accessible name |
-| --- | --- | --- | --- | --- |
-| Unbound, with text | first line of the text | `draft` | save state | `Draft: {title}, {state}. Open draft.` |
-| Unbound, images only | `Draft with 2 images` | `draft` | save state | same |
-| Bound | session title | `draft · 2h` | unchanged | `{title}, has a draft. Open session.` |
+| Row                  | Title                  | Trailing     | Subtitle   | Accessible name                        |
+| -------------------- | ---------------------- | ------------ | ---------- | -------------------------------------- |
+| Unbound, with text   | first line of the text | `draft`      | save state | `Draft: {title}, {state}. Open draft.` |
+| Unbound, images only | `Draft with 2 images`  | `draft`      | save state | same                                   |
+| Bound                | session title          | `draft · 2h` | unchanged  | `{title}, has a draft. Open session.`  |
 
 Opening an unbound draft opens an empty Chat with that draft restored.
 Nothing is sent and no host session is created.
 
 **Save state**, printed under the composer while a draft exists.
 
-| State | Copy | Rule |
-| --- | --- | --- |
-| saving | `draft · saving…` | a PUT is in flight; shown after 600ms |
-| saved | `draft · saved` | only after the host acknowledges this exact revision, attachments included |
-| unsaved | `draft · not saved yet` | dirty and offline, or a transient refusal; retried with backoff |
-| conflict | `draft changed on another device · Compare` | see below |
-| unavailable | `draft · this host doesn't keep drafts · kept on this device` | capability absent |
-| too large | `draft · too large to save (8 MB max) · kept on this device` | 413 |
-| full | `draft · 100 drafts saved · delete one to save this` | 507 |
-| refused | `draft · not saved · refused by the brain · kept on this device` | a 400 the host gives again for the same edit: one recovery is tried (re-upload images, re-read a refused snapshot list, leave out originals it no longer stores), then nothing is sent until the content changes (#4566) |
+| State       | Copy                                                             | Rule                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| saving      | `draft · saving…`                                                | a PUT is in flight; shown after 600ms                                                                                                                                                                                    |
+| saved       | `draft · saved`                                                  | only after the host acknowledges this exact revision, attachments included                                                                                                                                               |
+| unsaved     | `draft · not saved yet`                                          | dirty and offline, or a transient refusal; retried with backoff                                                                                                                                                          |
+| conflict    | `draft changed on another device · Compare`                      | see below                                                                                                                                                                                                                |
+| unavailable | `draft · this host doesn't keep drafts · kept on this device`    | capability absent                                                                                                                                                                                                        |
+| too large   | `draft · too large to save (8 MB max) · kept on this device`     | 413                                                                                                                                                                                                                      |
+| full        | `draft · 100 drafts saved · delete one to save this`             | 507                                                                                                                                                                                                                      |
+| refused     | `draft · not saved · refused by the brain · kept on this device` | a 400 the host gives again for the same edit: one recovery is tried (re-upload images, re-read a refused snapshot list, leave out originals it no longer stores), then nothing is sent until the content changes (#4566) |
 
 Content is always kept locally and is never dropped to fit a limit. Nothing
 claims host durability for an unacknowledged save.
@@ -631,7 +633,7 @@ question-answer rules are independent.
 > `components/chat/draft-save-line.tsx`, and the review block is
 > `components/chat/unconfirmed-sends.tsx`. Readings of the text above:
 >
-> - *Kept on this device* means kept by this page's root, in memory. A
+> - _Kept on this device_ means kept by this page's root, in memory. A
 >   draft survives a reload only through the host; device storage across a
 >   reload is #1014's, keyed by this store's draft identity. So a service
 >   worker update waits while any draft holds words the host has not
@@ -748,7 +750,7 @@ question-answer rules are independent.
 > authenticated boot as the same account the drafts come back first, before
 > the host's list is read, so a host version meets them as it would meet
 > the page that wrote them; then the selection and focus, then the
-> transcript's place. *Kept on this device* now holds across a reload. A
+> transcript's place. _Kept on this device_ now holds across a reload. A
 > write the browser refuses (quota, private mode, no storage) puts `Couldn't
 > save your draft on this device.` in the composer's hint and takes the words
 > `kept on this device` off the save line until a write succeeds; editing
@@ -829,7 +831,7 @@ advertises `sessionRecovery: true`. Without it, restored trackers read
     outcome: ActivitySpanOutcome | null; // the existing Activity vocabulary
     startedAt: number | null;
     endedAt: number | null;
-  };
+  }
   pending: Array<{
     kind: "approval" | "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
     requestId: string;
@@ -854,13 +856,13 @@ not resurrect them, and a retained acceptance receipt proves acceptance, not
 continued execution or the completion of an external effect. A recovery
 read never selects a session, starts work, replies or grants anything.
 
-| Response | Client state |
-| --- | --- |
-| 200 envelope | §4's rules |
-| 401 / 403 (the existing auth envelope, with no identities) | `can't check`; `needs you` is dropped |
-| 404 `SESSION_NOT_FOUND` | `can't check · session not found` |
-| 404 route (capability set, route missing) | `can't check · host too old` |
-| 5xx or network failure | `can't check · host unreachable`; retried on reconnect |
+| Response                                                   | Client state                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------ |
+| 200 envelope                                               | §4's rules                                             |
+| 401 / 403 (the existing auth envelope, with no identities) | `can't check`; `needs you` is dropped                  |
+| 404 `SESSION_NOT_FOUND`                                    | `can't check · session not found`                      |
+| 404 route (capability set, route missing)                  | `can't check · host too old`                           |
+| 5xx or network failure                                     | `can't check · host unreachable`; retried on reconnect |
 
 An internal failure is never a 200 `unknown`: `unknown` means the read
 succeeded and proof is absent.
@@ -869,8 +871,8 @@ succeeded and proof is absent.
 
 ```ts
 server_hello.capabilities.sessionDrafts = {
-  maxTextBytes: 65536,      // 64 KB of text
-  maxDraftBytes: 8388608,   // 8 MB per draft, attachments included
+  maxTextBytes: 65536, // 64 KB of text
+  maxDraftBytes: 8388608, // 8 MB per draft, attachments included
   maxDrafts: 100,
   maxTotalBytes: 268435456, // 256 MB per host
 };
@@ -1202,27 +1204,27 @@ Every scroll is instant. At ≥1280 Sessions is a pane, not the current
 destination, and keeps the 1280 row. It never clears a selection, a draft, a
 tracker, an open detail or an open file.
 
-**One algorithm.** *Reset*: every scroll container the destination owns goes
-to its start, the top except Chat's transcript, and nothing closes. *Resolve*:
-the first target in the table below that is drawn. *Reveal*:
+**One algorithm.** _Reset_: every scroll container the destination owns goes
+to its start, the top except Chat's transcript, and nothing closes. _Resolve_:
+the first target in the table below that is drawn. _Reveal_:
 `focus({ preventScroll: true })`, then `scrollIntoView({ block: "nearest" })`,
 so a target already at the start moves nothing. A press by chord asks for a
 visible ring (`focusVisible`), because Chromium does not count a modifier
 chord as keyboard input for `:focus-visible`; a tap shows none.
 
-| Destination | Width | Reset | Focus, first match |
-| --- | --- | --- | --- |
-| Chat, occupied | phone | transcript → latest turn, same window | waiting approval or question → its first control · the latest turn's failure → its primary action · else stays on the Chat tab |
-| | 480 up | same | same, then the composer, caret at the end |
-| Chat, empty | phone | welcome → top | a waiting card · else stays on the tab |
-| | 480 up | welcome → top | the composer, caret at the end · the welcome heading if it cannot take focus |
-| Sessions | every width until #950 | drawer body and list → top | the reattachable running session (the Working row until #950's group exists) · the session in view (`aria-current`) · the first row · the "Sessions" heading |
-| Actions, list | below 900 | list → top | the "Actions" heading |
-| Actions, detail open | below 900 | detail → top; it stays open | the detail's heading · the "Actions" heading |
-| Actions | 900 up | list, detail and evidence rail → top | the selected row (run rows carry `aria-current`) · the "Actions" heading |
-| Files | below 900 | viewer and tree box → top; a sandboxed HTML preview, whose scroll the panel cannot reach, loads its source again | the open file's tree row, when the tree is shown · the reading pane's title · the "Files" heading |
-| | 900 up | reading pane (an HTML preview as below 900), tree and evidence rail → top | the open file's tree row · the "Files" heading |
-| Settings | every width | drawer body, or the pane's section scroller → top | the selected section tab |
+| Destination          | Width                  | Reset                                                                                                            | Focus, first match                                                                                                                                           |
+| -------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Chat, occupied       | phone                  | transcript → latest turn, same window                                                                            | waiting approval or question → its first control · the latest turn's failure → its primary action · else stays on the Chat tab                               |
+|                      | 480 up                 | same                                                                                                             | same, then the composer, caret at the end                                                                                                                    |
+| Chat, empty          | phone                  | welcome → top                                                                                                    | a waiting card · else stays on the tab                                                                                                                       |
+|                      | 480 up                 | welcome → top                                                                                                    | the composer, caret at the end · the welcome heading if it cannot take focus                                                                                 |
+| Sessions             | every width until #950 | drawer body and list → top                                                                                       | the reattachable running session (the Working row until #950's group exists) · the session in view (`aria-current`) · the first row · the "Sessions" heading |
+| Actions, list        | below 900              | list → top                                                                                                       | the "Actions" heading                                                                                                                                        |
+| Actions, detail open | below 900              | detail → top; it stays open                                                                                      | the detail's heading · the "Actions" heading                                                                                                                 |
+| Actions              | 900 up                 | list, detail and evidence rail → top                                                                             | the selected row (run rows carry `aria-current`) · the "Actions" heading                                                                                     |
+| Files                | below 900              | viewer and tree box → top; a sandboxed HTML preview, whose scroll the panel cannot reach, loads its source again | the open file's tree row, when the tree is shown · the reading pane's title · the "Files" heading                                                            |
+|                      | 900 up                 | reading pane (an HTML preview as below 900), tree and evidence rail → top                                        | the open file's tree row · the "Files" heading                                                                                                               |
+| Settings             | every width            | drawer body, or the pane's section scroller → top                                                                | the selected section tab                                                                                                                                     |
 
 A chord still reaches a destination behind an open modal, such as the
 one-time credential dialog, but the press never moves focus out of the

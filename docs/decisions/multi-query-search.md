@@ -19,7 +19,7 @@ are small, and they are not savings on every workload:
   query, so every association stays. Folding saves 3% on a four-query project
   overview and 11% when four wide queries share most of their hits. On
   disjoint or filtered queries the per-hit rank and the call's structure make
-  the answer 6–7% *larger* than the parallel calls.
+  the answer 6–7% _larger_ than the parallel calls.
 
 Neither saving changes the request count. Parallel calls in one assistant
 message already cost the same two provider requests as one batch. A shared
@@ -59,12 +59,12 @@ the real CLI (`brain index --force --json`). Each task is the set of named
 searches one research step needs. It also lists, per query, the documents
 that answer it:
 
-| Task | Queries | Shape |
-| --- | --- | --- |
-| `project-overview` | `raft status`, `sail repairs status`, `current focus`, `timber` | overlapping: status-style searches over the same projects |
-| `disjoint` | `knee rehab`, `star bearings`, `safe beach` (limit 5) | three unrelated topics |
-| `filtered` | `raft` as `type: project`, `raft` as `type: journal`, `timber` updated since `2026-07-12` sorted by `updated`, `raft` with a deadline from `2026-07-12` sorted by `deadline` | one topic under different per-query filters and sorts |
-| `heavy-overlap` | `harbour water`, `safe beach`, `timber`, `Ithaca` (limit 20) | a survey of every harbour; the useful hits include each list's tail |
+| Task               | Queries                                                                                                                                                                      | Shape                                                               |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `project-overview` | `raft status`, `sail repairs status`, `current focus`, `timber`                                                                                                              | overlapping: status-style searches over the same projects           |
+| `disjoint`         | `knee rehab`, `star bearings`, `safe beach` (limit 5)                                                                                                                        | three unrelated topics                                              |
+| `filtered`         | `raft` as `type: project`, `raft` as `type: journal`, `timber` updated since `2026-07-12` sorted by `updated`, `raft` with a deadline from `2026-07-12` sorted by `deadline` | one topic under different per-query filters and sorts               |
+| `heavy-overlap`    | `harbour water`, `safe beach`, `timber`, `Ithaca` (limit 20)                                                                                                                 | a survey of every harbour; the useful hits include each list's tail |
 
 Separate calls cover a malformed date, an unknown sort, a repeated query and a
 question the corpus cannot answer. Three scoped queries cover an include
@@ -114,12 +114,12 @@ between runs.
 
 ### MCP stdio
 
-| Task | Queries | Hits / distinct paths | Parallel payload | Parallel responses on the wire | Envelope per call | Repeated warning chars | Repeated document-field chars | Prototype, no dedupe | Prototype, deduped | Prototype, default cap | Useful hits: parallel · default cap | Latency ms (seq / par / prototype) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| project-overview | 4 | 35 / 27 | 19,181 | 40,289 | 95 | 243 | 1,863 | 19,664 | 18,675 | 18,690 | 5/5 · 5/5 | 10.3 / 7.9 / 4.7 |
-| disjoint | 3 | 15 / 14 | 8,898 | 18,735 | 95 | 162 | 245 | 9,213 | 9,399 | 9,394 | 3/3 · 3/3 | 5.0 / 4.2 / 3.0 |
-| filtered | 4 | 13 / 12 | 7,048 | 15,050 | 96 | 243 | 243 | 7,342 | 7,522 | 7,519 | 4/4 · 4/4 | 6.0 / 4.8 / 3.7 |
-| heavy-overlap | 4 | 69 / 30 | 34,592 | 72,148 | 96 | 243 | 5,519 | 35,406 | 30,885 | 23,055 (19 hits omitted) | 7/7 · 5/7 | 14.1 / 12.3 / 7.1 |
+| Task             | Queries | Hits / distinct paths | Parallel payload | Parallel responses on the wire | Envelope per call | Repeated warning chars | Repeated document-field chars | Prototype, no dedupe | Prototype, deduped | Prototype, default cap   | Useful hits: parallel · default cap | Latency ms (seq / par / prototype) |
+| ---------------- | ------- | --------------------- | ---------------- | ------------------------------ | ----------------- | ---------------------- | ----------------------------- | -------------------- | ------------------ | ------------------------ | ----------------------------------- | ---------------------------------- |
+| project-overview | 4       | 35 / 27               | 19,181           | 40,289                         | 95                | 243                    | 1,863                         | 19,664               | 18,675             | 18,690                   | 5/5 · 5/5                           | 10.3 / 7.9 / 4.7                   |
+| disjoint         | 3       | 15 / 14               | 8,898            | 18,735                         | 95                | 162                    | 245                           | 9,213                | 9,399              | 9,394                    | 3/3 · 3/3                           | 5.0 / 4.2 / 3.0                    |
+| filtered         | 4       | 13 / 12               | 7,048            | 15,050                         | 96                | 243                    | 243                           | 7,342                | 7,522              | 7,519                    | 4/4 · 4/4                           | 6.0 / 4.8 / 3.7                    |
+| heavy-overlap    | 4       | 69 / 30               | 34,592           | 72,148                         | 96                | 243                    | 5,519                         | 35,406               | 30,885             | 23,055 (19 hits omitted) | 7/7 · 5/7                           | 14.1 / 12.3 / 7.1                  |
 
 "Payload" is the JSON text of the results. "Repeated document-field chars" is
 the title, type, relevance, status, summary, dates and tags of every path
@@ -155,12 +155,12 @@ What the numbers say:
 
 ### Pi agent loop (scripted provider)
 
-| Task | All calls in one message | One call per message | Prototype call | Max concurrent `brain_search` | Warning chars repeated in the answers | Useful hits: parallel · prototype |
-| --- | --- | --- | --- | --- | --- | --- |
-| project-overview | 2 requests, 11,040 result chars, 13,222 transcript, Σ context 16,826 | 5, 11,040, 14,210, Σ 45,029 | 2, 18,689, 21,451, Σ 25,055 | 4 | 471 | 5/5 · 5/5 |
-| disjoint | 2, 5,345, 7,131, Σ 10,735 | 4, 5,345, 7,789, Σ 22,807 | 2, 9,395, 11,383, Σ 14,989 | 3 | 251 | 3/3 · 3/3 |
-| filtered | 2, 4,220, 6,377, Σ 9,982 | 5, 4,220, 7,367, Σ 28,799 | 2, 7,521, 9,567, Σ 13,172 | 4 | 335 | 4/4 · 4/4 |
-| heavy-overlap | 2, 22,370, 24,530, Σ 28,136 | 5, 22,370, 25,524, Σ 78,360 | 2, 23,086, 25,816, Σ 29,420 | 4 | 335 | 7/7 · 5/7 |
+| Task             | All calls in one message                                             | One call per message        | Prototype call              | Max concurrent `brain_search` | Warning chars repeated in the answers | Useful hits: parallel · prototype |
+| ---------------- | -------------------------------------------------------------------- | --------------------------- | --------------------------- | ----------------------------- | ------------------------------------- | --------------------------------- |
+| project-overview | 2 requests, 11,040 result chars, 13,222 transcript, Σ context 16,826 | 5, 11,040, 14,210, Σ 45,029 | 2, 18,689, 21,451, Σ 25,055 | 4                             | 471                                   | 5/5 · 5/5                         |
+| disjoint         | 2, 5,345, 7,131, Σ 10,735                                            | 4, 5,345, 7,789, Σ 22,807   | 2, 9,395, 11,383, Σ 14,989  | 3                             | 251                                   | 3/3 · 3/3                         |
+| filtered         | 2, 4,220, 6,377, Σ 9,982                                             | 5, 4,220, 7,367, Σ 28,799   | 2, 7,521, 9,567, Σ 13,172   | 4                             | 335                                   | 4/4 · 4/4                         |
+| heavy-overlap    | 2, 22,370, 24,530, Σ 28,136                                          | 5, 22,370, 25,524, Σ 78,360 | 2, 23,086, 25,816, Σ 29,420 | 4                             | 335                                   | 7/7 · 5/7                         |
 
 "Transcript" is everything after the prompt: tool calls and results. "Σ
 context" adds up the context the scripted provider received on each request.

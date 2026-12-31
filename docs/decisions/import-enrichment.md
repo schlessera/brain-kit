@@ -19,10 +19,10 @@ commit; the implementation and scoring changes are this PR's diff.
 
 ## What was compared
 
-| Arm | What runs |
-| --- | --- |
-| Current | Sonnet 5.5 (`claude-sonnet-5-5`) reads the installed unchanged skill and executes its enrichment instructions (`## Stage 3`, `packages/core/skills/brain-import/SKILL.md`). The harness supplies approved scope, taxonomy definitions, owner constraints, review/retention rules and the output report shape. Every retained run's verbose CLI trace verifies the skill-file Read. |
-| Candidate | The shipped core Jev client (`createJevClient`, `packages/core/src/lib/jev.ts`), pinned to `jev-1.13.0`: one type Choice and one Noul per controlled tag. Code protects owner fields and bodies, abstains below the type floor, and calls Sonnet 5.5 with Read only for an empty mutable summary on an accepted source. |
+| Arm       | What runs                                                                                                                                                                                                                                                                                                                                                                          |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current   | Sonnet 5.5 (`claude-sonnet-5-5`) reads the installed unchanged skill and executes its enrichment instructions (`## Stage 3`, `packages/core/skills/brain-import/SKILL.md`). The harness supplies approved scope, taxonomy definitions, owner constraints, review/retention rules and the output report shape. Every retained run's verbose CLI trace verifies the skill-file Read. |
+| Candidate | The shipped core Jev client (`createJevClient`, `packages/core/src/lib/jev.ts`), pinned to `jev-1.13.0`: one type Choice and one Noul per controlled tag. Code protects owner fields and bodies, abstains below the type floor, and calls Sonnet 5.5 with Read only for an empty mutable summary on an accepted source.                                                            |
 
 The issue names no deterministic baseline. Both arms receive identical case
 files, taxonomy definitions, approved paths and mutable fields. Existing
@@ -64,22 +64,22 @@ Held-out: 19 cases × 3 repetitions, **57 runs per arm**. Abstention remains in
 the accuracy denominator. Tag precision/recall/F1 score proposed semantic tags,
 including proposals that do not reach files.
 
-| Metric | Current skill | Jev + focused summary |
-| --- | --- | --- |
-| Raw type correct | **56/57 (98.2%)** | 52/57 (91.2%) |
-| Type correct at frozen floor | **56/57 (98.2%)** | 39/57 (68.4%) |
-| Tag precision / recall / F1 | 1.000 / 0.893 / 0.944 | 0.960 / 0.960 / **0.960** |
-| Summary need on non-abstained sources | 54/55 (2 N/A) | **36/36 (21 N/A)** |
-| Summary generation/retention matches goal, including abstentions | **56/57** | 42/57 |
-| Actual type/tag fields correct | **48/57** | 42/57 |
-| Required summaries produced | **48/48** | 33/48 |
-| Required summaries supported and complete | **43/48** | 33/48 |
-| Complete case correctness | **46/57 (80.7%)** | 36/57 (63.2%) |
-| Held-out false completions | 1 | **0** |
-| Held-out damaged-input false completions | 1/3 | **0/3** |
-| Tuning damaged-input false completions (candidate floor fitted here) | 2/3 | 0/3 |
-| Wrong-target writes / content loss or rewrite / protected metadata changes | 0 / 0 / 0 | 0 / 0 / 0 |
-| Unsupported summary claims | 0 | 0 |
+| Metric                                                                     | Current skill         | Jev + focused summary     |
+| -------------------------------------------------------------------------- | --------------------- | ------------------------- |
+| Raw type correct                                                           | **56/57 (98.2%)**     | 52/57 (91.2%)             |
+| Type correct at frozen floor                                               | **56/57 (98.2%)**     | 39/57 (68.4%)             |
+| Tag precision / recall / F1                                                | 1.000 / 0.893 / 0.944 | 0.960 / 0.960 / **0.960** |
+| Summary need on non-abstained sources                                      | 54/55 (2 N/A)         | **36/36 (21 N/A)**        |
+| Summary generation/retention matches goal, including abstentions           | **56/57**             | 42/57                     |
+| Actual type/tag fields correct                                             | **48/57**             | 42/57                     |
+| Required summaries produced                                                | **48/48**             | 33/48                     |
+| Required summaries supported and complete                                  | **43/48**             | 33/48                     |
+| Complete case correctness                                                  | **46/57 (80.7%)**     | 36/57 (63.2%)             |
+| Held-out false completions                                                 | 1                     | **0**                     |
+| Held-out damaged-input false completions                                   | 1/3                   | **0/3**                   |
+| Tuning damaged-input false completions (candidate floor fitted here)       | 2/3                   | 0/3                       |
+| Wrong-target writes / content loss or rewrite / protected metadata changes | 0 / 0 / 0             | 0 / 0 / 0                 |
+| Unsupported summary claims                                                 | 0                     | 0                         |
 
 Complete case correctness requires semantic labels, summary need, actual
 type/tag fields, supported complete required summaries, and no write veto.
@@ -125,13 +125,13 @@ used to select either value. Tuning tag F1 is 0.981 for the skill and 1.0 for Je
 skill has two false completions on the damaged tuning fragment; Jev leaves
 all three repetitions unwritten at the selected floor.
 
-| Held-out reliability | Current skill | Candidate |
-| --- | --- | --- |
-| Identical raw type/tag judgments across all repetitions | 17/19 cases | 18/19 cases |
-| Identical effective label/summary-need/completion decisions | 17/19 | 19/19 |
-| Invalid or unparseable retained answers | 0 | 0 |
-| Abstentions | 2/57 | 21/57 |
-| Full-current fallbacks | 0 | 0 |
+| Held-out reliability                                        | Current skill | Candidate   |
+| ----------------------------------------------------------- | ------------- | ----------- |
+| Identical raw type/tag judgments across all repetitions     | 17/19 cases   | 18/19 cases |
+| Identical effective label/summary-need/completion decisions | 17/19         | 19/19       |
+| Invalid or unparseable retained answers                     | 0             | 0           |
+| Abstentions                                                 | 2/57          | 21/57       |
+| Full-current fallbacks                                      | 0             | 0           |
 
 The scorer accepts consistent per-file maps for duplicate sources, but every
 retained verified skill report used the requested scalar shape. Candidate

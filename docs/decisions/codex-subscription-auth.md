@@ -56,15 +56,15 @@ performed and is not claimed as an observation.
 The maintainer's sanitized receipt used pi / pi-ai 0.87.1 and Codex CLI 0.160.0
 in a scratch environment with separate pi and Codex homes:
 
-| Observation | Result |
-| --- | --- |
-| Pi `openai-codex` device-code login | Succeeded. |
-| Separate `codex login --device-auth` | Succeeded. |
-| Account identity and grants | Same account; distinct refresh tokens. |
-| Codex model call using its own credential | Succeeded. |
-| Pi refresh forced by expired credential, then pi model call | Succeeded; pi refresh token changed. |
-| Codex model call after that pi refresh | Succeeded. |
-| Second forced pi refresh and model call | Succeeded. |
+| Observation                                                 | Result                                 |
+| ----------------------------------------------------------- | -------------------------------------- |
+| Pi `openai-codex` device-code login                         | Succeeded.                             |
+| Separate `codex login --device-auth`                        | Succeeded.                             |
+| Account identity and grants                                 | Same account; distinct refresh tokens. |
+| Codex model call using its own credential                   | Succeeded.                             |
+| Pi refresh forced by expired credential, then pi model call | Succeeded; pi refresh token changed.   |
+| Codex model call after that pi refresh                      | Succeeded.                             |
+| Second forced pi refresh and model call                     | Succeeded.                             |
 
 A forced Codex refresh was **not observed**: backdating `last_refresh` did not
 trigger one in 0.160.0, and its refresh token did not change. The ruling does not

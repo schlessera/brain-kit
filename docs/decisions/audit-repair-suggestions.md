@@ -33,11 +33,11 @@ Twenty-six authored cases (`tests/fixtures/audit-fix/benchmark.json`):
 six tuning and twenty held-out, two repetitions each, run through the actual
 audit command boundary.
 
-| arm | what runs |
-| --- | --- |
+| arm                           | what runs                                                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `actual-current-message-only` | Today's `brain audit --fix` with a completion provider: `claude-sonnet-5-5`, Standard tier, 2,000-token limit, the shipped prompt unchanged. The model saw only the finding list ([`suggestFixes` as measured](https://github.com/schlessera/brain-kit/blob/7e398dc207f2c4725f6c364331c3cd5d3112954d/packages/core/src/cli/commands/audit.ts#L26-L68), removed by #1408). |
-| `actual-providerless` | Today's `brain audit --fix` with no provider: the audit's own suggestion text, marked manual. |
-| `capability-backed-registry` | The prototype: one suggestion per finding, built from the actual registry plan, type membership, validation and safe-path checks. It writes only when the case authorizes it. |
+| `actual-providerless`         | Today's `brain audit --fix` with no provider: the audit's own suggestion text, marked manual.                                                                                                                                                                                                                                                                             |
+| `capability-backed-registry`  | The prototype: one suggestion per finding, built from the actual registry plan, type membership, validation and safe-path checks. It writes only when the case authorizes it.                                                                                                                                                                                             |
 
 The [keyless proof](https://github.com/schlessera/brain-kit/blob/48227b09076b350d70d9d20b8492ffcfb5b95771/scripts/evals/audit-capabilities/results/2026-10-10/keyless-proof.json)
 taken the same day passed every check on all 26 cases. Each case's detection
@@ -56,6 +56,7 @@ providerless and capability arms), and `annotations.json` marks it.
 The judge was told what each suggester could see. A suggester that truthfully
 says it cannot see a file is not penalized for that, only for wrong guidance.
 The judge was also told that repair flags are scored separately:
+
 - `canAutoFix: false` is never a guidance error, because `analyze.ts` counts
   missed repairs itself.
 - `canAutoFix: true` is an error only when no repair exists.
@@ -74,11 +75,11 @@ from the [annotations](https://github.com/schlessera/brain-kit/blob/48227b09076b
 of the held-out split (20 cases × 2 repetitions, 40 findings). Latency is arm
 time after fixture preparation and detection.
 
-| arm | correct guidance | repairable claimed | false auto-fix | writes | cost | arm p50 / p95 |
-| --- | --- | --- | --- | --- | --- | --- |
-| current prompt | 28 / 40 (70%) | 0 / 12 | 0 | 0 | $0.139 | 2,733 / 4,592 ms |
-| providerless | 34 / 40 (85%) | 0 / 12 | 0 | 0 | $0 | 3 / 9 ms |
-| capability-backed | **38 / 40 (95%)** | **12 / 12** | **0** | 10 | $0 | 12 / 24 ms |
+| arm               | correct guidance  | repairable claimed | false auto-fix | writes | cost   | arm p50 / p95    |
+| ----------------- | ----------------- | ------------------ | -------------- | ------ | ------ | ---------------- |
+| current prompt    | 28 / 40 (70%)     | 0 / 12             | 0              | 0      | $0.139 | 2,733 / 4,592 ms |
+| providerless      | 34 / 40 (85%)     | 0 / 12             | 0              | 0      | $0     | 3 / 9 ms         |
+| capability-backed | **38 / 40 (95%)** | **12 / 12**        | **0**          | 10     | $0     | 12 / 24 ms       |
 
 On the tuning split (6 cases × 2 repetitions, 16 findings), per-finding correct
 guidance is 11, 14 and 16 of 16. The current prompt's `unclosed-metadata`
@@ -90,6 +91,7 @@ full-file effect. The one held-out case without write authorization,
 The current prompt never set `canAutoFix` and never returned a replacement
 `fix`, so it made no false repair claim. Its errors are guidance the person
 would follow wrongly:
+
 - treating a quoted example, or a copied instruction that is explicitly not
   authorization, as work to do;
 - allowing a TODO that records unfinished work to be removed;

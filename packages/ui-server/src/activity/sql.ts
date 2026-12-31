@@ -94,7 +94,9 @@ export const ACTIVITY_SQL = {
            GROUP BY s.span_id
            ORDER BY change_id LIMIT ?`,
   latestChangeCursor: "SELECT COALESCE(MAX(change_id), 0) AS hi FROM activity_changes",
-  pendingChangeFloors: `SELECT run_id, MIN(seq) AS min_seq
+  // SQLite sorts a value that is not a number after every number, so MIN passes
+  // over a damaged one beside a readable one. MAX is read to find it.
+  pendingChangeFloors: `SELECT run_id, MIN(seq) AS min_seq, MAX(seq) AS max_seq
            FROM activity_changes
            WHERE change_id > ? AND change_id <= ?
              AND run_id IN (SELECT value FROM json_each(?))

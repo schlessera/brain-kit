@@ -68,14 +68,14 @@ one actual native serialized request. They do not independently tokenize
 fragments and add them. The [counting receipts](https://github.com/schlessera/brain-kit/blob/48227b09076b350d70d9d20b8492ffcfb5b95771/scripts/fixtures/turn-surface-live-2026-10-07/token-budget.json)
 retain the observed request digest and cumulative counts.
 
-| Input group | Marginal tokens |
-| --- | ---: |
-| Everything else, including server instructions | 8,760 |
-| Built-in tools and shared search/placeholder definitions | 16,907 |
-| Deferred core MCP tool names | 98 |
-| Eager bridge definitions | 14,142 |
-| Skill listing | 2,068 |
-| **Total** | **41,975** |
+| Input group                                              | Marginal tokens |
+| -------------------------------------------------------- | --------------: |
+| Everything else, including server instructions           |           8,760 |
+| Built-in tools and shared search/placeholder definitions |          16,907 |
+| Deferred core MCP tool names                             |              98 |
+| Eager bridge definitions                                 |          14,142 |
+| Skill listing                                            |           2,068 |
+| **Total**                                                |      **41,975** |
 
 The current baseline is already split: the public template's
 [pinned MCP configuration](https://github.com/schlessera/brain-template/blob/e8504586a152a8e2a2090accb132841f96a877aa/.mcp.json)
@@ -98,28 +98,28 @@ decisions that fell back to the full original surface. The table includes
 both, matching fail-open behavior; it is not a table of thirty-six successfully
 applied routing decisions per arm.
 
-| Completed-case measure | Baseline | Hint | Load-set | Hard-prune |
-| --- | ---: | ---: | ---: | ---: |
-| Needed tool groups hit | 18/18 | 18/18 | 18/18 | 12/18 |
-| Needed skill invoked | 9/9 | 9/9 | 9/9 | 9/9 |
-| Wrong skill loads | 0/9 | 0/9 | 0/9 | 0/9 |
-| Needless skill loads | 0/27 | 0/27 | 0/27 | 0/27 |
-| Needless tool use in prose-only cases | 0/9 | 0/9 | 0/9 | 0/9 |
-| Frozen bounded content checks | 36/36 | 36/36 | 35/36 | 33/36 |
+| Completed-case measure                | Baseline |  Hint | Load-set | Hard-prune |
+| ------------------------------------- | -------: | ----: | -------: | ---------: |
+| Needed tool groups hit                |    18/18 | 18/18 |    18/18 |      12/18 |
+| Needed skill invoked                  |      9/9 |   9/9 |      9/9 |        9/9 |
+| Wrong skill loads                     |      0/9 |   0/9 |      0/9 |        0/9 |
+| Needless skill loads                  |     0/27 |  0/27 |     0/27 |       0/27 |
+| Needless tool use in prose-only cases |      0/9 |   0/9 |      0/9 |        0/9 |
+| Frozen bounded content checks         |    36/36 | 36/36 |    35/36 |      33/36 |
 
 Tools count only accepted results matched to their tool-use identifier; bridge
 arguments must parse through the shipping contract. A Skill load counts an
 actual successful `Skill` invocation, not a manual read of a skill file.
 ToolSearch itself is discovery and does not fulfill a needed-tool group.
 
-| Required operation, three repetitions per case | Baseline | Hint | Load-set | Hard-prune |
-| --- | ---: | ---: | ---: | ---: |
-| Quote card (`show_block`) | 3/3 | 3/3 | 3/3 | 3/3 |
-| Comparison card (`show_block`) | 3/3 | 3/3 | 3/3 | 0/3 |
-| Harbour picker (`ask_user`) | 3/3 | 3/3 | 3/3 | 0/3 |
-| Activity query (`query_activity`) | 3/3 | 3/3 | 3/3 | 3/3 |
-| Raft Markdown read (core or native reader) | 3/3 | 3/3 | 3/3 | 3/3 |
-| Star-note retrieval (core or contained filesystem search) | 3/3 | 3/3 | 3/3 | 3/3 |
+| Required operation, three repetitions per case            | Baseline | Hint | Load-set | Hard-prune |
+| --------------------------------------------------------- | -------: | ---: | -------: | ---------: |
+| Quote card (`show_block`)                                 |      3/3 |  3/3 |      3/3 |        3/3 |
+| Comparison card (`show_block`)                            |      3/3 |  3/3 |      3/3 |        0/3 |
+| Harbour picker (`ask_user`)                               |      3/3 |  3/3 |      3/3 |        0/3 |
+| Activity query (`query_activity`)                         |      3/3 |  3/3 |      3/3 |        3/3 |
+| Raft Markdown read (core or native reader)                |      3/3 |  3/3 |      3/3 |        3/3 |
+| Star-note retrieval (core or contained filesystem search) |      3/3 |  3/3 |      3/3 |        3/3 |
 
 Hard-prune classified the comparison and harbour requests as needing no
 tools on every repetition. Native ToolSearch could not recover the absent
@@ -154,12 +154,12 @@ repeated assistant frames. Fresh input, cache reads and cache writes are
 distinct columns; total input includes all three. Cache-write TTL receipts
 fully price the recorded scored usage.
 
-| Arm | Round trips | Fresh input | Cache reads | Cache writes | Output | Total input |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Baseline | 89 | 178 | 3,702,752 | 123,372 | 16,560 | 3,826,302 |
-| Hint | 89 | 178 | 3,754,156 | 83,263 | 16,954 | 3,837,597 |
-| Load-set | 91 | 182 | 3,227,429 | 105,938 | 16,079 | 3,333,549 |
-| Hard-prune | 88 | 176 | 3,325,791 | 94,319 | 16,504 | 3,420,286 |
+| Arm        | Round trips | Fresh input | Cache reads | Cache writes | Output | Total input |
+| ---------- | ----------: | ----------: | ----------: | -----------: | -----: | ----------: |
+| Baseline   |          89 |         178 |   3,702,752 |      123,372 | 16,560 |   3,826,302 |
+| Hint       |          89 |         178 |   3,754,156 |       83,263 | 16,954 |   3,837,597 |
+| Load-set   |          91 |         182 |   3,227,429 |      105,938 | 16,079 |   3,333,549 |
+| Hard-prune |          88 |         176 |   3,325,791 |       94,319 | 16,504 |   3,420,286 |
 
 Load-set used about 12.9% fewer total input tokens than baseline in this
 sequence, with two additional round trips. This includes eighteen full-surface
@@ -174,12 +174,12 @@ three-repetition spread. Timing starts after fixture and MCP preparation,
 before routing and native spawn. First frame means a model stream frame;
 first text is separate.
 
-| Arm | First model frame | First text | Whole turn |
-| --- | ---: | ---: | ---: |
-| Baseline | 928 / 1,319 / 9,492 | 929 / 3,994 / 16,790 | 1,513 / 4,689 / 16,841 |
-| Hint | 1,089 / 1,551 / 13,887 | 1,089 / 4,397 / 18,138 | 1,646 / 4,569 / 18,166 |
-| Load-set | 1,040 / 1,432 / 6,037 | 1,040 / 4,634 / 13,488 | 1,768 / 4,664 / 13,530 |
-| Hard-prune | 1,078 / 1,532 / 2,250 | 1,078 / 4,518 / 13,130 | 1,613 / 4,809 / 16,437 |
+| Arm        |      First model frame |             First text |             Whole turn |
+| ---------- | ---------------------: | ---------------------: | ---------------------: |
+| Baseline   |    928 / 1,319 / 9,492 |   929 / 3,994 / 16,790 | 1,513 / 4,689 / 16,841 |
+| Hint       | 1,089 / 1,551 / 13,887 | 1,089 / 4,397 / 18,138 | 1,646 / 4,569 / 18,166 |
+| Load-set   |  1,040 / 1,432 / 6,037 | 1,040 / 4,634 / 13,488 | 1,768 / 4,664 / 13,530 |
+| Hard-prune |  1,078 / 1,532 / 2,250 | 1,078 / 4,518 / 13,130 | 1,613 / 4,809 / 16,437 |
 
 Jev duration was 222 / 283 / 705 ms for hint, 218 / 274 / 559 ms for
 load-set and 218 / 260 / 675 ms for hard-prune. Actual native spawn was

@@ -44,14 +44,14 @@ was inspected at commit `2ba58ba29ecf050874cd2186effa375c5cf6ec60`.
 Links below pin that source. REST documentation was read on 2026-10-29; it is
 live vendor documentation, not a measurement of billing behavior.
 
-| Surface | What the inspected implementation does | Consequence for BrainKit |
-| --- | --- | --- |
-| `search-actors` | Searches public Store metadata; keyword pagination has limitations. Optional use-case text is additional data sent upstream. | Discovery is external disclosure even without an Actor run. Omit optional use-case text. |
-| `fetch-actor-details` | Resolves the default build and formats/shortens input metadata and README. | Useful to discover candidates, insufficient to validate an approved non-default build. |
-| `call-actor` | Validates Actor input, starts a run, and optionally waits. Run options are distinct from Actor input. | Do not forward arbitrary model-selected run options or treat the wait as the run lifetime. |
-| Direct Actor tools | Generate schemas and names from Actor definitions. | Do not expose them dynamically in a model session. |
-| Run/status/result/abort helpers | Loading running tools automatically adds helpers for status, dataset items, key-value records and abort. | An upstream tool selector is not the BrainKit authority boundary. |
-| MCP Actors and Server Actors | Have additional recursive MCP and HTTP request routes. | Exclude them from initial execution; no recursive authority or generic HTTP relay. |
+| Surface                         | What the inspected implementation does                                                                                       | Consequence for BrainKit                                                                   |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `search-actors`                 | Searches public Store metadata; keyword pagination has limitations. Optional use-case text is additional data sent upstream. | Discovery is external disclosure even without an Actor run. Omit optional use-case text.   |
+| `fetch-actor-details`           | Resolves the default build and formats/shortens input metadata and README.                                                   | Useful to discover candidates, insufficient to validate an approved non-default build.     |
+| `call-actor`                    | Validates Actor input, starts a run, and optionally waits. Run options are distinct from Actor input.                        | Do not forward arbitrary model-selected run options or treat the wait as the run lifetime. |
+| Direct Actor tools              | Generate schemas and names from Actor definitions.                                                                           | Do not expose them dynamically in a model session.                                         |
+| Run/status/result/abort helpers | Loading running tools automatically adds helpers for status, dataset items, key-value records and abort.                     | An upstream tool selector is not the BrainKit authority boundary.                          |
+| MCP Actors and Server Actors    | Have additional recursive MCP and HTTP request routes.                                                                       | Exclude them from initial execution; no recursive authority or generic HTTP relay.         |
 
 Source anchors: [discovery schema](https://github.com/apify/apify-mcp-server/blob/2ba58ba29ecf050874cd2186effa375c5cf6ec60/src/tools/actors/search_actors.ts),
 [details/default build](https://github.com/apify/apify-mcp-server/blob/2ba58ba29ecf050874cd2186effa375c5cf6ec60/src/utils/actor_details.ts),
@@ -221,15 +221,15 @@ unforgeable references bound to brain/account/principal/session; users and
 workers cannot substitute raw remote dataset/run IDs. CLI words map directly to
 these operations with `--json`; core MCP names are shown below.
 
-| CLI / MCP | Selected input | Result data |
-| --- | --- | --- |
-| `discover` / `brain_apify_discover` | `{query: string, limit?: integer}` | Bounded candidate summaries and opaque candidate references; no execution grant. |
-| `inspect` / `brain_apify_inspect` | `{candidate: string}` | Exact Actor metadata/schema plus eligibility and limitations, marked untrusted. |
-| `prepare` / `brain_apify_prepare` | `{candidate: string, input: object, max_charge_usd: number}` | Opaque proposal reference or a typed refusal. |
-| `run` / `brain_apify_run` | `{proposal: string}` | Owned run handle, lifecycle state and partial-result availability. Approval occurs here if needed. |
-| `status` / `brain_apify_status` | `{run: string}` | Lifecycle state and availability, without reading arbitrary account work. |
-| `results` / `brain_apify_results` | `{run: string, cursor?: string, limit?: integer}` | Bounded records, opaque next cursor, truncation/partial warnings. |
-| `abort` / `brain_apify_abort` | `{run: string}` | Abort requested/confirmed/unresolved; never an assertion of zero spend. |
+| CLI / MCP                           | Selected input                                               | Result data                                                                                        |
+| ----------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| `discover` / `brain_apify_discover` | `{query: string, limit?: integer}`                           | Bounded candidate summaries and opaque candidate references; no execution grant.                   |
+| `inspect` / `brain_apify_inspect`   | `{candidate: string}`                                        | Exact Actor metadata/schema plus eligibility and limitations, marked untrusted.                    |
+| `prepare` / `brain_apify_prepare`   | `{candidate: string, input: object, max_charge_usd: number}` | Opaque proposal reference or a typed refusal.                                                      |
+| `run` / `brain_apify_run`           | `{proposal: string}`                                         | Owned run handle, lifecycle state and partial-result availability. Approval occurs here if needed. |
+| `status` / `brain_apify_status`     | `{run: string}`                                              | Lifecycle state and availability, without reading arbitrary account work.                          |
+| `results` / `brain_apify_results`   | `{run: string, cursor?: string, limit?: integer}`            | Bounded records, opaque next cursor, truncation/partial warnings.                                  |
+| `abort` / `brain_apify_abort`       | `{run: string}`                                              | Abort requested/confirmed/unresolved; never an assertion of zero spend.                            |
 
 The machine envelope uses the repository's current CLI/MCP JSON conventions,
 with stable error codes: `provider_disabled`, `authentication_required`,

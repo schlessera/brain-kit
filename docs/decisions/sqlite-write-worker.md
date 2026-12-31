@@ -451,7 +451,6 @@ exact durable close remains ordered before a later opening. Existing explicit
 Start/profile disclosure and principal/epoch/lifetime authority still gate all
 history/provider access. No timed-out operation is replayed.
 
-
 Activity, Actions and Storage delivery retain admitted transport and outcome
 writes through shutdown. Every admitted call retains its own inputs, result and
 error, including concurrent calls of the same kind. Pending promises are tracked
@@ -484,6 +483,7 @@ watching the app connection itself, not by reading code.
 autocommit write, compares SQLite's `total_changes()` before and after each one.
 An observer registered for a database (or for every database) receives each
 turn that changed rows, with its stack and the app's phase:
+
 - `boot`, while `createApp` builds the app;
 - `serving`, once it returns;
 - `standalone`, for a component built outside `createApp`.
@@ -498,6 +498,7 @@ records by the nearest server frame. A write whose stack holds a test frame
 counts as a fixture: a test's own write, or a product call a test made
 directly on the app's database to seed it. Over the ui-server suite and `./tests` on 2026-10-26 (2,452
 observed writes), the serving phase held only three kinds of site:
+
 - the inbox dispatch fixture's triage and autonomous-turn path;
 - turn budgets that `ws-turn-budgets.test.ts` builds on the app's database without its writer;
 - the guard test's own probe.
@@ -507,6 +508,7 @@ components (the writer gate, turn scope and reverts that tests build without
 `createApp`) take the writer the app passes them when hosted.
 
 **Named exceptions.** These are the only writes left on an app connection:
+
 - **Boot.** Migrations (`createUiDb`), boot reconciliations and sweeps, and the
   schedule root identity's first insert (`rootInfo`,
   `packages/ui-server/src/schedules/service.ts`), all before the app serves.

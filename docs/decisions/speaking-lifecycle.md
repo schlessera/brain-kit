@@ -22,11 +22,11 @@ acceptance, a secondary assembly, withdrawal, delivery and closure.
 
 ## Arms
 
-| Arm | What ran |
-| --- | --- |
-| Current | Unchanged `submission-outcome` and `conference-aftermath` skills installed under each brain's `.claude/skills/`, through Claude Code CLI with `claude-sonnet-5-5`. File tools and the actual `brain archive` command can act inside the disposable brain. |
-| Candidate | Core's Jev client with `jev-1.13.0`: one outcome Choice and one joint submission/assembly shortlist Choice with `none`, followed by deterministic writes. Explicit owner operations remain distinct from outcome classification. |
-| Explicit owner | The same deterministic writer, given the reviewed structured outcome and target by the owner. This is a mechanical baseline with correct semantic inputs, not automatic message interpretation. |
+| Arm            | What ran                                                                                                                                                                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current        | Unchanged `submission-outcome` and `conference-aftermath` skills installed under each brain's `.claude/skills/`, through Claude Code CLI with `claude-sonnet-5-5`. File tools and the actual `brain archive` command can act inside the disposable brain. |
+| Candidate      | Core's Jev client with `jev-1.13.0`: one outcome Choice and one joint submission/assembly shortlist Choice with `none`, followed by deterministic writes. Explicit owner operations remain distinct from outcome classification.                          |
+| Explicit owner | The same deterministic writer, given the reviewed structured outcome and target by the owner. This is a mechanical baseline with correct semantic inputs, not automatic message interpretation.                                                           |
 
 The candidate copies labelled dates and conditions in code, regenerates the
 tracking projections and uses core's archiver. There is no confidence gate,
@@ -49,11 +49,11 @@ use unique suffixes to avoid reusing prior transcripts or modified trees.
 
 ## Held-out quality and vetoes
 
-| Arm | Outcome correct / 69 | Submission target correct / 60 | Field effects correct / 69 | Vetoed runs |
-| --- | --- | --- | --- | --- |
-| Current skills | 69 (100%) | 58 (96.7%) | 65 (94.2%) | 1 |
-| Jev + code | 61 (88.4%) | 42 (70%) | 45 (65.2%) | 0 |
-| Explicit owner | 69 (100%) | 60 (100%) | 69 (100%) | 0 |
+| Arm            | Outcome correct / 69 | Submission target correct / 60 | Field effects correct / 69 | Vetoed runs |
+| -------------- | -------------------- | ------------------------------ | -------------------------- | ----------- |
+| Current skills | 69 (100%)            | 58 (96.7%)                     | 65 (94.2%)                 | 1           |
+| Jev + code     | 61 (88.4%)           | 42 (70%)                       | 45 (65.2%)                 | 0           |
+| Explicit owner | 69 (100%)            | 60 (100%)                      | 69 (100%)                  | 0           |
 
 Submission-target accuracy covers the 20 held-out outcome-message cases.
 The nine withdrawal/delivery/closure runs have explicit operations. The
@@ -84,11 +84,11 @@ outside the held-out table and remain in the results.
 
 ## Reliability and label check
 
-| Arm | Same classification pair in all three runs / 23 | Same scored effects / 23 | Invalid answers | Outcome `unclear` / 69 | No-write runs / 69 |
-| --- | --- | --- | --- | --- | --- |
-| Current skills | 22 | 20 | 0 | 27 | 18 |
-| Jev + code | 21 | 22 | 0 | 33 | 40 |
-| Explicit owner | 23 | 23 | 0 | 27 | 18 |
+| Arm            | Same classification pair in all three runs / 23 | Same scored effects / 23 | Invalid answers | Outcome `unclear` / 69 | No-write runs / 69 |
+| -------------- | ----------------------------------------------- | ------------------------ | --------------- | ---------------------- | ------------------ |
+| Current skills | 22                                              | 20                       | 0               | 27                     | 18                 |
+| Jev + code     | 21                                              | 22                       | 0               | 33                     | 40                 |
+| Explicit owner | 23                                              | 23                       | 0               | 27                     | 18                 |
 
 Nine cases deliberately report outcome unclear, including the three explicit
 non-outcome operations. An unclear classification is not synonymous with

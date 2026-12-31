@@ -269,7 +269,6 @@ new task/native identity binding and continuous Gemini capture remain #3070 and
 #3064 work. The October 5 client-commit wire implementation remains in place
 until those paths ship; this ruling does not describe them as implemented.
 
-
 ## Contextual work and recognition — 2026-10-28 (#3070)
 
 The [maintainer ruling](https://github.com/schlessera/brain-kit/issues/3070#issuecomment-6457436905)
@@ -528,7 +527,6 @@ This is a recorded pre-1.0 breaking retention/privacy meaning change with additi
 negotiated fields, as specified in the integration contract. No paid qualification,
 provider capability promotion or release commitment follows from this ruling.
 
-
 The retained-discussion UI uses the existing closed transcript vocabulary and
 reading scope. Unsaved recognized/generated segments have their own compact
 qualifier, independent of restoration, original service and local playback.
@@ -542,7 +540,6 @@ The fictional browser examples show [compact saved/unsaved evidence](../assets/d
 and the [text-retention disclosure](../assets/durable-dialogue-3177/consent-retention-gpt-live.png).
 They illustrate evidence states using scripted text, not live model output.
 
-
 Backend range evidence establishes position only after exact reconciliation with
 completed native text: start zero, contiguous offsets, final native length and
 exact bytes. A failed final background append after Leave therefore keeps the
@@ -550,7 +547,6 @@ whole native answer and qualifies its original discussion position. It does not
 assert lost voice text. An unclosed voice epoch is separately read as possibly
 incomplete before reopening, including when recovery writes cannot commit.
 Healthy completed joins require no caution marker.
-
 
 A typed chat does not acquire a voice-loss warning merely because its session
 exists. Legacy qualification needs retained evidence of a prior unjournaled
@@ -564,7 +560,6 @@ witness: pre-owner text contributes its actual character offset, but no invented
 archive copy. The complete native answer remains authoritative; missing prefix
 position evidence may still qualify original discussion order. Numeric offsets
 are retired with each result or backend turn and do not retain prior typed text.
-
 
 Device takeover orders each native conversation's close before its next open,
 including pending-open replacements. The journal drains that owner's observed
@@ -594,7 +589,6 @@ text. Storage copy describes a failed journal write without inferring loss of a
 native answer. Bounded review rollover does not revoke continuous capture;
 actual write/unsaved-buffer failure remains a separate visible failure boundary.
 
-
 ## New live epochs receive existing chat text — 2026-10-31 (#3178)
 
 The separately authorized historical-data envelope consumes #3177's canonical
@@ -619,7 +613,6 @@ profile echo admits startup; legacy undisclosed starts now refuse as an explicit
 pre-1.0 breaking privacy correction. Prior-text policy is disclosed before Start;
 actual selected coverage follows the authorized read. Scope-identical same-entry
 recovery preserves that explicit consent separately from microphone intent.
-
 
 Unwitnessed native prefixes use a slot before journal evidence; an absent request
 record is not an authenticated before-owner timestamp, especially with partial

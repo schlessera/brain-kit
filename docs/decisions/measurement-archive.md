@@ -259,23 +259,23 @@ a date.
 Every file below is still tracked at its existing path. The consumer named is
 the reason it stays.
 
-| Path | Role | Actual consumer | Disposition |
-| --- | --- | --- | --- |
-| `scripts/fixtures/claude-core-default-launch.py` | executable input | spawned by `packages/core/tests/claude-runner-default-native.test.ts` | retain |
-| `scripts/fixtures/claude-core-default-probe.ts` | executable input | run inside the sandbox by `claude-core-default-launch.py` | retain |
-| `scripts/fixtures/turn-surface-cases.json` | active fixture | imported by `scripts/measure/turn-surface-fixture.ts` (used by `tests/turn-surface-fixture-live.test.ts`, `tests/turn-surface-routing.test.ts`) and read by `scripts/measure/measure-turn-surface-keyless.ts` | retain |
-| `scripts/fixtures/turn-surface-live-cases.json` | golden | imported by `scripts/measure/check-turn-surface-live-offline.ts`, which `tests/turn-surface-fixture-live.test.ts` runs, and by `scripts/measure/measure-turn-surface-live.ts` | retain |
-| `scripts/measurements/suggestions-2026-10-07/input-review-snapshot.json` | golden | `tests/pi-schema-measurement.test.ts` compares `PI_SCHEMA_PROMPT` with its reviewed prompt | retain |
-| `scripts/measurements/suggestions-2026-10-07/executed-manifest.json` | executable input | `scripts/measure/pi-schema-runner.py` refuses to run if the corpus drifted from its `corpusFiles` | retain |
-| `scripts/measurements/suggestions-2026-10-07/review-receipt.json` | provenance named by an executable | `scripts/measure/pi-schema-runner.py` writes this path into its manifest as `promptReview` | retain (borderline) |
-| `scripts/measurements/suggestions-2026-10-07/shared-corpus-review-receipt.json` | provenance named by an executable | `scripts/measure/pi-schema-runner.py` writes this path into its manifest as `corpusReview` | retain (borderline) |
-| `scripts/evals/audit-capabilities/benchmark.json` | active fixture | `scripts/evals/audit-capabilities/benchmark.ts`, `freeze.ts`; `tests/audit-fix.test.ts` | retain |
-| `scripts/evals/note-disposition/benchmark.json` | active fixture | `scripts/evals/note-disposition/benchmark.ts` (tests `note-disposition-*.test.ts`), `review.ts` `REVIEW_PATHS` | retain |
-| `scripts/evals/note-disposition/fixtures.json` | active fixture | `scripts/evals/note-disposition/fixture.ts`, `run.ts` | retain |
-| `scripts/evals/opportunity-lifecycle/expected.json` | golden | `scripts/evals/opportunity-lifecycle/run.ts`, run by `tests/opportunity-lifecycle-eval.test.ts` | retain |
-| `scripts/evals/candidate-extraction/keyless-report.json` | executable input | embedded by `scripts/evals/candidate-extraction/prepare.ts` in its review packet; cited by `docs/investigations/candidate-extraction-investigation.md` | retain (borderline) |
-| `scripts/evals/candidate-extraction/README.md` | eval documentation | listed by `prepare.ts`; describes the eval in place | retain |
-| `packages/ui-server/evals/triage/experiment/results/2026-10-09-answers.json` | executable input | `packages/ui-server/evals/triage/experiment/calibrate.ts` recomputes the calibration from it offline | retain |
+| Path                                                                            | Role                              | Actual consumer                                                                                                                                                                                               | Disposition         |
+| ------------------------------------------------------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `scripts/fixtures/claude-core-default-launch.py`                                | executable input                  | spawned by `packages/core/tests/claude-runner-default-native.test.ts`                                                                                                                                         | retain              |
+| `scripts/fixtures/claude-core-default-probe.ts`                                 | executable input                  | run inside the sandbox by `claude-core-default-launch.py`                                                                                                                                                     | retain              |
+| `scripts/fixtures/turn-surface-cases.json`                                      | active fixture                    | imported by `scripts/measure/turn-surface-fixture.ts` (used by `tests/turn-surface-fixture-live.test.ts`, `tests/turn-surface-routing.test.ts`) and read by `scripts/measure/measure-turn-surface-keyless.ts` | retain              |
+| `scripts/fixtures/turn-surface-live-cases.json`                                 | golden                            | imported by `scripts/measure/check-turn-surface-live-offline.ts`, which `tests/turn-surface-fixture-live.test.ts` runs, and by `scripts/measure/measure-turn-surface-live.ts`                                 | retain              |
+| `scripts/measurements/suggestions-2026-10-07/input-review-snapshot.json`        | golden                            | `tests/pi-schema-measurement.test.ts` compares `PI_SCHEMA_PROMPT` with its reviewed prompt                                                                                                                    | retain              |
+| `scripts/measurements/suggestions-2026-10-07/executed-manifest.json`            | executable input                  | `scripts/measure/pi-schema-runner.py` refuses to run if the corpus drifted from its `corpusFiles`                                                                                                             | retain              |
+| `scripts/measurements/suggestions-2026-10-07/review-receipt.json`               | provenance named by an executable | `scripts/measure/pi-schema-runner.py` writes this path into its manifest as `promptReview`                                                                                                                    | retain (borderline) |
+| `scripts/measurements/suggestions-2026-10-07/shared-corpus-review-receipt.json` | provenance named by an executable | `scripts/measure/pi-schema-runner.py` writes this path into its manifest as `corpusReview`                                                                                                                    | retain (borderline) |
+| `scripts/evals/audit-capabilities/benchmark.json`                               | active fixture                    | `scripts/evals/audit-capabilities/benchmark.ts`, `freeze.ts`; `tests/audit-fix.test.ts`                                                                                                                       | retain              |
+| `scripts/evals/note-disposition/benchmark.json`                                 | active fixture                    | `scripts/evals/note-disposition/benchmark.ts` (tests `note-disposition-*.test.ts`), `review.ts` `REVIEW_PATHS`                                                                                                | retain              |
+| `scripts/evals/note-disposition/fixtures.json`                                  | active fixture                    | `scripts/evals/note-disposition/fixture.ts`, `run.ts`                                                                                                                                                         | retain              |
+| `scripts/evals/opportunity-lifecycle/expected.json`                             | golden                            | `scripts/evals/opportunity-lifecycle/run.ts`, run by `tests/opportunity-lifecycle-eval.test.ts`                                                                                                               | retain              |
+| `scripts/evals/candidate-extraction/keyless-report.json`                        | executable input                  | embedded by `scripts/evals/candidate-extraction/prepare.ts` in its review packet; cited by `docs/investigations/candidate-extraction-investigation.md`                                                        | retain (borderline) |
+| `scripts/evals/candidate-extraction/README.md`                                  | eval documentation                | listed by `prepare.ts`; describes the eval in place                                                                                                                                                           | retain              |
+| `packages/ui-server/evals/triage/experiment/results/2026-10-09-answers.json`    | executable input                  | `packages/ui-server/evals/triage/experiment/calibrate.ts` recomputes the calibration from it offline                                                                                                          | retain              |
 
 > **2026-10-10 — Implementation context (the consumers named above).** The
 > harness tests this table names as consumers moved from `tests/` to
@@ -289,19 +289,19 @@ the reason it stays.
 Executable eval source is not measurement output. These 226 files are imported
 by `tests/*.test.ts` or run as eval entry points, and all of them stay:
 
-| Directory | `.ts`/`.py` files |
-| --- | --- |
-| `scripts/evals/` (top level: `native-grant.ts`, `native-paid-entry.ts`, `native-paid-policy.ts`, `native-pricing.ts`) | 4 |
-| `scripts/evals/audit-capabilities/` | 20 |
-| `scripts/evals/candidate-extraction/` | 26 |
-| `scripts/evals/canonical-conflicts/` | 22 |
-| `scripts/evals/import-enrichment/` | 24 |
-| `scripts/evals/job-fit/` | 23 |
-| `scripts/evals/mechanical-hygiene/` | 36 |
-| `scripts/evals/note-disposition/` | 7 |
-| `scripts/evals/opportunity-lifecycle/` | 20 |
-| `scripts/evals/speaking-lifecycle/` | 25 |
-| `scripts/evals/tag-aliases/` | 19 |
+| Directory                                                                                                             | `.ts`/`.py` files |
+| --------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `scripts/evals/` (top level: `native-grant.ts`, `native-paid-entry.ts`, `native-paid-policy.ts`, `native-pricing.ts`) | 4                 |
+| `scripts/evals/audit-capabilities/`                                                                                   | 20                |
+| `scripts/evals/candidate-extraction/`                                                                                 | 26                |
+| `scripts/evals/canonical-conflicts/`                                                                                  | 22                |
+| `scripts/evals/import-enrichment/`                                                                                    | 24                |
+| `scripts/evals/job-fit/`                                                                                              | 23                |
+| `scripts/evals/mechanical-hygiene/`                                                                                   | 36                |
+| `scripts/evals/note-disposition/`                                                                                     | 7                 |
+| `scripts/evals/opportunity-lifecycle/`                                                                                | 20                |
+| `scripts/evals/speaking-lifecycle/`                                                                                   | 25                |
+| `scripts/evals/tag-aliases/`                                                                                          | 19                |
 
 That is 241 files: `git ls-files scripts/evals scripts/fixtures scripts/measurements`
 lists 240 of them, and the triage answers file under

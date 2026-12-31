@@ -77,17 +77,17 @@ the derivation is in the host doc.
 --tmpfs /tmp --cap-drop ALL true`, as container root and as a non-root user
 (uid 1500), each tuple run separately:
 
-| Container options | Result (root and uid 1500 alike, unless stated) |
-| --- | --- |
-| none | `No permissions to create new namespace` (seccomp refuses `unshare`/`clone` without `CAP_SYS_ADMIN`) |
-| `--cap-add SYS_ADMIN` | `pivot_root: Operation not permitted` (the default profile never allows `pivot_root`) |
-| `--cap-add SYS_ADMIN --security-opt systempaths=unconfined` | `pivot_root: Operation not permitted` |
-| `--security-opt systempaths=unconfined` | `No permissions to create new namespace` |
-| default seccomp + userns | `Can't mount proc on /newroot/proc: Operation not permitted` |
-| default seccomp + userns, `--cap-add SYS_ADMIN` | `Can't mount proc on /newroot/proc: Operation not permitted` |
-| `seccomp=unconfined`, `apparmor=unconfined`, with or without `SYS_ADMIN` | `Can't mount proc on /newroot/proc: Operation not permitted` |
-| default seccomp + userns, `systempaths=unconfined` | passes |
-| `seccomp=unconfined`, `systempaths=unconfined` | passes |
+| Container options                                                        | Result (root and uid 1500 alike, unless stated)                                                      |
+| ------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| none                                                                     | `No permissions to create new namespace` (seccomp refuses `unshare`/`clone` without `CAP_SYS_ADMIN`) |
+| `--cap-add SYS_ADMIN`                                                    | `pivot_root: Operation not permitted` (the default profile never allows `pivot_root`)                |
+| `--cap-add SYS_ADMIN --security-opt systempaths=unconfined`              | `pivot_root: Operation not permitted`                                                                |
+| `--security-opt systempaths=unconfined`                                  | `No permissions to create new namespace`                                                             |
+| default seccomp + userns                                                 | `Can't mount proc on /newroot/proc: Operation not permitted`                                         |
+| default seccomp + userns, `--cap-add SYS_ADMIN`                          | `Can't mount proc on /newroot/proc: Operation not permitted`                                         |
+| `seccomp=unconfined`, `apparmor=unconfined`, with or without `SYS_ADMIN` | `Can't mount proc on /newroot/proc: Operation not permitted`                                         |
+| default seccomp + userns, `systempaths=unconfined`                       | passes                                                                                               |
+| `seccomp=unconfined`, `systempaths=unconfined`                           | passes                                                                                               |
 
 `CAP_SYS_ADMIN` on the container is not needed once seccomp allows the
 namespace and mount calls, and it does not help with the procfs refusal.
@@ -115,12 +115,12 @@ Each case ran a "server" process with a marker in its environment, then a
 worker under the stated flags, as uid 1500 in a container with default
 masks and default seccomp + userns.
 
-| Alternative | What the worker could do | Verdict |
-| --- | --- | --- |
+| Alternative                                                                                                  | What the worker could do                                                                                                                                                                                                                                                                                                                                                                                                                                       | Verdict                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Bind the container's `/proc`** (keep user and PID namespaces, `--ro-bind /proc /proc` instead of `--proc`) | Mounts. `/proc/<pid>/environ`, `/proc/<pid>/root`, `/proc/<pid>/cwd` and `/proc/<pid>/fd` targets of outside processes were refused, and `pidfd_send_signal` on a `/proc/<pid>` descriptor returned `EINVAL`: the user and PID namespaces still hold. But every process in the container was listed, and **`/proc/<pid>/cmdline` was readable for all of them**, including a concurrent worker's `bwrap` whose `--setenv PEER_TOKEN …` value appeared in full. | Rejected. Workers receive their environment as `--setenv` arguments to bubblewrap, so a restricted autonomous worker could read the credentials an interactive worker was launched with, which is what the [restricted envelope](../hosting/agent-workers.md#the-restricted-envelope-for-autonomous-turns-676) exists to prevent. It also exposes the server's and every sibling's command line. |
-| **Drop the PID namespace** (`--unshare-user`, no `--unshare-pid`) | bubblewrap's procfs request succeeded but shared the container's procfs instance. The worker listed every container process and **`kill -0` on the server succeeded**: it can signal the server. | Rejected. A worker could signal the server or its siblings, and the worker's descendants would no longer end with the namespace when a turn is cancelled. |
-| **A `subset=pid` procfs** | The kernel allowed `mount -t proc -o subset=pid` in a fresh user and PID namespace under the default masks, where a full procfs was refused. It showed only the namespace's PIDs, `self` and `thread-self`; `/proc/self/fd` worked; `/proc/net/dev` and `/proc/meminfo` were absent. | Not available. bubblewrap `0.9.0` and `0.12.0` take no procfs mount options (`--proc DEST` only), and the restricted probe and runtimes read `/proc/net/dev` and system files. Adopting it would need bubblewrap support or a second launcher that sets up namespaces itself, and a fresh review of every runtime's `/proc` use. Worth revisiting if bubblewrap grows the option. |
-| **`--proc` only when the probe succeeds, otherwise one of the above** | — | Rejected: a second, weaker profile chosen by the host, which the all-writer decision forbids. |
+| **Drop the PID namespace** (`--unshare-user`, no `--unshare-pid`)                                            | bubblewrap's procfs request succeeded but shared the container's procfs instance. The worker listed every container process and **`kill -0` on the server succeeded**: it can signal the server.                                                                                                                                                                                                                                                               | Rejected. A worker could signal the server or its siblings, and the worker's descendants would no longer end with the namespace when a turn is cancelled.                                                                                                                                                                                                                                        |
+| **A `subset=pid` procfs**                                                                                    | The kernel allowed `mount -t proc -o subset=pid` in a fresh user and PID namespace under the default masks, where a full procfs was refused. It showed only the namespace's PIDs, `self` and `thread-self`; `/proc/self/fd` worked; `/proc/net/dev` and `/proc/meminfo` were absent.                                                                                                                                                                           | Not available. bubblewrap `0.9.0` and `0.12.0` take no procfs mount options (`--proc DEST` only), and the restricted probe and runtimes read `/proc/net/dev` and system files. Adopting it would need bubblewrap support or a second launcher that sets up namespaces itself, and a fresh review of every runtime's `/proc` use. Worth revisiting if bubblewrap grows the option.                |
+| **`--proc` only when the probe succeeds, otherwise one of the above**                                        | —                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Rejected: a second, weaker profile chosen by the host, which the all-writer decision forbids.                                                                                                                                                                                                                                                                                                    |
 
 ### What `systempaths=unconfined` costs
 
@@ -130,10 +130,10 @@ boundary itself, because the worker gets its own procfs either way; it
 widens what the server and anything else in the container can reach.
 Measured with access checks only (nothing was written) in the same image:
 
-| Container user | Default masks | `systempaths=unconfined` |
-| --- | --- | --- |
-| root | `/proc/sys`, `/proc/sysrq-trigger` read-only; `kcore`, `keys`, `timer_list` covered | `/proc/sysrq-trigger` and `/proc/sys` pass the write check; `/proc/keys` and `/proc/timer_list` readable |
-| uid 1500 | same | `/proc/keys` readable (it lists only the caller's own keys) |
+| Container user | Default masks                                                                       | `systempaths=unconfined`                                                                                 |
+| -------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| root           | `/proc/sys`, `/proc/sysrq-trigger` read-only; `kcore`, `keys`, `timer_list` covered | `/proc/sysrq-trigger` and `/proc/sys` pass the write check; `/proc/keys` and `/proc/timer_list` readable |
+| uid 1500       | same                                                                                | `/proc/keys` readable (it lists only the caller's own keys)                                              |
 
 Inside a worker of a **root-run** server the fresh procfs was just as
 exposed. bubblewrap covered `sysrq-trigger`, `irq` and `bus` but not
@@ -150,12 +150,12 @@ Measured as container root with `systempaths=unconfined` and the seccomp
 profile above, with bubblewrap `0.9.0` from the image and the host's `0.12.0`,
 each in the ordinary and the restricted mode:
 
-| Cover after `--proc /proc` | Result for a uid-0 worker |
-| --- | --- |
+| Cover after `--proc /proc`       | Result for a uid-0 worker                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | none (the launcher before #1629) | `kernel.panic` same-value write accepted. 977 files outside the per-process directories passed the write check (836 in the restricted envelope), including `kernel.core_pattern`, `kernel.modprobe`, `/proc/acpi/wakeup`, `/proc/dynamic_debug/control`, `/proc/mtrr`, `/proc/pressure/*` and the sound card's `prealloc` and `eld` files. |
-| `--remount-ro /proc/sys` | bubblewrap refuses: `Unable to find "/newroot/proc/sys" in mount table`. It is not a mount point in a fresh procfs. |
-| `--ro-bind /proc/sys /proc/sys` | Sysctl writes fail with `EROFS`, but every non-sysctl file above still passed the write check. A root worker in the host network namespace could also still write that namespace's files under `/proc/<pid>/net`, which no fixed path covers. |
-| `--remount-ro /proc` | Sysctl writes fail with `EROFS`, and no file under `/proc` passes the write check. Writes through `/proc/self/fd/<n>` and `/dev/stdout` still work, because those magic links resolve to the target's own mount. |
+| `--remount-ro /proc/sys`         | bubblewrap refuses: `Unable to find "/newroot/proc/sys" in mount table`. It is not a mount point in a fresh procfs.                                                                                                                                                                                                                        |
+| `--ro-bind /proc/sys /proc/sys`  | Sysctl writes fail with `EROFS`, but every non-sysctl file above still passed the write check. A root worker in the host network namespace could also still write that namespace's files under `/proc/<pid>/net`, which no fixed path covers.                                                                                              |
+| `--remount-ro /proc`             | Sysctl writes fail with `EROFS`, and no file under `/proc` passes the write check. Writes through `/proc/self/fd/<n>` and `/dev/stdout` still work, because those magic links resolve to the target's own mount.                                                                                                                           |
 
 A uid-0 worker's other surfaces, audited in the same runs: `/sys` and the
 cgroup tree arrive through the recursive read-only root bind (the restricted

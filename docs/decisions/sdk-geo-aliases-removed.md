@@ -17,10 +17,10 @@ the SDK's API report changed whenever geo's did.
 
 ## What the SDK keeps
 
-| Use | Why it is not an alias |
-| --- | --- |
-| Track types in the wire protocol (`TrackFileView`, `packages/ui-sdk/src/protocol.ts`) | The SDK defines its own shapes from them |
-| `reverseGeocode` (`packages/ui-sdk/src/server/reverse-geocode.ts`) | It adapts the geo client to the location bridge's result |
+| Use                                                                                   | Why it is not an alias                                   |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| Track types in the wire protocol (`TrackFileView`, `packages/ui-sdk/src/protocol.ts`) | The SDK defines its own shapes from them                 |
+| `reverseGeocode` (`packages/ui-sdk/src/server/reverse-geocode.ts`)                    | It adapts the geo client to the location bridge's result |
 
 So the SDK still depends on geo. A test refuses any value the server entry
 shares with geo ("the server entry repeats no geo export",

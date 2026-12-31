@@ -13,10 +13,10 @@ not fit, and an extension may import only public entries.
 
 ## The decision
 
-| Helper | Home | Callers |
-| --- | --- | --- |
-| `bashCommand` | Public, SDK `/server`, `@experimental` | The SDK's permission gate and outward-action check, host-runtime's command and outward policy, Claude's Bash hook and lock selection |
-| `loadedSdkIdentity` | Private to the SDK | `assertLoadedSdk`, which stays the public operation |
+| Helper              | Home                                   | Callers                                                                                                                              |
+| ------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `bashCommand`       | Public, SDK `/server`, `@experimental` | The SDK's permission gate and outward-action check, host-runtime's command and outward policy, Claude's Bash hook and lock selection |
+| `loadedSdkIdentity` | Private to the SDK                     | `assertLoadedSdk`, which stays the public operation                                                                                  |
 
 Reading a Bash input is one rule: the command as sent, or null when it is
 missing or blank. If a backend read it differently, the text it locks or

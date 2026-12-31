@@ -28,8 +28,7 @@ superseded entries kept in place and new rulings appended as sections.
 
 - **Append-only umbrellas grew without bound.** On 2026-12-03
   `governed-writable-workers.md` was 5,514 lines after 106 edits in 1,000
-  commits, and `docs/integration-contract/package-api.md` 6,830 lines after
-  108. A reader looking for the current rule had to read the history to find
+  commits, and `docs/integration-contract/package-api.md` 6,830 lines after 108. A reader looking for the current rule had to read the history to find
   it, and every edit to a shared file was a merge conflict for parallel work.
 - **A record that changes is not evidence.** The value of a decision record is
   what was known and measured when the ruling was made. Editing it later, or

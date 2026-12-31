@@ -22,10 +22,10 @@ y=251..253, only rows 251 and 253. At each differing pixel, the first image is
 red-channel byte; it is not red highlighting. At `(63, 251)`, those same values
 are directly observable in the originals.
 
-| Original image | SHA-256 |
-| --- | --- |
-| First | `2e348d62f55397a29f0d62294b588eef4587143825b65f5f7e87bdb35df1e731` |
-| Second | `f2022c98d2848d1be2369ba44d317be704d1a241bf211002a8bea40653e4bad1` |
+| Original image | SHA-256                                                            |
+| -------------- | ------------------------------------------------------------------ |
+| First          | `2e348d62f55397a29f0d62294b588eef4587143825b65f5f7e87bdb35df1e731` |
+| Second         | `f2022c98d2848d1be2369ba44d317be704d1a241bf211002a8bea40653e4bad1` |
 
 The changed pixels lie on the dotted text decoration of the actual
 `.brain-file-link`, not on the kit's `PathRef` border. The relevant CSS starts
@@ -45,14 +45,14 @@ values. Browser arguments retain `--disable-partial-raster`. Containers deny
 network egress and mount the source and font cache read-only. Native approval,
 file effects, persisted history and required visible text remain checked.
 
-| Control | Allow-before images | Result |
-| --- | --- | --- |
-| Local approval-only sequence, shared and fresh browsers | 5 | One original hash throughout. |
-| Local full CI recipe prelude, two batches, shared and fresh browsers | 10 | Same hash throughout. |
-| Local bounded concurrency, three groups of four independent browsers | 12 | Same hash throughout; no child failures. |
-| Depot full sequence with shared/fresh browser observations | 10 | Same hash throughout; five recipes and 13 files match across the two original runs. |
-| Original main tree, uninstrumented `capture:verify` | 2 | Same hash; five recipes and all 13 exact files match. |
-| Exact failing combined checkout, original uninstrumented `capture:verify` | 2 | Same hash; five recipes and all 13 exact files match. |
+| Control                                                                   | Allow-before images | Result                                                                              |
+| ------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------- |
+| Local approval-only sequence, shared and fresh browsers                   | 5                   | One original hash throughout.                                                       |
+| Local full CI recipe prelude, two batches, shared and fresh browsers      | 10                  | Same hash throughout.                                                               |
+| Local bounded concurrency, three groups of four independent browsers      | 12                  | Same hash throughout; no child failures.                                            |
+| Depot full sequence with shared/fresh browser observations                | 10                  | Same hash throughout; five recipes and 13 files match across the two original runs. |
+| Original main tree, uninstrumented `capture:verify`                       | 2                   | Same hash; five recipes and all 13 exact files match.                               |
+| Exact failing combined checkout, original uninstrumented `capture:verify` | 2                   | Same hash; five recipes and all 13 exact files match.                               |
 
 All 41 observed allow-before images hash to
 `f2022c98d2848d1be2369ba44d317be704d1a241bf211002a8bea40653e4bad1`.
@@ -70,13 +70,13 @@ later observations leave browser caches or timings untouched. Shared-browser
 and fresh-browser cases are both retained. The observer is not shipped as a
 new capture behavior.
 
-| Target measurement after the image | Observed value |
-| --- | --- |
-| Link rectangle | x=61, y=238.234375, width=148, height=14 |
-| Computed font | 10.45px / 15.675px JetBrains Mono |
-| Native face | Custom JetBrainsMono-Regular, 24 glyphs |
-| Link and ancestor opacity / transform | 1 / none |
-| Decoration | Dotted underline; auto thickness; 3px offset; the same colour throughout |
+| Target measurement after the image    | Observed value                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------ |
+| Link rectangle                        | x=61, y=238.234375, width=148, height=14                                 |
+| Computed font                         | 10.45px / 15.675px JetBrains Mono                                        |
+| Native face                           | Custom JetBrainsMono-Regular, 24 glyphs                                  |
+| Link and ancestor opacity / transform | 1 / none                                                                 |
+| Decoration                            | Dotted underline; auto thickness; 3px offset; the same colour throughout |
 
 Target/ancestor geometry, styles and actual font identity match across the
 observed local and Depot samples. A separate infinite animation's post-image
@@ -160,7 +160,6 @@ alongside the original two-run artifacts, including on failure. Current-head
 and exact-squash main CI are recorded on #1284 and its PR, rather than as a
 mutable verification status here. The prior #1263 non-reproduction report and
 all original failed attempts remain historical evidence.
-
 
 ## 2026-10-09 — Exact-main recurrence and temporary surface paint
 

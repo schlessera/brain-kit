@@ -133,7 +133,6 @@ pass. Only a verified mismatch or confirmed absence of retained content can
 quarantine it. Recovery marks live owners' paths without changing their running
 state; their normal completion preserves the gap.
 
-
 ## Unresolved object recovery (#3826)
 
 An I/O refusal while checking an interrupted object's existence or integrity

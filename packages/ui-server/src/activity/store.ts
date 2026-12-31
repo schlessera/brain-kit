@@ -191,7 +191,12 @@ const openLifecycleRow = rowShape("open turn lifecycle", {
   record: text,
 });
 const staleRootRow = rowShape("root span", { span_id: text, run_id: text });
-const changeFloorRow = rowShape("change floor", { run_id: text, min_seq: number });
+// The highest finds a damaged value that the lowest passes over (`ACTIVITY_SQL`).
+const changeFloorRow = rowShape("change floor", {
+  run_id: text,
+  min_seq: number,
+  max_seq: number,
+});
 const spanEventRow = rowShape<SpanEventDbRow>("span event", {
   span_id: text,
   event_index: number,
@@ -478,14 +483,21 @@ export interface ActivityStore {
     limit?: number,
     visible?: VisiblePrincipals,
   ): ActivityTurnLifecycle[];
-  /** Joined lifecycle data and its sequence from one read transaction. */
-  snapshotLifecycles?(scope: {
-    turnId?: string;
-    sessionId?: string;
-    limit?: number;
-    /** Only the lifecycles of these principals (#5933). */
-    visible?: VisiblePrincipals;
-  }): {
+  /**
+   * Joined lifecycle data and its sequence from one read transaction. One with
+   * a damaged sequence fails the read, or with `damaged` is left out, reported
+   * and named there.
+   */
+  snapshotLifecycles?(
+    scope: {
+      turnId?: string;
+      sessionId?: string;
+      limit?: number;
+      /** Only the lifecycles of these principals (#5933). */
+      visible?: VisiblePrincipals;
+    },
+    damaged?: (lifecycleId: string) => void,
+  ): {
     lifecycles: ActivityTurnLifecycle[];
     highWaterSeq: Record<string, number>;
   };
@@ -560,11 +572,14 @@ export interface ActivityStore {
   /**
    * @internal Keys-only minimum pending `seq` per run in `(afterCursor, throughCursor]`
    * for the listed `runIds`, without joining span or event payloads (#4377).
+   * A run with any damaged `seq` there fails the read, or with `damaged` is
+   * left out, reported and named there.
    */
   pendingChangeFloors?(
     afterCursor: number,
     throughCursor: number,
     runIds: readonly string[],
+    damaged?: (runId: string) => void,
   ): Record<string, number>;
   /**
    * Changes past the cursor whose span is a TERMINAL ROOT — the notifier's
@@ -809,6 +824,23 @@ export function createActivityStore(
   function runHighWaterSeqRaw(runId: string): number {
     const row = highWaterRow.one(db.query(ACTIVITY_SQL.nextSeq).get(runId));
     return row.hi;
+  }
+
+  /** One aggregate row per run. Without `damaged`, one unreadable run fails them all. */
+  function perRun<T extends { run_id: string }>(
+    shape: RowShape<T>,
+    rows: unknown[],
+    damaged?: (runId: string) => void,
+  ): T[] {
+    if (!damaged) return shape.all(rows);
+    return rows.flatMap((row) =>
+      shape.readable([row], (error) => {
+        // Readable: the statement matched it with the text the caller named.
+        const { run_id: runId } = row as { run_id: string };
+        skipped(error, { "run.id": runId });
+        damaged(runId);
+      }),
+    );
   }
 
   function endSpanInTx(spanId: string, input: EndSpanInput): boolean {
@@ -1216,7 +1248,7 @@ export function createActivityStore(
         }));
       });
     },
-    snapshotLifecycles(scope) {
+    snapshotLifecycles(scope, damaged) {
       return readSnapshot(() => {
         const records = scope.turnId
           ? [lifecycle(scope.turnId)].filter(
@@ -1225,21 +1257,27 @@ export function createActivityStore(
           : lifecycles(scope.sessionId, scope.limit, scope.visible);
         // Every returned run's high water in one grouped read; a run with no change row stays 0, as `nextSeq` reads it.
         if (records.length === 0) return { lifecycles: records, highWaterSeq: {} };
+        const unread = new Set<string>();
         const highWater = new Map(
-          runHighWaterRow
-            .all(
-              db
-                .query(
-                  "SELECT run_id, MAX(seq) AS hi FROM activity_changes WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id",
-                )
-                .all(JSON.stringify(records.map((record) => record.lifecycleId))),
-            )
-            .map((row) => [row.run_id, row.hi]),
+          perRun(
+            runHighWaterRow,
+            db
+              .query(
+                "SELECT run_id, MAX(seq) AS hi FROM activity_changes WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id",
+              )
+              .all(JSON.stringify(records.map((record) => record.lifecycleId))),
+            damaged &&
+              ((id) => {
+                unread.add(id);
+                damaged(id);
+              }),
+          ).map((row) => [row.run_id, row.hi]),
         );
+        const read = records.filter((record) => !unread.has(record.lifecycleId));
         return {
-          lifecycles: records,
+          lifecycles: read,
           highWaterSeq: Object.fromEntries(
-            records.map((record) => [record.lifecycleId, highWater.get(record.lifecycleId) ?? 0]),
+            read.map((record) => [record.lifecycleId, highWater.get(record.lifecycleId) ?? 0]),
           ),
         };
       });
@@ -1599,12 +1637,14 @@ export function createActivityStore(
       });
     },
 
-    pendingChangeFloors(afterCursor, throughCursor, runIds) {
+    pendingChangeFloors(afterCursor, throughCursor, runIds, damaged) {
       if (afterCursor >= throughCursor || runIds.length === 0) return Object.create(null);
-      const rows = changeFloorRow.all(
+      const rows = perRun(
+        changeFloorRow,
         db
           .query(ACTIVITY_SQL.pendingChangeFloors)
           .all(afterCursor, throughCursor, JSON.stringify(runIds)),
+        damaged,
       );
       const floors: Record<string, number> = Object.create(null);
       for (const row of rows) floors[row.run_id] = row.min_seq;

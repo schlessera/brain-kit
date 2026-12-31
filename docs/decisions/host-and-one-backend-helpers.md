@@ -14,12 +14,12 @@ an `/internal` entry.
 
 ## The decision
 
-| Family | Home |
-| --- | --- |
-| `execWrapperSpawnOptions` | Public, SDK `/server`, `@experimental` |
-| `VERSION_PROBE_TIMEOUT_MS` | Public, SDK `/server`, `@experimental` |
+| Family                                         | Home                                                        |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| `execWrapperSpawnOptions`                      | Public, SDK `/server`, `@experimental`                      |
+| `VERSION_PROBE_TIMEOUT_MS`                     | Public, SDK `/server`, `@experimental`                      |
 | `claudeMaskFilename`, `claudeReportedMaskPath` | Public, `@schlessera/brain-backend-claude`, `@experimental` |
-| `piMaskFilename`, `piReportedMaskPath` | Public, `@schlessera/brain-backend-pi`, `@experimental` |
+| `piMaskFilename`, `piReportedMaskPath`         | Public, `@schlessera/brain-backend-pi`, `@experimental`     |
 
 The first two are generic. A backend that uses `wrapCommand` needs the matching
 spawn option, or `killWrapped` signals a group the child does not lead; a

@@ -26,32 +26,32 @@ explicitly exported `@schlessera/brain-common/internal/*` entry.
 At `71e2aeb8ae`, 41 names crossed the boundary, counting types and re-exports.
 "Home" means the owning package itself uses the name.
 
-| Public on `@schlessera/brain-host-runtime` | Extension | Also used by |
-| --- | --- | --- |
-| `WorkerHostError`, `privateStateRefusalOf`, `resolveWorkerStateLimits`, `WORKER_AREA_ROOT`, `WorkerHostQualificationHandoff` | Claude | Home, UI server |
-| `WORKER_EMPTY_HOME`, `WORKER_STATE`, `WORKER_STATE_BYTES_ENV`, `WORKER_TMP_MOUNT_ROOTS`, `limitFailureMessage`, `mib` | Claude | Home |
-| `createWorkerFileObserver` | Claude | Home; pi's worker tests |
-| `consumeWorkerHostQualification`, `invalidateWorkerHostQualification`, `invalidateWorkerHostOnLaunchFailure`, `recordWorkerHostLaunchProbeFailure` | Claude | Home; private state: issued qualifications |
-| `rewriteWorkerRtk` | Claude | Home; private state: prepared RTK views |
-| `prepareRecoveredWorkerFiles`, `recoveredWorkerFile`, `recoveredWorkerFiles` | Claude | Home; private state: held recovery roots |
-| `WorkerDataTree`, `WorkerProviderMasks`, `restrictedReadPaths` | pi | Home, UI server |
-| `WorkerResourceLimitError` | pi | Home |
-| `egressBootstrapEntry` | pi | Home; private state: resolves the package's own file |
+| Public on `@schlessera/brain-host-runtime`                                                                                                         | Extension | Also used by                                         |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | --------- | ---------------------------------------------------- |
+| `WorkerHostError`, `privateStateRefusalOf`, `resolveWorkerStateLimits`, `WORKER_AREA_ROOT`, `WorkerHostQualificationHandoff`                       | Claude    | Home, UI server                                      |
+| `WORKER_EMPTY_HOME`, `WORKER_STATE`, `WORKER_STATE_BYTES_ENV`, `WORKER_TMP_MOUNT_ROOTS`, `limitFailureMessage`, `mib`                              | Claude    | Home                                                 |
+| `createWorkerFileObserver`                                                                                                                         | Claude    | Home; pi's worker tests                              |
+| `consumeWorkerHostQualification`, `invalidateWorkerHostQualification`, `invalidateWorkerHostOnLaunchFailure`, `recordWorkerHostLaunchProbeFailure` | Claude    | Home; private state: issued qualifications           |
+| `rewriteWorkerRtk`                                                                                                                                 | Claude    | Home; private state: prepared RTK views              |
+| `prepareRecoveredWorkerFiles`, `recoveredWorkerFile`, `recoveredWorkerFiles`                                                                       | Claude    | Home; private state: held recovery roots             |
+| `WorkerDataTree`, `WorkerProviderMasks`, `restrictedReadPaths`                                                                                     | pi        | Home, UI server                                      |
+| `WorkerResourceLimitError`                                                                                                                         | pi        | Home                                                 |
+| `egressBootstrapEntry`                                                                                                                             | pi        | Home; private state: resolves the package's own file |
 
-| Public on another package | Extension | Also used by |
-| --- | --- | --- |
-| SDK `/server`: `canonicalModelId`, `acquireHostCredentialExclusion`, `HostCredentialDomain` | Claude | Home, UI server |
-| SDK `/server`: `isMcpTimingServerName`, `HostCredentialExclusionError` | Claude | Home |
-| SDK `/server`: `turnTempSpace`, `outwardAdmissionRefusal` | Claude | Home, host runtime |
-| SDK `/server`: `classifyOutwardCall`, `WORKER_PROVIDER_CREDENTIAL_ENV` | pi | Home, host runtime |
-| `@schlessera/brain/read-definitions`: `brainReadDefinitions`, `BRAIN_READ_DEFINITION_VERSION` | Claude | Core's own MCP server |
-| `@schlessera/brain-scrape`: `hostOf`, `Semaphore` | jobs | Home |
-| `@schlessera/brain-geo`: `MAX_ROUTE_BYTES` | travel | Home |
+| Public on another package                                                                     | Extension | Also used by          |
+| --------------------------------------------------------------------------------------------- | --------- | --------------------- |
+| SDK `/server`: `canonicalModelId`, `acquireHostCredentialExclusion`, `HostCredentialDomain`   | Claude    | Home, UI server       |
+| SDK `/server`: `isMcpTimingServerName`, `HostCredentialExclusionError`                        | Claude    | Home                  |
+| SDK `/server`: `turnTempSpace`, `outwardAdmissionRefusal`                                     | Claude    | Home, host runtime    |
+| SDK `/server`: `classifyOutwardCall`, `WORKER_PROVIDER_CREDENTIAL_ENV`                        | pi        | Home, host runtime    |
+| `@schlessera/brain/read-definitions`: `brainReadDefinitions`, `BRAIN_READ_DEFINITION_VERSION` | Claude    | Core's own MCP server |
+| `@schlessera/brain-scrape`: `hostOf`, `Semaphore`                                             | jobs      | Home                  |
+| `@schlessera/brain-geo`: `MAX_ROUTE_BYTES`                                                    | travel    | Home                  |
 
-| Not public | Where it is now |
-| --- | --- |
-| `mergeLimitReports` | In the Claude backend, its only user (`packages/ui-backend-claude/src/limit-reports.ts`) |
-| `nativeWorkerStartupInput` | Stays private to the host runtime. Claude reads `nativeStartupCheckpoint` instead |
+| Not public                 | Where it is now                                                                          |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| `mergeLimitReports`        | In the Claude backend, its only user (`packages/ui-backend-claude/src/limit-reports.ts`) |
+| `nativeWorkerStartupInput` | Stays private to the host runtime. Claude reads `nativeStartupCheckpoint` instead        |
 
 ## Two choices to note
 

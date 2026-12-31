@@ -277,6 +277,7 @@ Restored to the `@schlessera/brain-backend-pi` root by #2485, because
 ui-server's Pi sign-in routes load them from there: `CreatePiAuthOptions`,
 `PiAuth`, `PiAuthProviderStatus`, `PiAuthRuntime`, `PiLoginFlow`,
 `PiLoginFlowStatus`, `createPiAuth`.
+
 - `@schlessera/brain-ui-server`: `ActivityDigest`, `AppEnv`, `AuthRuntime`, `BackendLogFn`, `CONFIDENCE_BUCKETS`, `CONFIDENCE_BUCKET_WIDTH`, `CONFIDENCE_RETENTION_MS`, `ConfidenceBucket`, `ConfidenceReadOptions`, `ConnectionState`, `CronRunRecord`, `DIGEST_JOB_NAME`, `KeytermSettings`, `ModelDiscoveryState`, `RollupPricing`, `SPAN_OUTCOMES`, `authGuard`, `buildKeyterms`, `confidenceDistribution`, `createActivityStore`, `createActivityStream`, `createBackendRegistry`, `createUiDb`, `createWsHandlers`, `createWsUpgrade`, `generateActivityDigest`, `handleClientMessage`, `ingestSpanSink`, `isWsAuthorized`, `latestActivityDigest`, `parseSyncResult`, `pruneShareStaging`, `recordCronRun`, `resolveAuthMode`, `resolveCookiePrincipal`, `resolveTurnTarget`, `revokeAllSessions`, `seriesKey`, `severityRank`, `shareStagingRoot`, `syncActivityAttrs`, `syncMessage`, `turnIdMatches`, `writeCache`.
 
 Moved to an internal entry (no compatibility promise):

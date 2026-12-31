@@ -40,8 +40,8 @@ execution slice #3071.
 Voice is a **modality on an ordinary turn**, not a second permission model. Two
 rules, and the second is the one that matters:
 
-1. **A voice turn runs under a declared, narrower allowlist** — the *voice
-   posture* — chosen in advance and named in source, not assembled per call.
+1. **A voice turn runs under a declared, narrower allowlist** — the _voice
+   posture_ — chosen in advance and named in source, not assembled per call.
 2. **The voice channel may deny; it may never grant.** A spoken refusal resolves
    a pending request immediately. A spoken approval is never accepted, for any
    tool, at any payload size. The approval card stays the only surface that can
@@ -49,7 +49,7 @@ rules, and the second is the one that matters:
 
 Rule 1 makes approvals nearly absent from the workload voice is for; rule 2 is
 what makes rule 1 load-bearing rather than cosmetic, because a tool outside the
-posture becomes *ungrantable* rather than *merely prompted*.
+posture becomes _ungrantable_ rather than _merely prompted_.
 
 The consequence for the epic: **the model never has to interrupt to collect a
 decision.** That removes the model-initiated blocking turn from #54 entirely,
@@ -94,14 +94,14 @@ the denominator rather than counted as approvals a real session could not raise.
 
 **How often a session asks:**
 
-| | all 208 sessions | knowledge-base cohort (112) | repo-work cohort (12) |
-| --- | --- | --- | --- |
-| tool calls | 16,480 | 1,375 | 3,246 |
-| approvals raised | 192 | 6 | 70 |
-| share of tool calls | 1.17% | 0.44% | 2.16% |
-| sessions with **zero** approvals | 82.7% | **98.2%** | 33.3% |
-| mean / median per session | 0.92 / 0 | 0.05 / 0 | 5.83 / 5 |
-| p90 / p99 / max | 2 / 15 / 32 | 0 / 1 / 5 | 13 / 24 / 24 |
+|                                  | all 208 sessions | knowledge-base cohort (112) | repo-work cohort (12) |
+| -------------------------------- | ---------------- | --------------------------- | --------------------- |
+| tool calls                       | 16,480           | 1,375                       | 3,246                 |
+| approvals raised                 | 192              | 6                           | 70                    |
+| share of tool calls              | 1.17%            | 0.44%                       | 2.16%                 |
+| sessions with **zero** approvals | 82.7%            | **98.2%**                   | 33.3%                 |
+| mean / median per session        | 0.92 / 0         | 0.05 / 0                    | 5.83 / 5              |
+| p90 / p99 / max                  | 2 / 15 / 32      | 0 / 1 / 5                   | 13 / 24 / 24          |
 
 The two cohorts are **subsets of the 208, not a partition of it** — they are the
 knowledge-base repo and this repo, picked because they bracket the workload — so
@@ -118,11 +118,11 @@ the whole grantable-tool mechanism, and the one thing the client hides for
 
 **What the payload looks like**, over those 192 commands:
 
-| | median | p90 | max |
-| --- | --- | --- | --- |
-| characters | 638 | 2,376 | 12,928 |
-| lines | 8 | 44 | 360 |
-| written words | 67 | 320 | 1,339 |
+|               | median | p90   | max    |
+| ------------- | ------ | ----- | ------ |
+| characters    | 638    | 2,376 | 12,928 |
+| lines         | 8      | 44    | 360    |
+| written words | 67     | 320   | 1,339  |
 
 114 of 192 (59%) were multi-line. Punctuation was 15.9% of all characters —
 every one of which a listener has to hear spoken ("dash dash", "slash", "pipe")
@@ -132,11 +132,11 @@ to reconstruct the command they are being asked to approve.
 p90 and longest of those payloads and synthesized with a local neural TTS voice
 (piper, `en_US-lessac-medium`). Measured durations of the rendered audio:
 
-| phrasing | shortest | median | p90 | longest |
-| --- | --- | --- | --- | --- |
-| **A** — the command read out verbatim | 16 s | **118 s** | 219 s | **1,585 s** (26 min) |
-| **B** — the *effect* named, payload not read | 10 s | 10 s | 10 s | 12 s |
-| **C** — the tool name only ("permission to use Bash?") | 2 s | 2 s | 2 s | 2 s |
+| phrasing                                               | shortest | median    | p90   | longest              |
+| ------------------------------------------------------ | -------- | --------- | ----- | -------------------- |
+| **A** — the command read out verbatim                  | 16 s     | **118 s** | 219 s | **1,585 s** (26 min) |
+| **B** — the _effect_ named, payload not read           | 10 s     | 10 s      | 10 s  | 12 s                 |
+| **C** — the tool name only ("permission to use Bash?") | 2 s      | 2 s       | 2 s   | 2 s                  |
 
 ### What the numbers decide
 
@@ -154,7 +154,7 @@ p90 and longest of those payloads and synthesized with a local neural TTS voice
   consent to an unseen payload — the failure this record exists to prevent,
   dressed as a feature.
 - **B is the only speakable form**, and it is flat in the payload size because
-  it is derived from the *pattern that matched*, not from the command. That
+  it is derived from the _pattern that matched_, not from the command. That
   makes it cheap — and it also makes it non-verifying: the listener learns what
   class of thing will happen, never which thing.
 - **The rarity is real, and it is lumpy.** In the workload voice is actually
@@ -174,20 +174,20 @@ conversations, and that harness is configured to prefer `Bash` over the file
 tools. The whole distribution, because the bias claim is worth being checkable
 rather than asserted:
 
-| tool | calls |
-| --- | --- |
-| `Bash` | 12,793 |
-| `Edit` | 1,639 |
-| `Read` | 974 |
-| `Write` | 411 |
-| `Agent` | 398 |
-| `WebSearch` | 96 |
-| `Skill` | 94 |
-| `WebFetch` | 71 |
-| `Grep` | 2 |
-| `Glob` | 1 |
-| `mcp__brain-ui__show_block` | 1 |
-| **total** | **16,480** |
+| tool                        | calls      |
+| --------------------------- | ---------- |
+| `Bash`                      | 12,793     |
+| `Edit`                      | 1,639      |
+| `Read`                      | 974        |
+| `Write`                     | 411        |
+| `Agent`                     | 398        |
+| `WebSearch`                 | 96         |
+| `Skill`                     | 94         |
+| `WebFetch`                  | 71         |
+| `Grep`                      | 2          |
+| `Glob`                      | 1          |
+| `mcp__brain-ui__show_block` | 1          |
+| **total**                   | **16,480** |
 
 Two directions of bias, named rather than corrected:
 
@@ -225,7 +225,7 @@ The 208 transcripts are the maintainer's own recorded agent sessions: personal
 content, and `AGENTS.md`'s leakage gate has no exempt directories, so neither
 the corpus nor a manifest naming it can be committed. The replay harness and the
 speech-synthesis prototype were thrown away with it, which is also what issue #55
-asked for. What can be re-derived from the tree is the *policy* the replay ran
+asked for. What can be re-derived from the tree is the _policy_ the replay ran
 against — `decideToolPermission`, `DEFAULT_ALLOWED_TOOLS` and
 `DEFAULT_CONFIRM_BASH_PATTERNS` are all tested and inspectable in source. The
 policy constants are implementation details under the
@@ -246,20 +246,20 @@ as its allowlist and declares both `enforceAllowedTools` and `noGrantSurface`.
 
 **Allowed:**
 
-| Tool | Why it is in |
-| --- | --- |
-| `mcp__brain__brain_search` | Read-only query over the user's own documents. The primary reason to talk to a brain at all. |
-| `mcp__brain__brain_context` | Read-only context assembly. Same class as search; it is how a question gets an answer with sources. |
-| `mcp__brain__brain_read` | Read-only, one document. |
-| `mcp__brain__brain_list` | Read-only enumeration. |
-| `mcp__brain__brain_graph` | Read-only. |
-| `mcp__brain__brain_read_many` | Read-only: up to 20 documents or sections under one size cap, each read with `brain_read`'s containment. No egress, and nothing a single read could not return. Admitted 2026-11-08 with the tool (#3642). |
-| `mcp__brain__jobs_review` | Read-only query over the owner's local jobs queue, returning at most 50 summaries. No egress: it does not scrape, fetch listing URLs, change review decisions or create a missing database. Admitted 2026-10-01 (#605). |
-| `mcp__brain-ui__brain_add` | Creates a new document. The single most valuable eyes-free action there is — capture. A create destroys nothing: the worst case is a document the user did not want, which appears in Files and is removable. |
-| `mcp__brain-ui__brain_update` | Edits an existing document. "Add this to my note about X" is the second most valuable eyes-free action, and the handler's shape is why it is safe enough to allow: it **never rewrites the body**, it only appends to it (`const appendTo`, `packages/core/src/lib/frontmatter-edit.ts`), so no prose can be lost. The exact bound on what it *can* destroy: the six frontmatter params are independent optionals on one call (`summary: z.string()`, `packages/core/src/mcp-server.ts`), applied independently (`input.summary !== undefined`, `packages/core/src/lib/ops/write.ts`), so **a single call can overwrite all six** — and `tags` replaces the whole tag list rather than merging into it (the terminal MCP accepts a comma-separated string, while the hosted route accepts a string array; `input.tags !== undefined`, `packages/core/src/lib/ops/write.ts`), while `deadline` and `next_review` take `""` as *delete the field* (`input.deadline !== undefined`, `packages/core/src/lib/ops/write.ts`). `updated` is bumped unconditionally (`updates.updated = updated`, `packages/core/src/lib/ops/write.ts`). None of it is checkpointed, so git recovers a prior value only if the document was committed. The claim this row rests on is therefore "loses no prose, and at most the six declared frontmatter fields, recoverable only if committed" — not "recoverable". `status` is the field that matters and it is handled separately below. |
-| `Read`, `Glob`, `Grep` | Read-only over the brain repo, for the questions the brain tools do not cover. No mutation, no egress. |
-| `WebSearch`, `WebFetch` | Read-only egress. Kept, with the exposure stated below. |
-| the bridge tools, minus the mask editor | `ask_user`, `get_current_location`, `query_activity`, `show_block`, `turn_temp` are auto-allowed today and none of them is a permission decision (the same `allowed.push` block, from `const allowed`, `sdk-options.ts`). `request_image_mask` needs the user to paint a region and `request_image_markup` (#3975) needs them to draw on one, so both need eyes; they are out. |
+| Tool                                    | Why it is in                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mcp__brain__brain_search`              | Read-only query over the user's own documents. The primary reason to talk to a brain at all.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `mcp__brain__brain_context`             | Read-only context assembly. Same class as search; it is how a question gets an answer with sources.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `mcp__brain__brain_read`                | Read-only, one document.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `mcp__brain__brain_list`                | Read-only enumeration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `mcp__brain__brain_graph`               | Read-only.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `mcp__brain__brain_read_many`           | Read-only: up to 20 documents or sections under one size cap, each read with `brain_read`'s containment. No egress, and nothing a single read could not return. Admitted 2026-11-08 with the tool (#3642).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `mcp__brain__jobs_review`               | Read-only query over the owner's local jobs queue, returning at most 50 summaries. No egress: it does not scrape, fetch listing URLs, change review decisions or create a missing database. Admitted 2026-10-01 (#605).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `mcp__brain-ui__brain_add`              | Creates a new document. The single most valuable eyes-free action there is — capture. A create destroys nothing: the worst case is a document the user did not want, which appears in Files and is removable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `mcp__brain-ui__brain_update`           | Edits an existing document. "Add this to my note about X" is the second most valuable eyes-free action, and the handler's shape is why it is safe enough to allow: it **never rewrites the body**, it only appends to it (`const appendTo`, `packages/core/src/lib/frontmatter-edit.ts`), so no prose can be lost. The exact bound on what it _can_ destroy: the six frontmatter params are independent optionals on one call (`summary: z.string()`, `packages/core/src/mcp-server.ts`), applied independently (`input.summary !== undefined`, `packages/core/src/lib/ops/write.ts`), so **a single call can overwrite all six** — and `tags` replaces the whole tag list rather than merging into it (the terminal MCP accepts a comma-separated string, while the hosted route accepts a string array; `input.tags !== undefined`, `packages/core/src/lib/ops/write.ts`), while `deadline` and `next_review` take `""` as _delete the field_ (`input.deadline !== undefined`, `packages/core/src/lib/ops/write.ts`). `updated` is bumped unconditionally (`updates.updated = updated`, `packages/core/src/lib/ops/write.ts`). None of it is checkpointed, so git recovers a prior value only if the document was committed. The claim this row rests on is therefore "loses no prose, and at most the six declared frontmatter fields, recoverable only if committed" — not "recoverable". `status` is the field that matters and it is handled separately below. |
+| `Read`, `Glob`, `Grep`                  | Read-only over the brain repo, for the questions the brain tools do not cover. No mutation, no egress.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `WebSearch`, `WebFetch`                 | Read-only egress. Kept, with the exposure stated below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| the bridge tools, minus the mask editor | `ask_user`, `get_current_location`, `query_activity`, `show_block`, `turn_temp` are auto-allowed today and none of them is a permission decision (the same `allowed.push` block, from `const allowed`, `sdk-options.ts`). `request_image_mask` needs the user to paint a region and `request_image_markup` (#3975) needs them to draw on one, so both need eyes; they are out.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 Module tools are admitted only by exact name, never by their own annotations,
 as [module-mcp-tools.md §6](module-mcp-tools.md#6-annotations-and-permissions)
@@ -269,15 +269,15 @@ database retains its schema initialization and migration, as that record's
 
 **Excluded, each for its own reason:**
 
-| Tool | Why it is out |
-| --- | --- |
-| `Bash` | 192 of 192 measured approvals came from it, and its payload is the unspeakable one (median 118 spoken seconds). Removing it removes the problem instead of narrating it. This is the whole of the cost of the voice posture, and it is deliberate. |
-| `Write`, `Edit`, `NotebookEdit`, `mcp__brain-ui__write_file`, `mcp__brain-ui__edit_file`, `mcp__brain-ui__apply_staged_changes` | Raw byte writes to arbitrary paths. The brain document tools cover the legitimate eyes-free write and keep frontmatter and the search index correct; these do not. |
-| `Agent` | A subagent's own `Bash` / `Edit` / `Write` calls surface under their own names and are gated individually (`A subagent's own`, `tool-policy.ts`). In a voice turn they would each be denied, one at a time, inside work the user cannot see. A subagent crippled halfway through is worse than no subagent. |
-| `Skill` | Skills orchestrate and the CLI executes (`AGENTS.md`). A skill without `Bash` fails partway through with side effects already written. |
-| `LSP` | No eyes-free use. Out for want of a reason to be in, not for danger. |
-| `mcp__brain__brain_add`, `mcp__brain__brain_update`, `mcp__brain__brain_archive` | Legacy project MCP writers remain available to direct terminal backend consumers. Hosted turns shadow them and use the server-routed names above; voice never calls these legacy names. |
-| `mcp__brain-ui__brain_archive` | The one visibility change in the brain tool set, deliberately kept off the auto-allow list, and the one action here whose damage is invisible later — an archived document simply stops appearing, with nothing pointing at why (`Archiving is a VISIBILITY change`, `confirm-patterns.ts`). It keeps its card. Its exclusion here did not by itself close the boundary; see below. |
+| Tool                                                                                                                            | Why it is out                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Bash`                                                                                                                          | 192 of 192 measured approvals came from it, and its payload is the unspeakable one (median 118 spoken seconds). Removing it removes the problem instead of narrating it. This is the whole of the cost of the voice posture, and it is deliberate.                                                                                                                                  |
+| `Write`, `Edit`, `NotebookEdit`, `mcp__brain-ui__write_file`, `mcp__brain-ui__edit_file`, `mcp__brain-ui__apply_staged_changes` | Raw byte writes to arbitrary paths. The brain document tools cover the legitimate eyes-free write and keep frontmatter and the search index correct; these do not.                                                                                                                                                                                                                  |
+| `Agent`                                                                                                                         | A subagent's own `Bash` / `Edit` / `Write` calls surface under their own names and are gated individually (`A subagent's own`, `tool-policy.ts`). In a voice turn they would each be denied, one at a time, inside work the user cannot see. A subagent crippled halfway through is worse than no subagent.                                                                         |
+| `Skill`                                                                                                                         | Skills orchestrate and the CLI executes (`AGENTS.md`). A skill without `Bash` fails partway through with side effects already written.                                                                                                                                                                                                                                              |
+| `LSP`                                                                                                                           | No eyes-free use. Out for want of a reason to be in, not for danger.                                                                                                                                                                                                                                                                                                                |
+| `mcp__brain__brain_add`, `mcp__brain__brain_update`, `mcp__brain__brain_archive`                                                | Legacy project MCP writers remain available to direct terminal backend consumers. Hosted turns shadow them and use the server-routed names above; voice never calls these legacy names.                                                                                                                                                                                             |
+| `mcp__brain-ui__brain_archive`                                                                                                  | The one visibility change in the brain tool set, deliberately kept off the auto-allow list, and the one action here whose damage is invisible later — an archived document simply stops appearing, with nothing pointing at why (`Archiving is a VISIBILITY change`, `confirm-patterns.ts`). It keeps its card. Its exclusion here did not by itself close the boundary; see below. |
 
 **The archive boundary leaked, and is now closed.** `brain_archive` is off the
 auto-allow list because archiving is a visibility change. But `brain_update`
@@ -285,7 +285,7 @@ takes `status: "archived"` (`status: z.enum`, `packages/core/src/mcp-server.ts`;
 `input.status !== undefined`, `packages/core/src/lib/ops/write.ts`), writes it and reindexes, and search
 excludes archived documents by default (`include_archived`, `packages/core/src/mcp-read-definitions.ts`)
 — so the visibility change `brain_archive`'s card exists to gate was reachable
-through a tool that is auto-allowed in *every* surface,
+through a tool that is auto-allowed in _every_ surface,
 chat included. `DEFAULT_CONFIRM_BASH_PATTERNS` closed the `brain archive` CLI
 spelling (`\bbrain\s+archive\b`, `confirm-patterns.ts`) and not this one.
 
@@ -325,14 +325,14 @@ from the confirm pattern that matched, which is a closed set of six
 (`DEFAULT_CONFIRM_BASH_PATTERNS`, `confirm-patterns.ts`),
 so each pattern carries the effect it has in words:
 
-| pattern | spoken as |
-| --- | --- |
-| `brain archive` | "archive a document, which takes it out of search and briefings" |
-| recursive `rm` | "delete a directory and everything inside it" |
-| `git push --force` | "force-push, overwriting history on the remote" |
-| `git reset --hard` | "discard every uncommitted change in the working tree" |
-| `git clean -f` | "delete untracked files from the working tree" |
-| `git checkout --` | "discard changes to specific files" |
+| pattern            | spoken as                                                        |
+| ------------------ | ---------------------------------------------------------------- |
+| `brain archive`    | "archive a document, which takes it out of search and briefings" |
+| recursive `rm`     | "delete a directory and everything inside it"                    |
+| `git push --force` | "force-push, overwriting history on the remote"                  |
+| `git reset --hard` | "discard every uncommitted change in the working tree"           |
+| `git clean -f`     | "delete untracked files from the working tree"                   |
+| `git checkout --`  | "discard changes to specific files"                              |
 
 The phrases live beside the patterns (`DEFAULT_CONFIRM_BASH_PATTERNS`, each
 entry `{ pattern, effect }`, since #112), and a `command` approval's `reason` is
@@ -350,8 +350,8 @@ bare regex sources (the `{ pattern, effect }` form carries one). Both fall
 back to the same payload-free
 shape, which names the tool and nothing else:
 
-> "Before I go on — I need to use *archive a document*, and that's a decision I
-> can't take by voice. It's on the screen. Say *brain, stop* if you'd rather I
+> "Before I go on — I need to use _archive a document_, and that's a decision I
+> can't take by voice. It's on the screen. Say _brain, stop_ if you'd rather I
 > didn't."
 
 The fallback is deliberately less informative than the six phrases and is not a
@@ -364,7 +364,7 @@ about to happen, says that the command itself is on screen, and offers the one
 answer voice can give:
 
 > "Before I go on — I want to force-push, overwriting history on the remote. I
-> can't read the command out; it's on screen. Say *brain, stop* if you'd rather
+> can't read the command out; it's on screen. Say _brain, stop_ if you'd rather
 > I didn't."
 
 **Only a refusal is a spoken decision.** The asymmetry is the whole design: a
@@ -380,7 +380,7 @@ of what D36 already settled for single keys:
 - **Two words, not one.** "No" and "stop" occur constantly in ordinary speech,
   including in the middle of a sentence addressed to the model. A bare
   affirmative or negative must never resolve a pending request.
-- **Scoped to the pending window.** The phrase is recognised *only* while a
+- **Scoped to the pending window.** The phrase is recognised _only_ while a
   request is actually pending, the way `a` and `d` act only while the card they
   belong to holds focus (D36). Outside that window it is ordinary transcript
   text.
@@ -407,7 +407,7 @@ that it stopped and that the thing has to be asked for again, never that it is
 still waiting: "I stopped without doing it. Ask me again when you can look at a
 screen."
 
-What the *client* does with the card at that moment is not established by
+What the _client_ does with the card at that moment is not established by
 those two citations and is left to #54. The chat store clears a pending
 approval on `tool_result`
 (`packages/ui-react/src/hooks/websocket-handlers/chat.ts`), and on the timeout
@@ -430,8 +430,8 @@ grant.
 (the block computing `remembers`, `packages/ui-server/src/ws/handlers/tool-permission.ts`)
 and it is the one decision on
 the card with no keyboard shortcut, by D37's ruling 5, and the reason given
-there is exactly the one that applies here: *"a letter that grants standing
-permission by reflex is the one footgun in the vocabulary"*
+there is exactly the one that applies here: _"a letter that grants standing
+permission by reflex is the one footgun in the vocabulary"_
 (`5. Snooze`, `docs/decisions/design-feedback.md`).
 A microphone is a reflex surface with worse recognition than a keyboard. This
 costs nothing measurable:
@@ -449,7 +449,7 @@ comes from one of two places, both of which a turn with no grant surface denies
 rather than parks: `Bash`, via the `commandAllowed` re-add described below, and
 — since #144 — a `brain_update` that archives. The second is the sharper case
 and it is why the refusal is the mechanism rather than the allowlist:
-`brain_update` is *inside* the posture, so no narrowing reaches it, and the
+`brain_update` is _inside_ the posture, so no narrowing reaches it, and the
 confirmation it raises is answerable by nobody. "No card" is not "nothing can
 stall", and the one exception named below closed with it:
 `request_image_mask` used to sit inside the enforced allowlist whatever the
@@ -469,7 +469,7 @@ than an edge:
    every other property holds, including that the user is told in words rather
    than left with silence.
 2. **Voice on a turn that is not under the posture.** Rule 2 is a property of
-   the *channel*, not of the posture: a user who starts speaking during an
+   the _channel_, not of the posture: a user who starts speaking during an
    ordinary chat session, or a deployment that does not adopt the posture, gets
    a live pending card and a listener who cannot see it. That is where the
    announcement and the refusal phrase do their work, and it is why the rule is
@@ -500,7 +500,7 @@ One thing is missing and is a follow-up: **the event does not record the
 modality.** A denial decided by a phrase a microphone heard and one decided by a
 finger on a button are indistinguishable in the record, and they carry very
 different confidence. The `approval_decision` event gains the channel the
-decision arrived on. Since voice can only deny, a voice-attributed *grant* in
+decision arrived on. Since voice can only deny, a voice-attributed _grant_ in
 the record is by construction a bug — which makes the field a detector, not just
 provenance.
 
@@ -523,8 +523,8 @@ becomes, `allowedTools: allowed`, `sdk-options.ts`). The voice posture is one
 named entry in that mechanism.
 
 **#51's U15 originally chose availability control for the same bypass reason.**
-The current plan still specifies *"Tool **availability** control (`tools`) or a
-measured enforced membership"*
+The current plan still specifies _"Tool **availability** control (`tools`) or a
+measured enforced membership"_
 ([retired async-collaboration plan](https://github.com/schlessera/brain-kit/blob/801259f5d90fe8f2a13ca81484e013240da05639/docs/plans/async-collaboration.md)).
 The plan is #51's design record. It was written before #141 and #154 measured
 the runtime paths described below; those measurements strengthen the argument
@@ -546,7 +546,7 @@ section. What the record requires is narrower and mechanism-agnostic:
 > **One containment mechanism, two postures.** Whichever mechanism U15 settles
 > on — availability control or an enforced allowlist — the voice posture must be
 > expressible in it as a second named membership. A voice turn and an unattended
-> turn must differ in *which set they name*, not in *how the set is enforced*.
+> turn must differ in _which set they name_, not in _how the set is enforced_.
 
 **Superseded for interactive/voice sessions, 2026-10-16 (#2048 A).** The
 following availability-control preference records the original rationale. The
@@ -578,16 +578,16 @@ naming U15's choice here is how that is prevented.
 The memberships differ because the threats differ, and conflating them would
 make both worse:
 
-| | voice posture (#55) | restricted profile (#51) |
-| --- | --- | --- |
-| the threat | the *decision channel* is unverifiable; a grant could be manufactured from ambient noise | the *input* is untrusted; an attacker's content is being processed |
-| who is present | a person, listening, unable to see | nobody |
-| what must not happen | consent without comprehension | exfiltration or destruction driven by fetched content |
-| `WebSearch` / `WebFetch` | in — a listening user is the mitigation, and the exposure equals chat's | probably out — that is precisely the untrusted input |
-| escalation to a human | synchronous, on the card already on screen | asynchronous, via the Action the plan describes |
+|                          | voice posture (#55)                                                                      | restricted profile (#51)                                           |
+| ------------------------ | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| the threat               | the _decision channel_ is unverifiable; a grant could be manufactured from ambient noise | the _input_ is untrusted; an attacker's content is being processed |
+| who is present           | a person, listening, unable to see                                                       | nobody                                                             |
+| what must not happen     | consent without comprehension                                                            | exfiltration or destruction driven by fetched content              |
+| `WebSearch` / `WebFetch` | in — a listening user is the mitigation, and the exposure equals chat's                  | probably out — that is precisely the untrusted input               |
+| escalation to a human    | synchronous, on the card already on screen                                               | asynchronous, via the Action the plan describes                    |
 
 One requirement applies to **one** of the two mechanisms. If the posture is an
-enforced allowlist, a tool it excludes has to *fail* rather than *ask* — the
+enforced allowlist, a tool it excludes has to _fail_ rather than _ask_ — the
 fail-closed primitive below, which #110 built and which the voice posture is
 the first to declare. Under
 availability control the requirement is vacuous rather than satisfied: an
@@ -599,7 +599,7 @@ does not make the primitive a condition on #51.
 ## The fail-closed primitive, and how it was reached
 
 One mechanism was missing and both postures needed it. A tool outside the
-allowlist does not *fail* — it **asks** — and in a turn with no reachable grant
+allowlist does not _fail_ — it **asks** — and in a turn with no reachable grant
 surface that ask parks until the turn budget expires.
 `requestToolPermission` already failed closed when there was **no bridge** at
 all; what was missing was the same behaviour when the bridge exists but has no
@@ -635,7 +635,7 @@ matters because a reader cannot otherwise tell a live hazard from a fixed one.
   made `updatedInput` take effect, so the grant was a side effect and it is the
   side effect that got dropped (`both used to grant the call`,
   `input-rewrite-hooks.ts`).
-- A remembered grant no longer answers. The host still *reads* its store — on
+- A remembered grant no longer answers. The host still _reads_ its store — on
   purpose, so a grant that exists and is deliberately not applied can be logged
   — but refuses to answer from it or add to it for a tool the enforced allowlist
   left out (the lookup computing `remembered`,
@@ -697,7 +697,7 @@ and, as U15 saw first, none of them exists for a tool that was never registered.
 `request_image_mask` is appended to the turn's allowlist after the profile's
 list, gated only on whether the bridge offers the handler
 (`packages/ui-backend-claude/src/sdk-options.ts`), and that same array is what
-enforcement is evaluated against. So the mask tool was *inside* the enforced
+enforcement is evaluated against. So the mask tool was _inside_ the enforced
 allowlist whatever the voice posture declared, and the model could open an
 editor a listener cannot see — then block on a painted region that would never
 arrive. Nothing was granted that the deployment did not configure, so it was
@@ -756,7 +756,7 @@ Stated as consequences, because that is what the epic asked for.
    spoken exchange of several turns, including at least one that needed
    permission, where the permission decision was made in a way the threat model
    still stands behind" is satisfied by a turn that announces, hears nothing,
-   and lapses — or by one that hears the refusal phrase and denies. It is *not*
+   and lapses — or by one that hears the refusal phrase and denies. It is _not_
    satisfied by a spoken grant, because there is no such thing.
 6. **`ask_user` is the model's channel for everything else.** A question is an
    exchange (D38, ruling 1) and it is not a permission decision. How
@@ -781,7 +781,7 @@ outside the posture reopens (a) in the middle of a conversation. (b) is half the
 answer and is adopted as such.
 
 **(c) Voice is read-only.** The cheapest answer and the one the epic was
-prepared to accept. Rejected because it removes the thing voice is *for*: saying
+prepared to accept. Rejected because it removes the thing voice is _for_: saying
 "add a note that the roof quote came in at X" while driving is capture, capture
 is a write, and a read-only voice mode is a search box you talk to. The
 cost of allowing the two document writes is not a measured figure and must not
@@ -810,7 +810,7 @@ their head, which means they will guess, which means they will guess yes.
 
 **A spoken grant for `brain_archive`.** It is the one non-auto-allowed brain
 tool, its entire input is a document identifier a listener can hear and check
-("archive *meeting notes, September fifteenth*?"), and it is the one place a
+("archive _meeting notes, September fifteenth_?"), and it is the one place a
 spoken grant would be genuinely verifiable. It is still refused in v1, because
 admitting it requires a per-tool "this payload is speakable" declaration, that
 declaration is a seam, and ROADMAP binding decision 2 does not buy a seam for
@@ -863,7 +863,6 @@ capture and append-update remain permitted, an archiving update remains denied,
 and archive, raw writes, staged application and speech grants remain excluded.
 The server validates current authority and exact effects independently of runtime
 shortcuts. Ordinary permitted raw edits use the same route with existing approvals.
-
 
 ## Native registration amendment — 2026-10-16 (#2022, #2048 A)
 

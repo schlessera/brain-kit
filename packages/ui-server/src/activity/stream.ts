@@ -539,7 +539,12 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         const through = store.latestChangeCursor();
         if (cursor < through) {
           if (store.pendingChangeFloors) {
-            const floors = store.pendingChangeFloors(cursor, through, openRunIds);
+            const floors = store.pendingChangeFloors(cursor, through, openRunIds, (runId) => {
+              // Damaged since its rows were read: none of them can be sent
+              // under a floor nobody can tell.
+              highWater[runId] = 0;
+              spans = spans.filter((span) => span.runId !== runId);
+            });
             for (const [runId, seq] of Object.entries(floors)) {
               if (Object.hasOwn(highWater, runId))
                 highWater[runId] = Math.min(highWater[runId]!, seq - 1);
@@ -576,16 +581,19 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     // lifecycle read is checked again, as one a store did not filter.
     const runLifecycle = sub.view === "run" && sub.runId !== undefined;
     const visible = runLifecycle ? undefined : visiblePrincipals(viewer, store, "lifecycles");
+    // As with a run: named at floor 0 without its record, to who may see it.
+    const unreadLifecycle = (id: string) => {
+      if (sees(id)) highWater[id] = 0;
+    };
     const scoped =
       runLifecycle && !sees(`lifecycle:${sub.runId}`)
         ? { lifecycles: [], highWaterSeq: {} as Record<string, number> }
-        : store.snapshotLifecycles?.(
-            runLifecycle
-              ? { turnId: sub.runId }
-              : sub.view === "session"
-                ? { sessionId: sub.sessionId, visible }
-                : { visible },
-          );
+        : runLifecycle
+          ? store.snapshotLifecycles?.({ turnId: sub.runId })
+          : store.snapshotLifecycles?.(
+              sub.view === "session" ? { sessionId: sub.sessionId, visible } : { visible },
+              unreadLifecycle,
+            );
     const lifecycles = scoped
       ? []
       : runLifecycle
@@ -596,14 +604,21 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       : lifecycles
           .filter((record) => sees(record.lifecycleId))
           .flatMap((record) => {
-            const snapshot = store.lifecycleSnapshot?.(record.turnId);
-            // Legacy reads share no atomic pair: sequence first, then row. A
-            // concurrent write can make the row newer, never make its floor newer.
-            const seq = snapshot?.highWaterSeq ?? store.runHighWaterSeq(record.lifecycleId);
-            const lifecycle = snapshot?.lifecycle ?? store.lifecycle(record.turnId);
-            if (!lifecycle) return [];
-            highWater[lifecycle.lifecycleId] = seq;
-            return [lifecycle];
+            try {
+              const snapshot = store.lifecycleSnapshot?.(record.turnId);
+              // Legacy reads share no atomic pair: sequence first, then row. A
+              // concurrent write can make the row newer, never make its floor newer.
+              const seq = snapshot?.highWaterSeq ?? store.runHighWaterSeq(record.lifecycleId);
+              const lifecycle = snapshot?.lifecycle ?? store.lifecycle(record.turnId);
+              if (!lifecycle) return [];
+              highWater[lifecycle.lifecycleId] = seq;
+              return [lifecycle];
+            } catch (error) {
+              if (runLifecycle) throw error;
+              leaveOut(error, skipped, { "run.id": record.lifecycleId });
+              unreadLifecycle(record.lifecycleId);
+              return [];
+            }
           });
     const consistent = visibleRecords.map((record) => projectLifecycle(record, scopes));
     if (scoped)

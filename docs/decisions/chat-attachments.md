@@ -298,8 +298,8 @@ originals, on a host that advertises `composerFiles`:
     while `MAX_IMAGES_PER_MESSAGE` and `MAX_TOTAL_IMAGE_BYTES` allow, after
     any legacy inline image. Past them, or when no frame can be made (too
     small, undecodable, still too large after downscaling), the original goes
-    alone and its chip says *not shown inline*, with *Your agent gets the file
-    but not a preview.* An image whose frame is still being made holds Send,
+    alone and its chip says _not shown inline_, with _Your agent gets the file
+    but not a preview._ An image whose frame is still being made holds Send,
     and those after it wait with it, so the placement never changes under a
     send.
   - **An image chip waits for storage.** Until the host has stored it, an
@@ -316,13 +316,13 @@ originals, on a host that advertises `composerFiles`:
   minted once per item. A lost answer becomes `unknown`, never "not stored".
   It is uploaded again with the same key once on reconnect, or through
   **Upload again**. A `503` waits and retries with that key. Only a received
-  `4xx` says *not stored*. `fetch` reports no upload progress, so the chip
+  `4xx` says _not stored_. `fetch` reports no upload progress, so the chip
   says `uploading…` rather than invent a percentage.
 - **Stored originals are draft content.** A stored original joins
   `ComposerDraft.files`, together with the draft id it was uploaded to (its
   lineage). It is saved as `fileIds`, and it reads as saved only when an
   acknowledged revision lists it. A file carried to another draft id, by a
-  rotation or a kept copy, cannot be bound there. It shows *not attached*,
+  rotation or a kept copy, cannot be bound there. It shows _not attached_,
   blocks Send and is never listed in that id's save. The device copy of a
   draft (#1014) keeps the references, so a restore cannot unbind them.
 - **Send waits for the binding.** Send holds while an upload or the save
@@ -377,22 +377,22 @@ originals, on a host that advertises `composerFiles`:
     has its own `StatusIndicator` and actions keyed by `snapshotId`, and its
     copy and actions follow rev 5 §2. A dispatched snapshot whose answer this
     tab is waiting for is the transcript's own optimistic row. It is not
-    drawn a second time, so the rev 5 *Sending…* state shows only in the
+    drawn a second time, so the rev 5 _Sending…_ state shows only in the
     moment before its frame leaves. On this host the bubble replaces D52's
     review block for that send. With no bubble to draw the list adds nothing
     to the transcript, not even an empty row and its divider: the last
     message stays the reading column's last node, as #1013 measures, and the
     polite region that speaks background changes sits outside the column.
-  - **Reload.** A held snapshot comes back *Paused after reload*, and only
+  - **Reload.** A held snapshot comes back _Paused after reload_, and only
     its Send sends it. A dispatched one comes back unconfirmed, with
     **Check** (one recovery read) and **Send again**. A returned one comes
-    back *Not sent*. The reason it returned lives in the tab only, so after a
+    back _Not sent_. The reason it returned lives in the tab only, so after a
     reload it says no more than that.
   - **Check proves little.** The recovery envelope names only a session's
     latest accepted request. Check shows acceptance when that request is
     this one. It shows non-acceptance only when the envelope holds no
     accepted work at all (`revision` 0), and then moves the snapshot to
-    `returned`. Anything else stays *Couldn't confirm*, with the reason.
+    `returned`. Anything else stays _Couldn't confirm_, with the reason.
   - **Send again is two saves.** Only a returned snapshot may be left out.
     So the old one moves to `returned` in place, and the next save drops it
     while it creates the successor under a new `snapshotId` and
@@ -425,11 +425,11 @@ originals, on a host that advertises `composerFiles`:
     nothing was read, and a changed original always shows.
   - **What a record cannot say is not said.** A record keeps an outcome and a
     scope, not `pagesWithoutText` or a failure's reason. A partial PDF read is
-    *partly read p. 1–3* rather than *3 of 12 pages had text*, and a failed
-    one is *couldn't read* rather than *took too long*.
+    _partly read p. 1–3_ rather than _3 of 12 pages had text_, and a failed
+    one is _couldn't read_ rather than _took too long_.
   - **Unknown is not unread.** Until a session's records arrive, or on a host
-    without `attachmentReads`, a row claims neither *read* nor *not read yet*.
-    An image never reads as *not read yet*: it reaches the agent as a frame.
+    without `attachmentReads`, a row claims neither _read_ nor _not read yet_.
+    An image never reads as _not read yet_: it reaches the agent as a frame.
 - **The draft indicator replaces the save line (rev 4 §1, E1 A).** The
   composer's draft status is the kit `StatusIndicator`, placed beside
   Attach: attach · indicator · field · mic · send. Its 44px box takes a 28px
@@ -442,8 +442,8 @@ originals, on a host that advertises `composerFiles`:
     acknowledgement of an older edit never shows ✓; the indicator stays
     active until the newer one is acknowledged.
   - **The other states keep their facts.** These states come from rev 4 §1:
-    queued while a file uploads, attention when offline (*Last saved* or
-    *never*), unknown when a save's answer was lost, failed or unknown for an
+    queued while a file uploads, attention when offline (_Last saved_ or
+    _never_), unknown when a save's answer was lost, failed or unknown for an
     upload, and refused for a space refusal (**Open Storage**). D52's too
     large, host full and unavailable become refused or attention states. A
     conflict keeps **Compare drafts**, and another tab's version keeps **Open
@@ -466,8 +466,8 @@ originals, on a host that advertises `composerFiles`:
   - **An upload cut off by a reload is named, not restored (rev 5 §1).** The
     device-kept work context (#1014) records the names of files still
     uploading, never their bytes. After a cold reload their chips are gone.
-    That draft's composer then says *{name} was still uploading when the page
-    closed. It isn't attached. Choose it again to attach it.* until it is
+    That draft's composer then says _{name} was still uploading when the page
+    closed. It isn't attached. Choose it again to attach it._ until it is
     dismissed. The notice says nothing about storage or cleanup. The host's
     own references decide that: 1 hour for a file never bound, 7 days from the
     last reference otherwise.
@@ -483,9 +483,8 @@ originals, on a host that advertises `composerFiles`:
   the host bridge. The production reader and PDF extractor return page 2.
   The reply quotes a sentence found only in the file, the host records the
   read and sends its `attachment_read` frame, and the sent row shows
-  *read p. 2*. The native tool loops and their provider-history stability
+  _read p. 2_. The native tool loops and their provider-history stability
   stay with each backend's `read-attachment` guard.
-
 
 The rejected options were offered in the rulings above:
 

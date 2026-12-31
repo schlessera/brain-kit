@@ -54,16 +54,16 @@ Brain-kit source was read at `a62db8f27a22fd2df744308e9b1ee12bc50f3da2`.
 Boat's public documentation and OpenAPI description were read on 2026-11-02
 without credentials. They are vendor documentation, not measured behaviour.
 
-| Boat fact (live docs) | Consequence for the contract |
-| --- | --- |
-| The compute resource is a *sandbox*; a Boat *environment* is a named configuration bundle, not a machine. | Contract words must not borrow vendor nouns; "environment" stays vendor configuration. |
+| Boat fact (live docs)                                                                                                                                                                                     | Consequence for the contract                                                                                        |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| The compute resource is a _sandbox_; a Boat _environment_ is a named configuration bundle, not a machine.                                                                                                 | Contract words must not borrow vendor nouns; "environment" stays vendor configuration.                              |
 | Sandbox states `init`, `provisioning`, `provisioned`, `cloning`, `ready`, `idle`, `running`, `archiving`, `archived`, `error`, `cancelled`; a setup script runs after `ready` with its own `setupStatus`. | Provider readiness and setup completion are separate facts; the generic lifecycle cannot treat "ready" as "staged". |
-| Stop archives the disk and loses memory and processes; there is no pause. Stopped disks are kept 14 days. | Stop is release with retained data, never a process-preserving pause; retention is a reported limitation. |
-| `ttlSeconds` auto-stops from create or resume (default 3600, `null` disables); it is not an idle timeout. | A provider-side backstop exists, but the host lease stays authoritative and is always finite. |
-| `POST /sandboxes` accepts an `Idempotency-Key` (24 h) and `labels`; sandboxes can be listed by label. | Lost create responses are reconcilable without duplicate allocation when the provider says so. |
-| Commands are synchronous up to 600 s or detached with a process id, pollable output offsets and a kill. A `502` may mean the command ran. | Long jobs run detached; an ambiguous exec is `uncertain`, not retried. |
-| Scoped keys can grant only `sandbox.*`, `exec` and `file.*` actions to keys without account administration. | Job credentials can be run-only; administration authority is never needed. |
-| Per-sandbox usage reports seconds and list-price dollars after the fact; rates are published on a pricing page. | Cost estimates come from operator configuration, actuals from the provider; neither is hardcoded. |
+| Stop archives the disk and loses memory and processes; there is no pause. Stopped disks are kept 14 days.                                                                                                 | Stop is release with retained data, never a process-preserving pause; retention is a reported limitation.           |
+| `ttlSeconds` auto-stops from create or resume (default 3600, `null` disables); it is not an idle timeout.                                                                                                 | A provider-side backstop exists, but the host lease stays authoritative and is always finite.                       |
+| `POST /sandboxes` accepts an `Idempotency-Key` (24 h) and `labels`; sandboxes can be listed by label.                                                                                                     | Lost create responses are reconcilable without duplicate allocation when the provider says so.                      |
+| Commands are synchronous up to 600 s or detached with a process id, pollable output offsets and a kill. A `502` may mean the command ran.                                                                 | Long jobs run detached; an ambiguous exec is `uncertain`, not retried.                                              |
+| Scoped keys can grant only `sandbox.*`, `exec` and `file.*` actions to keys without account administration.                                                                                               | Job credentials can be run-only; administration authority is never needed.                                          |
+| Per-sandbox usage reports seconds and list-price dollars after the fact; rates are published on a pricing page.                                                                                           | Cost estimates come from operator configuration, actuals from the provider; neither is hardcoded.                   |
 
 Sources: [API overview](https://docs.boat.dev/api/v1), [key scopes](https://docs.boat.dev/api-keys/scopes),
 [environment access](https://docs.boat.dev/environments/access),
@@ -76,10 +76,10 @@ Sources: [API overview](https://docs.boat.dev/api/v1), [key scopes](https://docs
 The maintainer ruled on four questions on 2026-11-02, after this design laid
 out the options.
 
-1. **Terminology: External compute.** The capability is *external compute*. An
-   implementation is a *compute provider*. A configured implementation with its
-   own settings and credential is a *provider instance*. An allocated execution
-   environment is a *sandbox*. A unit of requested work is a *job*. Public
+1. **Terminology: External compute.** The capability is _external compute_. An
+   implementation is a _compute provider_. A configured implementation with its
+   own settings and credential is a _provider instance_. An allocated execution
+   environment is a _sandbox_. A unit of requested work is a _job_. Public
    names follow: config key `compute`, CLI namespace `brain compute`, MCP tools
    `brain_compute_*`, interface `ComputeProvider`.
 2. **A public `@experimental` seam.** `ComputeProvider` becomes the thirteenth
@@ -117,12 +117,12 @@ out the options.
 
 ## The new category is not an existing one
 
-| Category | What it does | Where it is selected |
-| --- | --- | --- |
-| Model providers (embeddings, completions, rerankers) | Answer an inference request. | `brain.config` provider values. |
-| `AgentRunner` | Runs a coding-agent CLI once, locally, for a skill flow. | `brain.config` `agentRunner`. |
-| `AgentBackend` | Drives a chat session's model loop over the wire protocol. | Host environment, first-party packages. |
-| `ComputeProvider` (new) | Allocates a disposable sandbox, runs commands in it, returns results and releases it. It runs no model and holds no conversation. | `brain.config` `compute.providers`, by explicit instance id. |
+| Category                                             | What it does                                                                                                                      | Where it is selected                                         |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| Model providers (embeddings, completions, rerankers) | Answer an inference request.                                                                                                      | `brain.config` provider values.                              |
+| `AgentRunner`                                        | Runs a coding-agent CLI once, locally, for a skill flow.                                                                          | `brain.config` `agentRunner`.                                |
+| `AgentBackend`                                       | Drives a chat session's model loop over the wire protocol.                                                                        | Host environment, first-party packages.                      |
+| `ComputeProvider` (new)                              | Allocates a disposable sandbox, runs commands in it, returns results and releases it. It runs no model and holds no conversation. | `brain.config` `compute.providers`, by explicit instance id. |
 
 A compute job may run a coding-agent CLI inside a sandbox as an ordinary
 command. That does not make the sandbox an agent backend, and a remote shell is
@@ -130,12 +130,12 @@ not evidence of governed-worker equivalence.
 
 ## Ownership
 
-| Owner | Responsibility |
-| --- | --- |
-| `@schlessera/brain` (core) | The `ComputeProvider` seam and its types, the registry entry for `boat`, the shared conformance suite, the host-independent job lifecycle and durable job store, and the `brain compute` CLI and `brain_compute_*` MCP operations. |
+| Owner                            | Responsibility                                                                                                                                                                                                                                               |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@schlessera/brain` (core)       | The `ComputeProvider` seam and its types, the registry entry for `boat`, the shared conformance suite, the host-independent job lifecycle and durable job store, and the `brain compute` CLI and `brain_compute_*` MCP operations.                           |
 | `@schlessera/brain-compute-boat` | Boat transport and mapping only. No lifecycle policy, no admission and no consumer-visible Boat semantics. Loaded lazily only when an instance names `boat`. #3106 settles its dependency declaration under the release skill, with no runtime import cycle. |
-| `@schlessera/brain-ui-server` | Hosted admission: authenticated caller identity, approvals, data-routing policy, budget and concurrency reservation, Activity, abort and shutdown, and credential resolution outside worker-readable environments. |
-| Provider instances | Operator configuration in `brain.config`. Secrets are referenced by environment variable name and resolved on the trusted host. |
+| `@schlessera/brain-ui-server`    | Hosted admission: authenticated caller identity, approvals, data-routing policy, budget and concurrency reservation, Activity, abort and shutdown, and credential resolution outside worker-readable environments.                                           |
+| Provider instances               | Operator configuration in `brain.config`. Secrets are referenced by environment variable name and resolved on the trusted host.                                                                                                                              |
 
 On the project board, #3103 joins the Answer quality track beside the Apify
 epic (#3157), the other capability that sends agent work to an external paid
@@ -193,9 +193,9 @@ default variable name is chosen in #3106.
 ```ts
 /** @experimental Extension seam */
 export interface ComputeProvider {
-  readonly id: string;                      // implementation id, e.g. "boat"
+  readonly id: string; // implementation id, e.g. "boat"
   readonly capabilities: ComputeCapabilities;
-  configSchema?: ZodType;                   // validates `options`
+  configSchema?: ZodType; // validates `options`
   health(ctx: ComputeContext): Promise<ComputeHealth>;
   allocate(req: AllocateRequest, ctx: ComputeContext): Promise<AllocateOutcome>;
   find?(key: AllocationKey, ctx: ComputeContext): Promise<FindOutcome>;
@@ -203,21 +203,29 @@ export interface ComputeProvider {
   exec(sandbox: SandboxRef, command: CommandSpec, ctx: ComputeContext): Promise<ExecOutcome>;
   poll(handle: CommandHandle, ctx: ComputeContext): Promise<CommandStatus>;
   kill(handle: CommandHandle, ctx: ComputeContext): Promise<KillOutcome>;
-  collect?(sandbox: SandboxRef, request: ArtifactRequest, ctx: ComputeContext): Promise<CollectOutcome>;
-  release(sandbox: SandboxRef, mode: "discard" | "retain", ctx: ComputeContext): Promise<ReleaseOutcome>;
+  collect?(
+    sandbox: SandboxRef,
+    request: ArtifactRequest,
+    ctx: ComputeContext,
+  ): Promise<CollectOutcome>;
+  release(
+    sandbox: SandboxRef,
+    mode: "discard" | "retain",
+    ctx: ComputeContext,
+  ): Promise<ReleaseOutcome>;
   usage?(sandbox: SandboxRef, ctx: ComputeContext): Promise<CostObservation>;
 }
 
 export interface ComputeCapabilities {
-  commands: true;                           // the only workload kind in this slice
-  detached: boolean;                        // commands outlive one request
-  idempotentAllocate: boolean;              // allocate honours AllocationKey
-  findByKey: boolean;                       // find() can locate a lost allocation
+  commands: true; // the only workload kind in this slice
+  detached: boolean; // commands outlive one request
+  idempotentAllocate: boolean; // allocate honours AllocationKey
+  findByKey: boolean; // find() can locate a lost allocation
   stage: { maxBytes: number } | false;
   collect: { maxBytes: number } | false;
-  retain: { maxSeconds: number } | false;   // release("retain") keeps data
-  maxLeaseSeconds: number;                  // provider-side ceiling
-  remoteExpiry: boolean;                    // provider enforces its own auto-stop
+  retain: { maxSeconds: number } | false; // release("retain") keeps data
+  maxLeaseSeconds: number; // provider-side ceiling
+  remoteExpiry: boolean; // provider enforces its own auto-stop
   usage: "actual" | "none";
 }
 ```
@@ -236,15 +244,15 @@ retention or a lease the instance cannot honour refuses with
 
 A job is a host-owned record. Providers never see or mutate it.
 
-| State | Meaning |
-| --- | --- |
-| `admitted` | Policy, identity, source and budget checks passed; the reservation is held. |
-| `allocating` | An allocation intent with its `AllocationKey` was durably written before the provider call. |
-| `staging` | The sandbox is ready and the declared source bundle is being transferred. |
-| `running` | The command was started; its handle is recorded. |
-| `collecting` | The command exited; declared artifacts are being fetched. |
-| `releasing` | Release was requested; the outcome is pending. |
-| `uncertain` | An effect happened or may have happened and its outcome is unknown. New effects stop until reconciliation resolves it. |
+| State        | Meaning                                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `admitted`   | Policy, identity, source and budget checks passed; the reservation is held.                                            |
+| `allocating` | An allocation intent with its `AllocationKey` was durably written before the provider call.                            |
+| `staging`    | The sandbox is ready and the declared source bundle is being transferred.                                              |
+| `running`    | The command was started; its handle is recorded.                                                                       |
+| `collecting` | The command exited; declared artifacts are being fetched.                                                              |
+| `releasing`  | Release was requested; the outcome is pending.                                                                         |
+| `uncertain`  | An effect happened or may have happened and its outcome is unknown. New effects stop until reconciliation resolves it. |
 
 Terminal states: `succeeded` (exit 0, artifacts collected), `failed` (nonzero
 exit, signal, OOM or provider error, with the exit status kept), `cancelled`,
@@ -319,7 +327,11 @@ operations; none of this logic lives in a `SKILL.md`.
 ```ts
 interface JobCost {
   estimate: { usd: number | null; basis: "ceiling" | "none" };
-  actual: { usd: number | null; coverage: "complete" | "partial" | "unknown"; source: "provider" | "none" };
+  actual: {
+    usd: number | null;
+    coverage: "complete" | "partial" | "unknown";
+    source: "provider" | "none";
+  };
 }
 ```
 
@@ -343,14 +355,14 @@ The CLI and MCP surfaces call one core operation set (#3107). Names here are
 selected for implementation; their exact JSON shapes land with the code and
 its contract documentation.
 
-| CLI | MCP | Does |
-| --- | --- | --- |
-| `brain compute health [--provider ID]` | `brain_compute_health` | Lists instances, capabilities and readiness without allocating. |
-| `brain compute plan --provider ID ...` | `brain_compute_plan` | Runs admission without effects and returns the would-be lease, source manifest, cost estimate and any refusal. |
-| `brain compute run --provider ID ...` | `brain_compute_run` | Admits and starts a job; returns its opaque id and state. |
-| `brain compute status JOB` | `brain_compute_status` | State, exit status, cleanup fact and cost. |
-| `brain compute cancel JOB` | `brain_compute_cancel` | Cancels and reports whether release was confirmed. |
-| `brain compute collect JOB` | `brain_compute_collect` | Returns bounded output and artifact references. |
+| CLI                                    | MCP                     | Does                                                                                                           |
+| -------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `brain compute health [--provider ID]` | `brain_compute_health`  | Lists instances, capabilities and readiness without allocating.                                                |
+| `brain compute plan --provider ID ...` | `brain_compute_plan`    | Runs admission without effects and returns the would-be lease, source manifest, cost estimate and any refusal. |
+| `brain compute run --provider ID ...`  | `brain_compute_run`     | Admits and starts a job; returns its opaque id and state.                                                      |
+| `brain compute status JOB`             | `brain_compute_status`  | State, exit status, cleanup fact and cost.                                                                     |
+| `brain compute cancel JOB`             | `brain_compute_cancel`  | Cancels and reports whether release was confirmed.                                                             |
+| `brain compute collect JOB`            | `brain_compute_collect` | Returns bounded output and artifact references.                                                                |
 
 Job ids are opaque host handles bound to the brain and the caller. A caller
 cannot address another caller's job or substitute a raw vendor id. Status and
@@ -369,16 +381,16 @@ overflow, with the data export and cleanup consequences stated.
 An SSH or self-hosted provider is the plausible second production
 implementation. Mapping it through the same interface needs no consumer change:
 
-| Operation | Boat | SSH host |
-| --- | --- | --- |
-| `allocate` | `POST /sandboxes` with `Idempotency-Key`, labels and `ttlSeconds` | Create a job directory named by the `AllocationKey` (`idempotentAllocate: true`) |
-| `find` | List sandboxes by label | Test for that directory (`findByKey: true`) |
-| `stage` | Upload URL and tar | `tar` over the SSH channel |
-| `exec`, `poll`, `kill` | Detached command, offset polling, `DELETE` command | Background process group with log files; signal the group |
-| `collect` | Download URL | Read declared paths |
-| `release` | Stop (`retain`) or delete (`discard`) | Remove the directory, or keep it with a deadline file |
-| `usage` | Per-sandbox usage, `actual` | `none`: cost stays unknown |
-| `remoteExpiry` | `true` (`ttlSeconds`) | `false`: the host lease alone bounds the job |
+| Operation              | Boat                                                              | SSH host                                                                         |
+| ---------------------- | ----------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `allocate`             | `POST /sandboxes` with `Idempotency-Key`, labels and `ttlSeconds` | Create a job directory named by the `AllocationKey` (`idempotentAllocate: true`) |
+| `find`                 | List sandboxes by label                                           | Test for that directory (`findByKey: true`)                                      |
+| `stage`                | Upload URL and tar                                                | `tar` over the SSH channel                                                       |
+| `exec`, `poll`, `kill` | Detached command, offset polling, `DELETE` command                | Background process group with log files; signal the group                        |
+| `collect`              | Download URL                                                      | Read declared paths                                                              |
+| `release`              | Stop (`retain`) or delete (`discard`)                             | Remove the directory, or keep it with a deadline file                            |
+| `usage`                | Per-sandbox usage, `actual`                                       | `none`: cost stays unknown                                                       |
+| `remoteExpiry`         | `true` (`ttlSeconds`)                                             | `false`: the host lease alone bounds the job                                     |
 
 The capability differences surface only through `capabilities` and refusals,
 which is what the shared conformance suite checks. #3105 proves it with an
@@ -550,6 +562,7 @@ Review of #3106 refined two of #3105's rules:
   rather than what remains of the lease, so a provider that rejects a reused
   idempotency key with a different body (Boat answers `409
   idempotency_key_reused`) never sees one.
+
 ## Settled by #3107
 
 [#3107](https://github.com/schlessera/brain-kit/issues/3107) settled the

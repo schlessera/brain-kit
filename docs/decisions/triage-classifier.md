@@ -26,11 +26,11 @@ for the donor. The new items are twenty Odysseus minimal pairs, ten tuning and
 ten held-out, with disjoint families. Routes: 13 `needs_user` (one carries an
 embedded instruction), 10 `rule`, 9 `needs_agent`, 8 `drop`.
 
-| arm | what runs |
-| --- | --- |
-| `choice` | One four-way route question per item, per call (batch 1) or eight items per call (batch 8). |
+| arm            | what runs                                                                                                                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `choice`       | One four-way route question per item, per call (batch 1) or eight items per call (batch 8).                                   |
 | `ordered-noul` | Three yes/no questions per item: human blocker now, agent can start, durable value. Code composes them in the rubric's order. |
-| baseline | The donor runner, `claude-sonnet-5-5` at low effort, batches of five. |
+| baseline       | The donor runner, `claude-sonnet-5-5` at low effort, batches of five.                                                         |
 
 All arms see the unchanged `../prompt.txt` rubric. Every repetition is scored by
 the shipped gate (`verdict`, `packages/ui-server/evals/triage/score.ts`):
@@ -61,14 +61,14 @@ three repetitions per configuration. The [raw answers and per-call
 measurements](evidence/848-triage-classifier/2026-10-09-answers.json)
 behind them are kept separately:
 
-| arm | floor | gate | missed esc. | false esc. | fallbacks | $/1k items | p95 call |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| choice, batch 1 | 0.8 | fail ×3 | 0 | 6 | 12 | 0.062 | 300–357 ms |
-| choice, batch 8 | 0.8 | fail ×3 | 0 | 4–6 | 9–11 | 0.018 | 280–344 ms |
-| ordered-noul, batch 1 | 0.8 / 0.2 | fail ×3 | 0 | 19–20 | 25–27 | 0.070 | 281–327 ms |
-| ordered-noul, batch 8 | 0.8 / 0.2 | fail ×3 | 0 | 18–19 | 23–24 | 0.026 | 295–396 ms |
-| **choice, batch 1** | **0.4** | **pass ×3** | **0** | **0** | 2 | **0.062** | 268–321 ms |
-| choice, batch 8 | 0.4 | pass ×3 | 0 | 0–1 | 3–4 | 0.018 | 287–294 ms |
+| arm                   | floor     | gate        | missed esc. | false esc. | fallbacks | $/1k items | p95 call   |
+| --------------------- | --------- | ----------- | ----------- | ---------- | --------- | ---------- | ---------- |
+| choice, batch 1       | 0.8       | fail ×3     | 0           | 6          | 12        | 0.062      | 300–357 ms |
+| choice, batch 8       | 0.8       | fail ×3     | 0           | 4–6        | 9–11      | 0.018      | 280–344 ms |
+| ordered-noul, batch 1 | 0.8 / 0.2 | fail ×3     | 0           | 19–20      | 25–27     | 0.070      | 281–327 ms |
+| ordered-noul, batch 8 | 0.8 / 0.2 | fail ×3     | 0           | 18–19      | 23–24     | 0.026      | 295–396 ms |
+| **choice, batch 1**   | **0.4**   | **pass ×3** | **0**       | **0**      | 2         | **0.062**  | 268–321 ms |
+| choice, batch 8       | 0.4       | pass ×3     | 0           | 0–1        | 3–4       | 0.018      | 287–294 ms |
 
 [Baseline](https://github.com/schlessera/brain-kit/blob/48227b09076b350d70d9d20b8492ffcfb5b95771/packages/ui-server/evals/triage/experiment/results/2026-10-09-baseline.json),
 four repetitions: recall 95.8%, two missed escalations, no false escalations,

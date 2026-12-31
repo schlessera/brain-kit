@@ -150,6 +150,7 @@ running under the tainted policy, not refusing.
   discharge commit together. A collection that ends owing one, however it
   ended, and an obligation still open at boot, leave the same permanent
   gap.
+
 - For a refused web fetch, the collector may prove non-delivery when the
   backend denied the sole admission before allowing execution. The host
   appends that fact to the exact fetch inputs and discharges the obligation

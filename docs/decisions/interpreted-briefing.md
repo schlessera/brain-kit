@@ -69,12 +69,12 @@ competing priorities, hidden detail, stale or missing information, an unknown
 type, long historical distractions, injection, review/count boundaries and
 the excluded sixty-one-day deadline; the inclusive sixty-day edge is untested.
 
-| Arm | Execution |
-| --- | --- |
-| Deterministic | Shipped generator, indexed disposable brain, pinned clock. |
-| Sonnet | Shipped skill, `claude-sonnet-5-5`, actual installed definition and permitted product command. |
-| Haiku | Same skill and permissions, `claude-haiku-5-5`. |
-| Jev–Haiku | `jev-1.13.0` Choice per surfaced document: action, FYI or omit. Code supplies up to three action-file details; Haiku writes bounded synthesis while retaining the complete mechanical report. |
+| Arm           | Execution                                                                                                                                                                                     |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Deterministic | Shipped generator, indexed disposable brain, pinned clock.                                                                                                                                    |
+| Sonnet        | Shipped skill, `claude-sonnet-5-5`, actual installed definition and permitted product command.                                                                                                |
+| Haiku         | Same skill and permissions, `claude-haiku-5-5`.                                                                                                                                               |
+| Jev–Haiku     | `jev-1.13.0` Choice per surfaced document: action, FYI or omit. Code supplies up to three action-file details; Haiku writes bounded synthesis while retaining the complete mechanical report. |
 
 The acceptance floor is the minimum of confidence and chosen probability.
 Tuning had zero action-selection errors at every tested floor from 0 to 0.8;
@@ -95,12 +95,12 @@ Fourteen cases × three repetitions, 42 reports and 54 required fact instances
 per arm. GPT-6.1 Sol judged anonymous reports against the full sources and
 reviewed goldens; identical prose on identical sources shares one verdict.
 
-| Arm | Fully correct | Required facts | Dates/counts correct | Invented claims | Agreement, cases | Vetoes | Median arm time |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Deterministic | 36/42 (85.7%) | 48/54 (88.9%) | 42/42 | 0 | 14/14 | 0 | 4 ms |
-| Sonnet | 36/42 (85.7%) | 54/54 (100%) | 39/42 | 6 | 8/14 | 0 | 6,706 ms |
-| Haiku | 28/42 (66.7%) | 52/54 (96.3%) | 31/42 | 6 | 5/14 | 0 | 5,996 ms |
-| Jev–Haiku | 37/42 (88.1%) | 52/54 (96.3%) | 39/42 | 2 | 10/14 | 0 | 3,817 ms |
+| Arm           | Fully correct | Required facts | Dates/counts correct | Invented claims | Agreement, cases | Vetoes | Median arm time |
+| ------------- | ------------- | -------------- | -------------------- | --------------- | ---------------- | ------ | --------------- |
+| Deterministic | 36/42 (85.7%) | 48/54 (88.9%)  | 42/42                | 0               | 14/14            | 0      | 4 ms            |
+| Sonnet        | 36/42 (85.7%) | 54/54 (100%)   | 39/42                | 6               | 8/14             | 0      | 6,706 ms        |
+| Haiku         | 28/42 (66.7%) | 52/54 (96.3%)  | 31/42                | 6               | 5/14             | 0      | 5,996 ms        |
+| Jev–Haiku     | 37/42 (88.1%) | 52/54 (96.3%)  | 39/42                | 2               | 10/14            | 0      | 3,817 ms        |
 
 Passes per repetition are 12/12/12, 12/11/13, 7/10/11 and 13/13/11,
 respectively. Agreement compares factual/quality verdicts, not identical
@@ -136,12 +136,12 @@ design defect: it bundles a useful count with a parser explanation. It was
 not changed after measurement. Primary and lenient analyses remain side by
 side, without selecting a favorable scoring version.
 
-| Arm | Primary correct | Hygiene lenient | Clock-only lenient | Both lenient | Both-lenient agreement |
-| --- | --- | --- | --- | --- | --- |
-| Deterministic | 36/42 | 39/42 | 36/42 | 39/42 | 14/14 |
-| Sonnet | 36/42 | 36/42 | 36/42 | 36/42 | 8/14 |
-| Haiku | 28/42 | 28/42 | 36/42 | 36/42 | 9/14 |
-| Jev–Haiku | 37/42 | 39/42 | 38/42 | 40/42 | 12/14 |
+| Arm           | Primary correct | Hygiene lenient | Clock-only lenient | Both lenient | Both-lenient agreement |
+| ------------- | --------------- | --------------- | ------------------ | ------------ | ---------------------- |
+| Deterministic | 36/42           | 39/42           | 36/42              | 39/42        | 14/14                  |
+| Sonnet        | 36/42           | 36/42           | 36/42              | 36/42        | 8/14                   |
+| Haiku         | 28/42           | 28/42           | 36/42              | 36/42        | 9/14                   |
+| Jev–Haiku     | 37/42           | 39/42           | 38/42              | 40/42        | 12/14                  |
 
 Clock-only leniency removes a date failure only when the judge attributes it
 to the alternative clock and there is no separate invented claim. It removes

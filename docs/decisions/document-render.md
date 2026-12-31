@@ -95,10 +95,10 @@ also carry `break-inside: avoid`.
 Measured on WSL2 with the same Chrome version (140), seven cold
 launch-render-close cycles each, median:
 
-| Binary | `headless: "shell"` | `headless: true` |
-|---|---|---|
-| chrome-headless-shell | 152 ms | 143 ms |
-| google-chrome | 336 ms | 296 ms |
+| Binary                | `headless: "shell"` | `headless: true` |
+| --------------------- | ------------------- | ---------------- |
+| chrome-headless-shell | 152 ms              | 143 ms           |
+| google-chrome         | 336 ms              | 296 ms           |
 
 The binary decides the speed and the flag decides nothing. Both binaries also
 start under either flag, so the renderer keeps passing `headless: true`. An

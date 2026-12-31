@@ -125,16 +125,16 @@ Nine places had their own rule. Each now asks `frontmatterBlock`, and each
 default is the parser's answer, except where a stricter answer protects a
 write:
 
-| Site | Disagreed on | Rule now |
-| --- | --- | --- |
-| `brain validate` | BOM (reported `frontmatter-missing`); `----` counted as a fence | the parser's |
-| `brain import --stamp` | BOM (stamped a second block over the first, which became body) | the parser's |
-| OKF bundle check | BOM (rejected explicitly: a marked concept "missing frontmatter", a marked `index.md` block let through) | the parser's |
-| generated regions | none in effect; its search ignored the BOM offset | the parser's, still refusing an unclosed block |
-| `brain tags --apply` and the key editor | two `frontmatterBounds`/`readScalar` pairs; the tags copy searched back from the block's end and took the closing fence into the block when a `---` rule followed it | one pair, in `frontmatter-edit.ts`; an unclosed block has no bounds |
-| hygiene log files | BOM (frontmatter read as body and rewritten) | the parser's opening; **stricter closing**: a block not closed by a `---` line with only whitespace after it is refused, including `----`, `---x` and `...` closers the parser would end at or run past, because hygiene rewrites the body |
-| ui-react `splitFrontmatter` | BOM; a closing fence at the end of the file | the parser's, except that an unclosed block is shown as body rather than swallowed, so the viewer never hides text |
-| ui-server policy review `split` | accepted a `...` closer | the parser's boundary for existing bytes; proposed bytes require strict standalone fences (#3666) |
+| Site                                    | Disagreed on                                                                                                                                                         | Rule now                                                                                                                                                                                                                                   |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `brain validate`                        | BOM (reported `frontmatter-missing`); `----` counted as a fence                                                                                                      | the parser's                                                                                                                                                                                                                               |
+| `brain import --stamp`                  | BOM (stamped a second block over the first, which became body)                                                                                                       | the parser's                                                                                                                                                                                                                               |
+| OKF bundle check                        | BOM (rejected explicitly: a marked concept "missing frontmatter", a marked `index.md` block let through)                                                             | the parser's                                                                                                                                                                                                                               |
+| generated regions                       | none in effect; its search ignored the BOM offset                                                                                                                    | the parser's, still refusing an unclosed block                                                                                                                                                                                             |
+| `brain tags --apply` and the key editor | two `frontmatterBounds`/`readScalar` pairs; the tags copy searched back from the block's end and took the closing fence into the block when a `---` rule followed it | one pair, in `frontmatter-edit.ts`; an unclosed block has no bounds                                                                                                                                                                        |
+| hygiene log files                       | BOM (frontmatter read as body and rewritten)                                                                                                                         | the parser's opening; **stricter closing**: a block not closed by a `---` line with only whitespace after it is refused, including `----`, `---x` and `...` closers the parser would end at or run past, because hygiene rewrites the body |
+| ui-react `splitFrontmatter`             | BOM; a closing fence at the end of the file                                                                                                                          | the parser's, except that an unclosed block is shown as body rather than swallowed, so the viewer never hides text                                                                                                                         |
+| ui-server policy review `split`         | accepted a `...` closer                                                                                                                                              | the parser's boundary for existing bytes; proposed bytes require strict standalone fences (#3666)                                                                                                                                          |
 
 Rule 3 of the gate (`scanFences`, `scripts/checks/check-frontmatter-parse.ts`)
 refuses a hand-written detector in package source: a non-multiline regex
@@ -193,12 +193,12 @@ corpus (481 documents), made by copying each content directory into 19
 where the old cache could hit. Each lane ran 12 times, and the first 2 runs
 were discarded as warm-up. Keyless, with no embeddings.
 
-| Lane | Before (median, min–max) | After (median, min–max) |
-| --- | --- | --- |
-| `brain index --force`, fresh process, 25 docs | 743 ms (691–872) | 740 ms (681–823) |
-| `brain index --force`, fresh process, 481 docs | 9635 ms (9136–10134) | 9780 ms (9357–10839) |
-| `indexAll` repeated in one process, 25 docs | 230 ms (211–273) | 246 ms (218–295) |
-| gray-matter cache entries left after that lane | 25 | 0 |
+| Lane                                           | Before (median, min–max) | After (median, min–max) |
+| ---------------------------------------------- | ------------------------ | ----------------------- |
+| `brain index --force`, fresh process, 25 docs  | 743 ms (691–872)         | 740 ms (681–823)        |
+| `brain index --force`, fresh process, 481 docs | 9635 ms (9136–10134)     | 9780 ms (9357–10839)    |
+| `indexAll` repeated in one process, 25 docs    | 230 ms (211–273)         | 246 ms (218–295)        |
+| gray-matter cache entries left after that lane | 25                       | 0                       |
 
 The one-process lane at 481 documents first read 8733 ms before and 10517 ms
 after, which would be a +20% regression. That was too large to come from

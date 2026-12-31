@@ -26,6 +26,7 @@ merge app's token also carries Actions write and Issues write. The fix-precedenc
   Like the client path, it skips the receipt, review and proof-system lane
   gates. The next main run, which includes the red set, stays the complete
   backstop.
+
 - **The app token carries Actions write.** Dispatching `red-main-probe.yml`
   needs it. The maintainer added "Actions: Read and write" to the merge app on
   2026-12-04, and the installation accepted it. The token step requests it

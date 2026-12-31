@@ -162,7 +162,6 @@ assertion, persisted cooldown, Overpass resource admission, transient-cache requ
 count, identifying/eligible requests, recognized no-match, coordinate validation,
 partial status, response-byte/body-time budgets and visible transfer metadata.
 
-
 ## Prepared routing and bounded fallback — 2026-10-01
 
 The [routing ruling](https://github.com/schlessera/brain-kit/issues/525#issuecomment-5928012558)
@@ -201,7 +200,6 @@ estimates, self-retry, a third attempt and changed fallback coordinates. The
 zero-demo receipt removes both layered enablement checks and fails on request count;
 a prior single-check mutation changed the error but did not send a public request
 and is not offered as that proof.
-
 
 ## Bounded POIs and Overpass refusal semantics — 2026-10-01
 
@@ -243,7 +241,6 @@ budgets, refusal even with a cached alternate, persisted JSON-resource cooldown,
 partial track metadata, bounded result count and sentinel overflow, duplicate
 endpoint attempts and the no-overlapping-connections assertion across operator
 aliases. Every mutation was restored; none relies on live public queries.
-
 
 ## Shared SDK geometry ownership — 2026-10-01
 

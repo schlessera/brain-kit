@@ -16,14 +16,14 @@ do not replace the measured-pair warning, permission probes or provenance.
 Dependencies point from the host to public packages to their dependencies and
 runtimes. A public package never requires a particular host application version.
 
-| Identity | Requirement owner and declaration | Evidence of the version used |
-| --- | --- | --- |
-| A brain-kit package imported by the host | The host's `dependencies` range | Manifest beside the entry resolved from that host importer; its compiled exports must also build |
-| An SDK imported by a backend | That backend's published `dependencies` range; optional stricter host SDK minimum | Manifest beside the SDK entry resolved from the backend importer |
-| A backend's executable runtime | Optional package-owned runtime minimum and optional host runtime minimum | Existing backend probe of the command a turn would spawn, including an override |
-| Content `brain` CLI | ui-server's existing minimum and optional stricter host minimum | `--version` of `brainCliCommand(brainPath)` through the actual exec wrapper |
-| Bun | Package `engines.bun` and the host's engine declaration | Bun executing that process, independently of the package manager used to install |
-| Index schema | Existing reader-specific schema requirements | The disposable database's metadata, never a package or executable version |
+| Identity                                 | Requirement owner and declaration                                                 | Evidence of the version used                                                                     |
+| ---------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| A brain-kit package imported by the host | The host's `dependencies` range                                                   | Manifest beside the entry resolved from that host importer; its compiled exports must also build |
+| An SDK imported by a backend             | That backend's published `dependencies` range; optional stricter host SDK minimum | Manifest beside the SDK entry resolved from the backend importer                                 |
+| A backend's executable runtime           | Optional package-owned runtime minimum and optional host runtime minimum          | Existing backend probe of the command a turn would spawn, including an override                  |
+| Content `brain` CLI                      | ui-server's existing minimum and optional stricter host minimum                   | `--version` of `brainCliCommand(brainPath)` through the actual exec wrapper                      |
+| Bun                                      | Package `engines.bun` and the host's engine declaration                           | Bun executing that process, independently of the package manager used to install                 |
+| Index schema                             | Existing reader-specific schema requirements                                      | The disposable database's metadata, never a package or executable version                        |
 
 The host's copy of `@schlessera/brain` does not answer for the CLI in the
 content checkout. Likewise, a root-level SDK does not answer for a nested SDK
@@ -64,10 +64,15 @@ to the existing `CreateAppOptions` boundary:
 ```ts
 interface HostVersionRequirements {
   brainCli?: string;
-  backends?: Readonly<Record<string, {
-    sdk?: string;
-    runtime?: string;
-  }>>;
+  backends?: Readonly<
+    Record<
+      string,
+      {
+        sdk?: string;
+        runtime?: string;
+      }
+    >
+  >;
 }
 
 // createApp({ versionRequirements: requirements, ...existingOptions })
@@ -147,13 +152,13 @@ defines the prerelease behavior used here.
 
 ## Enforcement and unknown versions
 
-| Boundary | Decision |
-| --- | --- |
-| Install/build | Frozen install resolves manifest ranges. The generated host's build verifies its own declared imported packages from its entry point, in addition to compiling those imports. Reject conflicting/invalid package requirements; never auto-install at boot. |
+| Boundary                  | Decision                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Install/build             | Frozen install resolves manifest ranges. The generated host's build verifies its own declared imported packages from its entry point, in addition to compiling those imports. Reject conflicting/invalid package requirements; never auto-install at boot.                                                                                                                       |
 | Backend construction/boot | Check the backend's loaded SDK against its own manifest range and any host floor. A known violation, unreadable identity or invalid declaration refuses construction. Probe the selected runtime using the existing wrapper/environment/working-directory path. Missing binary, timeout, nonzero exit or malformed output refuses boot, as Claude's existing probe already does. |
-| Content CLI boot | A known version below either floor refuses boot. With no explicit host floor, preserve the existing warning-and-continue policy for failed/unparseable probes. With an explicit host floor, inability to verify it refuses boot. A host cannot opt a known violation back into warning-only behavior. |
-| Invocation | Revalidate a replaceable override and the content CLI before use when a constraint applies; do not cache a successful boot as proof about a subsequently replaced executable. Loaded SDK metadata is process-stable and may be cached by resolved copy. |
-| Session observation | Preserve `init` runtime/provenance reporting. A reported violation aborts the turn and produces its normal terminal error; it never overwrites or suppresses the actual observation. |
+| Content CLI boot          | A known version below either floor refuses boot. With no explicit host floor, preserve the existing warning-and-continue policy for failed/unparseable probes. With an explicit host floor, inability to verify it refuses boot. A host cannot opt a known violation back into warning-only behavior.                                                                            |
+| Invocation                | Revalidate a replaceable override and the content CLI before use when a constraint applies; do not cache a successful boot as proof about a subsequently replaced executable. Loaded SDK metadata is process-stable and may be cached by resolved copy.                                                                                                                          |
+| Session observation       | Preserve `init` runtime/provenance reporting. A reported violation aborts the turn and produces its normal terminal error; it never overwrites or suppresses the actual observation.                                                                                                                                                                                             |
 
 For runtime-constrained turns, check the selected executable immediately before
 start/resume and hold the streaming user prompt until the SDK handshake has
@@ -191,14 +196,14 @@ Paths may appear in local diagnostics; public fixtures use temporary paths.
 
 ## Initial numeric requirements and their evidence
 
-| Requirement | Initial value | Evidence and limit of the claim |
-| --- | --- | --- |
-| Claude backend's SDK range | Retain `^0.3.241` | It is the published declaration (`"@anthropic-ai/claude-agent-sdk"`, `packages/ui-backend-claude/package.json`). Registry metadata on 2026-09-30 confirms 0.3.241 exists. This is a declared compatibility bound, not proof every allowed release passed current measurements. |
-| ui-server's content CLI floor | Retain `0.33.0` | `--` support is the reason documented immediately above `MIN_BRAIN_CLI_VERSION` (`MIN_BRAIN_CLI_VERSION`, `packages/ui-server/src/brain/client.ts`); the initial boot refusal test used 0.32.9. The current test exercises the corrected floor (`a 0.40.0 brain repo pin`, `packages/ui-server/tests/brain-client.test.ts`). |
-| Bun engine floor | Retain existing `>=1.3.5` declarations | Existing engine metadata and the doctor's CVE-based warning (`const MIN_BUN`, `packages/core/src/cli/commands/doctor.ts`; `function checkRuntime`, `packages/core/src/cli/commands/doctor.ts`). This record introduces no new doctor verdict or blanket boot gate. |
-| Pi SDK requirements | Retain existing exact `0.87.1` declarations | `packages/ui-backend-pi/package.json`; a host floor composes with each actual imported Pi dependency's existing exact requirement. The Claude range ruling does not authorize changing Pi's pins. |
-| Additional default Claude runtime floor | None | There is no evidenced numerical incompatibility threshold in the existing record. The successful pairs are observations, not proof that the preceding release fails. A new library floor needs a feature requirement or reproducible incompatibility and its versioning review. |
-| Example host SDK/runtime floors | `0.3.283` / `2.1.283` | The installed SDK manifest and `MEASURED_RUNTIME` (`export const MEASURED_RUNTIME`, `packages/ui-backend-claude/src/measured-runtime.ts`) identify this measured pair, rechecked in commit `e1ce9600`. This is a host choosing the demonstrated baseline, not a new default package floor. |
+| Requirement                             | Initial value                               | Evidence and limit of the claim                                                                                                                                                                                                                                                                                              |
+| --------------------------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude backend's SDK range              | Retain `^0.3.241`                           | It is the published declaration (`"@anthropic-ai/claude-agent-sdk"`, `packages/ui-backend-claude/package.json`). Registry metadata on 2026-09-30 confirms 0.3.241 exists. This is a declared compatibility bound, not proof every allowed release passed current measurements.                                               |
+| ui-server's content CLI floor           | Retain `0.33.0`                             | `--` support is the reason documented immediately above `MIN_BRAIN_CLI_VERSION` (`MIN_BRAIN_CLI_VERSION`, `packages/ui-server/src/brain/client.ts`); the initial boot refusal test used 0.32.9. The current test exercises the corrected floor (`a 0.40.0 brain repo pin`, `packages/ui-server/tests/brain-client.test.ts`). |
+| Bun engine floor                        | Retain existing `>=1.3.5` declarations      | Existing engine metadata and the doctor's CVE-based warning (`const MIN_BUN`, `packages/core/src/cli/commands/doctor.ts`; `function checkRuntime`, `packages/core/src/cli/commands/doctor.ts`). This record introduces no new doctor verdict or blanket boot gate.                                                           |
+| Pi SDK requirements                     | Retain existing exact `0.87.1` declarations | `packages/ui-backend-pi/package.json`; a host floor composes with each actual imported Pi dependency's existing exact requirement. The Claude range ruling does not authorize changing Pi's pins.                                                                                                                            |
+| Additional default Claude runtime floor | None                                        | There is no evidenced numerical incompatibility threshold in the existing record. The successful pairs are observations, not proof that the preceding release fails. A new library floor needs a feature requirement or reproducible incompatibility and its versioning review.                                              |
+| Example host SDK/runtime floors         | `0.3.283` / `2.1.283`                       | The installed SDK manifest and `MEASURED_RUNTIME` (`export const MEASURED_RUNTIME`, `packages/ui-backend-claude/src/measured-runtime.ts`) identify this measured pair, rechecked in commit `e1ce9600`. This is a host choosing the demonstrated baseline, not a new default package floor.                                   |
 
 **CLI floor correction, 2026-10-11 ([#1623](https://github.com/schlessera/brain-kit/issues/1623)):**
 The initial 0.33.0 floor above is historical. The existing hygiene review calls
@@ -273,16 +278,16 @@ reciprocal host-version negotiation is involved.
 
 ## Existing checks retained or updated
 
-| Existing boundary | How this design uses it |
-| --- | --- |
-| `probeBrainCliVersion` / `brainCliCommand` (`export async function probeBrainCliVersion`, `packages/ui-server/src/brain/client.ts`) | Reuse executable selection, wrapper, deadline and cleanup; add host floor composition, strict comparison and invocation verification without duplicating the 0.33.0 constant. |
-| `installedAgentSdkVersion` (`export function installedAgentSdkVersion`, `packages/ui-backend-claude/src/runtime-probe.ts`) | Retain importer-relative resolution; validate package name/version and the owner's manifest range. |
-| `selectedSpawn` / `probeClaudeRuntime` (`export function selectedSpawn`, `packages/ui-backend-claude/src/runtime-probe.ts`; `export async function probeClaudeRuntime`, `packages/ui-backend-claude/src/runtime-probe.ts`) | Keep SDK-selected command capture, native/JS override argv, environment, timeout and group cleanup; add strict identity validation and composed runtime floors. |
-| `probeBackendRuntimes` (`export async function probeBackendRuntimes`, `packages/ui-server/src/agent/backend.ts`) | Forward validated host requirements; retain active-backend selection and separate unmeasured-pair logging. |
-| `BackendModuleContext` / `BackendRuntimeReport` (`export interface BackendModuleContext`, `packages/ui-sdk/src/server/backend-module.ts`; `export interface BackendRuntimeReport`, `packages/ui-sdk/src/server/backend-module.ts`) | Extend the existing construction context for optional minimums. Keep report identities and `measured` meanings; a compatibility result must never occupy `measured.matches`. |
-| `MEASURED_RUNTIME`, its guard and `scripts/measure/measure-claude-runtime.ts` | Keep the constant, exact pair guard, keyless behavior probe and dated measurement receipts. A permitted pair can still be unmeasured. |
-| Turn `reportRuntime` / `init` (`export function reportTurnRuntime`, `packages/ui-backend-claude/src/turn-reporting.ts`; `if (msg.type === "system"`, `packages/ui-backend-claude/src/turn-stream.ts`; `function initMatchesProbe`, `packages/ui-backend-claude/src/turn-stream.ts`) | Preserve actual per-turn SDK/runtime observations, billing/permission guards and normal failure terminal behavior. |
-| Index schema and graph floors | Remain reader-specific integer schema checks; do not compare them as SemVer or turn `brain.db` into authoritative state. |
+| Existing boundary                                                                                                                                                                                                                                                                   | How this design uses it                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probeBrainCliVersion` / `brainCliCommand` (`export async function probeBrainCliVersion`, `packages/ui-server/src/brain/client.ts`)                                                                                                                                                 | Reuse executable selection, wrapper, deadline and cleanup; add host floor composition, strict comparison and invocation verification without duplicating the 0.33.0 constant. |
+| `installedAgentSdkVersion` (`export function installedAgentSdkVersion`, `packages/ui-backend-claude/src/runtime-probe.ts`)                                                                                                                                                          | Retain importer-relative resolution; validate package name/version and the owner's manifest range.                                                                            |
+| `selectedSpawn` / `probeClaudeRuntime` (`export function selectedSpawn`, `packages/ui-backend-claude/src/runtime-probe.ts`; `export async function probeClaudeRuntime`, `packages/ui-backend-claude/src/runtime-probe.ts`)                                                          | Keep SDK-selected command capture, native/JS override argv, environment, timeout and group cleanup; add strict identity validation and composed runtime floors.               |
+| `probeBackendRuntimes` (`export async function probeBackendRuntimes`, `packages/ui-server/src/agent/backend.ts`)                                                                                                                                                                    | Forward validated host requirements; retain active-backend selection and separate unmeasured-pair logging.                                                                    |
+| `BackendModuleContext` / `BackendRuntimeReport` (`export interface BackendModuleContext`, `packages/ui-sdk/src/server/backend-module.ts`; `export interface BackendRuntimeReport`, `packages/ui-sdk/src/server/backend-module.ts`)                                                  | Extend the existing construction context for optional minimums. Keep report identities and `measured` meanings; a compatibility result must never occupy `measured.matches`.  |
+| `MEASURED_RUNTIME`, its guard and `scripts/measure/measure-claude-runtime.ts`                                                                                                                                                                                                       | Keep the constant, exact pair guard, keyless behavior probe and dated measurement receipts. A permitted pair can still be unmeasured.                                         |
+| Turn `reportRuntime` / `init` (`export function reportTurnRuntime`, `packages/ui-backend-claude/src/turn-reporting.ts`; `if (msg.type === "system"`, `packages/ui-backend-claude/src/turn-stream.ts`; `function initMatchesProbe`, `packages/ui-backend-claude/src/turn-stream.ts`) | Preserve actual per-turn SDK/runtime observations, billing/permission guards and normal failure terminal behavior.                                                            |
+| Index schema and graph floors                                                                                                                                                                                                                                                       | Remain reader-specific integer schema checks; do not compare them as SemVer or turn `brain.db` into authoritative state.                                                      |
 
 No new compatibility HTTP status field is required for enforcement. Keep
 version details behind authenticated `/api/status`; `/api/health` stays public

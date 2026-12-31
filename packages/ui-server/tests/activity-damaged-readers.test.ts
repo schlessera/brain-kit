@@ -633,6 +633,301 @@ describe("a snapshot of many runs with one damaged", () => {
   });
 });
 
+/**
+ * A run's floor is an aggregate over all its changes. SQLite sorts a blob after
+ * every number, so MIN(seq) passes over a damaged value beside a readable one.
+ */
+describe("a snapshot of many runs where one run's sequence is damaged", () => {
+  const views = {
+    index: { view: "index" },
+    "index with steps": { view: "index", spansOnly: true },
+    session: { view: "session", sessionId: "ithaca" },
+  } as const;
+  const names = Object.keys(views) as (keyof typeof views)[];
+  const RUNS = ["aeolus", "circe", "scylla"];
+  /** Damages the sequence of the run's named changes; returns the repair. */
+  const damageSeqs = (db: Database, run: string, ...seqs: number[]) => {
+    const repairs = seqs.map((seq) => {
+      const { id } = db
+        .query("SELECT change_id AS id FROM activity_changes WHERE run_id = ? AND seq = ?")
+        .get(run, seq) as { id: number };
+      return damage(db, "activity_changes", "seq", "change_id = ?", String(id));
+    });
+    return () => repairs.forEach((repair) => repair());
+  };
+  const turn = (world: World, run: string, by = world.odysseus) =>
+    createTurnLifecycle(
+      world.store,
+      run,
+      "ithaca",
+      NOW,
+      () => {},
+      () => NOW,
+      by.id,
+    );
+  const reported = (world: World, run: string) =>
+    world.records
+      .filter((record) => record.attributes?.["run.id"] === run)
+      .map((record) => String(record.attributes!.error));
+  const open = (world: World) => {
+    for (const run of RUNS) {
+      start(world, run, { by: world.odysseus });
+      step(world, run);
+    }
+  };
+  const steps = (view: keyof typeof views, run: string, ...more: string[]) =>
+    view === "index" ? [`${run}:root`] : [...more, "loom", "root"].map((s) => `${run}:${s}`).sort();
+
+  // The run holds changes 1 to 3 already read; these are written after.
+  const pending = { "the only pending one": [4], "one among readable ones": [5] } as const;
+  const cases = names.flatMap((view) =>
+    (Object.keys(pending) as (keyof typeof pending)[]).map((which) => [view, which] as const),
+  );
+
+  test.each(cases)("%s: a change still pending, %s", (view, which) => {
+    const world = setup();
+    const { store, db, odysseus, mentor } = world;
+    open(world);
+    const holder = connect(world, odysseus);
+    const fresh = connect(world, odysseus);
+    const other = connect(world, mentor);
+    holder.subscribe(views[view]);
+    const held = structuredClone(holder.mirror.getState().spans.circe!);
+
+    // No feed has passed these changes: the streams share no cursor.
+    if (which === "the only pending one") store.appendEvent("circe:loom", "tool_output", {});
+    else step(world, "circe", "raft");
+    if (which !== "the only pending one") store.appendEvent("circe:raft", "tool_output", {});
+    step(world, "aeolus", "raft");
+    const repair = damageSeqs(db, "circe", ...pending[which]);
+    fresh.subscribe(views[view]);
+    expect(fresh.frames, "SNAPSHOT_SENT").toHaveLength(1);
+    expect(fresh.frames[0].highWaterSeq, "FLOORS").toEqual({
+      // An index floor stays below what its feed has still to send.
+      aeolus: view === "session" ? 5 : 3,
+      circe: 0,
+      scylla: 3,
+    });
+    expect(fresh.spansOf("aeolus"), "OTHER_RUN_WHOLE").toEqual(steps(view, "aeolus", "raft"));
+    expect(fresh.spansOf("scylla")).toEqual(steps(view, "scylla"));
+    expect(fresh.spansOf("circe"), "NO_PART_OF_IT").toEqual([]);
+
+    holder.subscribe(views[view]);
+    const now = holder.mirror.getState();
+    expect(holder.running(), "HELD_RUN_KEPT").toEqual(RUNS);
+    expect(now.spans.circe, "HELD_CONTENT_KEPT").toEqual(held);
+    expect(now.highWater.circe, "FLOOR_NOT_ADVANCED").toBe(3);
+    other.subscribe(views[view]);
+    expect(other.frames[0].highWaterSeq, "ANOTHER_ACCOUNT_NOT_TOLD").toEqual({});
+
+    const said = reported(world, "circe");
+    expect(said.length).toBeGreaterThan(0);
+    for (const error of said) expect(error).toContain("must be a number, but it is a blob");
+
+    repair();
+    for (const reader of [fresh, holder]) {
+      reader.subscribe(views[view]);
+      expect(reader.spansOf("circe"), "REPAIRED_RUN_WHOLE").toEqual(
+        which === "the only pending one" ? steps(view, "circe") : steps(view, "circe", "raft"),
+      );
+      // An index floor waits for what the feed has still to send.
+      reader.stream.pump();
+      reader.subscribe(views[view]);
+      expect(reader.mirror.getState().highWater.circe, "CAUGHT_UP").toBe(
+        store.runHighWaterSeq("circe"),
+      );
+    }
+  });
+
+  // Of the changes written after the run was read: 4 the step, 5 its event, 6 another.
+  const racing = {
+    "none readable": [4, 5, 6],
+    "the first damaged": [4],
+    "one between readable ones": [5],
+    "the last damaged": [6],
+    "none damaged": [],
+  } as const;
+  test.each(
+    (["index", "index with steps"] as const).flatMap((view) =>
+      (Object.keys(racing) as (keyof typeof racing)[]).map((which) => [view, which] as const),
+    ),
+  )("%s: changes that land after the run was read, %s", (view, which) => {
+    const world = setup();
+    const { store, db, odysseus } = world;
+    open(world);
+    const holder = connect(world, odysseus);
+    const fresh = connect(world, odysseus);
+    holder.subscribe(views[view]);
+    const read = store.snapshotRun;
+    let repair = () => {};
+    store.snapshotRun = (...args) => {
+      const snap = read(...args);
+      if (args[0] === "circe") {
+        store.snapshotRun = read;
+        for (const run of ["aeolus", "circe"]) {
+          step(world, run, "raft");
+          store.appendEvent(`${run}:raft`, "tool_output", {});
+        }
+        repair = damageSeqs(db, "circe", ...racing[which]);
+      }
+      return snap;
+    };
+    fresh.subscribe(views[view]);
+    expect(store.snapshotRun, "RACED").toBe(read);
+    const whole = which === "none damaged";
+    expect(fresh.frames, "SNAPSHOT_SENT").toHaveLength(1);
+    expect(fresh.frames[0].highWaterSeq, "FLOORS").toEqual({
+      aeolus: 3,
+      circe: whole ? 3 : 0,
+      scylla: 3,
+    });
+    expect(fresh.spansOf("circe"), "ALL_OR_NONE_OF_IT").toEqual(whole ? steps(view, "circe") : []);
+    expect(fresh.spansOf("scylla")).toEqual(steps(view, "scylla"));
+    expect(
+      fresh.frames[0].spans.some((span: any) => span.runId === "aeolus"),
+      "OTHER_RACING_RUN_KEPT",
+    ).toBe(true);
+    // The feed brings the other run up to date, whatever became of this one.
+    fresh.stream.pump();
+    expect(fresh.spansOf("aeolus")).toEqual(
+      ["aeolus:loom", "aeolus:raft", "aeolus:root"].slice(view === "index" ? 1 : 0),
+    );
+
+    holder.subscribe(views[view]);
+    expect(holder.running(), "HELD_RUN_KEPT").toEqual(RUNS);
+    repair();
+    fresh.stream.pump();
+    fresh.subscribe(views[view]);
+    expect(fresh.frames.at(-1).highWaterSeq.circe, "CAUGHT_UP").toBe(6);
+    for (const span of steps(view, "circe", "raft"))
+      expect(fresh.spansOf("circe"), "REPAIRED_RUN_WHOLE").toContain(span);
+  });
+
+  const stores = {
+    "one read for all": () => {},
+    "a pair for each": (store: World["store"]) => void (store.snapshotLifecycles = undefined),
+    "two reads for each": (store: World["store"]) =>
+      void Object.assign(store, { snapshotLifecycles: undefined, lifecycleSnapshot: undefined }),
+  };
+  test.each(
+    names.flatMap((view) =>
+      (Object.keys(stores) as (keyof typeof stores)[]).flatMap((store) =>
+        (["its only change", "one of two"] as const).map((which) => [view, store, which] as const),
+      ),
+    ),
+  )("%s, lifecycles from %s: %s damaged", async (view, reads, which) => {
+    const world = setup();
+    const { store, db, odysseus, mentor, get } = world;
+    stores[reads](store);
+    const turns = Object.fromEntries(RUNS.map((run) => [run, turn(world, run)]));
+    open(world);
+    const holder = connect(world, odysseus);
+    holder.subscribe(views[view]);
+    const kept = structuredClone(holder.mirror.getState().lifecycles.circe!);
+    expect(kept.outcome).toBeNull();
+    turns.aeolus!.finish("success");
+    if (which === "one of two") turns.circe!.finish("success");
+    const repair = damageSeqs(db, "lifecycle:circe", 1);
+
+    const fresh = connect(world, odysseus);
+    fresh.subscribe(views[view]);
+    expect(fresh.frames, "SNAPSHOT_SENT").toHaveLength(1);
+    expect(fresh.frames[0].highWaterSeq, "FLOORS").toEqual({
+      aeolus: 3,
+      circe: 3,
+      scylla: 3,
+      "lifecycle:aeolus": 2,
+      "lifecycle:circe": 0,
+      "lifecycle:scylla": 1,
+    });
+    const lifecycles = fresh.mirror.getState().lifecycles;
+    expect(Object.keys(lifecycles).sort(), "OTHER_LIFECYCLES").toEqual(["aeolus", "scylla"]);
+    expect(lifecycles.aeolus!.outcome).toBe("success");
+    // Its run is another record, and whole.
+    for (const run of RUNS) expect(fresh.spansOf(run)).toEqual(steps(view, run));
+
+    holder.subscribe(views[view]);
+    const now = holder.mirror.getState();
+    expect(now.lifecycles.circe, "HELD_LIFECYCLE_KEPT").toEqual(kept);
+    expect(now.highWater["lifecycle:circe"], "FLOOR_NOT_ADVANCED").toBe(1);
+    expect(now.lifecycles.aeolus!.outcome).toBe("success");
+    const other = connect(world, mentor);
+    other.subscribe(views[view]);
+    expect(other.frames[0], "ANOTHER_ACCOUNT_NOT_TOLD").toMatchObject({
+      highWaterSeq: {},
+      lifecycles: [],
+    });
+    expect(reported(world, "lifecycle:circe").join()).toContain(
+      "must be a number, but it is a blob",
+    );
+
+    // Asked for alone, it is complete or an error, and to another account unknown.
+    const one = connect(world, odysseus);
+    one.subscribe({ view: "run", runId: "circe" });
+    expect(one.frames, "ONE_RUN_REFUSES").toEqual([]);
+    expect((await get(odysseus, "/activity/runs/circe")).status).toBe(500);
+    expect((await get(mentor, "/activity/runs/circe")).status).toBe(404);
+    expect((await get(odysseus, "/activity/runs/aeolus")).status).toBe(200);
+
+    repair();
+    for (const reader of [fresh, holder]) {
+      reader.subscribe(views[view]);
+      const state = reader.mirror.getState();
+      expect(state.lifecycles.circe!.outcome, "REPAIRED_LIFECYCLE").toBe(
+        which === "one of two" ? "success" : null,
+      );
+      expect(state.highWater["lifecycle:circe"]).toBe(which === "one of two" ? 2 : 1);
+    }
+    expect((await get(odysseus, "/activity/runs/circe")).status).toBe(200);
+  });
+
+  test("a damaged lifecycle of another account is not named, even by a store that does not filter", () => {
+    const world = setup();
+    const { store, db, odysseus, mentor } = world;
+    turn(world, "circe", mentor);
+    turn(world, "aeolus");
+    damageSeqs(db, "lifecycle:circe", 1);
+    const read = store.snapshotLifecycles!;
+    store.snapshotLifecycles = ({ visible: _, ...scope }, damaged) => read(scope, damaged);
+    for (const [reader, floors] of [
+      [odysseus, { "lifecycle:aeolus": 1 }],
+      [mentor, { "lifecycle:circe": 0 }],
+    ] as const)
+      for (const view of names) {
+        const client = connect(world, reader);
+        client.subscribe(views[view]);
+        expect(client.frames[0]?.highWaterSeq, "ONLY_TO_ITS_OWN_ACCOUNT").toEqual(floors);
+      }
+  });
+
+  test("a caller that cannot name the damaged run gets an error, not the others", () => {
+    const world = setup();
+    const { store, db } = world;
+    for (const run of RUNS) turn(world, run).finish("success");
+    open(world);
+    const through = store.latestChangeCursor();
+    expect(store.pendingChangeFloors!(0, through, RUNS)).toEqual({
+      aeolus: 1,
+      circe: 1,
+      scylla: 1,
+    });
+    // Beside readable ones on both sides, where the lowest is a good number.
+    const repair = damageSeqs(db, "circe", 2);
+    expect(() => store.pendingChangeFloors!(0, through, RUNS), "MIN_HIDES_IT").toThrow(
+      RowShapeError,
+    );
+    expect(store.pendingChangeFloors!(0, through, ["aeolus"])).toEqual({ aeolus: 1 });
+    expect(() => store.runHighWaterSeq("circe")).toThrow(RowShapeError);
+    repair();
+    damageSeqs(db, "lifecycle:circe", 1);
+    expect(() => store.snapshotLifecycles!({})).toThrow(RowShapeError);
+    expect(() => store.snapshotLifecycles!({ turnId: "circe" })).toThrow(RowShapeError);
+    expect(store.snapshotLifecycles!({ turnId: "aeolus" }).highWaterSeq).toEqual({
+      "lifecycle:aeolus": 2,
+    });
+  });
+});
+
 describe("notifications the inbox leaves out as damaged", () => {
   function notices() {
     const world = setup();

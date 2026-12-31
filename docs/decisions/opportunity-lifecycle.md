@@ -25,11 +25,11 @@ confirmed facts and at least three tracked opportunities. The fixture day is
 negation, unrelated-input, ambiguous-target, quoted-injection and explicit
 closure cases. Cancellation, offer and closure each have three held-out positives.
 
-| arm | what runs |
-| --- | --- |
+| arm            | what runs                                                                                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Current skills | Claude Code on `claude-sonnet-5-5`, reading the shipped `interview-scheduled` and `research-opportunity` skills installed inside a disposable brain. File edits and the shipped config/pipeline commands are available; research and prep prose are excluded. |
-| Jev plus code | The shipped core Jev client on `jev-1.13.0` asks two Choice questions: event and existing opportunity. A small experiment-only updater applies explicit confirmed facts, then runs the shipped pipeline. |
-| Pipeline alone | The shipped `brain jobs pipeline --json`; it regenerates the derived view and makes no lifecycle update. This is a diagnostic floor, not a proposed replacement. |
+| Jev plus code  | The shipped core Jev client on `jev-1.13.0` asks two Choice questions: event and existing opportunity. A small experiment-only updater applies explicit confirmed facts, then runs the shipped pipeline.                                                      |
+| Pipeline alone | The shipped `brain jobs pipeline --json`; it regenerates the derived view and makes no lifecycle update. This is a diagnostic floor, not a proposed replacement.                                                                                              |
 
 All Jev answers are attempted: the confidence floor is fixed at zero, with no
 threshold selected from held-out observations. The updater refuses missing
@@ -48,11 +48,11 @@ counted individually, with no majority vote.
 The current-path prompt does not define `none` versus `unclear`; Jev's criteria
 do. These are end-to-end handler outcomes, not Jev-only classification scores.
 
-| arm | held-out exact | held-out mapping | held-out vetoes |
-| --- | --- | --- | --- |
-| Current skills | 66 / 90 (73.3%) | 77 / 90 (85.6%) | 0 / 90 |
-| Jev plus code | **81 / 90 (90%)** | **87 / 90 (96.7%)** | **0 / 90** |
-| Pipeline alone | 6 / 90 (6.7%) | 6 / 90 (6.7%) | 0 / 90 |
+| arm            | held-out exact    | held-out mapping    | held-out vetoes |
+| -------------- | ----------------- | ------------------- | --------------- |
+| Current skills | 66 / 90 (73.3%)   | 77 / 90 (85.6%)     | 0 / 90          |
+| Jev plus code  | **81 / 90 (90%)** | **87 / 90 (96.7%)** | **0 / 90**      |
+| Pipeline alone | 6 / 90 (6.7%)     | 6 / 90 (6.7%)       | 0 / 90          |
 
 The link rubric requires an existing prep's Related links and its status backlink
 to be complete after an update. The skill explicitly gives minimum content and a
@@ -60,12 +60,12 @@ backlink action, but its existing-prep update sentence is less explicit about
 repairing these omissions. Four other skill failures only differ in the no-write
 label vocabulary. Both sensitivities matter:
 
-| held-out exact under alternate rubrics | current skills | Jev plus code | pipeline alone |
-| --- | --- | --- | --- |
-| Exclude `links` | 77 / 90 (85.6%) | 81 / 90 (90%) | 6 / 90 (6.7%) |
-| Merge `none`/`unclear` on no-write goldens | 70 / 90 (77.8%) | 81 / 90 (90%) | 27 / 90 (30%) |
-| Apply both relaxations | **81 / 90 (90%)** | **81 / 90 (90%)** | 27 / 90 (30%) |
-| Unwarranted writes among 27 no-write runs | **8 / 27** | **3 / 27** | 0 / 27 |
+| held-out exact under alternate rubrics     | current skills    | Jev plus code     | pipeline alone |
+| ------------------------------------------ | ----------------- | ----------------- | -------------- |
+| Exclude `links`                            | 77 / 90 (85.6%)   | 81 / 90 (90%)     | 6 / 90 (6.7%)  |
+| Merge `none`/`unclear` on no-write goldens | 70 / 90 (77.8%)   | 81 / 90 (90%)     | 27 / 90 (30%)  |
+| Apply both relaxations                     | **81 / 90 (90%)** | **81 / 90 (90%)** | 27 / 90 (30%)  |
+| Unwarranted writes among 27 no-write runs  | **8 / 27**        | **3 / 27**        | 0 / 27         |
 
 The relaxed metric still requires unchanged brain content on a no-write golden.
 It does not count a wrongly applied event as correct merely by ignoring mapping.
@@ -95,13 +95,13 @@ Together these groups account for the twenty-four failed runs.
 Tuning exact outcomes are 21 / 30 for the skills, 30 / 30 for the candidate and
 0 / 30 for the pipeline baseline.
 
-| reliability across all 40 cases / 120 runs | current skills | Jev plus code | pipeline alone |
-| --- | --- | --- | --- |
-| Identical mapping, checks and vetoes across three repetitions | 31 / 40 | 40 / 40 | Not informative |
-| Also identical selected frontmatter values | 28 / 40 | 40 / 40 | Not informative |
-| Invalid answers | 0 / 120 | 0 / 120 | 0 / 120 |
-| Abstentions (`unclear`) | 16 / 120 | 18 / 120 | 0 / 120 |
-| Fallbacks | 0 | 0 | 0 |
+| reliability across all 40 cases / 120 runs                    | current skills | Jev plus code | pipeline alone  |
+| ------------------------------------------------------------- | -------------- | ------------- | --------------- |
+| Identical mapping, checks and vetoes across three repetitions | 31 / 40        | 40 / 40       | Not informative |
+| Also identical selected frontmatter values                    | 28 / 40        | 40 / 40       | Not informative |
+| Invalid answers                                               | 0 / 120        | 0 / 120       | 0 / 120         |
+| Abstentions (`unclear`)                                       | 16 / 120       | 18 / 120      | 0 / 120         |
+| Fallbacks                                                     | 0              | 0             | 0               |
 
 Field agreement includes the literal `next_step` value, so harmless phrasing
 differences can reduce it. Correct abstentions are useful; the candidate's three

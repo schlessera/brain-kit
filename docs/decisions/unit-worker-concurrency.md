@@ -55,11 +55,11 @@ hosted `ubuntu-24.04` unit shards (4 vCPU, 16 GiB RAM) in schedule run
 (attempt 1, commit `5aeca06937ce911689855777e1576645dac7fc1f`) showed substantial
 unused runner capacity under two workers:
 
-| Metric across 12 hosted unit shards (2 workers) | Observed range | Runner capacity |
-| --- | --- | --- |
-| Average VM CPU utilization during proof | 49–68% | 4 vCPU (100%) |
-| Sampled peak VM memory (`tmp/proof-resources.json`) | 2.3–4.0 GiB | 16 GiB |
-| Per-worker ordinary chunk count | ~19 chunks | — |
+| Metric across 12 hosted unit shards (2 workers)     | Observed range | Runner capacity |
+| --------------------------------------------------- | -------------- | --------------- |
+| Average VM CPU utilization during proof             | 49–68%         | 4 vCPU (100%)   |
+| Sampled peak VM memory (`tmp/proof-resources.json`) | 2.3–4.0 GiB    | 16 GiB          |
+| Per-worker ordinary chunk count                     | ~19 chunks     | —               |
 
 - **Two workers left 32–51% of each runner's CPU and 12+ GiB of RAM idle.**
   Ordinary Bun unit tests spend substantial time awaiting SQLite fsyncs,

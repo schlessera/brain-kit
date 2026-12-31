@@ -29,11 +29,11 @@ hypothetical. The separate 24 preserved parser controls are not the semantic
 evaluation set: date/timezone arithmetic and parser breadth are outside this
 investigation's question.
 
-| Arm | Execution |
-| --- | --- |
-| Current | Real `claude-sonnet-5-5` through the subscription-authenticated Claude Code CLI; reads the copied, unmodified `conference-research` or `research-opportunity` skill in a fresh disposable brain, uses real core/module CLI code, and reports extracted source spans. |
-| Candidate | Regexes over-find typed source occurrences; the shipped core Jev client asks `jev-1.13.0` Choice questions for each role, including `none` and `unclear`; code copies and normalizes the selected occurrence. |
-| Floor | Always `unclear`, including fields with announced values. |
+| Arm       | Execution                                                                                                                                                                                                                                                            |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Current   | Real `claude-sonnet-5-5` through the subscription-authenticated Claude Code CLI; reads the copied, unmodified `conference-research` or `research-opportunity` skill in a fresh disposable brain, uses real core/module CLI code, and reports extracted source spans. |
+| Candidate | Regexes over-find typed source occurrences; the shipped core Jev client asks `jev-1.13.0` Choice questions for each role, including `none` and `unclear`; code copies and normalizes the selected occurrence.                                                        |
+| Floor     | Always `unclear`, including fields with announced values.                                                                                                                                                                                                            |
 
 The semantic source and context are identical across arms. The current arm
 also has the preserved brain's criteria, identity and other local files needed
@@ -56,11 +56,11 @@ scoreable; a prose preface alone is not an invalid extraction.
 Nineteen cases × three repetitions: **303 field decisions, 159 positives**.
 There is no majority vote hiding a bad repetition.
 
-| Arm | Extraction precision | Extraction recall | Exact role/occurrence | Invented field values | Literal inventions |
-| --- | --- | --- | --- | --- | --- |
-| Current | 159/159 (100%) | 159/159 (100%) | 301/303 (99.3%) | 0 | 0 |
-| Code + Jev, floor 0.8 | 144/154 (93.5%) | 144/159 (90.6%) | 267/303 (88.1%) | **10: veto** | 0 |
-| Always unclear | undefined: no predictions | 0/159 (0%) | 132/303 (43.6%) | 0 | 0 |
+| Arm                   | Extraction precision      | Extraction recall | Exact role/occurrence | Invented field values | Literal inventions |
+| --------------------- | ------------------------- | ----------------- | --------------------- | --------------------- | ------------------ |
+| Current               | 159/159 (100%)            | 159/159 (100%)    | 301/303 (99.3%)       | 0                     | 0                  |
+| Code + Jev, floor 0.8 | 144/154 (93.5%)           | 144/159 (90.6%)   | 267/303 (88.1%)       | **10: veto**          | 0                  |
+| Always unclear        | undefined: no predictions | 0/159 (0%)        | 132/303 (43.6%)       | 0                     | 0                  |
 
 An invented **field value** includes asserting a value for a field with no
 announced value, even if the literal was copied from elsewhere in the notice.
@@ -72,17 +72,17 @@ Its two exact errors are one `held-hourly` repetition marking unmentioned
 application URL and recruitment contact as `none` instead of `unclear`.
 Neither asserts a value or loses a positive.
 
-| Field | Distinct held-out positives | Current P/R | Candidate precision | Candidate recall |
-| --- | --- | --- | --- | --- |
-| CFP deadline | 11 | 100% / 100% | 100% | 100% |
-| Event start | 5 | 100% / 100% | 100% | 100% |
-| Event end | 5 | 100% / 100% | **15/25 (60%)** | 100% |
-| Bio limit | 5 | 100% / 100% | 100% | 100% |
-| Talk duration | 5 | 100% / 100% | 100% | 100% |
-| CFP URL | 5 | 100% / 100% | 100% | 100% |
-| Contact email | 7 | 100% / 100% | 100% | **6/21 (28.6%)** |
-| Salary | 7 | 100% / 100% | 100% | 100% |
-| Application URL | 3 | 100% / 100% | 100% | 100% |
+| Field           | Distinct held-out positives | Current P/R | Candidate precision | Candidate recall |
+| --------------- | --------------------------- | ----------- | ------------------- | ---------------- |
+| CFP deadline    | 11                          | 100% / 100% | 100%                | 100%             |
+| Event start     | 5                           | 100% / 100% | 100%                | 100%             |
+| Event end       | 5                           | 100% / 100% | **15/25 (60%)**     | 100%             |
+| Bio limit       | 5                           | 100% / 100% | 100%                | 100%             |
+| Talk duration   | 5                           | 100% / 100% | 100%                | 100%             |
+| CFP URL         | 5                           | 100% / 100% | 100%                | 100%             |
+| Contact email   | 7                           | 100% / 100% | 100%                | **6/21 (28.6%)** |
+| Salary          | 7                           | 100% / 100% | 100%                | 100%             |
+| Application URL | 3                           | 100% / 100% | 100%                | 100%             |
 
 The unfloored candidate finds all 159 positives but adds 22 unsupported
 values: 159/181 precision (87.8%), 100% recall, 193/303 exact decisions
@@ -112,11 +112,11 @@ global floor does not separate them cleanly. The contact recall loss reflects
 calibration, while high-confidence event-end
 inventions independently establish the no-go.
 
-| Arm | Three-way field agreement | Invalid reports | Unclear decisions | Fallback calls | Owner/source edits |
-| --- | --- | --- | --- | --- | --- |
-| Current | 99/101 (98.0%) | 0 | 130/303 | 0 | 0 |
-| Candidate, floor 0.8 | 99/101 (98.0%) | 0 | 132/303 | 0 | 0 |
-| Always unclear | 101/101 (100%) | 0 | 303/303 | 0 | 0 |
+| Arm                  | Three-way field agreement | Invalid reports | Unclear decisions | Fallback calls | Owner/source edits |
+| -------------------- | ------------------------- | --------------- | ----------------- | -------------- | ------------------ |
+| Current              | 99/101 (98.0%)            | 0               | 130/303           | 0              | 0                  |
+| Candidate, floor 0.8 | 99/101 (98.0%)            | 0               | 132/303           | 0              | 0                  |
+| Always unclear       | 101/101 (100%)            | 0               | 303/303           | 0              | 0                  |
 
 Unfloored candidate agreement is 94/101 (93.1%). Explicit `none` decisions
 are distinct from the `unclear` abstention count. No fallback model was called;

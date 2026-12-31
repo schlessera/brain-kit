@@ -329,12 +329,12 @@ nonempty payloads.
 
 For each removed list/rank/form race repetition, the retained proof is:
 
-| Race assertion | Detailed proof | Native integration proof |
-| --- | --- | --- |
-| A held empty read completes after hello | Each kind has held empty **and stale** principal reads in the manager suite | The `ask_user` representative holds a completed real IndexedDB read across the actual host hello |
-| Offline Submit queues | Each kind asserts admission, queued state, record count, current principal, request/session binding and payload | The representative and each kind's offline/reload case use actual UI input |
-| Nothing settles offline | Each kind asserts an empty recording transport | The representative and each kind's offline/reload case assert empty backend settlements |
-| Reconnect settles exactly once with the expected answer | Each kind's manager reload/send/receipt sequence retains its payload oracle | Each kind's online and offline/reload cases assert once-only real host settlement and independent expected results |
+| Race assertion                                          | Detailed proof                                                                                                  | Native integration proof                                                                                           |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| A held empty read completes after hello                 | Each kind has held empty **and stale** principal reads in the manager suite                                     | The `ask_user` representative holds a completed real IndexedDB read across the actual host hello                   |
+| Offline Submit queues                                   | Each kind asserts admission, queued state, record count, current principal, request/session binding and payload | The representative and each kind's offline/reload case use actual UI input                                         |
+| Nothing settles offline                                 | Each kind asserts an empty recording transport                                                                  | The representative and each kind's offline/reload case assert empty backend settlements                            |
+| Reconnect settles exactly once with the expected answer | Each kind's manager reload/send/receipt sequence retains its payload oracle                                     | Each kind's online and offline/reload cases assert once-only real host settlement and independent expected results |
 
 All 57 manager cases and 56 DOM cases remain, including eight kind ×
 empty/stale races and logout during the read. Each lower case owns its root,
