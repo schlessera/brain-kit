@@ -1,9 +1,11 @@
 /**
- * Pay padded with whitespace is read as fast as other pay, and the same way.
+ * Pay padded with whitespace, or followed by a long text, is read as fast as
+ * other pay, and the same way.
  *
- * A pattern that can share a gap between several `\s*` needs hours for the gaps
- * used here, and nothing in the process can stop it. So a child reads them,
- * and a watchdog ends the child. Read properly, they take milliseconds.
+ * A pattern that can share a gap between several `\s*`, or that looks back from
+ * every letter, needs minutes or hours for the lengths used here, and nothing in
+ * the process can stop it. So a child reads them, and a watchdog ends the
+ * child. Read properly, they take milliseconds.
  */
 import { expect, test } from "bun:test";
 import { join } from "node:path";
@@ -111,6 +113,30 @@ test("the parser does not stall on gaps of 20,000 characters", async () => {
     ...READ.map((row) => row.join(" ")),
   ];
   expect(lines).toEqual([...want, ...want, "exit 0"]);
+});
+
+test("the currency guard does not stall on an unbroken text of a million characters", async () => {
+  // `~` marks the long text. Each ends in the currency label that is stored.
+  const texts = [
+    ["$75,000 - $90,000 plus ~", "USD"],
+    ["$75,000 - $90,000 plus ~ a$5,000 bonus", "USD"],
+    ["$75,000 - $90,000 plus ~CAD", "undefined"],
+    ["$75,000 - $90,000 plus ~ cad", "undefined"],
+    ["$75,000 - $90,000 plus ~ to a$5,000", "undefined"],
+  ];
+  const units = ["x", "a", "an", "cad"];
+  const lines = await linesOf(`
+    import { salaryFields } from ${JSON.stringify(join(src, "salary.ts"))};
+    for (const unit of ${JSON.stringify(units)})
+      for (const [text] of ${JSON.stringify(texts)}) {
+        const raw = text.replace("~", () => unit.repeat(1_000_000 / unit.length));
+        console.log(unit, text, salaryFields(raw).salary_currency);
+      }`);
+
+  expect(lines).toEqual([
+    ...units.flatMap((unit) => texts.map((row) => [unit, ...row].join(" "))),
+    "exit 0",
+  ]);
 });
 
 test("simplyhired: cards padded to their full size do not stall it", async () => {

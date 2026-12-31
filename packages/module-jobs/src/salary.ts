@@ -43,10 +43,11 @@ const OTHER_CURRENCY_RE = new RegExp(
  * The same in any case, where only a whole word is a currency: `cad` is in
  * `decade`, and `$75 to$90` is in dollars. A code may touch the amount before it,
  * as in `278kcad`. An `a$` after a word is an article (`plus a$5,000 bonus`),
- * unless the word is the `to` of a range.
+ * unless the word is the `to` of a range. The look back for that word follows
+ * the `a$`, because before it every letter of a long text would start one.
  */
 const ANY_CASE_CURRENCY_RE = new RegExp(
-  String.raw`\b(?:CA|C|AU|NZ|HK|SG|S)\$|(?<!\b(?!to\b)[a-z]+\s*)\bA\$|` +
+  String.raw`\b(?:CA|C|AU|NZ|HK|SG|S)\$|\bA\$(?<!\b(?!to\b)[a-z]+\s*A\$)|` +
     String.raw`(?<!(?<!\d)[a-z])(?:${FOREIGN_CODES}|euros?)(?![a-z])`,
   "i",
 );
