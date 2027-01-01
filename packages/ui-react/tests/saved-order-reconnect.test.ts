@@ -995,9 +995,12 @@ test("#6832 the next turn's call moves off a long reply the host shortened", asy
   h.prompt("two", "Row", "elsewhere");
   h.lag();
   h.call("crew");
-  await h.history();
-  expect(h.drawn().at(-1), "NEXT_TURN").toBe("[crew]");
-  expect(h.drawn().at(-3)!.match(/jar-/g), "OWN_CALLS").toHaveLength(400);
+  for (const when of ["read", "read again"]) {
+    await h.history();
+    expect(h.drawn().at(-1), `NEXT_TURN, ${when}`).toBe("[crew]");
+    expect(h.drawn().at(-3)!.match(/jar-/g), `OWN_CALLS, ${when}`).toHaveLength(400);
+    expect(h.drawn().at(-3), `NOT_THE_PREVIOUS_TURN, ${when}`).not.toContain("[crew]");
+  }
 });
 
 test("#6832 a reply that missed text on both sides of a call keeps what it drew", async () => {
@@ -3878,6 +3881,73 @@ function longStep(h: ReturnType<typeof voyage>, seen: number, name = "oar", open
     }
   });
   for (const id of oars) h.finish(id, STOWED);
+}
+
+for (const backend of BACKENDS) {
+  for (const seen of [70, 80])
+    for (const [asks, opening] of [
+      [false, ""],
+      [true, ""],
+      [true, "Oars out. "],
+    ] as const)
+      test(`#6832 the next turn's ${asks ? "question" : "call"} is not drawn on a long reply ${opening ? "with text " : ""}too, ${seen} calls seen, ${backend}`, async () => {
+        const h = voyage(backend);
+        h.prompt("one", "Set sail");
+        h.take();
+        longStep(h, seen, "oar", opening);
+        h.leave();
+        await h.end();
+        h.greet();
+        h.prompt("two", "Row", "elsewhere");
+        h.lag();
+        h.call("crew");
+        if (asks) {
+          h.ask("sail");
+          h.request("sail");
+          h.answer("sail");
+        }
+        const check = (when: string) => {
+          const [, one, , ...two] = h.drawn();
+          expect(one, `PREVIOUS_TURN, ${when}`).toBe(
+            opening +
+              marks(oarIds(seen)) +
+              (seen < OARS ? `\n…[${OARS - seen} tool calls elided]` : ""),
+          );
+          expect(two.join(""), `NEXT_TURN, ${when}`).toBe(asks ? "[crew][sail]{sail}" : "[crew]");
+        };
+        for (const when of ["read", "read again"]) {
+          await h.history();
+          check(when);
+        }
+        h.catchUp();
+        await h.end();
+        for (const when of ["ended", "ended, read again"]) {
+          await h.history();
+          check(when);
+        }
+      });
+
+  test(`#6832 a long next turn drawn on a long reply gets back only its own calls, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.take();
+    longStep(h, 70);
+    await h.end();
+    h.greet();
+    h.prompt("two", "Row", "elsewhere");
+    longStep(h, 75, "rope");
+    await h.end();
+    h.greet();
+    for (const when of ["ended", "read again"]) {
+      await h.history();
+      expect(h.drawn(), when).toEqual([
+        "> Set sail",
+        `${marks(oarIds(70))}\n…[10 tool calls elided]`,
+        "> Row",
+        `${marks(oarIds(75, "rope"))}\n…[5 tool calls elided]`,
+      ]);
+    }
+  });
 }
 
 const TABLE = "| Island | Nights |\n| - | - |\n| Aeaea | 365 |";

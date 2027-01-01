@@ -493,3 +493,31 @@ test("reply text that looks like the notice stays in its place above the real on
     inOrder(chat.text(), [notice(3), "So says the log.", "Oars out.", notice(2)], when);
   }
 });
+
+test("the next turn's call stands only below its own prompt when the reply above is shortened", async () => {
+  const calls = ["mast", "sheet"];
+  const { chat } = await answered([], calls);
+  // The page does not hear that the turn ended, or of the next prompt.
+  const next = { turnId: "landing", toolUseId: "crew" };
+  chat.send({ type: "tool_use_start", ...next, toolName: "Write" });
+  chat.send({ type: "tool_use_complete", ...next, toolName: "Write", input: call("crew").input });
+  const reply = row("assistant", `\n${notice(3)}`, {
+    parts: [toolPart(0), textPart(`\n${notice(3)}`)],
+    toolCalls: [call("mast")],
+    turnId: COURSE,
+  });
+  const messages = [row("user", PROMPT), reply, row("user", "Row on")];
+  for (const when of ["read", "read again"]) {
+    chat.send({ type: "session_history", messages });
+    chat.send({ type: "status", turnId: "landing", status: "thinking" });
+    await frame();
+    const rows = chat.ui.stores.chat.getState().buffers[SESSION]!.messages;
+    expect(
+      rows.map((m) => m.toolCalls.map((t) => t.id)),
+      `OWN_CALLS, ${when}`,
+    ).toEqual([[], [...calls, "sail"], [], ["crew"]]);
+    const shown = chat.text();
+    expect(shown, `EVERY_CUT_CALL_BUT_ONE, ${when}`).toContain(notice(1));
+    inOrder(shown, [PROMPT, notice(1), "Row on"], when);
+  }
+});

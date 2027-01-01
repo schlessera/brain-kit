@@ -302,6 +302,7 @@ export function createTranscriptTimeline(
     sessionId: string | null,
     links?: Record<string, string>,
     afterHostSequence?: number,
+    before?: string,
   ) => {
     const own = runs.get(key) ?? [];
     const old = textBefore.get(key) ?? "";
@@ -349,7 +350,7 @@ export function createTranscriptTimeline(
           end: length,
         };
         own.push(segment);
-        position(segment.key, undefined, afterHostSequence);
+        position(segment.key, before, afterHostSequence);
         latest.set(sessionId, segment.key);
       }
       runs.set(key, own);
@@ -633,6 +634,8 @@ export function createTranscriptTimeline(
             sessionId,
             message.linkRewrite?.links,
             observedThrough,
+            // Only history adds text to an ended reply: it is no later arrival.
+            message.isStreaming ? undefined : successors[index],
           )) {
             // Until exact ranges replace them, restored words stay with
             // their native turn even if an older page is missing.

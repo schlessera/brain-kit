@@ -35,6 +35,7 @@ import {
   isLaterTurn,
   evictStale,
   laterFrom,
+  laterTurnOf,
   revokeAttachmentUrls,
 } from "./buffers.js";
 import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
@@ -852,8 +853,10 @@ function restoreCut(next: CutMessage[], drawn: CutMessage[]): CutMessage[] {
     for (const [i, own] of drawn.entries()) {
       const turn = replyTurnAt(drawn, i);
       const before = long;
-      // A saved step above a reply that runs on does not name its turn.
-      for (const t of (turn ?? turnId) === turnId ? own.toolCalls : []) {
+      for (const t of own.toolCalls) {
+        // A saved step above a reply that runs on does not name its turn. A call
+        // of a later turn can be drawn on this one's reply.
+        if ((laterTurnOf(t) ?? turn ?? turnId) !== turnId) continue;
         const at = holder((m) => m.toolCalls.some((c) => c.id === t.id));
         if (at !== undefined && next[at]!.cutCalls) long = at;
         if (at !== undefined || !turn) continue;
