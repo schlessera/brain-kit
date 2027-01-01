@@ -11,6 +11,18 @@ export const narrow = { globals: viewportAt(320), parameters: { stageWidth: "non
 /** The design's desktop card width. */
 export const desktop = { parameters: { stageWidth: 680 } };
 
+// Synthetic keydowns cannot activate a native button. Check that the card
+// cancels each one, even when a missing guard would leave the spy untouched.
+export async function expectHeldKeysBlocked(button: HTMLElement): Promise<void> {
+  for (const key of ["Enter", " "]) {
+    for (const init of [{ repeat: true }, { isComposing: true }]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+      button.dispatchEvent(event);
+      await expect(event.defaultPrevented, "held or composing keydown is cancelled").toBe(true);
+    }
+  }
+}
+
 interface Box {
   left: number;
   top: number;
