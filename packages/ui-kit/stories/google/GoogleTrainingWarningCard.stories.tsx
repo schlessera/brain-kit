@@ -9,7 +9,7 @@ import {
 } from "../../fixtures/google-training-warnings.js";
 import { GoogleTrainingWarningCard } from "../../src/google/GoogleTrainingWarningCard.js";
 import { stage } from "../_stage.js";
-import { card, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
+import { card, desktop, expectHeldKeysBlocked, holdsTogether, narrow, widthOf } from "./_gmail.js";
 
 /**
  * Brain's training warning (#5127; ruling 7, Nov 30 Q7). The first time a
@@ -120,7 +120,7 @@ export const Answers = meta.story({
  */
 export const HeldKeys = meta.story({
   ...desktop,
-  play: async ({ args, canvas }) => {
+  play: async ({ args, canvas, userEvent }) => {
     const answers = () =>
       (args.onAnswer as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
     const before = answers();
@@ -128,15 +128,11 @@ export const HeldKeys = meta.story({
       "Proceed: Anthropic does not train on my data",
       "Don't send, nothing reaches Google",
     ]) {
-      const button = canvas.getByRole("button", { name });
-      for (const key of ["Enter", " "])
-        for (const init of [{ repeat: true }, { isComposing: true }])
-          button.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+      await expectHeldKeysBlocked(canvas.getByRole("button", { name }));
     }
     await expect(answers(), "TRAINING_HELD_OR_COMPOSING_NOTHING").toBe(before);
-    canvas
-      .getByRole("button", { name: "Proceed: Anthropic does not train on my data" })
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    canvas.getByRole("button", { name: "Proceed: Anthropic does not train on my data" }).focus();
+    await userEvent.keyboard("{Enter}");
     await expect(answers(), "TRAINING_FRESH_ENTER_ONCE").toBe(before + 1);
     await expect(args.onAnswer, "TRAINING_FRESH_ENTER_PROCEEDS").toHaveBeenLastCalledWith(
       "proceed",
