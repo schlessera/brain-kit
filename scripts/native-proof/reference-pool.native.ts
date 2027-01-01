@@ -38,7 +38,11 @@ import { createFixtureWorktrees } from "./reference-worktree-allocation.js";
 import { NativeRecoveryIndex } from "../../packages/host-runtime/src/server/native-recovery-index.js";
 import type { Database } from "bun:sqlite";
 import { finalWorktreeObservation } from "./reference-worktree-observation.js";
-import { expectSettledPool, settledWorktreeRelease } from "./reference-worktree-release.js";
+import {
+  expectPoolReclaimed,
+  expectSettledPool,
+  settledWorktreeRelease,
+} from "./reference-worktree-release.js";
 
 const MIB = 1024 ** 2,
   POOL = "/reference-pool",
@@ -134,9 +138,13 @@ const fill = (path: string, bytes: number) => {
   }
 };
 const sync = () => command(["btrfs", "filesystem", "sync", POOL]);
-async function charged(): Promise<NonNullable<NativePoolStatus["accounting"]>> {
+function syncedStatus() {
   sync();
-  const current = await status();
+  return status();
+}
+async function charged(receipt?: "baseline"): Promise<NonNullable<NativePoolStatus["accounting"]>> {
+  const current = await syncedStatus();
+  if (receipt) note(receipt, { status: current });
   expect(current.refusal, "REFERENCE_POOL_QUALIFIED_DURING_CASE").toBeNull();
   return current.accounting!;
 }
@@ -206,7 +214,7 @@ expect(first.accounting!.spaces.metadata.profile).toBe("dup");
 expect(first.accounting!.emergencyAllocatedBytes, "REFERENCE_POOL_EMERGENCY_DISTINCT").toBe(
   4 * MIB,
 );
-const baseline = await charged();
+const baseline = await charged("baseline");
 
 if (RUN_CORE) {
   // 2. Empty root lifecycle with observed reclamation.
@@ -2481,16 +2489,7 @@ if (RUN_CORE) {
   }
   manager = await createNativeBrainManager(config);
 }
-const final = await charged();
-note("final", {
-  baseline: baseline.chargedBytes,
-  final: final.chargedBytes,
-  counts: (await status()).counts,
-});
-expect(
-  Math.abs(final.chargedBytes - baseline.chargedBytes),
-  "REFERENCE_POOL_ALL_RECLAIMED",
-).toBeLessThanOrEqual(4 * MIB);
+await expectPoolReclaimed(config.referencePool!.fsid, baseline.chargedBytes, syncedStatus, note);
 await manager.close();
 note("passed", {});
 
