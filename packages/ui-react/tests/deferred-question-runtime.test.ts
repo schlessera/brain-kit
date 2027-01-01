@@ -1303,10 +1303,14 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         };
         const replies = () => page.evaluate<object[]>("window.__answers.activeReplies()");
         // The page reads its history once more when it hears that nothing
-        // runs. The connection fails before that answer.
+        // runs. The connection fails before that answer. Of what follows, the
+        // page hears only that the host took its next message.
         let cut = false;
         filter((frame) => {
-          if (cut) return false;
+          if (cut)
+            return (
+              frame.type === "session_info" && frame.sessionId === sessionId && !!frame.requestId
+            );
           cut = frame.type === "status" && frame.sessionId === sessionId;
           return true;
         });
@@ -1323,6 +1327,14 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           () => histories.get(sessionId)!.some((row) => row.content === ROW),
           "the host to run the next message",
         );
+        // A page that leaves before it hears this also shows the message as
+        // one it could not confirm, beside the saved prompt.
+        await page.waitForFunction((asked) => {
+          const { __answers } = window as unknown as {
+            __answers: { activeReplies(): { turn: string | null }[] };
+          };
+          return __answers.activeReplies().some(({ turn }) => !!turn && turn !== asked);
+        }, turnId);
         filter();
         for (let i = 0; i < 2; i++) {
           await reconnect();
