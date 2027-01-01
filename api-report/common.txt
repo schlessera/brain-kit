@@ -60,11 +60,12 @@ export "./internal/google-ledger" (./src/google/ledger.ts)
   type GoogleStandaloneWrite
   googleBrainId
   googleLedgerPath
+  isGmailMessageOperation
   openGoogleLedger
-  recordGmailModifyChange
+  recordGmailMessageChange
   settledGmailInverse
   storedRecord
-  unknownGmailModifyInverse
+  unknownGmailMessagesInverse
 
 export "./internal/google-mcp" (./src/google/mcp/index.ts)
   GMAIL_CONFIRMATION_NOT_SHOWN
@@ -229,6 +230,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   type GmailStructuredThread
   type GmailSystemLabel
   type GmailToolName
+  type GmailTrashFacts
   type GmailTrashInput
   type GmailUntrustedAttachment
   type GmailUntrustedMessage
@@ -306,6 +308,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   gmailItemsPerCallError
   gmailLabelDirectory
   gmailLabelKind
+  gmailLabelsRestorableFromTrash
   gmailListedMessages
   gmailModifyActions
   gmailResultChars
@@ -313,6 +316,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   gmailThreadLabelIds
   gmailThreadPage
   googleAccountsMatch
+  googleModeClass
   googleOperationOf
   hasCalendarScope
   holdsAddress
@@ -320,6 +324,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   isGmailLabelId
   isGmailMessageId
   isGmailThreadId
+  isGmailUntrashAddableLabelId
   isGmailWebLink
   isGoogleAccountAddress
   isGoogleDigest
@@ -376,6 +381,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   type GoogleDisconnectIntent
   type GoogleDisconnectIntentRead
   type GoogleDisconnectPath
+  type GoogleDisconnectPurge
   type GoogleHomePurge
   type GoogleRefreshFailure
   type GoogleRefreshOptions
@@ -404,6 +410,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   googleConnectionMarker
   googleConnectionProblem
   googleDisconnectPendingLedger
+  googleDisconnectPurge
   googleDisconnectUnfinished
   googleGrantDigest
   googleHomePurgeNames

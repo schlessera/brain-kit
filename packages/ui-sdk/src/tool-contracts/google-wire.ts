@@ -168,7 +168,6 @@ export const GOOGLE_MAIL_APPROVAL_SCHEMA = /* @__PURE__ */ lazySchema(() =>
       z.strictObject({
         ...approvalBase,
         operation: z.literal("gmail.trash"),
-        effect: z.literal("irreversible"),
         payload: z.strictObject({ message_ids: approvalMessageIds }),
       }),
       z.strictObject({

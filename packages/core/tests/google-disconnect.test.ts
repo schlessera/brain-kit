@@ -13,7 +13,18 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import {
   createGoogleTokenReader,
@@ -178,7 +189,11 @@ describe("brain google disconnect", () => {
         state: "unavailable",
         reason: "disconnected",
         account: null,
-        disconnect: { phase: "ended", cause: null },
+        disconnect: {
+          phase: "ended",
+          cause: null,
+          purge: { state: "complete", confirm: [], message: null },
+        },
       },
     });
   });
@@ -721,7 +736,17 @@ describe("the disconnect kept in the home (#5571)", () => {
       data: {
         state: "unavailable",
         reason: "disconnected",
-        disconnect: { phase: null, cause: "record_unreadable", at: null },
+        disconnect: {
+          phase: null,
+          cause: "record_unreadable",
+          at: null,
+          purge: {
+            state: "unknown",
+            confirm: ["host", "cli"],
+            message:
+              "Whether the disconnect's purge finished is unknown. Confirm the disconnect again where it was started: on the server (Settings › Accounts › Google, or POST /api/google/disconnect), or with brain google disconnect.",
+          },
+        },
       },
     });
     expect(
@@ -732,6 +757,54 @@ describe("the disconnect kept in the home (#5571)", () => {
       [f.fake.requests.length, f.google.calls.length],
       "GOOGLE_UNREADABLE_DISCONNECT_SENDS_NOTHING",
     ).toEqual([0, 0]);
+  });
+
+  test("google status: a kept disconnect names its unfinished purge and where to confirm it again, one kept before purges were recorded says that is unknown, and only a recorded completion reads complete (#5974)", async () => {
+    const f = await reading();
+    const ledger = join(f.root, "ithaca", "ledger.sqlite");
+    const purge = async () => {
+      const status = await f.command().status();
+      return status.ok
+        ? (status.data as { disconnect: { purge: unknown } }).disconnect.purge
+        : status;
+    };
+    const keep = (over: Partial<Parameters<typeof writeGoogleDisconnectIntent>[1]>) =>
+      writeGoogleDisconnectIntent(
+        f.home,
+        { connection: null, phase: "ended", cause: null, account: null, purges: {}, ...over },
+        new Date("2026-07-12T09:30:00Z"),
+      );
+    const left =
+      "The disconnect's purge did not finish, so some of what Google gave may still be stored. Confirm the disconnect again ";
+    keep({ purges: { cli: "unfinished" }, ledger });
+    expect(await purge(), "STATUS_CLI_PURGE_NAMES_ITS_LEDGER").toEqual({
+      state: "unfinished",
+      confirm: ["cli"],
+      message: `${left}with BRAIN_GOOGLE_LEDGER=${ledger} brain google disconnect.`,
+    });
+    keep({ purges: { host: "unfinished", cli: "complete" } });
+    expect(await purge(), "STATUS_HOST_PURGE_NAMES_THE_SERVER").toEqual({
+      state: "unfinished",
+      confirm: ["host"],
+      message: `${left}on the server (Settings › Accounts › Google, or POST /api/google/disconnect).`,
+    });
+    keep({ purges: { host: "unfinished", cli: "unfinished" }, ledger: null });
+    expect(await purge(), "STATUS_BOTH_PURGES_NAMED").toEqual({
+      state: "unfinished",
+      confirm: ["host", "cli"],
+      message: `${left}on the server (Settings › Accounts › Google, or POST /api/google/disconnect) and with brain google disconnect.`,
+    });
+    keep({});
+    expect(await purge(), "STATUS_NO_RECORDED_PURGE_IS_UNKNOWN").toMatchObject({
+      state: "unknown",
+      confirm: ["host", "cli"],
+    });
+    keep({ purges: { host: "complete", cli: "complete" } });
+    expect(await purge(), "STATUS_COMPLETE_ONLY_WHEN_RECORDED").toEqual({
+      state: "complete",
+      confirm: [],
+      message: null,
+    });
   });
 
   test("google disconnect: brain google in the host's home honours the host's disconnect, so it bypasses no fence", async () => {
@@ -1068,6 +1141,147 @@ describe("the standalone ledger (#5128)", () => {
     expect(l.rows("standalone_inverses"), "RETRY_PURGES_RECORDED_ACCOUNT_ONLY").toEqual([
       "penelope@example.com",
     ]);
+  });
+
+  /** Disconnects with `change` made to the disk while the revocation is on its way, after the disconnect was kept. */
+  const during = (
+    f: Awaited<ReturnType<typeof connected>>,
+    env: Record<string, string | undefined>,
+    change: () => void,
+  ) => {
+    const fetch: GoogleTokenFetch = (input, init) => {
+      change();
+      return f.google.fetch(input, init);
+    };
+    return f.service({ env, oauth: { fetch } }).disconnect({ yes: true });
+  };
+
+  test("google disconnect: a BRAIN_GOOGLE_LEDGER link repointed during the revocation leaves the run emptying the ledger it certifies, not the new one (#5989)", async () => {
+    const f = await connected();
+    const l = ledgered(f);
+    const other = join(f.base, "other-ledger.sqlite");
+    copyFileSync(l.path, other);
+    chmodSync(other, 0o600);
+    const link = join(f.base, "ledger-link.sqlite");
+    symlinkSync(l.path, link);
+    let repointed = 0;
+    const result = await during(f, { ...f.env, BRAIN_GOOGLE_LEDGER: link }, () => {
+      unlinkSync(link);
+      symlinkSync(other, link);
+      repointed++;
+    });
+    expect(repointed, "LEDGER_REPOINTED_CONTROL").toBe(1);
+    expect(result, "LEDGER_REPOINTED_COMPLETE").toMatchObject({
+      ok: true,
+      data: { status: "complete", pendingLedger: null },
+    });
+    expect(readGoogleDisconnectIntent(f.home), "LEDGER_REPOINTED_RECORD").toMatchObject({
+      state: "kept",
+      intent: { purges: { cli: "complete" }, ledger: googleLedgerPath(l.path, f.root) },
+    });
+    expect(l.rows("standalone_inverses"), "LEDGER_REPOINTED_PURGES_WHAT_IT_CERTIFIES").toEqual([
+      "penelope@example.com",
+    ]);
+    const untouched = new Database(other, { readonly: true });
+    dispose.push(() => untouched.close());
+    expect(
+      untouched.query("SELECT COUNT(*) AS n FROM standalone_inverses").get(),
+      "LEDGER_REPOINTED_NEW_TARGET_UNTOUCHED",
+    ).toEqual({ n: 3 });
+  });
+
+  test("google disconnect: a resolved ledger path that leads elsewhere by the time of its purge is not certified, and connect still refuses (#5989)", async () => {
+    const f = await connected();
+    const place = join(f.base, "ledgers");
+    mkdirSync(join(place, "ithaca"), { recursive: true, mode: 0o700 });
+    const l = ledgered(f);
+    const path = join(place, "ithaca", "google.sqlite");
+    copyFileSync(l.path, path);
+    chmodSync(path, 0o600);
+    const env = { ...f.env, BRAIN_GOOGLE_LEDGER: path };
+    const elsewhere = join(f.base, "elsewhere");
+    // Safe in itself and without a ledger: only the changed way there says it is not the one resolved.
+    mkdirSync(join(elsewhere, "ithaca"), { recursive: true, mode: 0o700 });
+    const result = await during(f, env, () => {
+      renameSync(place, `${place}-moved`);
+      symlinkSync(elsewhere, place);
+    });
+    expect(result, "LEDGER_MOVED_NOT_CERTIFIED").toMatchObject({
+      ok: true,
+      data: {
+        status: "partial",
+        stores: [{ store: "google_standalone_inverses", outcome: "failed" }],
+      },
+    });
+    expect(readGoogleDisconnectIntent(f.home), "LEDGER_MOVED_PURGE_UNFINISHED").toMatchObject({
+      state: "kept",
+      intent: { purges: { cli: "unfinished" } },
+    });
+    expect(
+      await f.service({ env }).connect({
+        write: false,
+        remote: true,
+        credentials: f.credentials,
+      }),
+      "LEDGER_MOVED_CONNECT_REFUSES",
+    ).toMatchObject({ ok: false, error: { reason: "disconnect_unfinished" } });
+  });
+
+  test("google disconnect: a BRAIN_GOOGLE_LEDGER that cannot be resolved is refused before anything is asked, recorded or revoked, and holds no later connect (#5989)", async () => {
+    const f = await connected();
+    for (const [what, ledger] of [
+      ["relative", "ledger.sqlite"],
+      ["in the brain", join(f.root, "ledger.sqlite")],
+    ] as const) {
+      const result = await f
+        .service({ env: { ...f.env, BRAIN_GOOGLE_LEDGER: ledger } })
+        .disconnect({ yes: false });
+      expect(result, `LEDGER_INVALID_REFUSED ${what}`).toMatchObject({
+        ok: false,
+        error: { code: "unavailable", reason: "ledger_unavailable" },
+      });
+      expect(readGoogleDisconnectIntent(f.home), `LEDGER_INVALID_NO_RECORD ${what}`).toEqual({
+        state: "none",
+      });
+    }
+    expect([f.asked, f.google.calls], "LEDGER_INVALID_ASKS_AND_SENDS_NOTHING").toEqual([[], []]);
+    expect(existsSync(join(f.home, GOOGLE_TOKEN_FILE)), "LEDGER_INVALID_KEEPS_THE_TOKEN").toBe(
+      true,
+    );
+    const connect = await f.service().connect({
+      write: false,
+      remote: true,
+      credentials: f.credentials,
+    });
+    expect(connect, "LEDGER_INVALID_LATER_CONNECT_PROCEEDS").toMatchObject({ ok: true });
+  });
+
+  test("google disconnect: a refused BRAIN_GOOGLE_LEDGER keeps the unfinished purge an earlier disconnect recorded (#5989)", async () => {
+    const f = await connected();
+    writeGoogleDisconnectIntent(
+      f.home,
+      {
+        connection: null,
+        phase: "ended",
+        cause: null,
+        account: "odysseus@example.com",
+        purges: { cli: "unfinished" },
+        ledger: join(f.base, "google-ledger.sqlite"),
+      },
+      new Date("2026-07-12T09:30:00Z"),
+    );
+    const before = readFileSync(join(f.home, GOOGLE_DISCONNECT_FILE), "utf8");
+    const result = await f
+      .service({ env: { ...f.env, BRAIN_GOOGLE_LEDGER: "ledger.sqlite" } })
+      .disconnect({ yes: true });
+    expect(result, "LEDGER_INVALID_REFUSED_OVER_A_KEPT_PURGE").toMatchObject({
+      ok: false,
+      error: { reason: "ledger_unavailable" },
+    });
+    expect(
+      readFileSync(join(f.home, GOOGLE_DISCONNECT_FILE), "utf8"),
+      "LEDGER_INVALID_KEEPS_THE_UNFINISHED_PURGE",
+    ).toBe(before);
   });
 
   test("google disconnect: without BRAIN_GOOGLE_LEDGER no store is listed, and none is claimed", async () => {

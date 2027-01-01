@@ -91,7 +91,7 @@ async function fixture() {
     now: () => clock,
     coverage: async () => {},
   });
-  const core = await import("@schlessera/brain/internal");
+  const core = await import("@schlessera/brain/host");
   const hygiene = createReferenceWorktreeHygiene({
     db,
     worktrees,
@@ -1103,7 +1103,7 @@ describe("receipts and recovery", () => {
       },
       "REFERENCE_WORKTREE_LOST_REPLY_NOT_REPLAYED",
     ).toEqual({ done: "reclaimed", interrupted: "interrupted", releases: [] });
-    const core = await import("@schlessera/brain/internal");
+    const core = await import("@schlessera/brain/host");
     const hygiene = createReferenceWorktreeHygiene({
       db,
       worktrees: next,

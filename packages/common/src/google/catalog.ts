@@ -118,6 +118,14 @@ export interface GoogleOperationSpec {
   /** The class before escalation. */
   base: GoogleEffectClass;
   entity: GoogleApprovalEntity;
+  /**
+   * The class whose mode governs the operation while the policy does not
+   * override it, whatever class a call computes to; absent, the call's own.
+   * Only `gmail.trash` has one (#6003): a restorable trash is reversible, and
+   * the policy still decides it by `modes.irreversible`, as before it could be
+   * undone, so only an override of `allow` runs one without a card.
+   */
+  mode_class?: GoogleEffectClass;
 }
 
 export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOperationSpec>> =
@@ -212,12 +220,15 @@ export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOper
       base: "reversible",
       entity: "action",
     },
-    // Reversible only once its inverse is proven (plan §7); until then, irreversible.
+    // Reversible while an undo can restore every label its messages held (plan §7, #6003); the classifier
+    // escalates any other. Nothing is remembered for it, so it offers no standing approval, and an undo
+    // authorizes nothing: `modes.irreversible` still governs it.
     "gmail.trash": {
       service: "gmail",
       tool: GMAIL_TOOL_NAMES.trash,
-      base: "irreversible",
+      base: "reversible",
       entity: "none",
+      mode_class: "irreversible",
     },
     "gmail.draft.save": {
       service: "gmail",

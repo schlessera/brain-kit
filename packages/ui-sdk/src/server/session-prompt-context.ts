@@ -108,6 +108,8 @@ interface Snapshot {
   calendarWrites?: true;
   calendarInvitations?: true;
   calendarFreeBusyGuidance?: true;
+  /** The session opened with the trash description that says the policy decides (#6003). */
+  gmailTrashByPolicy?: true;
   /** The session opened with the secret capture card (#5703); one retained before it never gains it. */
   secretTools?: true;
   /**
@@ -142,6 +144,7 @@ const OWN_KEYS = new Set([
   "calendarWrites",
   "calendarInvitations",
   "calendarFreeBusyGuidance",
+  "gmailTrashByPolicy",
   "secretTools",
   "capabilities",
 ]);
@@ -249,7 +252,8 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       if (state.calendarTools !== true) return false;
       if (state.calendarWrites !== true) return "reads";
       if (state.calendarInvitations !== true) return "no-guests";
-      return state.calendarFreeBusyGuidance === true ? true : "invitations";
+      if (state.calendarFreeBusyGuidance !== true) return "invitations";
+      return state.gmailTrashByPolicy === true ? true : "trash-asks";
     },
     // Like the Calendar roster, kept beside the first append (#5703): a session
     // retained before the secret capture card keeps its roster and brief.
@@ -285,6 +289,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
           state.calendarWrites = true;
           state.calendarInvitations = true;
           state.calendarFreeBusyGuidance = true;
+          state.gmailTrashByPolicy = true;
         }
         if (secretTools) state.secretTools = true;
         state.delivered = { ...initialFacts };

@@ -9879,7 +9879,7 @@ signatures (every public export and the types it is made of)
   CalendarReadPayload (packages/ui-sdk/src/tool-contracts/google.ts)
     export type CalendarReadPayload = z.infer<typeof CALENDAR_READ_PAYLOAD_SCHEMA>;
   CalendarRoster (packages/ui-sdk/src/tool-contracts/google.ts)
-    export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations";
+    export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations" | "trash-asks";
   CalendarToolName (packages/common/src/google/calendar-constants.ts)
     export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
   CancelScheduledTaskInput (packages/ui-sdk/src/tool-contracts/schedule.ts)
@@ -14248,7 +14248,10 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>;
         tainted: z.ZodBoolean;
     }, z.core.$strict>, z.ZodObject<{
-        effect: z.ZodLiteral<"irreversible">;
+        effect: z.ZodEnum<{
+            irreversible: "irreversible";
+            reversible: "reversible";
+        }>;
         entities: z.ZodArray<z.ZodString>;
         offers: z.ZodObject<{
             allow_always: z.ZodBoolean;
@@ -16140,7 +16143,10 @@ signatures (every public export and the types it is made of)
                 remembered_approval: "remembered_approval";
                 session_allowance: "session_allowance";
             }>;
-            effect: z.ZodLiteral<"irreversible">;
+            effect: z.ZodEnum<{
+                irreversible: "irreversible";
+                reversible: "reversible";
+            }>;
             ok: z.ZodLiteral<true>;
             operation: z.ZodLiteral<"gmail.trash">;
             result: z.ZodObject<{
@@ -16516,7 +16522,10 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>;
         tainted: z.ZodBoolean;
     }, z.core.$strict>, z.ZodObject<{
-        effect: z.ZodLiteral<"irreversible">;
+        effect: z.ZodEnum<{
+            irreversible: "irreversible";
+            reversible: "reversible";
+        }>;
         entities: z.ZodArray<z.ZodString>;
         offers: z.ZodObject<{
             allow_always: z.ZodBoolean;
@@ -16843,7 +16852,10 @@ signatures (every public export and the types it is made of)
             remembered_approval: "remembered_approval";
             session_allowance: "session_allowance";
         }>;
-        effect: z.ZodLiteral<"irreversible">;
+        effect: z.ZodEnum<{
+            irreversible: "irreversible";
+            reversible: "reversible";
+        }>;
         ok: z.ZodLiteral<true>;
         operation: z.ZodLiteral<"gmail.trash">;
         result: z.ZodObject<{
@@ -17411,6 +17423,7 @@ signatures (every public export and the types it is made of)
             count: number;
             changes: GoogleUndoUnknownChange[];
         };
+        withheld?: true;
     }
   GoogleUndoReason (packages/ui-sdk/src/turn-journal.ts)
     export type GoogleUndoReason = "separate_approval" | "undo_running" | "undone" | "undone_partly" | "outcome_unknown" | "undo_outcome_unknown" | "expired" | "write_in_progress" | "draft_cannot_be_deleted" | "undo_would_clear" | "snapshot_not_restorable" | "nothing_to_undo" | "record_unreadable";

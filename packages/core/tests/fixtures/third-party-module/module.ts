@@ -18,7 +18,7 @@ import {
 } from "@schlessera/brain/module";
 import { z } from "zod";
 
-const configSchema = z.strictObject({ dir: z.string().default("logbook") });
+const configSchema = z.strictObject({ dir: z.string().trim().toLowerCase().min(1).default("logbook") });
 type LogbookConfig = z.infer<typeof configSchema>;
 
 const command: CommandModule<LogbookConfig> = {
@@ -28,6 +28,9 @@ const command: CommandModule<LogbookConfig> = {
     if (!slug || !date || !entry) {
       console.error("Usage: brain logbook <slug> <date> <entry>");
       return 2;
+    }
+    if (ctx.taxonomy.dirForType("logbook") !== ctx.config.dir) {
+      throw new Error("Registered logbook directory differs from the command config");
     }
     const rel = `${ctx.config.dir}/${slug}.md`;
     const abs = safeResolve(ctx.root, rel);
@@ -58,5 +61,17 @@ export default defineModule({
   setup: (config) => ({
     taxonomy: { types: { logbook: { dir: config.dir } } },
     commands: { logbook: async () => command },
+    hygieneChecks: [
+      ({ queries, config }) => {
+        const entries = queries.findIndexDocuments({ type: "logbook" });
+        if (!entries.ok) throw new Error(entries.error.code);
+        return entries.value.map(({ path }) => ({
+          path,
+          severity: "info" as const,
+          category: "logbook-review",
+          message: `Review ${config.dir} before sailing`,
+        }));
+      },
+    ],
   }),
 });

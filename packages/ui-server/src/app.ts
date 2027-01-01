@@ -350,7 +350,10 @@ import { createReferenceTools } from "./brain/reference-tools.js";
 import { createReferenceReads } from "./brain/reference-read.js";
 import { createComputeHost, readHostedComputeConfig } from "./brain/compute-host.js";
 import { createReferenceTransport } from "./brain/reference-transport.js";
-import { createReferenceWorktreeHygiene } from "./brain/reference-worktree-hygiene.js";
+import {
+  createReferenceWorktreeHygiene,
+  resolveWorktreeHygieneCore,
+} from "./brain/reference-worktree-hygiene.js";
 import {
   createReferenceWorktrees,
   forgetReferenceWorktreeCheckpoint,
@@ -1281,9 +1284,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("index-batch", () => indexBatch.idle());
     // Managed worktree findings (#2431) reuse core's hygiene rules; without core there is no review to join.
-    const hygieneCore = referenceWorktrees
-      ? await import("@schlessera/brain/internal").catch(() => undefined)
-      : undefined;
+    const hygieneCore = referenceWorktrees ? resolveWorktreeHygieneCore(brainLog) : undefined;
     const worktreeHygiene =
       referenceWorktrees && hygieneCore
         ? createReferenceWorktreeHygiene({
@@ -2715,11 +2716,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // The recorder and its recovery are the host's owner's, by the Google tools' rule (#5945).
         hostOwner: googleOwner,
         log: authLog,
-        getGoogle: async (principalId) => {
-          if (
-            googlePrincipalKind(resolvePrincipal(db, principalId), authMode, Date.now()) !== "owner"
-          )
-            return undefined;
+        getGoogle: async () => {
           const status = await google.status();
           return {
             state: status.state,
