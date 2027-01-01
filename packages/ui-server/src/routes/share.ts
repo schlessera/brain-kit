@@ -83,8 +83,11 @@ export function createShareRoutes(deps: ShareRoutesDeps): Hono {
     if (now - lastPrune < PRUNE_INTERVAL_MS) return;
     lastPrune = now;
     // Deliberately not awaited: pruning is housekeeping, and the client is
-    // waiting on the staging result, not on it.
-    void pruneShareStaging(brainRoot, Date.now(), log, deps.intake?.protectedIds()).catch((err) => {
+    // waiting on the staging result, not on it. The share is recorded by now,
+    // so a failure to name the protected arrivals prunes nothing and is
+    // reported below; thrown here, it would answer for the share.
+    const prune = async () => pruneShareStaging(brainRoot, now, log, deps.intake?.protectedIds());
+    void prune().catch((err) => {
       log?.emit({
         severityText: "ERROR",
         body: "share staging prune failed",

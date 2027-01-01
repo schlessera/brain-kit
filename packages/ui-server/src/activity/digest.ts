@@ -15,7 +15,7 @@ import type { Database } from "bun:sqlite";
 import { isFailureOutcome, type ActivityDigest } from "@schlessera/brain-ui-sdk/protocol";
 
 import { getSetting, setSetting } from "../db/settings.js";
-import { rowToRunRollup, sumEffectiveCost, type RunRollupDbRow } from "./rollup-helpers.js";
+import { rowToRunRollup, runRollupRow, sumEffectiveCost } from "./rollup-helpers.js";
 
 const DIGEST_LATEST_KEY = "activity.digest.latest";
 const DIGEST_COVERED_KEY = "activity.digest.coveredUntil";
@@ -53,15 +53,17 @@ function generateInTx(db: Database, now: number): ActivityDigest {
   // Windowed on ended_at, not started_at: every FINISHED run gets
   // exactly-once coverage — a run still open at generation is picked up by
   // the NEXT digest once it ends, instead of falling between windows.
-  const rows = (
-    db
-      .query(
-        `SELECT * FROM activity_run_rollups
+  const rows = runRollupRow
+    .all(
+      db
+        .query(
+          `SELECT * FROM activity_run_rollups
          WHERE ended_at IS NOT NULL AND ended_at >= ? AND ended_at < ?
          ORDER BY started_at DESC`,
-      )
-      .all(windowStart, now) as RunRollupDbRow[]
-  ).map(rowToRunRollup);
+        )
+        .all(windowStart, now),
+    )
+    .map(rowToRunRollup);
 
   const relevant = rows.filter((r) => r.jobName !== DIGEST_JOB_NAME);
   const failures = relevant.filter((r) => isFailureOutcome(r.outcome));

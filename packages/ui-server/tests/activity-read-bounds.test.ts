@@ -556,20 +556,26 @@ for (const kind of ["fresh", "upgraded"] as const) {
       const store = createActivityStore(recorder.db, { writer: "test" });
       const lookups: Array<{ rows: string; found: number; steps: string[][] }> = [];
       const recorded = store.recordedPrincipals!;
-      store.recordedPrincipals = (rows) => {
+      const totals: string[][][] = [];
+      const work: number[] = [];
+      store.recordedPrincipals = (rows, totalSince) => {
         const from = recorder.statements.length;
-        const found = recorded(rows);
+        const found = recorded(rows, totalSince);
         const steps = recorder.statements
           .slice(from)
           .map((statement) =>
             queryPlan(db, statement).filter((step) => /^(SCAN|SEARCH) (activity|princ)/.test(step)),
           )
           .filter((plan) => plan.length > 0);
-        lookups.push({ rows, found: found.length, steps });
+        if (totalSince !== undefined) totals.push(steps);
+        else {
+          lookups.push({ rows, found: found.length, steps });
+          work.push(...vmSteps(db, recorder.statements.slice(from)).map((done) => done.steps));
+        }
         return found;
       };
       await lists(db, store, people.home, true);
-      return { lookups, turns: entries(db, "activity_turn_lifecycles") };
+      return { lookups, totals, work, turns: entries(db, "activity_turn_lifecycles") };
     };
     const small = await read(1);
     expect(
@@ -578,25 +584,39 @@ for (const kind of ["fresh", "upgraded"] as const) {
     ).toEqual([
       ...["lifecycles", "lifecycles"],
       ...["rollups", "lifecycles", "rollups", "lifecycles"],
-      ...["rollups", "rollups", "rollups"],
+      "rollups",
     ]);
+    // A total walks its window anyway, and must refuse a damaged principal in it and no other.
+    expect(
+      small.totals.map((plans) => plans.map(([first]) => first)),
+      "A_TOTAL_READS_ITS_OWN_WINDOW",
+    ).toEqual(
+      Array(2).fill([
+        "SEARCH activity_run_rollups USING INDEX idx_activity_rollups_started (started_at>?)",
+      ]),
+    );
+    for (const step of small.totals.flat(2)) expect(step).toStartWith("SEARCH ");
     const seek = (index: string, terms: string) =>
       `SEARCH ${index.includes("clients") ? "activity_turn_clients" : "activity_run_rollups"} USING COVERING INDEX ${index} (${terms})`;
     const [clients, rollups] = PRINCIPAL_INDEXES as [string, string];
-    const kept = seek(rollups, "principal_id=? AND principal_kind=?");
+    const kept = seek(rollups, "principal_id=? AND principal_kind>?");
     const live = "SEARCH principals USING INDEX sqlite_autoindex_principals_1 (id=?)";
-    // The first principal and each next one; then a seek per principal and kind.
+    // The first principal and each next one; then a seek per principal and kind it has.
     const walk = (index: string) => [seek(index, "principal_id>?"), seek(index, "principal_id>?")];
-    const exists = kept.replace(" USING", " EXISTS USING");
     for (const { rows, steps } of small.lookups)
       expect(steps, "AUDIENCE_LOOKUP_SEEKS_DISTINCT_PRINCIPALS").toEqual([
         rows === "rollups"
-          ? [...walk(rollups), exists, ...walk(clients), exists, live]
+          ? [...walk(rollups), kept, ...walk(clients), live]
           : [...walk(clients), kept, live],
       ]);
     const large = await read(60);
     expect(large.turns, "the history grew").toBeGreaterThan(small.turns);
     expect(large.lookups, "HISTORY_ADDS_NO_LOOKUP").toEqual(small.lookups);
+    // Login ids are random, and their order moves a comparison or two.
+    expect(large.work.length).toBe(small.work.length);
+    large.work.forEach((steps, i) =>
+      expect(Math.abs(steps - small.work[i]!), "HISTORY_ADDS_NO_LOOKUP_WORK").toBeLessThan(50),
+    );
   });
 
   test(`${kind}: every Activity list answers as if the audience were read from every row (#6943)`, async () => {

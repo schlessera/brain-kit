@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import { Hono } from "hono";
 
 import {
@@ -20,6 +21,7 @@ import {
   type VisiblePrincipals,
 } from "../src/activity/audience";
 import { runActivityQuery } from "../src/activity/query";
+import { runRollupRow } from "../src/activity/rollup-helpers";
 import {
   createActivityStore,
   LIFECYCLE_ROW_PRINCIPAL,
@@ -31,6 +33,7 @@ import { createActivityStream } from "../src/activity/stream";
 import type { AppEnv } from "../src/app-env";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
+import { skippedRows } from "../src/db/skipped-rows";
 import { sameAccount } from "../src/middleware/account-partition";
 import { createActivityRoutes } from "../src/routes/activity";
 import type { WSContext } from "../src/ws/clients";
@@ -50,7 +53,11 @@ const schema = (db: Database) =>
   db.query("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all();
 
 /** A fresh database holding `fill`, or one that held it before the migration ran. */
-function database(kind: (typeof KINDS)[number], fill: (db: Database) => void): Database {
+function database(
+  kind: (typeof KINDS)[number],
+  fill: (db: Database) => void,
+  integrity = "ok",
+): Database {
   const dir = mkdtempSync(join(tmpdir(), "odysseus-audience-pages-"));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ui.db");
@@ -72,7 +79,7 @@ function database(kind: (typeof KINDS)[number], fill: (db: Database) => void): D
   const fresh = createUiDb(":memory:");
   cleanups.push(() => fresh.close());
   expect(schema(db), "UPGRADE_MATCHES_A_FRESH_SCHEMA").toEqual(schema(fresh));
-  expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+  expect(db.query("PRAGMA integrity_check").get()).toEqual({ integrity_check: integrity });
   return db;
 }
 
@@ -206,7 +213,7 @@ function fill(db: Database, seed: number, count: number, prefix: string) {
   })();
 }
 
-/** What a page holds by definition: every row judged by its own records, in the walk's order. */
+/** What a page holds by definition: every readable row judged by its own records, in the walk's order. */
 function walked(db: Database, page: RollupPage) {
   const rows = visibleRows(ROLLUP_ROW_PRINCIPAL, page.visible);
   const filters = [rows.sql];
@@ -224,12 +231,13 @@ function walked(db: Database, page: RollupPage) {
   add("outcome = ?", page.outcome);
   if (page.withoutCompute) filters.push("origin != 'compute'");
   for (const id of page.exclude ?? []) add("run_id != ?", id);
-  return db
+  const every = db
     .query(
       `SELECT * FROM activity_run_rollups NOT INDEXED WHERE ${filters.join(" AND ")}
-       ORDER BY started_at DESC, rowid LIMIT ?`,
+       ORDER BY started_at DESC, rowid`,
     )
-    .all(...(params as never[]), page.limit);
+    .all(...(params as never[]));
+  return runRollupRow.readable(every, () => {}).slice(0, page.limit);
 }
 function walkedLifecycles(db: Database, visible: VisiblePrincipals, session?: string, limit = 100) {
   const rows = visibleRows(LIFECYCLE_ROW_PRINCIPAL, visible);
@@ -238,7 +246,7 @@ function walkedLifecycles(db: Database, visible: VisiblePrincipals, session?: st
       .query(
         `SELECT l.turn_id AS id FROM activity_turn_lifecycles l NOT INDEXED
          LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-         WHERE ${session === undefined ? "1" : "l.session_id = ?"} AND ${rows.sql}
+         WHERE ${session === undefined ? "1" : "l.session_id = ?"} AND ${rows.sql} AND typeof(l.record) = 'text'
          ORDER BY l.accepted_at DESC, ${session === undefined ? "l.turn_id" : "l.rowid"} LIMIT ?`,
       )
       .all(...(session === undefined ? [] : [session]), ...rows.params, limit) as Array<{
@@ -306,7 +314,7 @@ function expectSamePages(db: Database, stage: string) {
     for (const filter of filters)
       for (const limit of [1, 7, 200]) {
         const page = { visible, limit, ...filter };
-        const read = readRollupPage(db, page);
+        const read = readRollupPage(db, page, skippedRows());
         expect(read, `SAME_RUNS_${stage}`).toEqual(walked(db, page) as never);
         held += read.length;
       }
@@ -366,6 +374,55 @@ for (const kind of KINDS)
     fill(db, 13, 40, "c");
     expectDerived(db, "CHANGED");
     expectSamePages(db, "CHANGED");
+  });
+
+const BLOB = new Uint8Array([0xff, 0x00]);
+/** One column of every record a page reads, unreadable or of a value no writer stores. */
+const DAMAGE = [
+  ["activity_run_rollups", "cost_usd", BLOB],
+  ["activity_run_rollups", "started_at", "at dawn"],
+  ["activity_run_rollups", "started_at", BLOB],
+  ["activity_run_rollups", "session_id", BLOB],
+  ["activity_run_rollups", "principal_id", BLOB],
+  ["activity_run_rollups", "principal_kind", BLOB],
+  ["activity_run_rollups", "principal_kind", "argonaut"],
+  ["activity_run_rollups", "run_id", null],
+  ["activity_turn_lifecycles", "record", BLOB],
+  ["activity_turn_lifecycles", "accepted_at", "at dawn"],
+  ["activity_turn_lifecycles", "session_id", BLOB],
+  ["activity_turn_clients", "principal_id", BLOB],
+] as const;
+
+for (const kind of KINDS)
+  test(`${kind}: damaged rows take no place in any page, whoever's they are (#6944)`, () => {
+    const db = database(
+      kind,
+      (d) => {
+        people(d);
+        fill(d, 17, 420, "a");
+        d.exec("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON");
+        for (const [i, [table, column, value]] of DAMAGE.entries()) {
+          const hit = d
+            .query(`UPDATE ${table} SET ${column} = ${value === null ? `CAST(${column} AS BLOB)` : "?1"}
+                  WHERE rowid % 37 = ${i * 3}`)
+            .run(...((value === null ? [] : [value]) as never[]));
+          expect(hit.changes, `${table}.${column}`).toBeGreaterThan(3);
+        }
+        // Whole pages of them ahead of everything else, at one moment.
+        d.run("UPDATE activity_run_rollups SET started_at = ?, cost_usd = ? WHERE rowid % 3 = 1", [
+          START + 500,
+          BLOB,
+        ]);
+        d.run(
+          "UPDATE activity_turn_lifecycles SET accepted_at = ?, record = ? WHERE rowid % 3 = 1",
+          [START + 500, BLOB],
+        );
+        d.exec("PRAGMA ignore_check_constraints = OFF");
+      },
+      "CHECK constraint failed in activity_run_rollups",
+    );
+    expectDerived(db, "DAMAGED");
+    expectSamePages(db, "DAMAGED");
   });
 
 /** What each list of a reader answers, and every statement it ran. */
@@ -509,6 +566,97 @@ for (const kind of KINDS)
       });
     });
 
+for (const damaged of [0, 3, 25, 1_300])
+  test(`a page past ${damaged} damaged rows of its reader holds the ties behind them, whatever others started (#6944)`, () => {
+    const read = (others: number) => {
+      const db = createUiDb(":memory:");
+      cleanups.push(() => db.close());
+      const at = (i: number) => START - Math.floor(i / 4);
+      db.transaction(() => {
+        for (let i = 0; i < others; i++)
+          for (const broken of [false, true]) {
+            const id = `circe-${broken}-${i}`;
+            lifecycleRow(db, id, "ithaca", START + 9 - (i % 3));
+            clientRow(db, id, "circe");
+            rollupRow(db, id, START + 9 - (i % 3), { session: "ithaca", principal: "circe" });
+            if (!broken) continue;
+            db.query("UPDATE activity_turn_lifecycles SET record = ? WHERE turn_id = ?").run(
+              BLOB,
+              id,
+            );
+            db.query("UPDATE activity_run_rollups SET cost_usd = ? WHERE run_id = ?").run(BLOB, id);
+          }
+        // Her damaged rows are her newest, and tie with the first readable ones.
+        for (let i = 0; i < damaged + 12; i++) {
+          const id = `penelope-${String(i).padStart(4, "0")}`;
+          const when = i < damaged ? START : at(i - damaged);
+          lifecycleRow(db, id, "ithaca", when);
+          clientRow(db, id, "penelope");
+          rollupRow(db, id, when, { session: "ithaca", principal: "penelope", kept: "owner" });
+          if (i >= damaged) continue;
+          db.query("UPDATE activity_turn_lifecycles SET record = ? WHERE turn_id = ?").run(
+            BLOB,
+            id,
+          );
+          db.query("UPDATE activity_run_rollups SET cost_usd = ? WHERE run_id = ?").run(BLOB, id);
+        }
+      })();
+      const recorder = recordStatements(db);
+      const reports: string[] = [];
+      const log = {
+        emit: (record: LogRecord) => void reports.push(String(record.attributes?.error)),
+      };
+      const store = createActivityStore(recorder.db, { writer: "test", log: log as Logger });
+      const visible: VisiblePrincipals = {
+        principals: [{ principalId: "penelope", kind: "owner" }],
+        host: false,
+      };
+      const readable = Array.from(
+        { length: 12 },
+        (_, i) => `penelope-${String(damaged + i).padStart(4, "0")}`,
+      );
+      for (const session of [undefined, "ithaca"])
+        for (const limit of [1, 5, 12, 50]) {
+          const runs = (before?: number) =>
+            readRollupPage(
+              recorder.db,
+              { visible, limit, ...(session ? { session } : {}), ...(before ? { before } : {}) },
+              skippedRows(log as Logger),
+            ).map((run) => run.run_id);
+          expect(runs(), `RUNS_${session}_${limit}`).toEqual(readable.slice(0, limit));
+          // Continued from the first moment: the four tied there are not listed again.
+          expect(runs(START), `RUNS_BEFORE_${session}_${limit}`).toEqual(
+            readable.slice(4, 4 + limit),
+          );
+        }
+      // A turn whose rollup kept its kind, read the same way.
+      for (const session of [undefined, "ithaca"])
+        for (const limit of [1, 5, 12, 50])
+          expect(
+            store.lifecycles(session, limit, visible).map((turn) => turn.turnId),
+            `TURNS_${session}_${limit}`,
+          ).toEqual(readable.slice(0, limit));
+      // Only what the reader's own pages met, and each kind of damage once per reporter.
+      expect(new Set(reports).size, "REPORTED_DAMAGE").toBe(damaged ? 2 : 0);
+      const pages = recorder.statements.filter(({ sql }) => sql.includes("_audience"));
+      return vmSteps(db, pages);
+    };
+    const few = read(2);
+    for (const { rows } of few) expect(rows, "PAGES_ARE_BOUNDED").toBeLessThanOrEqual(500);
+    // 24 pages; each grows, so a run of 1,300 takes a few statements more, not one per row.
+    expect(few.length, "ONE_READ_WHEN_HEALTHY").toBe(damaged ? few.length : 24);
+    expect(few.length, "PAGES_GROW").toBeLessThan(24 * 12);
+    const many = read(900);
+    expect(many.length, "OTHERS_ADD_NO_PAGE").toBe(few.length);
+    many.forEach((page, i) => {
+      expect(page.rows).toBe(few[i]!.rows);
+      expect(
+        Math.abs(page.steps - few[i]!.steps),
+        "OTHERS_DAMAGED_AND_HEALTHY_ROWS_ADD_NO_WORK",
+      ).toBeLessThan(50);
+    });
+  });
+
 test("a pruned login's page takes the same work however many newer turns it has with a kind its reader may not see (#6944)", () => {
   const steps = (others: number) => {
     const db = createUiDb(":memory:");
@@ -534,7 +682,11 @@ test("a pruned login's page takes the same work however many newer turns it has 
     for (const session of [undefined, "ithaca"]) {
       expect(store.lifecycles(session, 3, visible)).toHaveLength(3);
       expect(
-        readRollupPage(recorder.db, { visible, limit: 3, ...(session ? { session } : {}) }),
+        readRollupPage(
+          recorder.db,
+          { visible, limit: 3, ...(session ? { session } : {}) },
+          skippedRows(),
+        ),
       ).toHaveLength(3);
     }
     return vmSteps(
@@ -574,7 +726,9 @@ test("a page of one chat or one job takes the same work however many newer turns
     };
     expect(store.lifecycles("ithaca", 9, visible)).toHaveLength(5);
     for (const filter of [{ session: "ithaca" }, { job: "sync" }])
-      expect(readRollupPage(recorder.db, { visible, limit: 9, ...filter })).toHaveLength(5);
+      expect(
+        readRollupPage(recorder.db, { visible, limit: 9, ...filter }, skippedRows()),
+      ).toHaveLength(5);
     return vmSteps(
       db,
       recorder.statements.filter(({ sql }) => sql.includes("_audience")),

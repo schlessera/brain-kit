@@ -130,12 +130,12 @@ signatures (every public export and the types it is made of)
             sessionId?: string;
             limit?: number;
             visible?: VisiblePrincipals;
-        }): {
+        }, damaged?: (lifecycleId: string) => void): {
             lifecycles: ActivityTurnLifecycle[];
             highWaterSeq: Record<string, number>;
         };
         runPrincipal?(runId: string): RunPrincipal;
-        recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
+        recordedPrincipals?(rows: "rollups" | "lifecycles", totalSince?: number): RunPrincipal[];
         readonly writer: string;
         startSpan(input: StartSpanInput): SpanRow;
         endSpan(spanId: string, input: EndSpanInput): boolean;
@@ -162,7 +162,10 @@ signatures (every public export and the types it is made of)
         runHighWaterSeq(runId: string): number;
         getSpan(spanId: string): SpanRow | null;
         previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
-        openRootSpans(): SpanRow[];
+        openRootSpans(damaged?: (run: {
+            runId: string;
+            sessionId?: string | null;
+        }) => void): SpanRow[];
         runRollup?(runId: string): RunRollupRow | null;
         rollupRun(runId: string): void;
         prune(options: PruneOptions): {

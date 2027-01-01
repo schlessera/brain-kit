@@ -27,7 +27,8 @@ import {
   roadblockEpisodesVisibleTo,
 } from "../governance/roadblock-report.js";
 import {
-  runPrincipalOf,
+  answeredTo,
+  listedTo,
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
@@ -41,9 +42,10 @@ import {
   rowToRunRollup,
   summarizeRollups,
   type AwaitableActivityStore,
-  type RunRollupDbRow,
   type SpanRow,
 } from "./store.js";
+import { runRollupRow } from "./rollup-helpers.js";
+import { skippedRows } from "../db/skipped-rows.js";
 
 /**
  * The turn that calls `query_activity` (#5942): the principal that started
@@ -93,12 +95,11 @@ export function runActivityQuery(
   const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
   const hoursBack = Math.min(Math.max(query.hoursBack ?? 24, 1), 24 * 90);
   const since = Date.now() - hoursBack * 60 * 60 * 1000;
-  /** Whether the reader may read run `runId`: its root's principal's, else its turn's. */
-  const sees = (runId: string) => viewer.sees(runPrincipalOf(store, runId));
+  const skipped = skippedRows(log);
   const running = () =>
     store
       .openRootSpans()
-      .filter((span) => sees(span.runId))
+      .filter((span) => listedTo(viewer, store, span.runId, skipped))
       .map(liveSummary);
 
   switch (query.scope) {
@@ -119,11 +120,11 @@ export function runActivityQuery(
     case "recent": {
       // Chosen before the limit, so another account's runs never crowd the
       // reader's out; each row by its own records, as the REST history list.
-      const rows = readRollupPage(db, {
-        visible: visiblePrincipals(viewer, store, "rollups"),
-        since,
-        limit,
-      }).map(rowToRunRollup);
+      const rows = readRollupPage(
+        db,
+        { visible: visiblePrincipals(viewer, store, "rollups"), since, limit },
+        skipped,
+      ).map(rowToRunRollup);
       return {
         windowHours: hoursBack,
         running: running(),
@@ -155,8 +156,9 @@ export function runActivityQuery(
       // A run this reader may not read is answered as one nobody recorded. Its
       // rows are its root's principal's, its lifecycle its turn's (#5933).
       const unknown = { error: `unknown run ${query.runId}` };
-      const runShown = sees(query.runId);
-      const lifecycleShown = sees(`lifecycle:${query.runId}`);
+      const shown = (runId: string) => answeredTo(viewer, store, runId, skipped, log);
+      const runShown = shown(query.runId);
+      const lifecycleShown = shown(`lifecycle:${query.runId}`);
       if (!runShown && !lifecycleShown) return unknown;
       const lifecycle = lifecycleShown ? (store.lifecycle(query.runId) ?? undefined) : undefined;
       const snapshot = runShown ? store.snapshotRun(query.runId) : null;
@@ -166,9 +168,9 @@ export function runActivityQuery(
         // frozen triple for a finished run without waiting for detail
         // pruning. Explicit nulls (AE3): a still-running run has no rollup
         // yet, and unknown must never read as $0.
-        const rollupRow = db
-          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-          .get(query.runId) as RunRollupDbRow | null;
+        const rollupRow = runRollupRow.maybe(
+          db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(query.runId),
+        );
         const liveRollup = rollupRow ? rowToRunRollup(rollupRow) : null;
         return {
           runId: query.runId,
@@ -199,9 +201,9 @@ export function runActivityQuery(
         };
       }
       const row = runShown
-        ? (db
-            .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-            .get(query.runId) as RunRollupDbRow | null)
+        ? runRollupRow.maybe(
+            db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(query.runId),
+          )
         : null;
       if (!row) return lifecycle ? { runId: query.runId } : unknown;
       const rollup = rowToRunRollup(row);
@@ -231,13 +233,15 @@ export function runActivityQuery(
       // counts every run on the host, so its time is the host owner's (#5933).
       const visible = visibleRows(
         ROLLUP_ROW_PRINCIPAL,
-        visiblePrincipals(viewer, store, "rollups"),
+        visiblePrincipals(viewer, store, "rollups", since),
       );
-      const rows = (
-        db
-          .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)
-          .all(since, ...visible.params) as RunRollupDbRow[]
-      ).map(rowToRunRollup);
+      const rows = runRollupRow
+        .all(
+          db
+            .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)
+            .all(since, ...visible.params),
+        )
+        .map(rowToRunRollup);
       const digest = viewer.sees(HOST_MATERIAL) ? latestActivityDigest(db) : null;
       const summary = summarizeRollups(rows);
       return {

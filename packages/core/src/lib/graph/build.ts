@@ -2,6 +2,22 @@ import type { Database } from "bun:sqlite";
 import Graph from "graphology";
 
 import type { BrokenLinkRecord, GraphEdgeRecord, GraphNodeRecord } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const graphNodeRow = rowShape<GraphNodeRecord>("graph node", {
+  id: number,
+  path: text,
+  title: text,
+  type: text,
+  status: nullable(text),
+  updated: text,
+});
+const linkRow = rowShape("link", {
+  sourceId: number,
+  targetId: nullable(number),
+  target: text,
+  sourcePath: text,
+});
 
 /**
  * The in-memory graph plus everything the precompute needs that the graph
@@ -27,14 +43,16 @@ interface LoadedLinkGraph {
  * what makes their output reproducible across runs of the same corpus.
  */
 export function loadLinkGraph(db: Database): LoadedLinkGraph {
-  const rows = db
-    .prepare(
-      `SELECT id, path, title, type, status, updated
+  const rows = graphNodeRow.all(
+    db
+      .prepare(
+        `SELECT id, path, title, type, status, updated
        FROM documents
        WHERE asset_type = 'markdown'
        ORDER BY id`,
-    )
-    .all() as GraphNodeRecord[];
+      )
+      .all(),
+  );
 
   const graph = new Graph({ type: "directed", multi: false, allowSelfLoops: false });
   const nodes = new Map<number, GraphNodeRecord>();
@@ -44,15 +62,17 @@ export function loadLinkGraph(db: Database): LoadedLinkGraph {
     graph.addNode(String(row.id), { path: row.path });
   }
 
-  const linkRows = db
-    .prepare(
-      `SELECT l.source_id AS sourceId, l.target_id AS targetId, l.target AS target, d.path AS sourcePath
+  const linkRows = linkRow.all(
+    db
+      .prepare(
+        `SELECT l.source_id AS sourceId, l.target_id AS targetId, l.target AS target, d.path AS sourcePath
        FROM links l
        JOIN documents d ON d.id = l.source_id
        WHERE d.asset_type = 'markdown'
        ORDER BY l.source_id, l.target`,
-    )
-    .all() as { sourceId: number; targetId: number | null; target: string; sourcePath: string }[];
+      )
+      .all(),
+  );
 
   const edges: GraphEdgeRecord[] = [];
   const brokenLinks: BrokenLinkRecord[] = [];

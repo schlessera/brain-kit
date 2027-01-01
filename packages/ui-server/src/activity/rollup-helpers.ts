@@ -1,6 +1,13 @@
 /** Pure Activity rollup row mappers and cost aggregation, decoupled from store/env imports. */
 import { isBillingMode, type BillingMode } from "@schlessera/brain-ui-sdk/protocol";
 import type { PrincipalKind } from "../db/principals.js";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
 
 export const SPAN_OUTCOMES = [
   "success",
@@ -16,12 +23,16 @@ export type SpanKind = "turn" | "tool" | "subagent" | "cron";
 export type SpanOrigin = "session" | "cron" | "autonomous" | "compute";
 
 /** Every principal kind; `satisfies` refuses a list that misses one. */
-export const PRINCIPAL_KINDS = Object.keys({
+const PRINCIPAL_KINDS = Object.keys({
   owner: true,
   agent: true,
   ambient: true,
   system: true,
 } satisfies Record<PrincipalKind, true>) as PrincipalKind[];
+
+/** The stored columns that say where a run came from and how it ended. */
+export const spanOrigin = oneOf("session", "cron", "autonomous", "compute");
+export const spanOutcome = nullable(oneOf(...SPAN_OUTCOMES));
 
 export function isPrincipalKind(value: unknown): value is PrincipalKind {
   return PRINCIPAL_KINDS.includes(value as PrincipalKind);
@@ -87,6 +98,33 @@ export interface RunRollupDbRow {
   principal_label: string | null;
   principal_kind: string | null;
 }
+
+export const runRollupRow = rowShape<RunRollupDbRow>("run rollup", {
+  run_id: text,
+  origin: spanOrigin,
+  name: text,
+  session_id: nullable(text),
+  job_name: nullable(text),
+  started_at: number,
+  ended_at: nullable(number),
+  outcome: spanOutcome,
+  duration_ms: nullable(number),
+  span_count: number,
+  input_tokens: nullable(number),
+  output_tokens: nullable(number),
+  cache_read_tokens: nullable(number),
+  cache_creation_tokens: nullable(number),
+  cost_usd: nullable(number),
+  failure_reason: nullable(text),
+  detail_pruned: number,
+  effective_cost_usd: nullable(number),
+  // Text, not a closed set: `rowToRunRollup` reads an unknown mode or kind as unknown.
+  billing_mode: nullable(text),
+  pricing_estimate: nullable(number),
+  principal_id: nullable(text),
+  principal_label: nullable(text),
+  principal_kind: nullable(text),
+});
 
 /** The one snake→camel mapper for rollup rows — every reader shares it. */
 export function rowToRunRollup(r: RunRollupDbRow): RunRollupRow {
