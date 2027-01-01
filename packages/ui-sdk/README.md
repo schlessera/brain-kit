@@ -1,8 +1,10 @@
 # @schlessera/brain-ui-sdk
 
-The contract layer between an brain-kit chat UI and the agent that powers it.
+The contract layer between a brain-kit chat UI and the agent that powers it.
 Everything a host, a backend, or a client needs to agree on lives here — and
 nothing else does: no HTTP framework, no UI, no model vendor.
+
+## Public code entry points
 
 ```
 @schlessera/brain-ui-sdk            → ENV_VARS and module-settings descriptors
@@ -13,6 +15,7 @@ nothing else does: no HTTP framework, no UI, no model vendor.
 @schlessera/brain-ui-sdk/server     → AgentBackend / SpeechProvider seams, transcript store
 @schlessera/brain-ui-sdk/testing    → published AgentBackend contract test harness
 @schlessera/brain-ui-sdk/client     → tool-renderer + AsrClient registries (React peer)
+@schlessera/brain-ui-sdk/render     → experimental static renderer registry for use without React or the DOM
 @schlessera/brain-ui-sdk/share-target → Web Share Target service-worker handler
 @schlessera/brain-ui-sdk/push-handlers → web-push service-worker handlers
 @schlessera/brain-ui-sdk/sw-policy   → default service-worker route/cache policy
@@ -23,6 +26,11 @@ on `./protocol` and `./tool-contracts`
 ([migration](../../docs/integration-contract/package-api.md#protocol-and-tool-contract-names-have-one-entry-2529)).
 Server bundles never touch client code, and only `./client` uses the `react`
 peer dependency.
+
+`./package.json` exposes the package metadata. The `./internal` entry and its
+subpaths (`./internal/backend`, `./internal/client`, `./internal/env`,
+`./internal/failure-classes` and `./internal/safety`) have no compatibility
+guarantee.
 
 ## The wire protocol (`./protocol`)
 
