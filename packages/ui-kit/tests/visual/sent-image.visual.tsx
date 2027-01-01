@@ -86,7 +86,7 @@ for (const width of [320, 1280])
       await at(width, theme);
       const main = document.querySelector("main")!;
       expect(document.documentElement.scrollWidth).toBe(width);
-      const buttons = [...main.querySelectorAll<HTMLElement>("[role=button]")];
+      const buttons = [...main.querySelectorAll<HTMLElement>("button, [role=button]")];
       expect(buttons).toHaveLength(6);
       for (const button of buttons) {
         const { width: w, height: h } = button.getBoundingClientRect();

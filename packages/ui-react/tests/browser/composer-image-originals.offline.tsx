@@ -502,9 +502,9 @@ test("a held image restored after a reload is sent with its preview; one that ca
   });
   await expect.poll(() => s.bubbles().length, { timeout: 5_000 }).toBe(1);
   const send = () =>
-    [
-      ...s.bubbles()[0]!.querySelectorAll<HTMLElement>('[data-snapshot-actions] [role="button"]'),
-    ].find((b) => b.textContent?.startsWith("Send"))!;
+    [...s.bubbles()[0]!.querySelectorAll<HTMLElement>("[data-snapshot-actions] button")].find((b) =>
+      b.textContent?.startsWith("Send"),
+    )!;
   const announced = () => document.querySelector("[data-snapshot-announcement]")!.textContent;
   expect(s.messages()).toHaveLength(0);
   send().click();
@@ -540,9 +540,7 @@ test("Send again with an original that is gone says why, and Check still settles
   const s = await mount(fixture);
   const buttons = () =>
     [
-      ...(s
-        .bubbles()[0]
-        ?.querySelectorAll<HTMLElement>('[data-snapshot-actions] [role="button"]') ?? []),
+      ...(s.bubbles()[0]?.querySelectorAll<HTMLElement>("[data-snapshot-actions] button") ?? []),
     ].map((b) => ({ b, name: b.textContent ?? "" }));
   const again = () => buttons().find(({ name }) => name.startsWith("Send again"))?.b;
   await expect.poll(() => again() !== undefined, { timeout: 5_000 }).toBe(true);

@@ -490,13 +490,11 @@ describe("a sent image and its original", () => {
     );
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"], dialog[open]');
   const acts = () =>
-    [...(dialog()?.querySelectorAll<HTMLElement>('[role="button"]') ?? [])]
+    [...(dialog()?.querySelectorAll<HTMLElement>("button") ?? [])]
       .map((b) => b.textContent!)
       .filter((text) => text.endsWith("original"));
   const act = (name: string) =>
-    [...dialog()!.querySelectorAll<HTMLElement>('[role="button"]')].find(
-      (b) => b.textContent === name,
-    )!;
+    [...dialog()!.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === name)!;
 
   for (const width of [320, 1280])
     for (const theme of ["dark", "light"])
