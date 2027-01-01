@@ -3793,7 +3793,8 @@ It limits resolved incoming sources to 200, reads index metadata only, and refus
 a symlinked index. Zero observed sources never establishes that a file is unused.
 Its [complete API specification](../content-index-queries.md) is part of this
 contract: signatures/reachable exports, validation/defaults/caps/order,
-detached result and safe error envelopes, feature compatibility, read-only
+detached result and safe error envelopes, including `corrupt_index` for an
+[invalid stored value](../content-index-queries.md#invalid-stored-values), feature compatibility, read-only
 per-operation snapshot lifetime and replacement behavior. Ordinary conditional
 exports ship TypeScript source, JavaScript and declarations from the same build.
 Supported result/behavior additions ship in a minor; changes follow this file's

@@ -535,6 +535,18 @@ export "./internal/safe-path" (./src/safe-path.ts)
   resolveContained
   resolveContainedSync
 
+export "./internal/sqlite-rows" (./src/sqlite-rows.ts)
+  type Column
+  type RowOf
+  type RowShape
+  RowShapeError
+  blob
+  nullable
+  number
+  oneOf
+  rowShape
+  text
+
 export "./internal/taint-trust" (./src/taint-trust.ts)
   TRUST_LIMITS
   TRUST_RUNTIME_CAPABILITIES

@@ -9,6 +9,9 @@ import { resolve } from "path";
 
 import { getMarkdownFiles } from "../indexer/scan.js";
 import type { Taxonomy } from "../taxonomy.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const indexedAtRow = rowShape("index time", { path: text, indexed_at: text });
 
 interface IndexStaleness {
   /** Markdown files newer than their index row, missing from the index, or indexed and since deleted. */
@@ -23,9 +26,9 @@ interface IndexStaleness {
  * indexed, or is indexed but no longer on disk.
  */
 export function indexStaleness(db: Database, root: string, taxonomy: Taxonomy): IndexStaleness {
-  const rows = db
-    .prepare("SELECT path, indexed_at FROM documents WHERE asset_type = 'markdown'")
-    .all() as { path: string; indexed_at: string }[];
+  const rows = indexedAtRow.all(
+    db.prepare("SELECT path, indexed_at FROM documents WHERE asset_type = 'markdown'").all(),
+  );
   const indexed = new Map(rows.map((r) => [r.path, Date.parse(r.indexed_at)]));
 
   let stale = 0;

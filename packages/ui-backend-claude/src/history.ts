@@ -17,7 +17,7 @@ import type {
   TurnFailure,
 } from "@schlessera/brain-ui-sdk";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk";
-import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
+import { setNativeMessageIdentity, type BackendLogFn } from "@schlessera/brain-ui-sdk/server";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 import {
   listArchivedSessions,
@@ -29,6 +29,7 @@ import { hostRefusal } from "./host-refusal.js";
 import { usageLimitText } from "./usage-limit.js";
 import { statusFromText } from "./stream-adapter.js";
 import { taskNotificationMessages } from "./task-notification-history.js";
+import { readTranscriptEntries } from "./transcript-entries.js";
 
 /**
  * Session list + transcript reader backed by the Claude Agent SDK's native
@@ -44,6 +45,7 @@ export interface HistoryDeps {
   getSessionMessagesFn?: typeof sdkGetSessionMessages;
   /** Explicitly retired sessions (#3229): never listed, read or restored. */
   retirement?: Pick<SessionRetirement, "filter" | "hold" | "isRetired">;
+  log?: BackendLogFn;
 }
 
 export interface History {
@@ -55,6 +57,7 @@ export function createHistory(deps: HistoryDeps): History {
   const listSessionsFn = deps.listSessionsFn ?? sdkListSessions;
   const getSessionMessagesFn = deps.getSessionMessagesFn ?? sdkGetSessionMessages;
   const dir = deps.brainPath;
+  const archive = { brainPath: dir, env: deps.env };
 
   async function listSessions(): Promise<ChatSession[]> {
     let sdkSessions: Awaited<ReturnType<typeof sdkListSessions>>;
@@ -88,7 +91,7 @@ export function createHistory(deps: HistoryDeps): History {
     // Archive trouble degrades to the live list, as SDK trouble does above.
     let archived: ReturnType<typeof listArchivedSessions> = [];
     try {
-      archived = listArchivedSessions(deps);
+      archived = listArchivedSessions(archive);
     } catch (error) {
       console.warn("Claude transcript archive listing failed", error);
     }
@@ -113,7 +116,7 @@ export function createHistory(deps: HistoryDeps): History {
     const release =
       deps.retirement && isSessionId(sessionId) ? deps.retirement.hold(sessionId) : undefined;
     try {
-      if (isSessionId(sessionId)) restoreArchivedSession(sessionId, deps);
+      if (isSessionId(sessionId)) restoreArchivedSession(sessionId, archive);
       const root = dirname(dirname(transcriptPaths(dir, deps.env).live));
       const history = await buildSessionHistory(
         sessionId,
@@ -121,6 +124,7 @@ export function createHistory(deps: HistoryDeps): History {
         dir,
         deps.env,
         sessionReplay(root, dir, sessionId).texts(),
+        deps.log,
       );
       return deps.retirement?.isRetired(sessionId) ? [] : history;
     } finally {
@@ -144,8 +148,19 @@ export async function buildSessionHistory(
   dir: string,
   env?: Record<string, string | undefined>,
   displayText: (id: string, part: number, text: string) => string = (_id, _part, text) => text,
+  log?: BackendLogFn,
 ): Promise<SessionHistoryMessage[]> {
-  const history = await getSessionMessagesFn(sessionId, { dir });
+  const { entries: history, skipped } = readTranscriptEntries(
+    await getSessionMessagesFn(sessionId, { dir }),
+  );
+  if (skipped.size > 0)
+    log?.(
+      "warn",
+      `chat history left out transcript content it cannot read: ${[...skipped]
+        .map(([what, count]) => `${what} (${count})`)
+        .join(", ")}`,
+      { "session.id": sessionId },
+    );
   const taskNotices = taskNotificationMessages(dir, sessionId, env);
 
   const context = claudePromptContext(dir, sessionId);
@@ -155,38 +170,23 @@ export async function buildSessionHistory(
   const results = pairToolResults<SessionHistoryMessage["toolCalls"][number]>();
 
   for (const entry of history) {
-    const content = messageContent(entry);
+    const { content } = entry;
 
     if (entry.type === "user") {
-      if (Array.isArray(content))
-        for (const block of content) {
-          if (!isBlock(block) || block.type !== "tool_result" || !block.tool_use_id) continue;
-          // Replay joins the blocks as the live stream did (stream-adapter.ts).
-          const output = Array.isArray(block.content)
-            ? textOfParts(block.content, "\n")
-            : typeof block.content === "string"
-              ? block.content
-              : "";
-          results.result(block.tool_use_id, {
-            output,
-            isError: (block.is_error ?? false) as boolean,
-          });
-        }
+      for (const block of entry.blocks) {
+        if (block?.type !== "tool_result") continue;
+        // Replay joins the blocks as the live stream did (stream-adapter.ts).
+        const output = Array.isArray(block.content)
+          ? textOfParts(block.content, "\n")
+          : (block.content ?? "");
+        results.result(block.tool_use_id, { output, isError: block.is_error ?? false });
+      }
       // Runtime notifications have their own native entries, even when they
       // appear prepended to a prompt after consecutive-user folding below.
       if (taskNotices.get(entry.uuid) === JSON.stringify(entry.message)) continue;
-      const wire = Array.isArray(content)
-        ? textOfParts(content, "")
-        : typeof content === "string"
-          ? content
-          : "";
-      const text = (userText ??= context.userTexts())(
-        String((entry as { uuid?: unknown }).uuid ?? ""),
-        wire,
-      );
-      const attachmentCount = Array.isArray(content)
-        ? content.filter((b) => isBlock(b) && b.type === "image").length
-        : 0;
+      const wire = typeof content === "string" ? content : textOfParts(content, "");
+      const text = (userText ??= context.userTexts())(entry.uuid, wire);
+      const attachmentCount = entry.blocks.filter((block) => block?.type === "image").length;
       // A prompt the chat does not show still starts a turn.
       if (wire || attachmentCount > 0) results.prompt();
       if (!text && attachmentCount === 0) continue;
@@ -214,7 +214,7 @@ export async function buildSessionHistory(
       // The runtime's own API-error message: the failure that ended the
       // turn, not something the model said. It lands on the assistant
       // message it ended, after any partial answer, as the live frame did.
-      const failure = apiErrorFailure((entry as { message?: unknown }).message, content);
+      const failure = apiErrorFailure(entry.message, content);
       if (failure) {
         let last = messages[messages.length - 1];
         if (last?.role === "assistant") {
@@ -232,7 +232,7 @@ export async function buildSessionHistory(
       // not something the model said (#3356). Like a failure, it lands on the
       // assistant message it ended, after any partial answer, and the same
       // notice observed again there is shown once.
-      const notice = runtimeNotice((entry as { message?: unknown }).message, content);
+      const notice = runtimeNotice(entry.message, content);
       if (notice) {
         const last = messages[messages.length - 1];
         if (last?.role === "assistant") {
@@ -267,23 +267,23 @@ export async function buildSessionHistory(
         }
       };
 
-      // A block that is not an object is skipped; indices stay the transcript's own.
-      for (const [index, block] of content.entries()) {
-        if (!isBlock(block)) continue;
+      // An unreadable block is skipped; indices stay the transcript's own.
+      for (const [index, block] of entry.blocks.entries()) {
+        if (!block) continue;
         if (block.type === "thinking" && block.thinking) {
-          thinking += block.thinking as string;
-          pushText("thinking", block.thinking as string);
+          thinking += block.thinking;
+          pushText("thinking", block.thinking);
         }
         if (block.type === "text" && block.text) {
-          const displayed = displayText(entry.uuid, index, block.text as string);
+          const displayed = displayText(entry.uuid, index, block.text);
           text += displayed;
           pushText("text", displayed);
         }
         if (block.type === "tool_use") {
           const call = {
-            id: block.id as string,
-            name: block.name as string,
-            input: (block.input ?? {}) as Record<string, unknown>,
+            id: block.id,
+            name: block.name,
+            input: block.input ?? {},
             // `results` fills these when the result is read.
             output: undefined,
             isError: undefined,
@@ -331,13 +331,6 @@ const SYNTHETIC_MODEL = "<synthetic>";
 /** A transcript content block; anything else in a content array is skipped, never dereferenced. */
 function isBlock(block: unknown): block is Record<string, unknown> {
   return typeof block === "object" && block !== null;
-}
-/** The entry's `message.content`, read without assuming either is an object. */
-function messageContent(entry: unknown): unknown {
-  const message = (entry as { message?: unknown }).message;
-  return typeof message === "object" && message !== null
-    ? (message as { content?: unknown }).content
-    : undefined;
 }
 
 /**
