@@ -250,6 +250,38 @@ function loadMigrations(migrationsDir: string, files: readonly string[]): Loaded
   return loaded;
 }
 
+/** What SQLite skips before a statement: whitespace, comments, empty statements. */
+const BETWEEN_STATEMENTS = /^(?:[ \t\n\f\r\uFEFF;]|--[^\n]*(?:\n|$)|\/\*[\s\S]*?(?:\*\/|$))+/;
+
+/**
+ * Run every statement of a migration file, stopping at the first that fails.
+ *
+ * `database.exec(sql)` does not stop: before Bun 1.4.4 it drops the runtime
+ * error of every statement except one that ends the text, so a failed copy
+ * went on to drop its source table and was recorded as applied (#6916).
+ *
+ * SQLite decides where each statement ends. `prepare` compiles the first one
+ * and `toString` returns exactly the text it compiled, so quotes, comments and
+ * trigger bodies are never split here. Anything it does not return verbatim
+ * (a bind parameter), or cannot compile, refuses the file. The caller's
+ * transaction then rolls the whole file back.
+ */
+function runMigrationSql(database: Database, sql: string): void {
+  let rest = sql.replace(BETWEEN_STATEMENTS, "");
+  while (rest) {
+    const statement = database.prepare(rest);
+    try {
+      const text = statement.toString();
+      if (!text || !rest.startsWith(text))
+        throw new Error("A migration statement could not be read back; use no bind parameters.");
+      statement.run();
+      rest = rest.slice(text.length).replace(BETWEEN_STATEMENTS, "");
+    } finally {
+      statement.finalize();
+    }
+  }
+}
+
 function runMigrations(database: Database, log?: Logger) {
   // Ensure _migrations table exists
   database.exec(`
@@ -315,7 +347,7 @@ function runMigrations(database: Database, log?: Logger) {
             const uiSchema = entry.journal
               ? (schemaVersion.get() as { schema_version: number }).schema_version
               : 0;
-            database.exec(entry.sql);
+            runMigrationSql(database, entry.sql);
             if (
               entry.journal &&
               (schemaVersion.get() as { schema_version: number }).schema_version !== uiSchema
@@ -354,7 +386,7 @@ function runMigrations(database: Database, log?: Logger) {
         const uiSchema = (
           database.query("PRAGMA main.schema_version").get() as { schema_version: number }
         ).schema_version;
-        database.exec(sql);
+        runMigrationSql(database, sql);
         // A journal migration commits with its receipt only if it stays in the journal file.
         if (
           journal &&
