@@ -1,11 +1,15 @@
 import { BackendRequestError, textParts } from "@schlessera/brain-ui-sdk/server";
-import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/internal/worker-runtime";
+import { WORKER_SCRATCH } from "@schlessera/brain-host-runtime/worker";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { z } from "zod";
 import type { Readable, Writable } from "node:stream";
+import type { FileEntry } from "@earendil-works/pi-coding-agent";
+import type { PiWorkerInference } from "./autonomous-envelope.js";
+import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
+import type { PiRelayedInference } from "./host-inference.js";
 import { MAX_OUTPUT_BYTES } from "./tool-kit.js";
 
 // Internal protocol. A worker can propose inputs, never a decision or authority.
@@ -37,9 +41,9 @@ export class SessionTooLargeError extends BackendRequestError {
  * once in place so the host can also size the snapshot it already holds.
  */
 export function checkSessionSize(
-  head: { type: string },
+  head: PiWorkerInitHead,
   entries: readonly unknown[] | undefined,
-  state: { agentFiles: Record<string, string> },
+  state: PiWorkerInitState,
 ): {
   json: string;
   snapshotBytes: number;
@@ -58,6 +62,11 @@ export function checkSessionSize(
     snapshotBytes: history ? snapshotFrameBytes([]) - 2 + Buffer.byteLength(history) : 0,
     observation: { usedBytes, allowanceBytes: PI_PIPE_MAX_BYTES, observedAt: Date.now() },
   };
+}
+/** The `init` line: what admission measured, and the note known only once the worker has launched. */
+export function initLine(json: string, sandboxNote: string): string {
+  const note: Required<Pick<PiWorkerInit, "sandboxNote">> = { sandboxNote };
+  return `${json.slice(0, -1)},${JSON.stringify(note).slice(1)}\n`;
 }
 const input = z.record(z.string(), z.unknown());
 const id = z.number().int().positive();
@@ -243,6 +252,123 @@ export const piWorkerMessage = z.discriminatedUnion("type", [
     .strict(),
 ]);
 export type PiWorkerMessage = z.infer<typeof piWorkerMessage>;
+
+/**
+ * A value of host type `T` that crosses the pipe whole. The schema checks only
+ * the fields the worker cannot start without, and reports them by path.
+ */
+const carried = <T>(required: z.ZodType) =>
+  z.custom<T>().superRefine((value, ctx) => {
+    for (const issue of required.safeParse(value).error?.issues ?? [])
+      ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+  });
+type PromptOptions = NonNullable<Parameters<PiSessionLike["prompt"]>[1]>;
+const promptOptions = carried<PromptOptions>(
+  z.object({
+    images: z.array(z.object({ type: z.literal("image"), data: text, mimeType: text })).optional(),
+    streamingBehavior: z.enum(["steer", "followUp"]).optional(),
+  }),
+);
+const workerInit = z
+  .object({
+    type: z.literal("init"),
+    governed: z.boolean(),
+    /** The worker reads its turn's data tree at `WORKER_DATA_ROOT` (#2848). */
+    dataTree: z.boolean(),
+    sharedLock: z.boolean(),
+    backend: carried<
+      Pick<
+        CreatePiBackendOptions,
+        "exec" | "brainPath" | "profiles" | "model" | "loadExtensions" | "systemPromptAppend"
+      >
+    >(z.object({ brainPath: text })),
+    env: carried<SessionEnv>(z.object({ caps: input })),
+    /** Names, never values, the operator admitted; the worker's environment holds what is set of them. */
+    admittedEnv: z.array(text).optional(),
+    sessionId: text,
+    resume: z.boolean(),
+    /** Pi's own session loader judges each entry: one odd entry must not close a saved chat. */
+    entries: carried<FileEntry[]>(z.array(z.unknown())).optional(),
+    profileId: text.optional(),
+    agentFiles: z.record(z.string(), z.string()),
+    fixedAppend: text.optional(),
+    cachedNpmModules: text.optional(),
+    /** Present for an autonomous turn: pi reaches inference only through the relay socket. */
+    inference: carried<PiWorkerInference>(
+      z.object({ provider: text, basePath: text, placeholder: text }),
+    ).optional(),
+    /** Present for a governed or strict turn on the turn proxy: the host holds the credential (#1665). */
+    relayed: carried<PiRelayedInference>(
+      z.object({
+        provider: text,
+        basePath: text,
+        socket: text,
+        credential: input,
+        providerConfig: input,
+      }),
+    ).optional(),
+    /** Rendered by the server from this worker's resolved mounts (#1626). */
+    sandboxNote: text.optional(),
+  })
+  .strict();
+const serverToWorkerMessage = z.discriminatedUnion("type", [
+  workerInit,
+  z
+    .object({
+      type: z.literal("answer"),
+      id,
+      value: z.unknown().optional(),
+      error: text.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("thinking"),
+      level: carried<NonNullable<PiSessionLike["thinkingLevel"]>>(text),
+    })
+    .strict(),
+  z.object({ type: z.literal("abort") }).strict(),
+  z.object({ type: z.literal("prompt"), text, options: promptOptions.optional() }).strict(),
+  z.object({ type: z.literal("followUp"), text, options: promptOptions.optional() }).strict(),
+]);
+export type ServerToWorkerMessage = z.infer<typeof serverToWorkerMessage>;
+export type PiWorkerInit = z.infer<typeof workerInit>;
+/** Names every field, so leaving one out of the server's construction does not compile. */
+type Named<T> = { [K in keyof Required<T>]: T[K] };
+/** The `init` fields written after the transcript. */
+export type PiWorkerInitState = Named<
+  Pick<
+    PiWorkerInit,
+    "profileId" | "agentFiles" | "fixedAppend" | "cachedNpmModules" | "inference" | "relayed"
+  >
+>;
+/** The `init` fields written before the transcript: every one no later step adds. */
+export type PiWorkerInitHead = Named<
+  Omit<PiWorkerInit, keyof PiWorkerInitState | "entries" | "sandboxNote">
+>;
+
+/** The server sent a frame this worker cannot read. Names the fields, never their values. */
+export class PiServerFrameError extends Error {
+  constructor(type: unknown, fields: readonly string[]) {
+    const known = serverToWorkerMessage.options.some((o) => o.shape.type.value === type);
+    super(
+      known
+        ? `Pi worker refused a malformed ${String(type)} message from the server: ${fields.join(", ")}`
+        : "Pi worker refused an unknown message from the server",
+    );
+    this.name = "PiServerFrameError";
+  }
+}
+
+/** Checks one server frame. Returns the frame itself: a resumed transcript is never copied or rewritten. */
+export function parseServerMessage(raw: unknown): ServerToWorkerMessage {
+  const parsed = serverToWorkerMessage.safeParse(raw);
+  if (parsed.success) return raw as ServerToWorkerMessage;
+  const fields = parsed.error.issues.map((issue) =>
+    issue.code === "unrecognized_keys" ? "unknown field" : issue.path.join(".") || "frame",
+  );
+  throw new PiServerFrameError(isPlainObject(raw) ? raw.type : undefined, [...new Set(fields)]);
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;

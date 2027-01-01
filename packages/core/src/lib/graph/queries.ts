@@ -16,6 +16,32 @@ import {
   type Walk,
 } from "./reader.js";
 import type { GraphDirection, GraphEdgeRecord, GraphQueryNode, GraphSubgraph } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const documentRow = rowShape<DocumentRow>("document", {
+  id: number,
+  path: text,
+  title: text,
+  type: text,
+  updated: text,
+});
+const metricsRow = rowShape<MetricsRow>("graph metrics", {
+  document_id: number,
+  in_degree: number,
+  out_degree: number,
+  component: number,
+  pagerank: number,
+  community: nullable(number),
+});
+const positionRow = rowShape("layout position", { id: number, x: number, y: number });
+const communityRow = rowShape("community", {
+  community: number,
+  size: number,
+  label: nullable(text),
+  topTerms: nullable(text),
+});
+const countRow = rowShape("count", { n: number });
+const metadataRow = rowShape("index metadata", { value: text });
 
 export { DEFAULT_STALE_DAYS } from "./reader.js";
 
@@ -58,12 +84,14 @@ function cliReader(db: Database): GraphReader {
 function openGraph(db: Database): CliGraph {
   const reader = cliReader(db);
   const docs = new Map<number, DocumentRow>();
-  const rows = db
-    .prepare(
-      `SELECT d.id AS id, d.path AS path, d.title AS title, d.type AS type, d.updated AS updated
+  const rows = documentRow.all(
+    db
+      .prepare(
+        `SELECT d.id AS id, d.path AS path, d.title AS title, d.type AS type, d.updated AS updated
        FROM documents d WHERE ${reader.scope} ORDER BY d.id`,
-    )
-    .all() as DocumentRow[];
+      )
+      .all(),
+  );
   for (const row of rows) docs.set(row.id, row);
   const links = reader.links();
   return { reader, docs, out: links.out, in: links.in, edges: links.edges };
@@ -71,7 +99,7 @@ function openGraph(db: Database): CliGraph {
 
 function loadMetrics(graph: CliGraph): Map<number, MetricsRow> {
   const metrics = new Map<number, MetricsRow>();
-  for (const row of graph.reader.derived<MetricsRow>("SELECT * FROM graph_metrics")) {
+  for (const row of graph.reader.derived(metricsRow, "SELECT * FROM graph_metrics")) {
     metrics.set(row.document_id, row);
   }
   return metrics;
@@ -79,7 +107,8 @@ function loadMetrics(graph: CliGraph): Map<number, MetricsRow> {
 
 function loadLayout(graph: CliGraph, mode = "clusters"): Map<number, { x: number; y: number }> {
   const layout = new Map<number, { x: number; y: number }>();
-  const rows = graph.reader.derived<{ id: number; x: number; y: number }>(
+  const rows = graph.reader.derived(
+    positionRow,
     "SELECT document_id AS id, x, y FROM graph_layouts WHERE mode = ?",
     [mode],
   );
@@ -307,12 +336,8 @@ interface GraphStats {
 export function getGraphStats(db: Database): GraphStats {
   const reader = cliReader(db);
   const communities = reader
-    .derived<{
-      community: number;
-      size: number;
-      label: string | null;
-      topTerms: string | null;
-    }>(
+    .derived(
+      communityRow,
       "SELECT community, size, label, top_terms AS topTerms FROM graph_communities ORDER BY size DESC, community ASC",
     )
     .map((row) => ({
@@ -322,7 +347,7 @@ export function getGraphStats(db: Database): GraphStats {
       topTerms: parseJsonArray(row.topTerms),
     }));
 
-  const count = (sql: string): number => reader.derived<{ n: number }>(sql)[0]?.n ?? 0;
+  const count = (sql: string): number => reader.derived(countRow, sql)[0]?.n ?? 0;
 
   const algoRaw = getGraphMetaValue(db, "graph_algo");
   let algo: unknown = null;
@@ -361,8 +386,8 @@ function parseJsonArray(raw: string | null): string[] {
 }
 
 function getGraphMetaValue(db: Database, key: string): string | null {
-  const row = db.prepare("SELECT value FROM index_metadata WHERE key = ?").get(key) as {
-    value: string;
-  } | null;
+  const row = metadataRow.maybe(
+    db.prepare("SELECT value FROM index_metadata WHERE key = ?").get(key),
+  );
   return row?.value ?? null;
 }

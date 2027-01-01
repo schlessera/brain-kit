@@ -14,6 +14,9 @@ import {
 import { procedureCaller } from "../db/write-worker.js";
 import { inboxWriter } from "./write-runtime.js";
 import * as writes from "./interactive-share-writes.js";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const filingResultRow = rowShape("filing receipt", { result_json: nullable(text) });
 
 export function createInteractiveShares(db: Database, root: string) {
   const call = procedureCaller(db, writes, { root }, inboxWriter(db));
@@ -128,9 +131,13 @@ export function createInteractiveShares(db: Database, root: string) {
       // The worker re-reads every receipt and verifies the bytes under the lock.
       if (assertVisible)
         for (const id of input.receiptIds) {
-          const row = db
-            .query("SELECT result_json FROM inbox_share_applications WHERE id = ? AND item_id = ?")
-            .get(id, initial.item_id) as { result_json: string | null } | null;
+          const row = filingResultRow.maybe(
+            db
+              .query(
+                "SELECT result_json FROM inbox_share_applications WHERE id = ? AND item_id = ?",
+              )
+              .get(id, initial.item_id),
+          );
           const receipt = row?.result_json
             ? (JSON.parse(row.result_json) as BrainApplicationResult)
             : null;

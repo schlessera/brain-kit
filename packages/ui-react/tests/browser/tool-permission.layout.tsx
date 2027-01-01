@@ -167,14 +167,18 @@ for (const width of [320, 1280])
           expect(card.scrollWidth, "complete permission record fits").toBeLessThanOrEqual(
             card.clientWidth + 1,
           );
-          for (const button of card.querySelectorAll<HTMLElement>('[role="button"]'))
+          for (const button of card.querySelectorAll<HTMLElement>('button, [role="button"]'))
             expect(
               button.getBoundingClientRect().height,
               "permission decision target",
             ).toBeGreaterThanOrEqual(44);
         }
-        expect(host.querySelectorAll('[role="button"][aria-label="Allow"]')).toHaveLength(2);
-        expect(host.querySelectorAll('[role="button"][aria-label="Deny"]')).toHaveLength(2);
+        expect(
+          host.querySelectorAll(':is(button, [role="button"])[aria-label="Allow"]'),
+        ).toHaveLength(2);
+        expect(
+          host.querySelectorAll(':is(button, [role="button"])[aria-label="Deny"]'),
+        ).toHaveLength(2);
         expect(requests).toEqual([]);
         await commands.formViewport(width, Math.ceil(host.scrollHeight) + 32);
         await page.viewport(width, Math.ceil(host.scrollHeight) + 32);

@@ -38,17 +38,21 @@ export "." (./src/index.ts)
   type ScrapeClientOptions
   type ScrapeContext
   type ScrapeEnv
+  Semaphore
   type SiteAdapter
   type SiteSelectors
   createBrowserSession
   extractCards
   extractJsonLd
+  hostOf
   itemListEntries
   jsonLdByType
   jsonLdNodes
   ok
   parseHtml
   parseRssItems
+  parseRssItemsDecoded
+  parseRssItemsWithHtmlDescription
   partial
   resolveEnv
   runAdapters
@@ -56,8 +60,6 @@ export "." (./src/index.ts)
 
 export "./internal" (./src/internal.ts)
   DEFAULT_USER_AGENT
-  Semaphore
-  hostOf
 
 export "./package.json" (./package.json) [asset]
 
@@ -275,6 +277,12 @@ signatures (every public export and the types it is made of)
         noSandbox: boolean;
         respectRobots: boolean;
     }
+  Semaphore (packages/scrape/src/browser/semaphore.ts)
+    export class Semaphore {
+        constructor(slots: number, maxQueue?: number);
+        acquire(timeoutMs?: number): Promise<() => void>;
+        close(): void;
+    }
   SiteAdapter (packages/scrape/src/adapter/types.ts)
     export interface SiteAdapter<T> {
         readonly id: string;
@@ -296,6 +304,8 @@ signatures (every public export and the types it is made of)
     export function extractCards($: CheerioAPI, selectors: SiteSelectors, pageUrl: string): Array<Record<string, string>>;
   extractJsonLd (packages/scrape/src/parse/jsonld.ts)
     export function extractJsonLd(html: string): JsonLdExtraction;
+  hostOf (packages/scrape/src/politeness/rate-limit.ts)
+    export function hostOf(url: string): string;
   itemListEntries (packages/scrape/src/parse/jsonld.ts)
     export function itemListEntries(node: JsonLdNode): JsonLdNode[];
   jsonLdByType (packages/scrape/src/parse/jsonld.ts)
@@ -308,6 +318,10 @@ signatures (every public export and the types it is made of)
     export function parseHtml(html: string): CheerioAPI;
   parseRssItems (packages/scrape/src/parse/feed.ts)
     export function parseRssItems(xml: string): FeedItem[];
+  parseRssItemsDecoded (packages/scrape/src/parse/feed.ts)
+    export function parseRssItemsDecoded(xml: string): FeedItem[];
+  parseRssItemsWithHtmlDescription (packages/scrape/src/parse/feed.ts)
+    export function parseRssItemsWithHtmlDescription(xml: string): FeedItem[];
   partial (packages/scrape/src/adapter/types.ts)
     export function partial<T>(items: T[], error: unknown, cursor?: string): AdapterResult<T>;
   resolveEnv (packages/scrape/src/config/env.ts)

@@ -9,6 +9,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import { runJob } from "../src/cron/run-job.js";
 import { createUiDb } from "../src/db/client.js";
 import { parseModuleGitHubWrites } from "../src/github/module-relay.js";
@@ -65,17 +66,22 @@ test("a job granted a GitHub repository reaches its API through the run's relay,
     launch: async (execution: BrainExecution) => {
       launched.push(execution);
       const socket = join(execution.githubRelay!, "github.sock");
-      for (const [method, path, body] of [
-        ["GET", "/repos/ithaca/watchtower/issues", undefined],
-        ["POST", "/repos/ithaca/watchtower/issues/7/comments", { body: "Why closed?" }],
-      ] as const) {
-        const response = await fetch(`http://localhost${path}`, {
-          method,
-          unix: socket,
-          ...(body ? { body: JSON.stringify(body) } : {}),
-        } as RequestInit);
-        statuses.push(response.status);
-        await response.arrayBuffer();
+      const revoke = registerFixtureSocket(socket);
+      try {
+        for (const [method, path, body] of [
+          ["GET", "/repos/ithaca/watchtower/issues", undefined],
+          ["POST", "/repos/ithaca/watchtower/issues/7/comments", { body: "Why closed?" }],
+        ] as const) {
+          const response = await fetch(`http://localhost${path}`, {
+            method,
+            unix: socket,
+            ...(body ? { body: JSON.stringify(body) } : {}),
+          } as RequestInit);
+          statuses.push(response.status);
+          await response.arrayBuffer();
+        }
+      } finally {
+        revoke();
       }
       return finished();
     },

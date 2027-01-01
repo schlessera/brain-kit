@@ -712,6 +712,7 @@ export "." (./src/index.ts)
   githubHref
   googleActionWords
   googleApprovalKeys
+  googleOperationModes
   googleOperationWords
   googleUnknownCount
   invisibleSegments
@@ -1167,9 +1168,9 @@ signatures (every public export and the types it is made of)
   BrandRaster (packages/ui-kit/src/brand.ts)
     export type BrandRaster = (typeof BRAND_RASTERS)[number];
   Button (packages/ui-kit/src/primitives/Button.tsx)
-    export function Button(p: ButtonProps): import("react").JSX.Element;
+    const Button: import("react").ForwardRefExoticComponent<ButtonProps & import("react").RefAttributes<HTMLButtonElement>>;
   ButtonProps (packages/ui-kit/src/primitives/Button.tsx)
-    export interface ButtonProps {
+    export type ButtonProps = {
         label?: string;
         tone?: ButtonTone;
         size?: "sm" | "md" | "lg";
@@ -1182,12 +1183,42 @@ signatures (every public export and the types it is made of)
         ariaDescribedBy?: string;
         block?: boolean;
         center?: boolean;
-        onClick?: () => void;
-        buttonRef?: Ref<HTMLDivElement>;
+        buttonRef?: Ref<HTMLButtonElement>;
         reach?: boolean;
         radius?: number;
         style?: CSSProperties;
-    }
+        id?: string;
+        title?: string;
+        tabIndex?: number;
+        autoFocus?: boolean;
+        form?: string;
+        name?: string;
+        value?: string;
+        formAction?: string;
+        formEncType?: string;
+        formMethod?: string;
+        formNoValidate?: boolean;
+        formTarget?: string;
+        "aria-label"?: string;
+        "aria-describedby"?: string;
+        "aria-labelledby"?: string;
+        "aria-expanded"?: AriaAttributes["aria-expanded"];
+        "aria-haspopup"?: AriaAttributes["aria-haspopup"];
+        "aria-controls"?: string;
+        "aria-pressed"?: AriaAttributes["aria-pressed"];
+        "aria-current"?: AriaAttributes["aria-current"];
+        "aria-busy"?: AriaAttributes["aria-busy"];
+        "aria-keyshortcuts"?: string;
+        "aria-live"?: AriaAttributes["aria-live"];
+        "aria-atomic"?: AriaAttributes["aria-atomic"];
+        [data: `data-${string}`]: string | undefined;
+    } & ({
+        type?: "button";
+        onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+    } | {
+        type: "submit" | "reset";
+        onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
+    });
   ButtonTone (packages/ui-kit/src/types.ts)
     export type ButtonTone = "primary" | "affirm" | "ghost" | "quiet" | "danger" | "suggest";
   CHAT_POLICY_GLYPH (packages/ui-kit/src/chrome/chat-policy-state.ts)
@@ -2584,7 +2615,7 @@ signatures (every public export and the types it is made of)
   GoogleMailTrashProps (packages/ui-kit/src/google/GoogleMailApprovalCard.tsx)
     export interface GoogleMailTrashProps extends Shared {
         operation: "gmail.trash";
-        effect?: "irreversible";
+        effect?: GoogleEffect;
         messages: readonly GoogleMailTarget[];
         threads?: number | null;
     }
@@ -2953,6 +2984,7 @@ signatures (every public export and the types it is made of)
             reason: GoogleUnknownSetAsideReason;
             at: GmailDate;
         };
+        reads?: readonly GoogleUndoAnsweredRead[];
     }
   GoogleUnknownChanges (packages/ui-kit/src/google/GoogleUnknownChanges.tsx)
     export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknownChangesProps): import("react").JSX.Element | null;
@@ -5725,10 +5757,12 @@ signatures (every public export and the types it is made of)
         mono?: string;
     };
   googleApprovalKeys (packages/ui-kit/src/google/mail-approval.ts)
-    export function googleApprovalKeys(effect: GoogleEffect): {
+    export function googleApprovalKeys(effect: GoogleEffect, operation?: string): {
         allow?: "a";
         deny: "d";
     };
+  googleOperationModes (packages/ui-kit/src/google/google-settings.ts)
+    const googleOperationModes: (operation: Pick<GoogleOperationOverrideView, "base" | "id">) => readonly GooglePolicyModeView[];
   googleOperationWords (packages/ui-kit/src/google/GoogleJournalCalls.tsx)
     export function googleOperationWords(operation: string): {
         text: string;

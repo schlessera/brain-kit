@@ -271,7 +271,11 @@ function classify(segment: Segment): OutwardClassification {
   return { kind: "unknown", actions: [] };
 }
 
-/** A read grant requires every visible segment to be known read; unknown code stays unknown. */
+/**
+ * A read grant requires every visible segment to be known read; unknown code stays unknown.
+ *
+ * @experimental Backend toolkit (#6814); may change before 1.0.
+ */
 export function classifyOutwardCall(
   toolName: string,
   shellToolName: string,

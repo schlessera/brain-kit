@@ -50,6 +50,41 @@ import {
   type StagingDirectory,
   type StagingRoot,
 } from "../share/staging-fs.js";
+import {
+  blob,
+  nullable,
+  number,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const typeNameRow = rowShape<SchemaRow & { sql: string }>("type name", {
+  type: text,
+  name: text,
+  tbl_name: text,
+  sql: text,
+});
+const nameRow = rowShape("name", { name: text });
+const schemaRow = rowShape<SchemaRow>("schema", {
+  type: text,
+  name: text,
+  tbl_name: text,
+  sql: nullable(text),
+});
+const linkPartRow = rowShape("file link part", {
+  link_id: text,
+  part: number,
+  bytes: blob,
+  sha256: nullable(text),
+});
+const storageHistoryRow = rowShape("storage history", { payload_json: text });
+const recoveryStateRow = rowShape("recovery state", {
+  status: text,
+  snapshot_checksum: text,
+  brain_root: text,
+});
+const activeReservationRow = rowShape("budget reservation", { run_id: nullable(text), id: text });
+const claimedItemRow = rowShape("claimed item", { id: text });
 
 const hash = (bytes: string | Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
@@ -90,13 +125,15 @@ function image(db: Database): Buffer {
   return readSnapshot(db, () => {
     const bytes = normalized(db.serialize());
     const journal = journalAttached(db)
-      ? (
-          db
-            .query(
-              `SELECT type, name, tbl_name, sql FROM ${JOURNAL_SCHEMA}.sqlite_schema WHERE name GLOB 'turn_journal_*' AND sql IS NOT NULL ORDER BY rowid`,
-            )
-            .all() as (SchemaRow & { sql: string })[]
-        ).filter((row) => !derivedJournalIndex(row))
+      ? typeNameRow
+          .all(
+            db
+              .query(
+                `SELECT type, name, tbl_name, sql FROM ${JOURNAL_SCHEMA}.sqlite_schema WHERE name GLOB 'turn_journal_*' AND sql IS NOT NULL ORDER BY rowid`,
+              )
+              .all(),
+          )
+          .filter((row) => !derivedJournalIndex(row))
       : [];
     if (!journal.length) return bytes;
     // The whole UI database includes the journal's own file (#2789). It
@@ -109,10 +146,8 @@ function image(db: Database): Buffer {
         for (const row of journal)
           if (row.type === "table") {
             copy.exec(row.sql);
-            const columns = (
-              db
-                .query(`SELECT name FROM pragma_table_info(?, '${JOURNAL_SCHEMA}')`)
-                .all(row.name) as { name: string }[]
+            const columns = nameRow.all(
+              db.query(`SELECT name FROM pragma_table_info(?, '${JOURNAL_SCHEMA}')`).all(row.name),
             ).length;
             const insert = copy.prepare(
               `INSERT INTO "${row.name}" VALUES (${Array(columns).fill("?").join(",")})`,
@@ -142,9 +177,7 @@ const derivedJournalIndex = (row: SchemaRow) =>
     (index) => row.name === index.name && row.tbl_name === index.table && row.sql === index.sql,
   );
 const journalAttached = (db: Database) =>
-  (db.query("PRAGMA database_list").all() as { name: string }[]).some(
-    (row) => row.name === JOURNAL_SCHEMA,
-  );
+  nameRow.all(db.query("PRAGMA database_list").all()).some((row) => row.name === JOURNAL_SCHEMA);
 /** Recovery commands open the UI file directly; its journal file, once it exists, belongs to it. */
 function attachJournalFile(db: Database): void {
   if (journalAttached(db) || !db.filename || db.filename === ":memory:") return;
@@ -153,35 +186,45 @@ function attachJournalFile(db: Database): void {
 }
 /** The live layout keeps the journal in its own file; an image keeps it with the UI database. */
 function schema(db: Database, journal = false): SchemaRow[] {
-  const rows = db
-    .query("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
-    .all() as SchemaRow[];
+  const rows = schemaRow.all(
+    db
+      .query("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+      .all(),
+  );
   if (journal && journalAttached(db))
     rows.push(
-      ...(
-        db
-          .query(
-            `SELECT type, name, tbl_name, sql FROM ${JOURNAL_SCHEMA}.sqlite_master WHERE name GLOB 'turn_journal_*'`,
-          )
-          .all() as SchemaRow[]
-      ).filter((row) => !derivedJournalIndex(row)),
+      ...schemaRow
+        .all(
+          db
+            .query(
+              `SELECT type, name, tbl_name, sql FROM ${JOURNAL_SCHEMA}.sqlite_master WHERE name GLOB 'turn_journal_*'`,
+            )
+            .all(),
+        )
+        .filter((row) => !derivedJournalIndex(row)),
     );
   return rows.sort((a, b) =>
     a.type === b.type ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.type < b.type ? -1 : 1,
   );
 }
 function logicalState(db: Database): unknown[] {
-  const tables = db
-    .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'inbox_recovery_state'")
-    .all() as { name: string }[];
+  const tables = nameRow.all(
+    db
+      .query(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'inbox_recovery_state'",
+      )
+      .all(),
+  );
   // Either layout: the journal's tables in the UI database, or moved into its own file.
   if (journalAttached(db))
     tables.push(
-      ...(db
-        .query(
-          `SELECT name FROM ${JOURNAL_SCHEMA}.sqlite_master WHERE type = 'table' AND name GLOB 'turn_journal_*'`,
-        )
-        .all() as { name: string }[]),
+      ...nameRow.all(
+        db
+          .query(
+            `SELECT name FROM ${JOURNAL_SCHEMA}.sqlite_master WHERE type = 'table' AND name GLOB 'turn_journal_*'`,
+          )
+          .all(),
+      ),
     );
   return tables
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
@@ -190,12 +233,13 @@ function logicalState(db: Database): unknown[] {
       // Compare every part without expanding binary data into JSON byte keys.
       name === "file_link_parts"
         ? Array.from(
-            db
-              .query<
-                { link_id: string; part: number; bytes: Uint8Array; sha256: string | null },
-                []
-              >("SELECT link_id, part, bytes, sha256 FROM file_link_parts ORDER BY rowid")
-              .iterate(),
+            linkPartRow.each(
+              db
+                .query<unknown, []>(
+                  "SELECT link_id, part, bytes, sha256 FROM file_link_parts ORDER BY rowid",
+                )
+                .iterate(),
+            ),
             ({ link_id, part, bytes, sha256 }) => [link_id, part, hash(bytes), sha256],
           )
         : db.query(`SELECT * FROM "${name.replaceAll('"', '""')}" ORDER BY rowid`).all(),
@@ -268,9 +312,9 @@ function validateDatabase(db: Database): void {
     db.query("PRAGMA foreign_key_check").all().length
   )
     throw new Error("inbox_snapshot_relations");
-  for (const row of db.query("SELECT payload_json FROM storage_history").all() as Array<{
-    payload_json: string;
-  }>)
+  for (const row of storageHistoryRow.all(
+    db.query("SELECT payload_json FROM storage_history").all(),
+  ))
     parseStoredHistory(row.payload_json);
   const store = createInboxStore(db),
     state = store.exportState();
@@ -905,11 +949,9 @@ export async function restoreInboxSnapshot(
       const existing = openSqlite(target, { readwrite: true });
       try {
         attachJournalFile(existing);
-        const state = existing.query("SELECT * FROM inbox_recovery_state WHERE id = 1").get() as {
-          status: string;
-          snapshot_checksum: string;
-          brain_root: string;
-        } | null;
+        const state = recoveryStateRow.maybe(
+          existing.query("SELECT * FROM inbox_recovery_state WHERE id = 1").get(),
+        );
         if (
           state?.status !== "pending" ||
           state.snapshot_checksum !== snapshot.checksum ||
@@ -960,21 +1002,25 @@ export async function restoreInboxSnapshot(
     await restoreStaging(snapshot, brainRoot);
     const recovered = db
       .transaction(() => {
-        const rows = db
-          .query(
-            "SELECT run_id, id FROM inbox_budget_reservations WHERE status = 'active' ORDER BY id",
-          )
-          .all() as { run_id: string | null; id: string }[];
+        const rows = activeReservationRow.all(
+          db
+            .query(
+              "SELECT run_id, id FROM inbox_budget_reservations WHERE status = 'active' ORDER BY id",
+            )
+            .all(),
+        );
         for (const row of rows) {
           if (row.run_id) settleInboxBudgetRun(db, row.run_id, "released", at);
           else releaseInboxBudgetWithoutRun(db, row.id, at);
         }
         const store = createInboxStore(db, { now: () => at });
-        const claims = db
-          .query(
-            "SELECT id FROM inbox_items WHERE queue = 'queue' AND status = 'claimed' AND deleted_at IS NULL ORDER BY id",
-          )
-          .all() as { id: string }[];
+        const claims = claimedItemRow.all(
+          db
+            .query(
+              "SELECT id FROM inbox_items WHERE queue = 'queue' AND status = 'claimed' AND deleted_at IS NULL ORDER BY id",
+            )
+            .all(),
+        );
         for (const row of claims)
           failInboxWork(db, row.id, (store.getItem(row.id) as InboxQueueItem).version, at);
         pauseRestoredSchedules(db, at);

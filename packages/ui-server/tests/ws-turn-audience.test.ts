@@ -27,6 +27,7 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "ithaca-voyage";
 
@@ -71,6 +72,7 @@ async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
   const finishers: (() => void)[] = [];
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,
@@ -118,6 +120,8 @@ async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
     space: () => ({ total: 20 * 1024 ** 3, free: 10 * 1024 ** 3 }),
   });
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     googleOwner: (principal) => principal.kind === "owner",

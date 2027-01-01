@@ -3,11 +3,6 @@
  * compatibility guarantee; use the same lockstep version.
  */
 export {
-  prepareRecoveredWorkerFiles,
-  recoveredWorkerFile,
-  recoveredWorkerFiles,
-} from "./server/worker-identity-reader.js";
-export {
   workerCleanupUnconfirmed,
   workerIdentityHelper,
   reportStrandedWorkerCleanup,
@@ -51,14 +46,11 @@ export {
   launchLimits,
   requireWorkerHost,
   requireWorkerHostAsync,
-  WorkerResourceLimitError,
   probeWorkerHost,
   workerHostBoundary,
   WorkerHostError,
   WORKER_SCRATCH,
-  WORKER_STATE,
 } from "./server/worker-launcher.js";
-export { WORKER_EMPTY_HOME } from "./server/worker-xdg.js";
 export type {
   LaunchedWorker,
   WorkerLaunch,
@@ -69,10 +61,6 @@ export type {
 export {
   WORKER_HOST_QUALIFICATION_TTL_MS,
   qualifyWorkerHostForTurnAsync,
-  consumeWorkerHostQualification,
-  invalidateWorkerHostQualification,
-  recordWorkerHostLaunchProbeFailure,
-  invalidateWorkerHostOnLaunchFailure,
 } from "./server/worker-host-handoff.js";
 export type {
   WorkerHostQualificationIssueOptions,
@@ -81,12 +69,7 @@ export type {
   WorkerHostLaunchFailureOptions,
 } from "./server/worker-host-handoff.js";
 export type { WorkerHostQualificationHandoff } from "@schlessera/brain-ui-sdk/internal";
-export {
-  claudeMaskFilename,
-  claudeReportedMaskPath,
-  piMaskFilename,
-  piReportedMaskPath,
-} from "./server/bridge-tools/mask.js";
+export {} from "./server/bridge-tools/mask.js";
 export { assertScratchMaskAsync } from "./server/bridge-tools/mask.js";
 export {
   startInferenceRelay,
@@ -109,7 +92,6 @@ export {
   validatedEgressProvenance,
   egressChargeRefusal,
   egressAddressRefusal,
-  egressBootstrapEntry,
   isEgressAllowRange,
   EgressAdmissionRefused,
   WORKER_EGRESS_DIR,
@@ -175,13 +157,10 @@ export type {
   WorkerSandbox,
   WorkerNoteFacts,
   WorkerNoteLimit,
-  WorkerProviderMasks,
   WorkerDataTree,
 } from "./server/worker-sandbox.js";
 export {
   createLimitTracker,
-  limitFailureMessage,
-  mergeLimitReports,
   workerLimitsPlan,
   workerLimitsStatus,
   workerNoteLimits,
@@ -215,8 +194,6 @@ export type {
 } from "./server/worker-turn-temp.js";
 export {
   DEFAULT_TURN_TEMP_BYTES,
-  WORKER_STATE_BYTES_ENV,
-  mib,
   parseWorkerStateBytes,
   resolveTurnTempLimits,
   resolveWorkerStateLimits,
@@ -295,13 +272,11 @@ export {
 } from "./server/outward-policy.js";
 export type { OutwardPlan } from "./server/outward-policy.js";
 export { NativeFileVersions, nativeFileVersion } from "./server/native-file-versions.js";
-export { createWorkerFileObserver } from "./server/worker-file-observer.js";
 export type { ObservedWorkerFile } from "./server/worker-file-observer.js";
 export {
   WORKER_AREA_ROOT,
   WORKER_DATA_ROOT,
   WORKER_REFERENCE_ROOT,
-  WORKER_TMP_MOUNT_ROOTS,
   WORKER_WORKTREE_ROOT,
 } from "./server/worker-sandbox.js";
 export { parseNativeBrainDelta } from "./server/native-brain-delta.js";
@@ -328,7 +303,6 @@ export type {
 } from "./server/native-brain-manager-protocol.js";
 // Runtime-neutral: the pool module reaches `bun:sqlite`, which this entry's Node build must never load.
 export { REFERENCE_POOL_CHECKPOINT_BYTES } from "./server/native-brain-manager-protocol.js";
-export { rewriteWorkerRtk } from "./server/worker-rtk.js";
 export {
   combineRemovalOutcomes,
   createSessionRetirement,

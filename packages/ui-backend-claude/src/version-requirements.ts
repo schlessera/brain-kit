@@ -1,5 +1,4 @@
-import { canonicalModelId } from "@schlessera/brain-ui-sdk/internal";
-import { assertLoadedSdk } from "@schlessera/brain-ui-sdk/server";
+import { assertLoadedSdk, canonicalModelId } from "@schlessera/brain-ui-sdk/server";
 import {
   assertVersionRequirements,
   validateVersionMinimum,

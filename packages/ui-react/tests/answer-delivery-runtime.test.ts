@@ -1,3 +1,6 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath } from "./fixtures/runtime-host";
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * Answer delivery (#910) in real Chrome, on the public ChatPage, against the
@@ -16,7 +19,6 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
  */
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -42,31 +44,13 @@ import { installPausedLivenessClock } from "./fixtures/liveness-clock";
 import { installReceiptWatchdogObserver } from "./fixtures/receipt-watchdog-observer";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Answer delivery runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING answer delivery runtime proof: no Chrome; delivery recovery is unverified locally.",
-  );
+const executablePath = chromePath("answer-delivery-runtime.test.ts");
 
 type Kind = "ask_user" | "ask_user_list" | "ask_user_rank" | "ask_user_form";
 const KINDS: Kind[] = ["ask_user", "ask_user_list", "ask_user_rank", "ask_user_form"];
-const TOOL: Record<Kind, string> = {
-  ask_user: "mcp__brain-ui__ask_user",
-  ask_user_list: "mcp__brain-ui__ask_user_list",
-  ask_user_rank: "mcp__brain-ui__ask_user_rank",
-  ask_user_form: "mcp__brain-ui__ask_user_form",
-};
+const SHIPPED_PREFIX = "mcp__brain-ui__";
+/** What this backend declares and spells its bridge tools with; one case swaps it. */
+let toolPrefix = SHIPPED_PREFIX;
 const HARBOUR = "Ithaca — Ἰθάκη";
 const NOTE = "Timber and rope, σχεδία for the raft";
 const EXPECTED_RESULTS = {
@@ -181,16 +165,10 @@ beforeAll(async () => {
   );
   const backend: AgentBackend = {
     id: "answers-scripted",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: false,
-      askUser: true,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
+    get bridgeToolPrefix() {
+      return toolPrefix;
     },
+    capabilities: fakeCapabilities({ askUser: true }),
     listProfiles: () => [{ id: "answers-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async (sessionId) => histories.get(sessionId) ?? [],
@@ -207,18 +185,18 @@ beforeAll(async () => {
         type: "tool_use_start",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
       });
       bridge.emit({
         type: "tool_use_complete",
         sessionId,
         toolUseId: requestId,
-        toolName: TOOL[kind],
+        toolName: toolPrefix + kind,
         input,
       });
       const call = {
         id: requestId,
-        name: TOOL[kind],
+        name: toolPrefix + kind,
         input,
       } as SessionHistoryMessage["toolCalls"][number];
       histories.set(sessionId, [
@@ -393,7 +371,7 @@ async function newContext(
       for (const c of this.live) c.blackholed = true;
     },
   };
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     if (net.mode === "refuse") {
       void route.close({ code: 4001, reason: "offline" });
       return;
@@ -405,14 +383,10 @@ async function newContext(
     route.onMessage((message) => {
       if (entry.blackholed) return;
       try {
-        const frame = JSON.parse(String(message));
-        net.frames.push({
-          dir: "up",
-          type: frame.type,
-          requestId: frame.requestId,
-          submissionId: frame.submissionId,
-          at: Date.now(),
-        });
+        for (const { type, requestId, submissionId } of carriedFrames<Net["frames"][number]>(
+          message,
+        ))
+          net.frames.push({ dir: "up", type, requestId, submissionId, at: Date.now() });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
@@ -590,9 +564,11 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         await field.fill("Scheria — Σχερίη");
         expect(await submit.count(), "OTHER_CUSTOM_TEXT_HAS_EXPLICIT_SUBMIT").toBe(1);
         await field.fill("   ");
-        expect(await submit.getAttribute("aria-disabled"), "BLANK_OTHER_SUBMIT_DISABLED").toBe(
-          "true",
-        );
+        expect(
+          await submit.evaluate((el) => (el as HTMLButtonElement).disabled),
+          "BLANK_OTHER_SUBMIT_DISABLED",
+        ).toBe(true);
+        expect(await submit.getAttribute("aria-disabled")).toBeNull();
         await field.press("Enter");
         expect(
           net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response"),
@@ -1315,6 +1291,53 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  // The roster names the prefix that says which calls are questions, and it can
+  // arrive after the replay. Held here, so the order is the test's.
+  test.each([
+    ["the shipped", SHIPPED_PREFIX],
+    ["its backend's own", "odyssey_"],
+  ])(
+    "two tabs: a replayed question with %s prefix keeps its card and its answer when the backend roster arrives after it",
+    async (_, prefix) => {
+      const { context } = await newContext();
+      const roster = Promise.withResolvers<void>();
+      toolPrefix = prefix;
+      try {
+        const a = await openPage(context);
+        const requestId = await ask(a, "ask_user");
+        const held = Promise.withResolvers<void>();
+        await context.route(/\/api\/bootstrap(\?|$)/, async (route) => {
+          held.resolve();
+          await roster.promise;
+          await route.continue();
+        });
+        const b = await openPage(context);
+        await held.promise;
+        const active = () => b.evaluate<string[]>("window.__answers.activeCardRequestIds()");
+        await b.waitForFunction("window.__answers.activeCardTurns().some(Boolean)");
+        expect(await active()).toEqual([requestId]);
+        expect(await b.evaluate<boolean>("window.__answers.rosterKnown()"), "ROSTER_HELD").toBe(
+          false,
+        );
+        const turns = await b.evaluate<string[]>("window.__answers.activeCardTurns()");
+        roster.resolve();
+        await b.waitForFunction("window.__answers.rosterKnown()");
+        expect(await active(), "LATE_ROSTER_KEEPS_CARD").toEqual([requestId]);
+        expect(
+          await b.evaluate<string[]>("window.__answers.activeCardTurns()"),
+          "LATE_ROSTER_KEEPS_TURN",
+        ).toEqual(turns);
+        await answer(b, "ask_user");
+        await waitForState(b, requestId, "answered");
+        expect(settlements.get(requestId)).toEqual([EXPECTED_RESULTS.ask_user]);
+      } finally {
+        toolPrefix = SHIPPED_PREFIX;
+        roster.resolve();
+        await context.close();
+      }
+    },
+  );
+
   test("two tabs: a delayed cancellation reaches the mirror after an empty takeover read", async () => {
     const { context, net } = await newContext();
     const b = await context.newPage();
@@ -1628,7 +1651,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
           override send(data: Parameters<WebSocket["send"]>[0]) {
             if (typeof data === "string") {
               const frame = JSON.parse(data);
-              frames.push({ dir: "up", type: frame.type, probeId: frame.probeId, at: Date.now() });
+              // A hello's requests are answered like frames of their own (#6278).
+              for (const { type, probeId } of [frame, ...(frame.bootstrap?.requests ?? [])])
+                frames.push({ dir: "up", type, probeId, at: Date.now() });
             }
             super.send(data);
           }

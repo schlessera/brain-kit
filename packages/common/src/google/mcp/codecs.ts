@@ -73,7 +73,7 @@ const label = z.object({
 });
 // The write results (#4213, #4214), from the public reference: a label update echoes its message and the
 // labels it now has, a draft write answers the Draft, a send answers the Message it sent, and a trash
-// answers an empty response. Live shapes are NOT-CHECKED.
+// or an untrash answers an empty response. Live shapes are NOT-CHECKED.
 const labelUpdate = z.object({ messageId: text.min(1), labelIds: strings.optional() });
 // Calendar MCP uses structuredContent. Only the host sees the original ids,
 // addresses, page tokens and text. Approval snapshots require the full event
@@ -250,6 +250,7 @@ export const outputs = {
   update_draft: draft,
   send_message: message,
   trash_message: z.object({}),
+  untrash_message: z.object({}),
 };
 export type McpMessage = z.infer<typeof message>;
 export type McpThread = z.infer<typeof thread>;

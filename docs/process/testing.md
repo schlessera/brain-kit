@@ -20,10 +20,17 @@ inspecting CI on a PR live in the `work-issue` skill's
   permit `localhost`, IPv4 loopback addresses in `127.0.0.0/8`, IPv6 `::1`,
   Unix sockets and adoption of existing sockets. Real HTTP(S) fetches permit
   only the parsed hosts `localhost`, `127.0.0.1` and `[::1]`; every followed
-  redirect is checked before dispatch, and explicit proxies are refused. A
+  redirect is checked before dispatch, and explicit proxies are refused. A fetch
+  over a Unix socket (Bun's `unix` option) reaches only a socket its fixture
+  listens on and has registered with `registerFixtureSocket`
+  (`scripts/test-network-guard.ts`), never TCP instead; teardown ends the
+  registration. A
   fetch to Google's Workspace MCP endpoints or its OAuth token endpoint is
   refused by name before that check. Real curl execution is refused, including absolute executable paths and both
-  spawn argument forms. No test process holds its host's credentials: before
+  spawn argument forms. A real host probe that writes its sentinel into the checkout
+  (outside the ignored `tmp/`) fails its test, naming the file: give the test's
+  host its own `brainPath` with `hostBrain`
+  (`packages/ui-server/tests/helpers/host-brain.ts`). No test process holds its host's credentials: before
   any test code loads, the guard drops every host-only name it inherited
   (ui-sdk's `HOST_ONLY_SECRET_ENV` and `HOST_ONLY_ENV_PREFIXES`, the Google
   home and token key included) and points each XDG base it inherited at an
@@ -56,6 +63,16 @@ inspecting CI on a PR live in the `work-issue` skill's
   curl. A socket sentinel redirects the deliberate non-loopback TCP attempt
   to an owned loopback listener, retaining real connection evidence without
   allowing the failing-first or mutated guard to dispatch externally.
+- The preload refuses to start the Claude Code CLI from a process that is not
+  isolated: a network interface besides loopback, or a visible managed Claude
+  settings directory, either of which could send a fixture turn to a real model
+  (`claudeLaunchRefusal`, `scripts/claude-launch.ts`). It covers a direct spawn,
+  the Agent SDK, a worker launch, and either of these behind a wrapper such as
+  `env` or `timeout` or in a shell's `-c` string, by path or by name. It does not
+  see a Bun Shell command, or a script file or other program that starts the CLI
+  itself. `--version` alone is allowed. Run a probe with `captureOffline`
+  (`tests/helpers/provider-history.ts`), or a whole test file with
+  `offlineClaudeSuite` (`tests/helpers/offline-claude-suite.ts`).
 - The shared preload disables fixture Git auto-maintenance with command-scope
   `maintenance.auto=false` and `gc.auto=0`. Guarded spawns carry those settings
   even when callers replace the environment, preserving their other Git
@@ -71,7 +88,8 @@ managed settings. Mixed ordinary/browser/Docker selections run separately. Their
 JUnit reports merge into the requested output. Each batch reads the caller's
 `--timings` inputs unchanged unless `--update-timings` requests an aggregate
 in the first timing file. Additional timing files stay input-only.
-`/etc/claude-code` is covered, inherited provider credentials are
+`/etc/claude-code` is covered by an empty read-only directory that stays readable
+(the Claude startup guard lists and watches it), inherited provider credentials are
 removed, and HOME/config storage is private. Setup uses unprivileged namespaces
 when UID and GID match. Supplementary groups may display as the overflow group
 inside that namespace; the kernel still uses the caller’s real supplementary
@@ -198,16 +216,19 @@ unshare --user --map-current-user --keep-caps --mount sh -eu -c '
 
 ### Capacity for fixtures that require running turns
 
-The connection-continuity, parallel-sessions and Claude cancellation fixtures
-explicitly call the test-only `requireTurnFreeSpace` helper before their first
-turn. It reads `statfs` on the actual brain path and requires available bytes
+The connection-continuity, parallel-sessions, Claude cancellation and Gmail
+write fixtures explicitly call the test-only `requireTurnFreeSpace` helper
+before their first turn. It reads `statfs` on the actual brain path and requires available bytes
 (`bavail * bsize`) to meet `max(5% of total bytes, SCOPE_FREE_BYTES)`.
 `SCOPE_FREE_BYTES` is the production 2 GiB minimum. Equality passes. On a large
 filesystem the 5% term can require much more than 2 GiB free.
 
 Below that floor, `TurnFixtureFreeSpaceError` names the brain path, available
 bytes, required bytes and the remedy: point `TMPDIR` at a sufficiently
-provisioned filesystem. Provision storage explicitly before starting proof;
+provisioned filesystem. `ws-google-write.test.ts` keeps its brain in the
+checkout, because the host refuses a Google home inside a temp area
+(`home_overlaps_temp`), so its remedy is a checkout on a larger filesystem.
+Provision storage explicitly before starting proof;
 neither the helper, `createFixtureApp` nor the offline launcher mounts it for
 you. Suites that do not need running turns have no blanket capacity check.
 This is a test prerequisite selected in
@@ -1103,9 +1124,16 @@ Workflows reference each action by commit, with its release tag as a comment:
 
 Environment setup via `scripts/ci-runtime-setup.sh` has its own 12-minute
 step limit in `unit`, `runtime`, `runtime_host` and `determinism`. Proof has a separate
-allowance: 30 minutes for unit, 15 for `runtime` and 45 for `runtime_host`.
-The job caps are 45, 30 and 60 minutes respectively, including three minutes
-for the remaining steps. `runtime_host` is a matrix of one job per native
+allowance of 30 minutes for unit, 15 for `runtime`, 45 for `runtime_host`
+and 90 for the Bun repetitions in `determinism`. The job caps are 45, 30,
+60 and 105 minutes respectively, including three minutes for the remaining
+steps. The separate Docker driver step in `determinism` keeps its 40-minute
+limit. In [#6830](https://github.com/schlessera/brain-kit/issues/6830),
+the Bun step reached 40 minutes during the fifth pass through the login
+suite. The first four passes took 493 to 504 seconds each. The 90-minute
+watchdog allows about twice the projected time for five passes.
+
+`runtime_host` is a matrix of one job per native
 proof (`RUNTIME_HOST_PROOFS`, `scripts/proof-shards.ts`): each job runs its own
 setup, traces and one proof under these limits, names that proof with
 `--shard=N/3`, and refuses any other part

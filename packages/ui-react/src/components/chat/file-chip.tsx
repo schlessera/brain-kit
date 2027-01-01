@@ -83,7 +83,7 @@ export function FileChip(p: {
               size="sm"
               block={false}
               reach
-              onClick={p.onRetry}
+              onClick={retry}
             />
           </div>
         )}

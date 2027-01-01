@@ -39,9 +39,6 @@ import {
   observeDiagnostic,
   HOST_GIT_CREDENTIAL_ENV,
   isHostOnlyEnv,
-  execWrapperSpawnOptions,
-  acquireHostCredentialExclusion,
-  type HostCredentialDomain,
   hostProviderCredential,
 } from "@schlessera/brain-ui-sdk/internal";
 import {
@@ -84,10 +81,13 @@ import {
   createKeyedLock,
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
+  execWrapperSpawnOptions,
   type KeyedLock,
   killWrapped,
   wrapCommand,
   type ExecWrapperConfig,
+  acquireHostCredentialExclusion,
+  type HostCredentialDomain,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   markUnpinnedHostWriter,

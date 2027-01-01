@@ -1,29 +1,14 @@
 import { TextButton } from "@schlessera/brain-ui-kit";
 import { useState, type ReactNode } from "react";
-import {
-  Terminal,
-  FileEdit,
-  FilePlus,
-  FileSearch,
-  FolderSearch,
-  Search,
-  Eye,
-  Globe,
-  Bot,
-  Wand2,
-  Braces,
-  NotebookPen,
-  MapPin,
-  ChevronRight,
-} from "../icons.js";
+import { ChevronRight } from "../icons.js";
 import { DiffBlock } from "@schlessera/brain-ui-kit";
-import type { ToolCall } from "../../stores/chat-store.js";
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import { cn } from "../../lib/utils.js";
 import { CopyButton, useEnclosingCopy } from "./copy-button.js";
 import { linkifyPaths, FileLink } from "./brain-markdown-links.js";
 import { MarkdownContentView } from "./markdown-content-view.js";
 import { isInternalRepoPath } from "../../stores/file-store.js";
-import { GET_LOCATION_TOOL_NAME, getToolLabel, normalizeToolName } from "../../lib/tool-names.js";
+import { getToolLabel } from "../../lib/tool-names.js";
 import { computeDiffRows, diffText } from "../../lib/diff.js";
 import { formatDuration } from "../../lib/duration.js";
 
@@ -43,10 +28,6 @@ function str(v: unknown): string | null {
 
 function num(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
-}
-
-function basename(p: string): string {
-  return p.replace(/^.*\//, "");
 }
 
 /**
@@ -81,150 +62,50 @@ export function countLines(text: string): number {
 }
 
 // ============================================================
-// Header helpers: icon, summary, meta badge
+// Header helpers
 // ============================================================
 
-const toolIcons: Record<string, typeof Terminal> = {
-  Bash: Terminal,
-  Edit: FileEdit,
-  Write: FilePlus,
-  NotebookEdit: NotebookPen,
-  Read: Eye,
-  Grep: FileSearch,
-  Glob: FolderSearch,
-  WebSearch: Search,
-  WebFetch: Globe,
-  Agent: Bot,
-  Skill: Wand2,
-  LSP: Braces,
-  [GET_LOCATION_TOOL_NAME]: MapPin,
-};
-
-export function getToolIcon(name: string): typeof Terminal {
-  return toolIcons[normalizeToolName(name)] || Terminal;
-}
-
-/** Extract a short inline summary from tool input for at-a-glance context. */
-export function getToolSummary(tool: ToolCall): string | null {
-  const inp = tool.input;
-  if (!inp) return null;
-  switch (tool.name) {
-    case "Agent":
-      return str(inp.description);
-    case "Bash":
-      // The human-phrased description reads better than a truncated command
-      return str(inp.description) ?? str(inp.command)?.slice(0, 80) ?? null;
-    case "Read": {
-      const path = str(inp.file_path);
-      if (!path) return null;
-      const offset = num(inp.offset);
-      const limit = num(inp.limit);
-      if (offset !== null && limit !== null) {
-        return `${basename(path)} · ${offset}–${offset + limit}`;
-      }
-      return basename(path);
-    }
-    case "Edit":
-    case "Write":
-      return str(inp.file_path) ? basename(inp.file_path as string) : null;
-    case "NotebookEdit":
-      return str(inp.notebook_path) ? basename(inp.notebook_path as string) : null;
-    case "Glob":
-    case "Grep":
-      return str(inp.pattern);
-    case "WebSearch":
-      return str(inp.query);
-    case "WebFetch": {
-      const url = str(inp.url);
-      if (!url) return null;
-      try {
-        const u = new URL(url);
-        return `${u.host}${u.pathname === "/" ? "" : u.pathname}`;
-      } catch {
-        return url;
-      }
-    }
-    case "Skill":
-      return [str(inp.skill), str(inp.args)].filter(Boolean).join(" ") || null;
-    case "LSP": {
-      const op = str(inp.operation) ?? str(inp.method) ?? str(inp.action);
-      const path = str(inp.file_path);
-      return [op, path && basename(path)].filter(Boolean).join(" · ") || null;
-    }
-    default:
-      return null;
-  }
-}
-
-/** Right-side header meta: output size + wall-clock duration. */
-export function getOutputMeta(tool: ToolCall): string | null {
-  const parts: string[] = [];
-  if (tool.output && !tool.isError) {
-    const lines = countLines(tool.output.trimEnd());
-    switch (tool.name) {
-      case "Grep":
-        parts.push(/no matches/i.test(tool.output) ? "no matches" : `${lines} matches`);
-        break;
-      case "Glob":
-        parts.push(
-          /no files/i.test(tool.output) ? "no files" : `${lines} file${lines === 1 ? "" : "s"}`,
-        );
-        break;
-      case "Read":
-        parts.push(`${lines} lines`);
-        break;
-      default:
-        if (lines > 5) parts.push(`${lines} lines`);
-    }
-  }
+/**
+ * Right-side header meta: output size + wall-clock duration. `size` words a
+ * successful output in the tool's own terms; without it only a long one is
+ * counted. A call without timing, as history replays it, has no duration.
+ */
+export function getOutputMeta(
+  tool: Pick<ToolCallView, "output" | "isError" | "startedAt" | "endedAt">,
+  size: (output: string) => string | null = longOutput,
+): string | null {
+  const measured = tool.output && !tool.isError ? size(tool.output) : null;
+  const parts = measured ? [measured] : [];
   if (tool.startedAt && tool.endedAt && tool.endedAt > tool.startedAt) {
     parts.push(formatDuration(tool.endedAt - tool.startedAt));
   }
   return parts.length ? parts.join(" · ") : null;
 }
 
+function longOutput(output: string): string | null {
+  const lines = countLines(output.trimEnd());
+  return lines > 5 ? `${lines} lines` : null;
+}
+
 // ============================================================
 // Input views
 // ============================================================
 
-export function ToolInputView({ tool }: { tool: ToolCall }) {
-  // Input JSON still streaming in — a partial JSON dump is noise
-  if (tool.status === "streaming") {
-    return (
-      <div className="flex items-center gap-2 rounded-md bg-background/60 p-2 text-[11px] text-muted-foreground/60">
-        <span
-          className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
-          style={{ animation: "breathe 1.5s ease-in-out infinite" }}
-        />
-        Preparing input…
-      </div>
-    );
-  }
-
-  switch (tool.name) {
-    case "Edit":
-      if (str(tool.input?.old_string) !== null && str(tool.input?.new_string) !== null) {
-        return <EditDiffView tool={tool} />;
-      }
-      break;
-    case "Write":
-      if (str(tool.input?.content) !== null) {
-        return <WriteFileView tool={tool} />;
-      }
-      break;
-    case "Bash":
-      if (str(tool.input?.command) !== null) {
-        return <BashCommandView tool={tool} />;
-      }
-      break;
-    case "Read":
-      if (str(tool.input?.file_path) !== null) {
-        return <ReadInputView tool={tool} />;
-      }
-      break;
-  }
-  return <KeyValueView tool={tool} />;
+/** Stands in while the input JSON is still streaming: a partial dump is noise. */
+export function PreparingInput() {
+  return (
+    <div className="flex items-center gap-2 rounded-md bg-background/60 p-2 text-[11px] text-muted-foreground/60">
+      <span
+        className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
+        style={{ animation: "breathe 1.5s ease-in-out infinite" }}
+      />
+      Preparing input…
+    </div>
+  );
 }
+
+/** What an input view reads: the call's input alone. */
+type InputProps = { tool: Pick<ToolCallView, "input"> };
 
 function PathHeader({ path, badge }: { path: string | null; badge?: string | null }) {
   return (
@@ -252,7 +133,7 @@ function PathHeader({ path, badge }: { path: string | null; badge?: string | nul
  * pair. The design's diff has no such thing — the sign and the ground are the
  * whole vocabulary — so it was dropped with the seventh drop.
  */
-export function EditDiffView({ tool }: { tool: ToolCall }) {
+export function EditDiffView({ tool }: InputProps) {
   const rows = computeDiffRows(str(tool.input.old_string) ?? "", str(tool.input.new_string) ?? "");
   return (
     <div className="overflow-hidden rounded-md border border-border-subtle">
@@ -274,7 +155,7 @@ export function fenceFor(content: string): string {
   return "`".repeat(Math.max(3, longest + 1));
 }
 
-export function WriteFileView({ tool }: { tool: ToolCall }) {
+export function WriteFileView({ tool }: InputProps) {
   const content = str(tool.input.content) ?? "";
   const path = str(tool.input.file_path);
   const ext = path?.match(/\.([a-z0-9]{1,8})$/i)?.[1] ?? "";
@@ -289,7 +170,7 @@ export function WriteFileView({ tool }: { tool: ToolCall }) {
   );
 }
 
-export function BashCommandView({ tool }: { tool: ToolCall }) {
+export function BashCommandView({ tool }: InputProps) {
   const command = str(tool.input.command) ?? "";
   const flags: string[] = [];
   if (tool.input.run_in_background) flags.push("background");
@@ -323,7 +204,7 @@ export function BashCommandView({ tool }: { tool: ToolCall }) {
   );
 }
 
-function ReadInputView({ tool }: { tool: ToolCall }) {
+export function ReadInputView({ tool }: InputProps) {
   const path = str(tool.input.file_path) ?? "";
   const offset = num(tool.input.offset);
   const limit = num(tool.input.limit);
@@ -342,7 +223,7 @@ function ReadInputView({ tool }: { tool: ToolCall }) {
 }
 
 /** Generic structured input: one row per field beats raw JSON for scanning. */
-export function KeyValueView({ tool }: { tool: ToolCall }) {
+export function KeyValueView({ tool }: { tool: Pick<ToolCallView, "input" | "inputJson"> }) {
   const entries = Object.entries(tool.input ?? {});
   if (entries.length === 0) {
     const raw = tool.inputJson || "{}";
@@ -440,36 +321,15 @@ export function PlainInputView({ input }: { input: Record<string, unknown> | und
 // Output views
 // ============================================================
 
-export function ToolOutputView({ tool }: { tool: ToolCall }) {
-  const output = tool.output;
-  if (!output) return null;
-
-  if (tool.isError) {
-    return <ClampedPre text={output} isError />;
-  }
-
-  switch (tool.name) {
-    case "Agent":
-    case "WebFetch":
-      // These outputs are prose (subagent reports, page summaries)
-      return (
-        <ClampedBox lineLabel={`${countLines(output)} lines`}>
-          <div className="rounded-md bg-background/60 p-3 text-[13px]">
-            <MarkdownContentView content={output} />
-          </div>
-        </ClampedBox>
-      );
-    case "Grep":
-      return <FileRowsView output={output} pattern={str(tool.input?.pattern)} />;
-    case "Glob":
-      return <FileRowsView output={output} />;
-    case "Read":
-      return <ReadOutputStub output={output} />;
-    case "WebSearch":
-      return <WebSearchResultsView output={output} />;
-    default:
-      return <ClampedPre text={output} />;
-  }
+/** Prose output (a subagent's report, a page summary), as Markdown. */
+export function ProseOutput({ output }: { output: string }) {
+  return (
+    <ClampedBox lineLabel={`${countLines(output)} lines`}>
+      <div className="rounded-md bg-background/60 p-3 text-[13px]">
+        <MarkdownContentView content={output} />
+      </div>
+    </ClampedBox>
+  );
 }
 
 /** DOM-safety cap; "Show all" raises it but never renders unbounded output. */
@@ -728,7 +588,7 @@ export function parseWebSearchResults(output: string): WebResult[] {
 }
 
 /** Structured WebSearch results: title links with a dimmed host beneath. */
-function WebSearchResultsView({ output }: { output: string }) {
+export function WebSearchResultsView({ output }: { output: string }) {
   const results = parseWebSearchResults(output);
   if (results.length === 0) return <ClampedPre text={output} />;
   return (
@@ -759,7 +619,7 @@ function WebSearchResultsView({ output }: { output: string }) {
 }
 
 /** Read output is rarely worth showing — collapse to a stub by default. */
-function ReadOutputStub({ output }: { output: string }) {
+export function ReadOutputStub({ output }: { output: string }) {
   const [open, setOpen] = useState(false);
   const lines = countLines(output.trimEnd());
   return (
@@ -778,13 +638,4 @@ function ReadOutputStub({ output }: { output: string }) {
       )}
     </div>
   );
-}
-
-/**
- * What a confirmed command will do, in words, when the request said (#112).
- * Only a "command" confirmation's description is an effect; a tool grant's
- * is the runtime's own text, so it is not drawn.
- */
-export function effectOf(tool: ToolCall): string | undefined {
-  return tool.approvalKind === "command" ? tool.approvalDescription : undefined;
 }

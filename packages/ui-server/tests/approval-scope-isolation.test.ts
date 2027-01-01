@@ -187,6 +187,7 @@ for (const mode of [
       const bridge = await makeBridge(host, otherTurn, {
         promptText: "Nestor reads the harbour.",
         backendId: backend.id,
+        bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
       });
       bridge.emit({ type: "session_info", sessionId: "pylos", isNew: true });
       await catalog.settled!();
@@ -208,6 +209,7 @@ for (const mode of [
       const bridge = await makeBridge(host, turn, {
         promptText: "Odysseus repairs the raft.",
         backendId: backend.id,
+        bridgeToolPrefix: backend.id === "claude" ? "mcp__brain-ui__" : "",
       });
       bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: true });
       await catalog.settled!();

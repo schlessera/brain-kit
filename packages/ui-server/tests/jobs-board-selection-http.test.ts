@@ -1,3 +1,4 @@
+import { installBrainWithRoot } from "./helpers/fake-brain-cli";
 import { git, withoutSigningForEach } from "../../core/tests/git-fixture";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -25,11 +26,7 @@ test("mounted jobs settings reject invalid boards before writes and save an inte
     );
     const config = `export default ${JSON.stringify({ modules: { "@schlessera/brain-module-jobs": { criteria: "career/criteria.md", boards: ["workingnomads"] } } })};\n`;
     writeFileSync(join(t.brainPath, "brain.config.ts"), config);
-    writeFileSync(
-      join(t.brainPath, "node_modules/.bin/brain"),
-      `#!${process.execPath}\nprocess.env.BRAIN_ROOT ??=${JSON.stringify(t.brainPath)}; await import(${JSON.stringify(BRAIN_BIN)});\n`,
-      { mode: 0o755 },
-    );
+    installBrainWithRoot(t.brainPath);
     git(t.brainPath, "init", "--initial-branch=main");
     git(t.brainPath, "config", "core.fsmonitor", "false");
     git(t.brainPath, "config", "user.name", "Odysseus");

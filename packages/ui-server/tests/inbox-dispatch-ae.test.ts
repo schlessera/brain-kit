@@ -1,3 +1,4 @@
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 /**
@@ -95,18 +96,8 @@ function world(
   const scripts: Script[] = [];
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],

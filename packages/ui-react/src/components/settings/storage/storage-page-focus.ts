@@ -15,7 +15,9 @@ export function usePageFocus(loading: boolean, page: unknown) {
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
     pager.current
-      ?.querySelector<HTMLElement>('[role="button"]:not([aria-disabled="true"])')
+      ?.querySelector<HTMLElement>(
+        'button:not(:disabled), [role="button"]:not([aria-disabled="true"])',
+      )
       ?.focus();
   }, [loading, page]);
   return {

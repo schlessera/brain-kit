@@ -112,7 +112,7 @@ async function mountThread() {
   });
   root.stores.chat.getState().setActiveSession(SESSION);
   registerBuiltinRenderers(root.renderers);
-  const name = visibleToolName(GMAIL_TOOL_NAMES.read, "claude");
+  const name = visibleToolName(GMAIL_TOOL_NAMES.read, "mcp__brain-ui__");
   expect(
     root.renderers.resolve({ id: STORED, name, input: {}, isError: false }, "claude")?.label,
     "the bridge spelling resolves to the Gmail renderer",
@@ -205,8 +205,8 @@ test("a Gmail thread from its payload: drawn by the kit, nothing leaves the page
   // The rest: nothing until the press, then one GET to the display-only route.
   expect(detail()).toBe("idle");
   expect(calls, "no detail request before the reader acts").toEqual([]);
-  // The kit's Button is a `role="button"`.
-  const show = [...thread.querySelectorAll<HTMLElement>("[role='button']")].find((b) =>
+  // The kit's Button is a native `<button>`.
+  const show = [...thread.querySelectorAll<HTMLElement>("button, [role='button']")].find((b) =>
     b.textContent?.startsWith("Show the rest"),
   )!;
   expect(show.textContent).toBe(

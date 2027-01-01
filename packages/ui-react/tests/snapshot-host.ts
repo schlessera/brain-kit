@@ -4,6 +4,7 @@ import type {
   Draft,
   DraftSnapshot,
   DraftSnapshotWrite,
+  ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 
 /**
@@ -27,10 +28,15 @@ import type {
  * - A save repeated under its `Idempotency-Key` gets the first answer
  *   again, and stores nothing twice (#3153). `loseSaveAnswers` stores each
  *   save and then drops its answer, as a connection lost on the way back.
+ * - `draft_save_and_send` (#6281) is that same save, answered by a receipt
+ *   frame, and leave to send its message once: the same command again is
+ *   `repeated`, a changed one or a key a `PUT` used is `DRAFT_KEY_REUSED`.
  * - Acceptance releases only the accepted request's snapshot, in place and
  *   without a revision; a draft whose named revision is current is
  *   tombstoned, or kept at the next revision with an empty composer when
  *   other snapshots remain.
+ * - `POST /api/drafts/:id/bind` moves an unbound draft to a chat only on the
+ *   proof of a message of that draft which started it.
  *
  * Odysseus fixtures only. No key, no network.
  */
@@ -49,6 +55,13 @@ export function snapshotHost(options: { limit?: number } = {}) {
   /** Files that ever had a reference: the host's 1-hour versus 7-day choice reads this. */
   const everReferenced = new Set<string>();
   const saveAnswers = new Map<string, { revision: number; updatedAt: number }>();
+  /** The combined sends the host took, by draft and request. */
+  const commands = new Map<
+    string,
+    { asked: string; saved: { revision: number; updatedAt: number } }
+  >();
+  /** The chats the draft's accepted messages went to, by draft and request. */
+  const accepted = new Map<string, string>();
   let loseSaves = false;
   /** Files the host removed from disk: never, before the 7-day sweep this fixture does not run. */
   const unlinked = new Set<string>();
@@ -264,6 +277,26 @@ export function snapshotHost(options: { limit?: number } = {}) {
       }
       return json(fileView(fileId), 201);
     }
+    const bind = /\/drafts\/([^/]+)\/bind$/.exec(path);
+    if (bind) {
+      const id = decodeURIComponent(bind[1]!);
+      const { sessionId, requestId } = JSON.parse(String(init.body)) as {
+        sessionId: string;
+        requestId: string;
+      };
+      if (accepted.get(`${id}:${requestId}`) !== sessionId)
+        return json({ error: "DRAFT_NOT_ACCEPTED", message: "" }, 409);
+      const row = rows.get(id)!;
+      if (row.deleted)
+        return json({ error: "DRAFT_DELETED", message: "", tombstoneRevision: row.revision }, 410);
+      if (row.sessionId !== sessionId) {
+        if (row.sessionId !== null)
+          return json({ error: "DRAFT_CONFLICT", message: "", current: view(row) }, 409);
+        row.sessionId = sessionId;
+        row.revision++;
+      }
+      return json({ revision: row.revision, updatedAt: now() });
+    }
     const draft = /\/drafts(?:\/([^/]+))?$/.exec(path);
     if (draft) {
       const id = draft[1] && decodeURIComponent(draft[1]);
@@ -286,6 +319,14 @@ export function snapshotHost(options: { limit?: number } = {}) {
         return row && !row.deleted
           ? json(view(row))
           : json({ error: "DRAFT_NOT_FOUND", message: "" }, 404);
+      const saveKey = `${id}:${headers.get("idempotency-key")}`;
+      // First, as the store's `save` reads it: whatever became of the draft since.
+      const replay = method === "PUT" ? saveAnswers.get(saveKey) : undefined;
+      if (replay) {
+        if (saveGate) await saveGate;
+        if (loseSaves) throw new TypeError("Failed to fetch");
+        return json(replay);
+      }
       if (row?.deleted)
         return json({ error: "DRAFT_DELETED", message: "", tombstoneRevision: row.revision }, 410);
       if ((row?.revision ?? 0) !== Number(headers.get("if-match")))
@@ -301,12 +342,6 @@ export function snapshotHost(options: { limit?: number } = {}) {
         return new Response(null, { status: 204 });
       }
       if (saveGate) await saveGate;
-      const saveKey = `${id}:${headers.get("idempotency-key")}`;
-      const replay = saveAnswers.get(saveKey);
-      if (replay) {
-        if (loseSaves) throw new TypeError("Failed to fetch");
-        return json(replay);
-      }
       const body = JSON.parse(String(init.body)) as {
         sessionId: string | null;
         text: string;
@@ -376,6 +411,59 @@ export function snapshotHost(options: { limit?: number } = {}) {
     return json({ providers: [], backends: {} });
   }
 
+  /**
+   * The host takes a combined send: its save's receipt, and the message it may
+   * now send, naming the stored revision. Null for one it must not send.
+   */
+  async function command(frame: Extract<ClientMessage, { type: "draft_save_and_send" }>): Promise<{
+    receipt: Extract<ServerMessage, { type: "draft_save_receipt" }>;
+    message: Extract<ClientMessage, { type: "chat_message" }> | null;
+  }> {
+    const { draftId, message } = frame;
+    const answer = { type: "draft_save_receipt" as const, draftId, requestId: message.requestId };
+    const asked = JSON.stringify(frame);
+    if ((message.sessionId ?? null) !== frame.save.sessionId)
+      return {
+        receipt: {
+          ...answer,
+          status: 400,
+          error: {
+            error: "DRAFT_INVALID",
+            message: "The message and the draft are of different chats.",
+          },
+        },
+        message: null,
+      };
+    const earlier = commands.get(`${draftId}:${message.requestId}`);
+    if (earlier?.asked === asked)
+      return {
+        receipt: { ...answer, status: 200, saved: earlier.saved, repeated: true },
+        message: null,
+      };
+    if (earlier || saveAnswers.has(`${draftId}:${frame.idempotencyKey}`))
+      return {
+        receipt: { ...answer, status: 409, error: { error: "DRAFT_KEY_REUSED", message: "" } },
+        message: null,
+      };
+    const response = await request(`/drafts/${draftId}`, {
+      method: "PUT",
+      headers: {
+        "if-match": String(frame.ifMatch),
+        "idempotency-key": frame.idempotencyKey,
+      },
+      body: JSON.stringify(frame.save),
+    });
+    calls[calls.lastIndexOf(`PUT /drafts/${draftId}`)] = `WS /drafts/${draftId}`;
+    const body = await response.json();
+    if (response.status !== 200)
+      return { receipt: { ...answer, status: response.status, error: body }, message: null };
+    commands.set(`${draftId}:${message.requestId}`, { asked, saved: body });
+    return {
+      receipt: { ...answer, status: 200, saved: body },
+      message: { ...message, draftRef: { draftId, revision: body.revision } },
+    };
+  }
+
   /** The host accepts a chat_message, as ui-server's `accept` does. */
   function accept(
     frame: Extract<ClientMessage, { type: "chat_message" }>,
@@ -393,6 +481,7 @@ export function snapshotHost(options: { limit?: number } = {}) {
       everReferenced.add(r.fileId);
     }
     if (!ref) return "kept";
+    if (frame.requestId) accepted.set(`${ref.draftId}:${frame.requestId}`, sessionId);
     const row = rows.get(ref.draftId);
     if (!row || row.deleted) return "kept";
     const kept = (row.snapshots ?? []).filter((s) => s.requestId !== frame.requestId);
@@ -468,6 +557,7 @@ export function snapshotHost(options: { limit?: number } = {}) {
     uploads,
     recoveryReads,
     accept,
+    command,
     seed,
     storeFile,
     /** Live snapshots of the chat, across its drafts. */

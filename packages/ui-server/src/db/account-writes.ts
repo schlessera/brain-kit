@@ -20,6 +20,7 @@ import {
   ReferenceGrantLimitError,
 } from "./reference-grants.js";
 import { accountPartitionSeed } from "../middleware/account-partition.js";
+import { trackSafetyWrite } from "../governance/safety-writes.js";
 
 export const url = import.meta.url;
 
@@ -125,14 +126,16 @@ function createAccountWrites(db: Database, writer?: SqliteWriter): AccountWrites
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   return {
     createPrincipal: (input) => call("createPrincipal", input),
-    revokePrincipal: (id, now) => call("revokePrincipal", id, now),
-    revokeAll: (now) => call("revokeAll", now),
+    // A safety read of a login being ended waits for the end (#6829).
+    revokePrincipal: (id, now) =>
+      trackSafetyWrite(db, { principals: [id] }, call("revokePrincipal", id, now)),
+    revokeAll: (now) => trackSafetyWrite(db, "every", call("revokeAll", now)),
     createGrant: (input) => call("createGrant", input),
     revokeGrant: (input) => call("revokeGrant", input),
     passkeyCounter: (id, rpId, counter, at) => call("passkeyCounter", id, rpId, counter, at),
     registerPasskey: (input) => call("registerPasskey", input),
     labelPasskey: (id, label) => call("labelPasskey", id, label),
-    deletePasskey: (id, at) => call("deletePasskey", id, at),
+    deletePasskey: (id, at) => trackSafetyWrite(db, "every", call("deletePasskey", id, at)),
     partitionSeed: () => call("partitionSeed"),
   };
 }

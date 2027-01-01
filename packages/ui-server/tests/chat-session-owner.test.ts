@@ -8,7 +8,7 @@
  * principals learn nothing about whether the chat exists. A scripted backend
  * and synthetic Odysseus text only: no model, key or network.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -34,10 +34,13 @@ import { WsHost } from "../src/ws/host.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createChatDeletion } from "../src/ws/chat-deletion.js";
 import { createChatDeletionRoutes } from "../src/routes/chat-deletions.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
+import { installSettledCases } from "../../../tests/helpers/settled-cases";
 
 const MARKER = "Odysseus hid the oar under the olive root";
+const test = installSettledCases();
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -62,14 +65,7 @@ function world() {
       startTurn: async (req: StartTurnRequest) => {
         const sessionId = req.sessionId ?? fresh.shift()!;
         req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
-        req.bridge.emit({
-          type: "result",
-          sessionId,
-          numTurns: 1,
-          durationMs: 1,
-          isError: false,
-          outcome: "success",
-        });
+        req.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
         finished++;
       },
     }),
@@ -78,6 +74,7 @@ function world() {
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
     isPrincipalValid: () => true,

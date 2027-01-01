@@ -162,7 +162,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       ),
       "JOURNAL_UNDO_ONLY_LIVE",
     ).toEqual(["available", "expired", null]);
-    const buttons = [...doc.querySelectorAll("[role='button']")];
+    const buttons = [...doc.querySelectorAll("button")];
     expect(
       buttons.map((el) => [el.textContent, el.getAttribute("aria-label")]),
       "JOURNAL_UNDO_BUTTON",
@@ -193,7 +193,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       doc.querySelector("[data-google-undo-state]")!.textContent,
       "JOURNAL_UNDO_REASON_WORDS",
     ).toBe(words);
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(0);
+    expect(doc.querySelectorAll("button, [role='button']")).toHaveLength(0);
   });
 
   test("a refusal the host passes is drawn under its row, as worded, with Undo still offered", () => {
@@ -212,7 +212,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       doc.querySelector("[data-google-undo-refusal]")!.textContent,
       "JOURNAL_UNDO_REFUSAL",
     ).toBe("The draft was edited after this change. Nothing was changed.");
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(1);
+    expect(doc.querySelectorAll("button")).toHaveLength(1);
   });
 });
 
@@ -316,5 +316,33 @@ describe("GoogleUnknownChanges (#4217)", () => {
         .querySelector("[data-google-unknown-set-aside]"),
       "UNKNOWN_NOT_SET_ASIDE_SAYS_NOTHING",
     ).toBeNull();
+  });
+
+  test("an unknown undo draws the reads it answered; one that answered none draws nothing (#5968)", () => {
+    const doc = drawUnknown([
+      change({
+        cause: "undo",
+        reads: [
+          { tool: "get_message", target: "19a0c3d2e4f50602", answer: "allowed_once", reason: null },
+          { tool: "get_thread", target: null, answer: "declined", reason: "not_undo_target" },
+        ],
+      }),
+      change({ id: "inv-2", cause: "undo", reads: [] }),
+      change({ id: "inv-3", cause: "undo" }),
+    ]);
+    expect(
+      [...doc.querySelectorAll("[data-google-unknown-change]")].map((el) =>
+        [...el.querySelectorAll("[data-google-answered-toggle]")].map((line) => line.textContent),
+      ),
+      "UNKNOWN_UNDO_READS",
+    ).toEqual([
+      [
+        "Google asked to read an email: allowed with the change",
+        "Google asked to read a thread: not allowed",
+      ],
+      [],
+      [],
+    ]);
+    expect(doc.querySelectorAll("[data-google-undo-reads]")).toHaveLength(1);
   });
 });

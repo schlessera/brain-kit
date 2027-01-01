@@ -8,6 +8,7 @@ import { installTestHome } from "../../../scripts/test-home";
 
 import expected from "./fixtures/sdk-options-snapshot.json" with { type: "json" };
 import { SNAPSHOT_MODES, sdkOptionsSnapshot } from "./helpers/sdk-options-snapshot.js";
+import { privateMaintenanceTest } from "../../ui-server/tests/helpers/private-maintenance-test.js";
 
 // Assembly persists prompt context. Each invocation owns its storage even
 // when the shared preload has already cleaned up an earlier repetition (#4244).
@@ -120,11 +121,19 @@ afterEach(() => {
  * #6504 re-records only the four interactive modes' tool-schema digest: a new
  * session lists the compact `show_block`, `ask_user_form` and `ask_user_list`
  * schemas. The autonomous modes keep the original ones and their digest.
+ * #6003 re-records only those four modes' tool-schema digest: the Gmail trash
+ * description says the policy decides each call. Resumed sessions keep the
+ * earlier words, and everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */
 for (const mode of SNAPSHOT_MODES)
   test(`the SDK options for a fixed ${mode} request are byte-identical to the captured tree`, async () => {
+    // The one mode whose note runs a maintenance command, which another holder
+    // of the per-user default ledger would refuse (#3019).
+    const name = `the SDK options for a fixed ${mode} request are byte-identical to the captured tree`;
+    if (mode === "autonomous-summary" && (await privateMaintenanceTest(import.meta.path, name)))
+      return;
     const actual = await sdkOptionsSnapshot(mode);
     expect(JSON.stringify(actual, null, 2), `SDK_OPTIONS_DRIFT_${mode}`).toBe(
       JSON.stringify((expected as Record<string, unknown>)[mode], null, 2),

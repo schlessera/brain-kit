@@ -1,7 +1,7 @@
-import { NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
+import { NativeFileVersions } from "@schlessera/brain-host-runtime";
 import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
 import type { TurnContext } from "./turn-context.js";
-import { openPiWorkerSession } from "./worker-session.js";
+import { openPiWorkerSession, type InitializationTimers } from "./worker-session.js";
 import { resolveModelSpec } from "./profiles.js";
 
 export interface SessionRuntime {
@@ -20,6 +20,7 @@ export interface SessionRuntime {
 export function createSessionRuntime(options: {
   backend: CreatePiBackendOptions;
   sessionDir: string;
+  initTimers?: InitializationTimers;
 }): SessionRuntime {
   const nativeFileVersions = new Map<string, NativeFileVersions>();
   async function acquire(env: SessionEnv, profileId?: string, sessionId?: string) {
@@ -31,6 +32,7 @@ export function createSessionRuntime(options: {
       profileId,
       sessionId,
       nativeFileVersions,
+      options.initTimers,
     );
   }
   return {

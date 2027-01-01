@@ -74,17 +74,36 @@ Generated from `packages/core/src/config/env.ts` by `bun run env-docs`. Edit the
 voice-vocabulary, listing and complete hygiene metadata results over an existing
 index. It opens read-only per operation and returns detached values or safe typed
 errors. See the [API specification](../../docs/content-index-queries.md) for
-options, defaults, compatibility and snapshot semantics. Existing CLI/MCP
-behavior and direct-SQL guarantees remain binding during consumer migration.
+options, defaults, compatibility and snapshot semantics. Direct SQL has no
+compatibility guarantee. [Migrate readers](../../docs/content-index-queries.md#migrate-a-direct-reader)
+to these queries or use the documented CLI and MCP results.
 
 `@schlessera/brain/module` holds the supported module-authoring helpers: path
 containment, atomic writes, scratch, cache-free frontmatter parsing, generated
 regions, the corpus walk, the index registry and completion-provider resolution
 ([modules guide](../../docs/modules.md#the-module-authoring-entry)).
 
-`@schlessera/brain/internal` holds first-party native-handle search/context and
-write helpers. It has no compatibility guarantee and requires the same
-lockstep version; integrations should use the supported query results.
+`@schlessera/brain/read-definitions` (`@experimental`) holds the read tools'
+static definitions, `brainReadDefinitions`, and their
+`BRAIN_READ_DEFINITION_VERSION`. It opens no database, so a process that only
+registers the tools can load it.
+
+`@schlessera/brain/cli` (`@experimental`) is the `brain` program itself, for
+launching a subprocess only. Resolve it and run `brain` or `brain mcp` as a
+child. It exports nothing, and importing it runs the CLI and can exit the
+calling process.
+
+`@schlessera/brain/internal` holds native-handle search, context and write
+helpers for brain-kit's own tests and checks. No shipped package imports it. It
+has no compatibility guarantee and requires the same lockstep version;
+integrations use the supported entries above and below.
+
+### Host operations
+
+`@schlessera/brain/host` provides capture planning, index refresh, text edits,
+review ordering, hosted compute and a site-permission checker. Planning and
+indexing evaluate configuration. Keep them inside the appropriate worker and
+authorize document access at the host. See the [host operation contract](../../docs/integration-contract/package-api.md#host-operations).
 
 ### Host storage integration
 

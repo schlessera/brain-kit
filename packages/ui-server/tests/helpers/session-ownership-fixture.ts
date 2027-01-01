@@ -37,6 +37,7 @@ import { supportsSessionRecovery } from "../../src/ws/recovery";
 import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { mayActOnSession } from "../../src/ws/session-recovery";
 import { fakeLiveProvider } from "./live-conversation";
+import { hostBrain } from "./host-brain";
 
 export const SESSION = "ithaca-voyage";
 /** An id no catalog, coordinator or backend knows: what an unknown session is told is the reference. */
@@ -91,6 +92,7 @@ export async function ownershipFixture(
   let announcing: Promise<void> | undefined;
   const backend: AgentBackend = {
     id: "fake",
+    bridgeToolPrefix: "",
     capabilities: {
       resume: true,
       permissions: true,
@@ -156,6 +158,7 @@ export async function ownershipFixture(
     ? createActivityStore(db, { writer: "session-ownership", pricing: { resolve: () => null } })
     : undefined;
   const host = new WsHost({
+    brainPath: hostBrain(),
     ...(store
       ? { activity: { store, stream: createActivityStream(store), governanceDb: db } }
       : {}),

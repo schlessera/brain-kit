@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { tempDirs } from "../../../tests/helpers/temp";
+import { startIdentityModel } from "./fixtures/identity-ws-fixture.js";
 import {
   DEFAULT_IDENTITY_PHASES,
   defaultIdentityPhase,
@@ -66,4 +69,48 @@ test("native parent and launcher select the complete existing phase inventory fo
     "fresh-app",
     "warm",
   ]);
+});
+
+const temp = tempDirs();
+
+test("identity phases count session titles separately from each turn and the next phase", async () => {
+  const brain = temp("odysseus-model-");
+  const first = startIdentityModel(brain, join(brain, "fresh"));
+  try {
+    const next = startIdentityModel(brain, join(brain, "warm"));
+    try {
+      const send = async (server: typeof first.provider, body: object) => {
+        const response = await fetch(server.url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-api-key": "odysseus-fictional-api-key",
+          },
+          body: JSON.stringify(body),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toContain("event: message_stop");
+      };
+      const turn = {
+        model: "claude-haiku-4-5",
+        messages: [{ role: "user", content: "Return to Ithaca." }],
+      };
+      await send(first.provider, {
+        ...turn,
+        output_config: { format: { schema: { properties: { title: { type: "string" } } } } },
+      });
+      await send(first.provider, turn);
+      expect(first.titleRequests, "ONE_TITLE_PER_NEW_SESSION").toBe(1);
+      expect(first.requests).toEqual([{ model: turn.model, history: 1, apiCredential: true }]);
+      expect(next.titleRequests).toBe(0);
+      expect(next.requests).toEqual([]);
+      await send(next.provider, turn);
+      expect(next.requests).toEqual([{ model: turn.model, history: 1, apiCredential: true }]);
+      expect(first.requests).toHaveLength(1);
+    } finally {
+      next.provider.stop(true);
+    }
+  } finally {
+    first.provider.stop(true);
+  }
 });

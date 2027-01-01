@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 
 import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
-import { piMaskFilename } from "../src/server/bridge-tools/mask.js";
+import { piMaskFilename } from "@schlessera/brain-backend-pi";
 import { resolveInRepo } from "@schlessera/brain-ui-sdk/internal";
 import { wrapUntrustedData } from "@schlessera/brain-ui-sdk/internal";
 import { handleReferenceTool } from "@schlessera/brain-ui-sdk/server";
@@ -37,8 +37,8 @@ describe("bridge tool server primitives", () => {
       "brain_compute_cancel",
       "brain_compute_collect",
     ]);
-    expect(BRIDGE_TOOL_POSTURE.allowedTools("pi")).toEqual(BRIDGE_TOOL_POSTURE.names);
-    expect(BRIDGE_TOOL_POSTURE.allowedTools("claude")).toEqual([
+    expect(BRIDGE_TOOL_POSTURE.allowedTools("")).toEqual(BRIDGE_TOOL_POSTURE.names);
+    expect(BRIDGE_TOOL_POSTURE.allowedTools("mcp__brain-ui__")).toEqual([
       "mcp__brain-ui__inbox_list",
       "mcp__brain-ui__inbox_get",
       "mcp__brain-ui__inbox_add",

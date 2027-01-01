@@ -1,8 +1,11 @@
-/** Case-18 fixture recovery only; product release is allowed to retain unknown work. */
+/** Status settling for the reference pool proof only; product release is allowed to retain unknown work. */
 import { expect } from "bun:test";
 import { existsSync } from "node:fs";
 import type { Database } from "bun:sqlite";
-import type { NativePoolRecord } from "../../packages/host-runtime/src/server/native-brain-manager-protocol.js";
+import type {
+  NativePoolRecord,
+  NativePoolStatus,
+} from "../../packages/host-runtime/src/server/native-brain-manager-protocol.js";
 import {
   referenceWorktreeDependents,
   type createReferenceWorktrees,
@@ -45,6 +48,83 @@ const ownership = ({
   allowance,
   root_uuid,
 });
+
+/**
+ * Case 17's status read after a restart (#4047): the initial read plus at most
+ * three more, only while the pool reports exactly the transient `changing`
+ * refusal. Any other refusal, and `changing` on the last read, fails `label`.
+ */
+export async function expectSettledPool(
+  status: () => Promise<Pick<NativePoolStatus, "refusal">>,
+  note: (kind: string, facts: Record<string, unknown>) => void,
+  label: string,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    const { refusal } = await status();
+    note("pool-status-assessed", { label, attempt, refusal });
+    if (attempt < 3 && refusal?.code === "changing" && refusal.message === CHANGING_POOL) continue;
+    expect(refusal, label).toBeNull();
+    return;
+  }
+}
+
+export type FinalPoolSample = Pick<
+  NativePoolStatus,
+  "fsid" | "qualified" | "refusal" | "counts" | "identities"
+> & {
+  accounting: Pick<
+    NonNullable<NativePoolStatus["accounting"]>,
+    "chargedBytes" | "pendingBytes"
+  > | null;
+};
+
+/** Global space can still be charged after every root is reclaimed. Only repeat the measurement. */
+export async function expectPoolReclaimed(
+  fsid: string,
+  baseline: number,
+  measure: () => Promise<FinalPoolSample>,
+  note: (kind: string, facts: Record<string, unknown>) => void,
+  pause: (ms: number) => Promise<void> = Bun.sleep,
+): Promise<void> {
+  const limit = 4 * 1024 ** 2;
+  const start = performance.now();
+  let firstDelta: number | undefined;
+  for (let attempt = 1; ; attempt++) {
+    const status = await measure();
+    const { accounting, counts } = status;
+    const charge = accounting?.chargedBytes;
+    const delta = charge === undefined ? null : charge - baseline;
+    note("final-observation", { attempt, elapsedMs: performance.now() - start, delta, status });
+    expect(status.refusal, "REFERENCE_POOL_QUALIFIED_DURING_CASE").toBeNull();
+    expect(status.qualified, "REFERENCE_POOL_FINAL_QUALIFIED").toBe(true);
+    expect(status.fsid, "REFERENCE_POOL_FINAL_IDENTITY").toBe(fsid);
+    if (delta === null || !Number.isSafeInteger(charge))
+      throw Error("REFERENCE_POOL_FINAL_ACCOUNTING");
+    expect(accounting?.pendingBytes, "REFERENCE_POOL_FINAL_NO_PENDING").toBe(0);
+    expect(counts, "REFERENCE_POOL_FINAL_ROOTS").toEqual({
+      reserved: 0,
+      writable: 0,
+      sealed: 0,
+      deleting: 0,
+      deleted: 0,
+      reclaimed: status.identities,
+    });
+    firstDelta ??= delta;
+    if (delta > limit && attempt <= 20) {
+      await pause(250);
+      continue;
+    }
+    note("final", {
+      baseline,
+      final: charge,
+      counts,
+      attempts: attempt,
+      firstDelta,
+    });
+    expect(Math.abs(delta), "REFERENCE_POOL_ALL_RECLAIMED").toBeLessThanOrEqual(limit);
+    return;
+  }
+}
 
 /** No clock/observation barrier: each explicit same-ID assessment must establish its own evidence. */
 export async function settledWorktreeRelease(

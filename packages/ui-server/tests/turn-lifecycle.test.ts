@@ -9,6 +9,7 @@ import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
 import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 test("enclosing milestones retain admission and preserve backend duration and one usage rollup", async () => {
   const db = createUiDb(":memory:");
@@ -282,6 +283,7 @@ test("real dispatch records delayed governed admission and first frame, and link
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -424,6 +426,7 @@ for (const mode of ["governed refusal", "backend failure", "revoked", "budget re
       blocked: true,
     };
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream },
@@ -714,6 +717,7 @@ test.each(["empty", "receipt", "joined", "failed", "legacy"] as const)(
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "pi"),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream },
@@ -1243,6 +1247,7 @@ test("off-loop runSession flushes recorderSettledAt even when idleEmittedAt is s
       },
     });
     const hostA = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([failingBackend], "pi"),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream },
@@ -1277,6 +1282,7 @@ test("off-loop runSession flushes recorderSettledAt even when idleEmittedAt is s
        VALUES (?, ?, ?, ?, ?, ?)`,
     ).run("ithaca-cancel", "Ithaca", 1, 2, "pi", "pi");
     const hostB = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([idleBackend], "pi"),
       catalog: createSessionCatalog(() => db),
       activity: { store, stream },
@@ -1383,6 +1389,7 @@ test("off-loop runSession settles queued follow-up lifecycles cancelled while ac
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },

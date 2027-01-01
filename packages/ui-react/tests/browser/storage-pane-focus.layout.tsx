@@ -184,18 +184,14 @@ test("Clear, Show new measurement and paging keep focus on the pane", async () =
   await button("Next 200 items").click();
   await expect
     .poll(
-      () =>
-        document.activeElement?.getAttribute("role") === "button" &&
-        document.activeElement.textContent,
+      () => document.activeElement?.tagName === "BUTTON" && document.activeElement.textContent,
       { message: "STORAGE_NEXT_KEEPS_FOCUS" },
     )
     .toBe("First 200 items");
   await button("First 200 items").click();
   await expect
     .poll(
-      () =>
-        document.activeElement?.getAttribute("role") === "button" &&
-        document.activeElement.textContent,
+      () => document.activeElement?.tagName === "BUTTON" && document.activeElement.textContent,
       { message: "STORAGE_FIRST_KEEPS_FOCUS" },
     )
     .toBe("Next 200 items");

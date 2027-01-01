@@ -288,6 +288,11 @@ export interface WsHostOptions {
    * already-resolved principal.
    */
   isPrincipalValid?: (principal: Principal) => boolean;
+  /**
+   * Whether a principal is still authorized now. The host asks before each
+   * effect a turn's worker requests, for every backend (#2538). Omitted, nobody
+   * is: no approval card, question or record read reaches anyone.
+   */
   isPrincipalAuthorized?: (principalId: string) => boolean;
   /**
    * Activity recording (span store + live stream). Optional: a host without

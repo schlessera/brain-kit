@@ -1,30 +1,15 @@
-import { runtimePackageBuild } from "./fixtures/runtime-package-build";
-import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type BrowserContextOptions,
-  type Page,
-} from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
-import {
-  createRecordingObservability,
-  createStaticBackendRegistry,
-} from "@schlessera/brain-ui-server";
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from "playwright";
+import { createRecordingObservability } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
-import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import type { DraftListResponse, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
-import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 // Per-session drafts end to end (#951, D52 §5), on the real public ChatPage
 // in real Chrome against the real app and its #979 draft routes. Two browser
@@ -34,28 +19,9 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // that keeps both; a send consumes exactly the revision it named, and
 // newer edits stay. Keyless: the backend is scripted, and the first turn
 // waits until the test lets it finish.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Draft runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING draft runtime proof: no Chrome; drafts are unverified in a browser locally.",
-  );
+const executablePath = chromePath("draft-runtime.test.ts");
 
-const repo = resolve(import.meta.dir, "../../..");
 let browser: Browser | undefined;
-let app: Awaited<ReturnType<typeof createApp>> | undefined;
-let server: ReturnType<typeof Bun.serve> | undefined;
-let scratch: string | undefined;
 let origin = "";
 let sequence = 0;
 const transcripts = new Map<string, SessionHistoryMessage[]>();
@@ -103,143 +69,77 @@ function png(rgb: [number, number, number]): Buffer {
 }
 const HARBOUR = png([30, 90, 160]);
 
-const hook = runtimeHookPhases("draft-runtime.test.ts");
-beforeAll(
-  () =>
-    hook.phase("setup", async () => {
-      if (!executablePath) return;
-      const [out, err, code] = await runtimePackageBuild(
-        repo,
-        ["ui-react", "ui-server", "core"],
-        hook,
-      );
-      if (code !== 0)
-        throw new Error(`Draft fixture package build failed (${code}): ${out}\n${err}`);
-      scratch = await mkdtemp(resolve(tmpdir(), "odysseus-drafts-"));
-      const brain = resolve(scratch, "brain");
-      await hook.phase("fixture-files", () => createFixtureBrain(repo, brain));
-      const assets = resolve(scratch, "client");
-      await mkdir(assets);
-      const bundle = Bun.spawn(
-        [
-          process.execPath,
-          "-e",
-          'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:"client.js"}); if(!result.success){console.error(result.logs);process.exit(1);}',
-          resolve(import.meta.dir, "fixtures/draft-runtime-client.ts"),
-          assets,
-        ],
-        { cwd: repo, stdout: "pipe", stderr: "pipe" },
-      );
-      const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
-      if (bundleCode !== 0)
-        throw new Error(`Draft client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`);
-      await hook.phase("fixture-assets", async () => {
-        await writeFile(
-          resolve(assets, "index.html"),
-          '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
-        );
-        for (const [file, pkg] of [
-          ["kit.css", "ui-kit"],
-          ["app.css", "ui-react"],
-        ]) {
-          await writeFile(
-            resolve(assets, file!),
-            await readFile(resolve(repo, `packages/${pkg}/dist/styles.css`)),
-          );
-        }
-      });
-      const backend: AgentBackend = {
-        id: "drafts-scripted",
-        capabilities: {
-          resume: true,
-          permissions: false,
-          thinking: false,
-          attachments: true,
-          askUser: false,
-          costReporting: false,
-          concurrentSessions: true,
-          followUp: false,
-        },
-        listProfiles: () => [{ id: "drafts-scripted", label: "Local fixture" }],
-        listSessions: async () =>
-          [...transcripts.keys()].map((id) => ({
-            id,
-            title: "Harbours of Ithaca",
-            createdAt: 1,
-            lastActiveAt: Date.now(),
-            totalCostUsd: 0,
-            numTurns: 1,
-          })),
-        getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
-        async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed }) {
-          // Route the fixture command independently of appended host budget context.
-          const prompt = contextPrompt.split("\n", 1)[0]!;
-          const sessionId = resumed ?? `odysseus-harbour-${++sequence}`;
-          prompts.push(prompt);
-          bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
-          const transcript = transcripts.get(sessionId) ?? [];
-          transcripts.set(sessionId, transcript);
-          transcript.push({ role: "user", content: prompt, toolCalls: [] });
-          if (prompt.startsWith("Hold:"))
-            await new Promise<void>((release) => gates.set(prompt, release));
-          transcript.push({
-            role: "assistant",
-            content: "Phorcys' harbour, under the olive tree.",
-            toolCalls: [],
-          });
-          bridge.emit({
-            type: "text_delta",
-            sessionId,
-            text: "Phorcys' harbour, under the olive tree.",
-          });
-          bridge.emit({
-            type: "result",
-            sessionId,
-            outcome: "success",
-            durationMs: 0,
-            numTurns: 1,
-            isError: false,
-          });
-        },
-      };
-      app = await hook.phase("host-start", () =>
-        createApp({
-          config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
-          staticRoot: assets,
-          registry: createStaticBackendRegistry([backend], backend.id),
-          observability: createRecordingObservability(),
-          turnTimeoutMs: 60_000,
-        }),
-      );
-      server = Bun.serve({
-        hostname: "127.0.0.1",
-        port: 0,
-        fetch: app.fetch,
-        websocket: app.websocket,
-      });
-      origin = `http://127.0.0.1:${server.port}`;
-      browser = await hook.phase("chrome-launch", () =>
-        launchTestBrowser(chromium, {
-          executablePath,
-          headless: true,
-          args: ["--no-sandbox", "--disable-dev-shm-usage"],
-          timeout: 120_000,
-        }),
-      );
-    }),
-  180_000,
-);
+let host: RuntimeHost | undefined;
 
-afterAll(() =>
-  hook.phase("cleanup", async () => {
-    for (const release of gates.values()) release();
-    await browser?.close();
-    server?.stop(true);
-    app?.cancelActiveTurns();
-    await app?.close();
-    if (scratch) await rm(scratch, { recursive: true, force: true });
-  }),
-);
+beforeAll(async () => {
+  if (!executablePath) return;
+  const backend: AgentBackend = {
+    id: "drafts-scripted",
+    bridgeToolPrefix: "",
+    capabilities: fakeCapabilities({ attachments: true }),
+    listProfiles: () => [{ id: "drafts-scripted", label: "Local fixture" }],
+    listSessions: async () =>
+      [...transcripts.keys()].map((id) => ({
+        id,
+        title: "Harbours of Ithaca",
+        createdAt: 1,
+        lastActiveAt: Date.now(),
+        totalCostUsd: 0,
+        numTurns: 1,
+      })),
+    getHistory: async (sessionId) => structuredClone(transcripts.get(sessionId) ?? []),
+    async startTurn({ prompt: contextPrompt, bridge, sessionId: resumed }) {
+      // Route the fixture command independently of appended host budget context.
+      const prompt = contextPrompt.split("\n", 1)[0]!;
+      const sessionId = resumed ?? `odysseus-harbour-${++sequence}`;
+      prompts.push(prompt);
+      bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
+      const transcript = transcripts.get(sessionId) ?? [];
+      transcripts.set(sessionId, transcript);
+      transcript.push({ role: "user", content: prompt, toolCalls: [] });
+      if (prompt.startsWith("Hold:"))
+        await new Promise<void>((release) => gates.set(prompt, release));
+      transcript.push({
+        role: "assistant",
+        content: "Phorcys' harbour, under the olive tree.",
+        toolCalls: [],
+      });
+      bridge.emit({
+        type: "text_delta",
+        sessionId,
+        text: "Phorcys' harbour, under the olive tree.",
+      });
+      bridge.emit({
+        type: "result",
+        sessionId,
+        outcome: "success",
+        durationMs: 0,
+        numTurns: 1,
+        isError: false,
+      });
+    },
+  };
+  host = await startRuntimeHost({
+    file: "draft-runtime.test.ts",
+    executablePath,
+    packages: ["ui-react", "ui-server", "core"],
+    scratchPrefix: "odysseus-drafts-",
+    client: resolve(import.meta.dir, "fixtures/draft-runtime-client.ts"),
+    page: '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
+    app: {
+      backend,
+      config: ({ brain, db }) => testServerConfig({ brain, db }),
+      observability: createRecordingObservability(),
+      turnTimeoutMs: 60_000,
+    },
+  });
+  ({ browser, origin } = host);
+}, 180_000);
+
+afterAll(async () => {
+  for (const release of gates.values()) release();
+  await host?.close();
+});
 
 type View = {
   draftId: string;

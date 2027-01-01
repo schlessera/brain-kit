@@ -27,6 +27,7 @@ import {
   sniffImage,
   type GithubDetailsOptions,
 } from "../src/github/details.js";
+import { hostToolHistory } from "../src/agent/host-tool-names.js";
 import { createGithubToolsHost } from "../src/github/host.js";
 import {
   createGithubDetailRoutes,
@@ -747,6 +748,16 @@ describe("the session's GitHub scope", () => {
       "odysseus/ithaca#7",
       "odysseus/ithaca#8",
     ]);
+    // Under a prefix of its own (#1371), and only that backend's.
+    const own = history(
+      results,
+      results.map(() => "odyssey_brain_github_issue_read"),
+    );
+    expect(
+      githubSessionScope(hostToolHistory(own, "odyssey_")).objects.size,
+      "GITHUB_SCOPE_DECLARED_PREFIX",
+    ).toBeGreaterThan(0);
+    expect(githubSessionScope(hostToolHistory(own, "")).objects.size).toBe(0);
     expect(scope.objects.get("odysseus/ithaca#8")!.pullRequest).toBe(true);
     expect([...scope.logins].sort(), "GITHUB_SCOPE_LOGINS").toEqual([
       "herald[bot]",

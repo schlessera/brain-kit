@@ -1,3 +1,4 @@
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 /**
@@ -72,18 +73,8 @@ function fixture(
   const scripts: Script[] = [];
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -267,6 +258,80 @@ test("an arrival is triaged, escalates its exact proposal, resolves once on two 
   ).toEqual([{ status: "settled", n: 3 }]);
 });
 
+test("arrivals with a damaged receipt, item or hash wait, and the next arrival is routed", async () => {
+  const f = fixture("drop");
+  const ids = [
+    await f.arrive("Circe asks for a truce."),
+    await f.arrive("Aeolus offers a bag of winds."),
+    await f.arrive("Calypso asks who built the raft."),
+  ];
+  const last = await f.arrive("Penelope asks that the loom be recorded.");
+  const damage = (sql: string, id: string) => f.db.query(sql).run(Buffer.from("unreadable"), id);
+  f.db.exec("DROP TRIGGER inbox_intake_provenance_immutable");
+  damage("UPDATE inbox_intake_receipts SET principal_id = ? WHERE item_id = ?", ids[0]!);
+  damage("UPDATE inbox_items SET dedup_key = ? WHERE id = ?", ids[1]!);
+  damage("UPDATE inbox_intake_receipts SET content_hash = ? WHERE item_id = ?", ids[2]!);
+  await f.runtime.tick();
+  expect(f.classifications, "OTHER_ARRIVAL_ROUTED").toEqual([[`${last}.route`]]);
+});
+
+test("a damaged resolution approves nothing and hides no other approval in its thread", async () => {
+  const f = fixture();
+  const at = Date.now();
+  f.store.ingest({
+    threadId: "loom",
+    itemId: "arrival",
+    dedupKey: "arrival",
+    stagingId: "arrival",
+    source: "share",
+    stakes: 2,
+    expiresAt: at + 86_400_000,
+  });
+  f.store.commit([
+    {
+      kind: "item",
+      item: {
+        id: "decide",
+        dedupKey: "decide",
+        threadId: "loom",
+        queue: "actions",
+        type: "choose",
+        status: "pending",
+        version: 1,
+        createdAt: at,
+        updatedAt: at,
+        expiresAt: at + 86_400_000,
+        payload: { title: "Record the loom?", detail: "Penelope asks." },
+        options: [
+          {
+            id: "yes",
+            label: "Yes",
+            effect: { kind: "enqueue", payload: { instruction: "Record the loom." } },
+          },
+        ],
+      },
+    },
+  ]);
+  const { followUpId } = f
+    .resolver()
+    .resolve(f.principal.id, { type: "inbox_resolve", itemId: "decide", optionId: "yes" });
+  f.db.exec("PRAGMA foreign_keys = OFF");
+  f.db
+    .query(
+      `INSERT INTO inbox_resolutions
+       SELECT ' ', ?, thread_id, option_id, 'circe', reason, effect_json, created_at FROM inbox_resolutions`,
+    )
+    .run(Buffer.from("decide"));
+  await f.runtime.tick();
+  // The claim charges the approver: the readable resolution's principal.
+  expect(
+    f.db
+      .query("SELECT principal_id FROM inbox_budget_reservations WHERE item_id = ?")
+      .all(followUpId!),
+    "APPROVED_WORK_CLAIMED",
+  ).toEqual([{ principal_id: f.principal.id }]);
+});
+
 const exceed: Array<[string, BrainApplicationInput]> = [
   ["different input", { ...WRITE, content: "The suitors may stay.\n" } as BrainApplicationInput],
   ["different path", { ...WRITE, path: "notes/suitors.md" } as BrainApplicationInput],
@@ -337,13 +402,13 @@ test("a proposal outside the envelope offers only cancellation and cannot be app
 
 test("the envelope admits only non-destructive bounded Markdown application on its named target", () => {
   const ok = { toolName: "write_file", input: WRITE, targetPath: NOTE };
-  expect(inboxOperationAllowed("pi", ok)).toBe(true);
-  expect(inboxOperationAllowed("claude", ok)).toBe(false);
-  expect(inboxOperationAllowed("claude", { ...ok, toolName: "mcp__brain-ui__write_file" })).toBe(
-    true,
-  );
-  expect(inboxOperationAllowed("pi", { ...ok, targetPath: "notes/other.md" })).toBe(false);
-  expect(inboxOperationAllowed("pi", { ...ok, toolName: "bash" })).toBe(false);
+  expect(inboxOperationAllowed("", ok)).toBe(true);
+  expect(inboxOperationAllowed("mcp__brain-ui__", ok)).toBe(false);
+  expect(
+    inboxOperationAllowed("mcp__brain-ui__", { ...ok, toolName: "mcp__brain-ui__write_file" }),
+  ).toBe(true);
+  expect(inboxOperationAllowed("", { ...ok, targetPath: "notes/other.md" })).toBe(false);
+  expect(inboxOperationAllowed("", { ...ok, toolName: "bash" })).toBe(false);
   for (const path of [
     "context/policies/crew.md",
     "Context/Policies/crew.md",
@@ -351,21 +416,21 @@ test("the envelope admits only non-destructive bounded Markdown application on i
     "notes/loom.txt",
   ])
     expect(
-      inboxOperationAllowed("pi", {
+      inboxOperationAllowed("", {
         toolName: "write_file",
         input: { ...WRITE, path },
         targetPath: path,
       }),
     ).toBe(false);
   expect(
-    inboxOperationAllowed("pi", {
+    inboxOperationAllowed("", {
       toolName: "brain_archive",
       input: { operation: "archive", path: NOTE, expectedBaseHash: null },
       targetPath: NOTE,
     }),
   ).toBe(false);
   expect(
-    inboxOperationAllowed("pi", {
+    inboxOperationAllowed("", {
       toolName: "brain_update",
       input: { operation: "update", path: NOTE, expectedBaseHash: null, status: "archived" },
       targetPath: NOTE,

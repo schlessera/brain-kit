@@ -70,8 +70,10 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
   const applies = () => argv().filter((a) => a.includes("resolve") && !a.includes("--dry-run"));
   let heldActionId: string | undefined;
   const decisions: Array<{ page: Page; forward: () => void }> = [];
+  // A reconnect may carry a flag in its query (#6278).
+  const isSocket = (target: URL) => target.host === new URL(url).host && target.pathname === "/ws";
   async function routeDecisions(page: Page) {
-    await page.routeWebSocket(url.replace("http:", "ws:") + "/ws", (socket) => {
+    await page.routeWebSocket(isSocket, (socket) => {
       const server = socket.connectToServer();
       socket.onMessage((raw) => {
         const message = JSON.parse(String(raw));
@@ -209,8 +211,8 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
   async function apply(page: Page) {
     const button = page.getByRole("button", { name: "Apply fix", exact: true });
     await observe(
-      () => button.getAttribute("aria-disabled"),
-      (v) => v !== "true",
+      () => button.isEnabled(),
+      (v) => v === true,
       "confirmed preview enables Apply",
     );
     await button.click();

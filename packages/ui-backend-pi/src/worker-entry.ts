@@ -8,18 +8,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { AgentSession, SessionManager, FileEntry } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
-import { TURN_TEMP_ROOT } from "@schlessera/brain-ui-sdk/internal";
 import {
+  TURN_TEMP_ROOT,
   createTurnTempPressure,
   WORKER_DATA_ROOT,
   WORKER_INFERENCE_SOCKET,
   WORKER_SCRATCH,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
-import type { PiWorkerInference } from "./autonomous-envelope.js";
-import type { PiRelayedInference } from "./host-inference.js";
-import { createBrainAccess } from "./brain-access.js";
+} from "@schlessera/brain-host-runtime/worker";
+import { createBrainAccess, type BrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
 import { loadPiCore } from "./pi-core.js";
@@ -30,40 +28,17 @@ import {
   PiInputSafetyUnavailableError,
   SessionTooLargeError,
   appendedFrameBytes,
+  parseServerMessage,
   pipeMessages,
   sendPipe,
   safetyResultInput,
   snapshotFrameBytes,
+  type PiWorkerInit,
   type PiWorkerMessage,
 } from "./worker-protocol.js";
-import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
+import type { PiSessionLike, SessionEnv } from "./backend-options.js";
 import { discoversPiExtensions } from "./extension-policy.js";
 
-interface Init {
-  type: "init";
-  backend: Pick<
-    CreatePiBackendOptions,
-    "exec" | "brainPath" | "profiles" | "model" | "loadExtensions" | "systemPromptAppend"
-  >;
-  env: SessionEnv;
-  sessionId: string;
-  resume: boolean;
-  entries?: FileEntry[];
-  profileId?: string;
-  agentFiles: Record<string, string>;
-  cachedNpmModules?: string;
-  /** Rendered by the server from this worker's resolved mounts (#1626). */
-  sandboxNote?: string;
-  fixedAppend?: string;
-  governed?: boolean;
-  /** The worker reads its turn's data tree at `WORKER_DATA_ROOT` (#2848). */
-  dataTree?: boolean;
-  sharedLock?: boolean;
-  /** Present for an autonomous turn: pi reaches inference only through the relay socket. */
-  inference?: PiWorkerInference;
-  /** Present for a governed or strict turn on the turn proxy: the host holds the credential (#1665). */
-  relayed?: PiRelayedInference;
-}
 // performance.now() is relative to this process's timeOrigin, including static imports.
 sendPipe(process.stdout, {
   type: "startup_timing",
@@ -73,6 +48,7 @@ sendPipe(process.stdout, {
 // Start loading Pi's headless core modules in parallel while reading `init` from stdin (#6300).
 void loadPiCore().catch(() => {});
 let session: PiSessionLike | undefined;
+let brain: BrainAccess | undefined;
 let initialized = false;
 let manager: SessionManager | undefined;
 const controller = new AbortController();
@@ -173,7 +149,7 @@ function turnTempPressure(env: SessionEnv): (() => string | undefined) | undefin
   };
 }
 
-async function initialize(init: Init): Promise<void> {
+async function initialize(init: PiWorkerInit): Promise<void> {
   const started = performance.now();
   const timing = (phase: string, durationMs: number) =>
     send({ type: "startup_timing", phase, durationMs });
@@ -247,11 +223,15 @@ async function initialize(init: Init): Promise<void> {
     );
   }
   const bindings = createWorkerToolBindings(rpc, init);
+  brain = createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath, {
+    exec: init.backend.exec,
+    ...(init.admittedEnv ? { admittedEnv: init.admittedEnv } : {}),
+  });
   const resources = createSessionResources({
     backend: init.backend,
     // A strict turn's brain tools read its data tree (#2848); configuration
     // still loads from the frozen view at the brain path.
-    brain: createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath),
+    brain,
     ...bindings.resources,
     loadExtensions: discoversPiExtensions(init.backend),
     // pi settings changes stay in scratch; source settings/extensions remain read-only.
@@ -390,7 +370,7 @@ try {
   // Initialization is awaited in this loop. Prompt must run concurrently so
   // permission answers, follow-ups and cancellation can still arrive.
   for await (const raw of pipeMessages(process.stdin)) {
-    const msg = raw as any;
+    const msg = parseServerMessage(raw);
     if (!initialized) {
       if (msg.type !== "init") throw new Error("Pi worker requires initialization");
       await initialize(msg);
@@ -399,7 +379,7 @@ try {
       const waiting = pending.get(msg.id);
       if (!waiting) throw new Error("Unsolicited server answer");
       pending.delete(msg.id);
-      if (msg.error) waiting.reject(new Error(msg.error));
+      if (msg.error !== undefined) waiting.reject(new Error(msg.error));
       else waiting.resolve(msg.value);
     } else if (msg.type === "thinking") {
       session!.setThinkingLevel!(msg.level, { persist: false });
@@ -444,7 +424,7 @@ try {
         .catch((error) => {
           if (!snapshotFailed) send({ type: "error", message: String(error) });
         });
-    } else throw new Error("Unknown server message");
+    } else throw new Error("Pi worker is already initialized");
   }
 } catch (error) {
   send({
@@ -456,6 +436,7 @@ try {
   });
 } finally {
   await session?.abort();
+  await brain?.close();
   (session as AgentSession | undefined)?.dispose();
   process.exit(0);
 }

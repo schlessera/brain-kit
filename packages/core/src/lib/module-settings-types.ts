@@ -3,14 +3,17 @@ import type {
   ModuleSettingsOption,
 } from "@schlessera/brain-common/internal/module-settings-fields";
 
+/** @experimental Until 1.0; follows the shared integration contract. */
 export type { ModuleSettingsField, ModuleSettingsOption };
 
+/** @experimental Until 1.0; follows the shared integration contract. */
 export interface ModuleSettingsMigrationPlan {
   values: Record<string, unknown>;
   changes: Array<{ path: string; before: string; after: string }>;
   details: Record<string, unknown>;
 }
 
+/** @experimental Until 1.0; follows the shared integration contract. */
 export interface ModuleSettings<C = unknown> {
   fields: ModuleSettingsField[];
   actions?: Array<{ id: string; label: string; help: string; command: string[]; confirm: string }>;

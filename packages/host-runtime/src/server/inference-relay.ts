@@ -416,7 +416,7 @@ export interface InferenceRelayOptions {
 }
 
 /** One request's egress operation, as the turn's proxy gives it or a host wrapper of it does. */
-type InferenceRelayOperation = ReturnType<
+export type InferenceRelayOperation = ReturnType<
   Awaited<ReturnType<typeof startEgressProxy>>["inference"]
 > & {
   /**

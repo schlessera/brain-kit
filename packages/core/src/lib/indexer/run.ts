@@ -27,8 +27,11 @@ import type { Database } from "bun:sqlite";
 import { checkGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 
+import { restoreCheckpoint } from "../mtime-checkpoint.js";
+import { discardMalformedOperations, malformedOperations } from "../mtime-operations.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
-import { indexAssets, indexCoversAssets } from "./assets.js";
+import { repairMetadata } from "../db.js";
+import { indexAssets, indexCoversAssets, planDamaged } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";
 import { pruneSidecarCaches, saveAssetCache, saveContextCache } from "./caches.js";
 import { runEmbeddingPhase } from "./embeddings.js";
@@ -39,6 +42,7 @@ import {
   completeCorpusMaps,
   getAssetFiles,
   getMarkdownFiles,
+  loadDocsForRebuild,
   loadExistingDocs,
   targetedScan,
 } from "./scan.js";
@@ -51,6 +55,10 @@ import {
   dropOrphanedVectors,
   syncVectorFilters,
 } from "./vectors.js";
+import { number, rowShape } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const busyTimeoutRow = rowShape("busy timeout", { timeout: number });
+const checkpointRow = rowShape("checkpoint", { busy: number });
 
 function emptyStats(): IndexStats {
   return {
@@ -169,11 +177,9 @@ function saveSidecarCaches(run: IndexRun): void {
 function checkpointWal(run: IndexRun): void {
   let timeout: number | undefined;
   try {
-    timeout = (run.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    timeout = busyTimeoutRow.one(run.db.prepare("PRAGMA busy_timeout").get()).timeout;
     run.db.run("PRAGMA busy_timeout=0");
-    const result = run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
-      busy: number;
-    } | null;
+    const result = checkpointRow.maybe(run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get());
     if (result?.busy) {
       run.report(
         "WAL checkpoint busy: another connection holds a lock; the WAL is left for a later run",
@@ -217,7 +223,22 @@ async function runIndex(db: Database, options: IndexOptions): Promise<IndexStats
 
 async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexStats> {
   // --- scan ---------------------------------------------------------------
-  const existingDocs = loadExistingDocs(run.db);
+  // A damaged checkpoint must not prevent a rebuild of the documents.
+  try {
+    const count = run.force
+      ? discardMalformedOperations(run.db)
+      : malformedOperations(run.db).length;
+    if (count)
+      run.warn(
+        `  ${run.force ? "Discarded" : "The index holds"} ${count} invalid mechanical-edit acknowledgement(s)${run.force ? "" : ", which hold back the others from sync; `brain index --force` discards them"}`,
+      );
+    restoreCheckpoint(run.db, run.root);
+  } catch (error) {
+    run.warn(`  Could not restore mechanical-edit acknowledgements: ${(error as Error).message}`);
+  }
+  if (run.force) repairMetadata(run.db);
+  const rebuild = run.force ? loadDocsForRebuild(run) : undefined;
+  const existingDocs = rebuild ?? loadExistingDocs(run.db);
   // The full-text table follows search.language; a rebuild has every
   // document written again below, in the persist transaction.
   planFtsTokenizer(run);
@@ -266,6 +287,7 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
     markdownOnDisk,
     assetsOnDisk,
     targeted ? new Set(options.paths) : undefined,
+    rebuild && planDamaged(run, assetFiles, existingDocs),
   );
   if (!persisted) {
     // Another connection changed the index after this targeted run read it.

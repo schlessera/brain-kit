@@ -2,6 +2,8 @@ import { createStore } from "zustand/vanilla";
 import type {
   InboxActionItem,
   InboxActionStatus,
+  InboxCatchUp,
+  InboxChange,
   InboxDelta,
   InboxDismissReason,
   InboxItem,
@@ -22,7 +24,9 @@ import type {
  * Ordering follows the protocol: a delta before its view's first snapshot is
  * ignored, and a delta at or below the thread's high-water seq is discarded.
  * A reconnect starts with a fresh snapshot, which also reconciles anything
- * that was sent but never confirmed.
+ * that was sent but never confirmed. A host that can continue the last one
+ * sends only the changes since (#6278): they are folded into what is held, and
+ * the result is applied as the snapshot it equals, once all of them are here.
  *
  * Refusals cannot be attributed: `INBOX_DECISION_REFUSED` names no item. So a
  * refusal unlocks EVERY decision in flight and the caller re-subscribes for a
@@ -80,6 +84,14 @@ interface InboxChangeNotice {
   reviewed: boolean;
 }
 
+/** A whole view as the host sent it, and what has been applied to it since. */
+interface Baseline {
+  /** The host's name for the snapshot it began with. */
+  baseline: string;
+  /** Every change up to this one is in the mirror. */
+  cursor: number;
+}
+
 interface ViewMirror {
   /** A snapshot has arrived on the current connection. */
   ready: boolean;
@@ -105,6 +117,10 @@ export interface InboxState {
   connectionLost: () => void;
   applySnapshot: (msg: InboxSnapshot) => void;
   applyDelta: (msg: InboxDelta) => void;
+  /** What a subscription to `view` may continue from; nothing without a whole snapshot. */
+  continuation: (view: InboxView) => { sinceCursor: number; baseline: string } | undefined;
+  /** False when it cannot be placed here: the view needs a fresh snapshot. */
+  applyCatchUp: (msg: InboxCatchUp) => boolean;
   /** Record a submission the caller has just sent. False if one is in flight. */
   beginDecision: (
     itemId: string,
@@ -185,6 +201,15 @@ export function createInboxStore() {
     actions: new Map(),
     queue: new Map(),
   };
+
+  const baselines: Record<InboxView, Baseline | null> = { actions: null, queue: null };
+  /** Sequences known for each view's threads, kept while its mirror is not ready. */
+  const sequences: Record<InboxView, Record<string, number>> = { actions: {}, queue: {} };
+  /** The chunks of a catch-up that is not complete. */
+  const catchingUp: Record<
+    InboxView,
+    { changes: InboxChange[]; highWaterSeq: Record<string, number> } | null
+  > = { actions: null, queue: null };
 
   return createStore<InboxState>((set, get) => {
     /**
@@ -384,6 +409,11 @@ export function createInboxStore() {
         const highWaterSeq = msg.append ? { ...state.views[msg.view].highWaterSeq } : {};
         for (const [id, seq] of Object.entries(msg.highWaterSeq)) highWaterSeq[id] = seq;
         const views = { ...state.views, [msg.view]: { ready: true, highWaterSeq } };
+        catchingUp[msg.view] = null;
+        // Whole only with its last chunk, which alone names a baseline.
+        baselines[msg.view] =
+          msg.baseline === undefined ? null : { baseline: msg.baseline, cursor: msg.cursor };
+        sequences[msg.view] = highWaterSeq;
         set({
           ...draft,
           items,
@@ -399,6 +429,8 @@ export function createInboxStore() {
         const view = state.views[msg.view];
         if (!view.ready) return;
         const change = msg.change;
+        const held = baselines[msg.view];
+        if (held && change.changeId > held.cursor) held.cursor = change.changeId;
         const floor = Object.hasOwn(view.highWaterSeq, change.threadId)
           ? view.highWaterSeq[change.threadId]!
           : 0;
@@ -435,19 +467,64 @@ export function createInboxStore() {
             }
             break;
         }
+        const highWaterSeq = { ...view.highWaterSeq, [change.threadId]: change.seq };
+        sequences[msg.view] = highWaterSeq;
         set({
           ...draft,
           items,
           threads,
-          views: {
-            ...state.views,
-            [msg.view]: {
-              ...view,
-              highWaterSeq: { ...view.highWaterSeq, [change.threadId]: change.seq },
-            },
-          },
+          views: { ...state.views, [msg.view]: { ...view, highWaterSeq } },
           asOf: Date.now(),
         });
+      },
+
+      continuation: (view) => {
+        const held = baselines[view];
+        return held ? { sinceCursor: held.cursor, baseline: held.baseline } : undefined;
+      },
+
+      applyCatchUp: (msg) => {
+        const held = baselines[msg.view];
+        const partial = msg.append ? catchingUp[msg.view] : { changes: [], highWaterSeq: {} };
+        catchingUp[msg.view] = null;
+        // One that starts past what is held would leave a gap unseen.
+        if (!held || !partial || msg.sinceCursor > held.cursor) return false;
+        partial.changes.push(...msg.changes);
+        for (const [id, seq] of Object.entries(msg.highWaterSeq)) partial.highWaterSeq[id] = seq;
+        if (!msg.complete) {
+          catchingUp[msg.view] = partial;
+          return true;
+        }
+        const state = get();
+        const threads = new Map(Object.entries(state.threads));
+        const items = new Map(
+          Object.entries(state.items).filter(([, item]) => item.queue === msg.view),
+        );
+        for (const change of partial.changes) {
+          if (change.kind === "upsert_thread") threads.set(change.thread.id, change.thread);
+          else if (change.kind === "upsert_item") {
+            if (change.item.queue === msg.view) items.set(change.itemId, change.item);
+          } else if (change.kind === "remove_item") items.delete(change.itemId);
+          else {
+            threads.delete(change.threadId);
+            for (const [id, item] of items) if (item.threadId === change.threadId) items.delete(id);
+          }
+        }
+        // Each view was told only of its own changes; a snapshot names every thread's sequence.
+        const highWaterSeq: Record<string, number> = { ...sequences[msg.view] };
+        const other = sequences[msg.view === "queue" ? "actions" : "queue"];
+        for (const [id, seq] of [...Object.entries(other), ...Object.entries(partial.highWaterSeq)])
+          highWaterSeq[id] = Math.max(highWaterSeq[id] ?? 0, seq);
+        get().applySnapshot({
+          type: "inbox_snapshot",
+          view: msg.view,
+          threads: [...threads.values()],
+          items: [...items.values()],
+          highWaterSeq,
+          cursor: Math.max(held.cursor, msg.cursor),
+          baseline: held.baseline,
+        });
+        return true;
       },
 
       beginDecision: (itemId, decision) => {
@@ -510,8 +587,12 @@ export function createInboxStore() {
       },
 
       clear: () => {
-        removed.actions.clear();
-        removed.queue.clear();
+        for (const view of ["actions", "queue"] as const) {
+          removed[view].clear();
+          baselines[view] = null;
+          sequences[view] = {};
+          catchingUp[view] = null;
+        }
         set({
           supported: false,
           online: false,

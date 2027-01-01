@@ -28,12 +28,7 @@ import {
   TURN_TEMP_TOOL_NAME,
 } from "./bridge-names.js";
 
-import {
-  defineToolComponentContract,
-  defineToolContract,
-  visibleToolName,
-  type ToolAdapter,
-} from "./contract.js";
+import { defineToolComponentContract, defineToolContract, visibleToolName } from "./contract.js";
 
 // ---------------------------------------------------------------------------
 // ask_user
@@ -694,7 +689,6 @@ export const BRIDGE_TOOL_CONTRACTS = /* @__PURE__ */ (() =>
     ...COMPUTE_TOOL_CONTRACTS,
   ] as const)();
 
-type BridgeToolAdapter = ToolAdapter;
 export type BridgeToolName = (typeof BRIDGE_TOOL_CONTRACTS)[number]["name"];
 
 const names = /* @__PURE__ */ (() =>
@@ -715,26 +709,26 @@ const names = /* @__PURE__ */ (() =>
   ] as const)();
 
 /**
- * The auto-allowed bridge tools and the names each backend exposes.
+ * The auto-allowed bridge tools and the names a backend exposes them under.
+ * `prefix` is the one that backend declares as `AgentBackend.bridgeToolPrefix`.
  *
  * @experimental Backend toolkit (#1399); may change before 1.0.
  */
 export const BRIDGE_TOOL_POSTURE = /* @__PURE__ */ Object.freeze({
   names,
   claudePrefix: "mcp__brain-ui__" as const,
-  visibleName(name: BridgeToolName, adapter: BridgeToolAdapter): string {
-    return visibleToolName(name, adapter);
+  visibleName(name: BridgeToolName, prefix: string): string {
+    return visibleToolName(name, prefix);
   },
-  allowedTools(adapter: BridgeToolAdapter): readonly string[] {
-    return names.map((name) => visibleToolName(name, adapter));
+  allowedTools(prefix: string): readonly string[] {
+    return names.map((name) => visibleToolName(name, prefix));
   },
 });
 
-/** Look a contract up by the name the model sees, on either adapter. */
+/** Look a contract up by the exact name a backend declaring `prefix` shows its model. */
 export function bridgeContractForToolName(
   name: string,
+  prefix: string,
 ): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined {
-  return BRIDGE_TOOL_CONTRACTS.find(
-    (contract) => contract.name === name || visibleToolName(contract.name, "claude") === name,
-  );
+  return BRIDGE_TOOL_CONTRACTS.find((contract) => visibleToolName(contract.name, prefix) === name);
 }

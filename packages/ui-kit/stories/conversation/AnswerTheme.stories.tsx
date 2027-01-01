@@ -80,9 +80,9 @@ export const Phone = meta.story({
     await expect(getComputedStyle(field).colorScheme, "Other field paints the selected theme").toBe(
       globals.theme,
     );
-    await expect(submit).toHaveAttribute("aria-disabled", "true");
+    await expect(submit).toBeDisabled();
     await userEvent.type(field, "Scheria — Σχερίη");
-    await expect(submit).not.toHaveAttribute("aria-disabled");
+    await expect(submit).toBeEnabled();
     await expect(
       submit.getBoundingClientRect().height,
       "Other Submit target height",

@@ -3,7 +3,7 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 // PDF/image viewer chain. Regex/classifier controls alone missed this failure.
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -19,20 +19,7 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { runCli } from "../../core/tests/cli-harness.ts";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Scratch link runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING scratch link runtime proof: no Chrome; preview/download chain is unverified locally.",
-  );
+const executablePath = chromePath("scratch-links-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 let fixture: string | undefined;

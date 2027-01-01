@@ -8,14 +8,44 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
-import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/internal";
-import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import {
+  workerProviderCredentials,
   processCleanupReconciler,
   type CleanupReconciler,
   workerCleanupUnconfirmed,
   reportStrandedWorkerCleanup,
-} from "@schlessera/brain-host-runtime/internal";
+  workerCommandPolicyNote,
+  workerOutwardNote,
+  createLimitTracker,
+  launchAgentWorkerAsync,
+  launchLimits,
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+  processStateLedger,
+  retainWorkerStartupView,
+  prepareNativeWorkerOutput,
+  type PreparedWorkerOutput,
+  outputStagingLimit,
+  requireWorkerHostAsync,
+  resolveTurnTempLimits,
+  turnTempLimit,
+  workerNoteLimits,
+  workerSandboxNote,
+  workerSandboxWarnings,
+  WORKER_SCRATCH,
+  WORKER_XDG_DIRS,
+  type Reservation,
+  type WorkerSandbox,
+  type LaunchedWorker,
+  type WorkerStateHandle,
+  type WorkerNoteFacts,
+  type InferenceRelayEvent,
+  type InferenceRelayForwarding,
+  InferenceRefusalEvidence,
+  inferenceRefusalText,
+  restrictedReadPaths,
+  WorkerResourceLimitError,
+} from "@schlessera/brain-host-runtime";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import {
@@ -30,41 +60,9 @@ import {
   BackendRequestError,
   type compileConfirmPatterns,
   type ExecWrapperConfig,
+  WORKER_PROVIDER_CREDENTIAL_ENV,
 } from "@schlessera/brain-ui-sdk/server";
-import { workerCommandPolicyNote } from "@schlessera/brain-host-runtime";
 import { type sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
-import {
-  workerOutwardNote,
-  createLimitTracker,
-  launchAgentWorkerAsync,
-  launchLimits,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
-  processStateLedger,
-  retainWorkerStartupView,
-  prepareNativeWorkerOutput,
-  type PreparedWorkerOutput,
-  outputStagingLimit,
-  requireWorkerHostAsync,
-  resolveTurnTempLimits,
-  restrictedReadPaths,
-  turnTempLimit,
-  workerNoteLimits,
-  WorkerResourceLimitError,
-  workerSandboxNote,
-  workerSandboxWarnings,
-  WORKER_SCRATCH,
-  WORKER_XDG_DIRS,
-  type Reservation,
-  type WorkerSandbox,
-  type LaunchedWorker,
-  type WorkerStateHandle,
-  type WorkerNoteFacts,
-  type InferenceRelayEvent,
-  type InferenceRelayForwarding,
-  InferenceRefusalEvidence,
-  inferenceRefusalText,
-} from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
 import {
@@ -78,7 +76,15 @@ import { configuredProfiles } from "./profiles.js";
 import type { TurnContext } from "./turn-context.js";
 import { subprocessEnv, operatorAdmittedEnvNames } from "./config/env.js";
 import { piSessionDirectory } from "./session-storage.js";
-import { checkSessionSize, PI_WORKER_STATE, sendPipe, sendPipeLine } from "./worker-protocol.js";
+import {
+  checkSessionSize,
+  PI_WORKER_STATE,
+  sendPipe,
+  sendPipeLine,
+  type PiWorkerInitHead,
+  type PiWorkerInitState,
+  type ServerToWorkerMessage,
+} from "./worker-protocol.js";
 
 /** The model a saved session last used: its latest model change, else its latest answer. */
 export function savedModel(entries: FileEntry[]): { provider: string; id: string } | undefined {
@@ -336,7 +342,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
       );
     }
   }
-  const init = {
+  const init: PiWorkerInitHead = {
     type: "init",
     governed: workerSandbox?.profile === "governed",
     dataTree: Boolean(workerSandbox?.dataTree ?? workerDataTree),
@@ -350,15 +356,19 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
       systemPromptAppend: backend.systemPromptAppend,
     },
     env: workerSessionEnv,
+    // The launcher never forwards the setting itself, so a brain command in the
+    // worker needs the names. A restricted envelope holds none of the values.
+    admittedEnv: envelope ? undefined : operatorAdmittedEnvNames(),
     sessionId,
     resume: Boolean(resumeId),
   };
-  const state = {
+  const state: PiWorkerInitState = {
     profileId,
     agentFiles,
     fixedAppend: promptContext?.append(),
-    ...(cachedNpmModules ? { cachedNpmModules } : {}),
-    ...(envelope ? { inference: envelope.inference } : {}),
+    cachedNpmModules,
+    inference: envelope?.inference,
+    relayed: undefined,
   };
   // Every worker's /tmp is a private tmpfs of exactly this allowance, which
   // holds the worker's session state too (#1703).
@@ -368,7 +378,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   });
   let reservation: Reservation | undefined;
   let serializedInit: ReturnType<typeof checkSessionSize>;
-  let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
+  let identity: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   try {
     let workerHostPromise:
       | Promise<
@@ -412,7 +422,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
           : {}),
         ...(env.workerSignal ? { signal: env.workerSignal } : {}),
       });
-      Object.assign(state, { relayed: hostInference.worker });
+      state.relayed = hostInference.worker;
       // The one origin this relay forwards to, whatever the provider folders, and the class of what it
       // sends for the model that runs (#5573): on a resumed session the saved model, not the profile.
       // The host names the turn's Google training recipient from them (#5550). A report that fails
@@ -849,7 +859,7 @@ interface PiWorkerSupervision {
   diagnostic(): string;
   reportLimitHits(): void;
   limitEnded(): Promise<WorkerResourceLimitError | undefined>;
-  send(value: unknown): void;
+  send(message: ServerToWorkerMessage): void;
   sendLine(line: string, type?: string): void;
   stdioReleased(): Promise<void>;
 }
@@ -891,7 +901,7 @@ export function superviseWorker(worker: {
     turnTempBytes: held.turnTempBytes,
     close: () => closeStorage(),
     release: releaseReservation,
-    report: (notice: import("@schlessera/brain-host-runtime/internal").CleanupNotice) =>
+    report: (notice: import("@schlessera/brain-host-runtime").CleanupNotice) =>
       activity?.({ kind: "worker_cleanup", ...notice }),
   };
   const handOff = (error: unknown) =>
@@ -1015,7 +1025,7 @@ export function superviseWorker(worker: {
       }
       return new WorkerResourceLimitError(report.hits);
     })());
-  const send = (value: unknown) => sendPipe(child.stdin, value);
+  const send = (message: ServerToWorkerMessage) => sendPipe(child.stdin, message);
   const sendLine = (line: string, type?: string) => sendPipeLine(child.stdin, line, type);
   /**
    * Once the worker has exited, its stdio can still be open here (#2863): Bun

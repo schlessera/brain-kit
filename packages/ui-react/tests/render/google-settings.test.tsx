@@ -12,13 +12,16 @@ registerGoogleStandingDom();
 
 import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { GOOGLE_SETTINGS_CLASS_MODES } from "@schlessera/brain-ui-kit";
+import { googleOperationModes, GOOGLE_SETTINGS_CLASS_MODES } from "@schlessera/brain-ui-kit";
 import type {
   GoogleDisconnectPreviewRead,
   GoogleDisconnectResultRead,
   GoogleSettingsRead,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { GOOGLE_CLASS_MODES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  GOOGLE_CLASS_MODES,
+  GOOGLE_POLICY_EDIT_SCHEMA,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { GoogleSection } from "../../src/components/settings/google-section.js";
@@ -393,7 +396,7 @@ describe("the section's read", () => {
       "Google refused to renew Brain's access: it was revoked at Google.",
     );
     const controls = [
-      ...s.view.container.querySelectorAll("[data-google-settings] [role='button']"),
+      ...s.view.container.querySelectorAll("[data-google-settings] :is(button, [role='button'])"),
     ].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim());
     expect(controls, "GOOGLE_SECTION_RESTRICTED_ONLY_PURGE").toEqual([
       "Purge and disconnect…",
@@ -498,7 +501,7 @@ describe("the section's read", () => {
     const s = mount();
     await flush();
     const revoke = s.view.container.querySelector<HTMLElement>(
-      "[data-google-settings] [data-google-approvals-section] [role='button'][aria-label^='Revoke ']",
+      "[data-google-settings] [data-google-approvals-section] :is(button, [role='button'])[aria-label^='Revoke ']",
     );
     expect(revoke, "GOOGLE_SECTION_RESTRICTED_APPROVALS_LISTED").toBeTruthy();
     expect(
@@ -1185,6 +1188,29 @@ describe("policy controls", () => {
     expect(GOOGLE_SETTINGS_CLASS_MODES, "GOOGLE_SETTINGS_CLASS_MODES_PINNED").toEqual(
       GOOGLE_CLASS_MODES as unknown as typeof GOOGLE_SETTINGS_CLASS_MODES,
     );
+  });
+
+  test("the kit offers each operation exactly the modes the policy schema takes for it", () => {
+    for (const { id, base } of status().policy.operations)
+      expect(googleOperationModes({ id, base }), `GOOGLE_OPERATION_MODES_PINNED ${id}`).toEqual(
+        (["deny", "ask", "allow"] as const).filter(
+          (mode) => GOOGLE_POLICY_EDIT_SCHEMA.safeParse({ operations: { [id]: mode } }).success,
+        ),
+      );
+  });
+
+  test("a trash without an override follows the irreversible mode, whatever the reversible one allows (#6003)", async () => {
+    const read = status();
+    read.policy.modes = { read: "allow", reversible: "allow", irreversible: "ask" };
+    for (const operation of read.policy.operations) operation.override = null;
+    answer("GET /api/google/status", () => ({ body: read }));
+    const s = mount();
+    await flush();
+    await s.click(s.$("[data-google-operations-toggle]"));
+    expect(
+      s.$("[data-google-operation='gmail.trash'] [data-google-operation-now]").textContent,
+      "GOOGLE_TRASH_FOLLOWS_IRREVERSIBLE",
+    ).toBe("Now: Ask, from its class");
   });
 
   test("a proposal's promise settles with its request: fulfilled with the review, rejected on a refusal", async () => {

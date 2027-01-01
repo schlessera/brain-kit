@@ -155,6 +155,7 @@ describe("a long body by keyboard", () => {
     await expect
       .poll(more, { message: "the cue counts down", timeout: watchdogMs(5000) })
       .toBeLessThan(start);
+    expect(allow.hasAttribute("disabled"), "Allow is not gated on reading").toBe(false);
     expect(allow.getAttribute("aria-disabled"), "Allow is not gated on reading").toBeNull();
     const endEnded = nextScrollEnd(region);
     await userEvent.keyboard("{End}");
@@ -169,6 +170,7 @@ describe("a long body by keyboard", () => {
       .poll(more, { message: "the cue goes at the end", timeout: watchdogMs(5000) })
       .toBe(0);
     expect(host.querySelector("[data-google-more-lines]")).toBeNull();
+    expect(allow.hasAttribute("disabled")).toBe(false);
     expect(allow.getAttribute("aria-disabled")).toBeNull();
   });
 });

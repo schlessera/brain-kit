@@ -1,3 +1,4 @@
+import { claudeMaskFilename } from "@schlessera/brain-backend-claude";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -25,7 +26,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createKeyedLock, type BrainApplicationResult } from "@schlessera/brain-ui-sdk/server";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
@@ -96,13 +97,9 @@ test.each(["claude", "pi"] as const)(
             append_content: "Athena changed this through the curated route.",
           });
           request.bridge.emit({ type: "session_info", sessionId: `session-${kind}`, isNew: true });
-          request.bridge.emit({
-            type: "result",
-            sessionId: `session-${kind}`,
-            durationMs: 1,
-            numTurns: 1,
-            isError: false,
-          });
+          request.bridge.emit(
+            resultFrame(`session-${kind}`, { outcome: undefined, costUsd: undefined }),
+          );
         },
       }),
       brainApplicationPolicy: firstParty.brainApplicationPolicy,
@@ -316,13 +313,12 @@ test("a later session's policy load cannot replace the first admitted applicatio
           append_content: "Athena reviews.",
         });
         results.push(result);
-        request.bridge.emit({
-          type: "result",
-          sessionId: first ? "first-policy-session" : "second-policy-session",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(
+          resultFrame(first ? "first-policy-session" : "second-policy-session", {
+            outcome: undefined,
+            costUsd: undefined,
+          }),
+        );
       },
     }),
     brainApplicationPolicy: firstParty.brainApplicationPolicy,
@@ -390,6 +386,7 @@ test("an allowed scratch mask's actual cleanup retains protected files and direc
   utimesSync(join(root, protectedPath), new Date(0), new Date(0));
   const scratchView = createFixtureWorkerStartupView(root);
   const apply = createMaskApplication({
+    maskFilename: claudeMaskFilename,
     maintenance: {
       startupView: scratchView,
       tempDomain: { statePath: join(scratchView.storage.root, "maintenance-state.db") },
@@ -412,7 +409,7 @@ test("an allowed scratch mask's actual cleanup retains protected files and direc
     const result = await apply({
       principalId: "odysseus",
       turnId: "protected-cleanup",
-      base: readMaskBase(root, imagePath),
+      base: readMaskBase(root, imagePath, claudeMaskFilename),
       input: { imagePath, maskPath, png },
     });
     expect(result.ok).toBe(true);
@@ -507,13 +504,9 @@ test.each(["claude protected", "pi protected", "claude permitted", "pi permitted
             png: response,
           });
           request.bridge.emit({ type: "session_info", sessionId: `mask-${kind}`, isNew: true });
-          request.bridge.emit({
-            type: "result",
-            sessionId: `mask-${kind}`,
-            durationMs: 1,
-            numTurns: 1,
-            isError: false,
-          });
+          request.bridge.emit(
+            resultFrame(`mask-${kind}`, { outcome: undefined, costUsd: undefined }),
+          );
         },
       }),
       brainApplicationPolicy: firstParty.brainApplicationPolicy,

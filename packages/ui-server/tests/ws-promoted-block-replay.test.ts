@@ -10,9 +10,10 @@ import { createSilentObservability } from "../src/observability/index.js";
 import { handleClientMessage } from "../src/ws/dispatch.js";
 import { WsHost } from "../src/ws/host.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const TABLE =
   "| | Ithaca | Pylos |\n|---|---|---|\n| Days at sea | 0 | 4 |\n| Host | Penelope | Nestor |";
@@ -92,14 +93,7 @@ for (const order of ["classification-first", "promotion-first", "no-promotion"] 
             });
           req.bridge.emit({ type: "text_delta", sessionId: "voyage-session", text });
         });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "voyage-session",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-          outcome: "success",
-        });
+        req.bridge.emit(resultFrame("voyage-session", { costUsd: undefined }));
         if (order === "classification-first")
           await until(() => frames.some((frame) => frame.type === "message_blocks"));
         if (order !== "no-promotion") {
@@ -137,6 +131,7 @@ for (const order of ["classification-first", "promotion-first", "no-promotion"] 
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       classifier,
@@ -281,6 +276,7 @@ test("delayed classification and promotion stay with their turn after queued slo
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     classifier,

@@ -3,6 +3,7 @@ import { until } from "../../../tests/helpers/until";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { createAppAttachmentRoot } from "./helpers/native-app-fixture.js";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,7 +17,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -77,19 +78,13 @@ test("host admission, tool completion and terminal observation produce scoped re
       await writeFile(resolve(brain, "notes/journal.md"), "Penelope\r\n");
       history.push({ role: "assistant", content: "The return is recorded.", toolCalls: [] });
       bridge.emit({ type: "text_delta", text: "The return is recorded." });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const password = "the bow only Odysseus can string";
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -299,6 +294,7 @@ test("a real mid-turn journal capacity stop emits the named failure and an error
   const registry = createStaticBackendRegistry([backend], backend.id);
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: dbPath },
@@ -416,18 +412,12 @@ test("the host observes after a tool result unless the backend proved where that
       // the worker: it and every later result are observed.
       await call("read-unproven", "read_file");
       await call("read-after-unproven", "read_file", "worker_read");
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -521,19 +511,13 @@ test("an automatically admitted conversation task keeps real effects, receipts a
         expectedBaseHash: null,
       });
       req.bridge.emit({ type: "text_delta", text: "The watch note was written." });
-      req.bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   backend.brainApplicationPolicy = production.brainApplicationPolicy;
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -639,6 +623,7 @@ test("an admission refusal retains its filesystem cause in the error and Activit
   const registry = createStaticBackendRegistry([backend], backend.id);
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: dbPath },
@@ -768,13 +753,7 @@ test("a new writable session contains checkout failure in both worker and hosted
           content: "---\ntype: note\ntitle: Raft\n---\nAthena inspects the raft.\n",
         });
         request.bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
-        request.bridge.emit({
-          type: "result",
-          sessionId: "sess-ithaca",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("sess-ithaca", { outcome: undefined, costUsd: undefined }));
       },
     }),
     brainApplicationPolicy: () => ({
@@ -785,6 +764,7 @@ test("a new writable session contains checkout failure in both worker and hosted
   };
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },

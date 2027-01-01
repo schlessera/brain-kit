@@ -1474,6 +1474,7 @@ for (const mode of ["provisional-nine", "typed-resume"] as const)
       const ctx = createBridgeContext(host, turn, {
         promptText: "Odysseus repairs the raft.",
         backendId: "claude",
+        bridgeToolPrefix: "mcp__brain-ui__",
       });
       createEmission(ctx, createTurnTranscript(ctx), {
         promptText: "Odysseus repairs the raft.",

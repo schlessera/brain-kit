@@ -16,18 +16,17 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { query, type Options } from "@anthropic-ai/claude-agent-sdk";
-import { loadedSdkIdentity } from "@schlessera/brain-ui-sdk/internal";
 import type {
   BackendRuntimeReport,
   BackendVersionRequirements,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   probeVersionCommand,
+  VERSION_PROBE_TIMEOUT_MS,
   type VersionProbeResult,
   type BackendLogFn,
   type ExecWrapperConfig,
 } from "@schlessera/brain-ui-sdk/server";
-import { VERSION_PROBE_TIMEOUT_MS } from "@schlessera/brain-ui-sdk/internal";
 
 import { MEASURED_RUNTIME } from "./measured-runtime.js";
 import {
@@ -60,11 +59,7 @@ class Captured extends Error {
 }
 
 /** The SDK identity at this backend's import site, including its owning range. */
-export function installedAgentSdkVersion(sdkEntry?: string): string {
-  if (sdkEntry !== undefined) {
-    const identity = loadedSdkIdentity(sdkEntry, "@anthropic-ai/claude-agent-sdk");
-    return identity.version;
-  }
+export function installedAgentSdkVersion(): string {
   return assertClaudeSdk(undefined, "SDK observation").version;
 }
 

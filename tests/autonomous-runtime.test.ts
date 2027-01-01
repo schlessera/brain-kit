@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
@@ -30,15 +31,7 @@ async function runProbe(backend: string, scenario: string): Promise<any> {
     // isolation. No skip/fallback can substitute a fake session manager.
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

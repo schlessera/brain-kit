@@ -1,10 +1,10 @@
+import { TEST_MANAGED_SETTINGS } from "../../../../scripts/claude-launch.ts";
 import { SDK_RELAY_TURN_COUNT, SDK_RELAY_TURN_TIMEOUT_MS, SDK_RELAY_CANCELLATION_TIMEOUT_MS } from "./sdk-host-relay-limits.js";
 /** Actual ordinary Claude spawn/state path; copied storage fixture, not Btrfs qualification. */
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/internal";
 import { INFERENCE_PLACEHOLDER } from "@schlessera/brain-host-runtime/internal";
 import { setupHostRelay } from "./host-relay-setup.js";
-import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock, acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/server";
 import { createTurnLockBinding } from "../../src/turn-lock.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { settingsRefusal, subscriptionVerdict, type CliSettingsReport } from "../../src/subscription.js";
@@ -39,6 +39,7 @@ if (separateIdentity) {
 }
 if (process.argv[3] === "managed") {
   mkdirSync("/etc/claude-code", { recursive: true });
+  writeFileSync(`/etc/claude-code/${TEST_MANAGED_SETTINGS}`, "");
   writeFileSync("/etc/claude-code/managed-settings.json", JSON.stringify({ env: { ANTHROPIC_UNIX_SOCKET: "/run/odysseus-unapproved.sock" } }));
 }
 if (process.argv[3] === "project") {

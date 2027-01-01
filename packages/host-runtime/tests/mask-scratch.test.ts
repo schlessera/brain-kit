@@ -1,3 +1,4 @@
+import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
 import { createFixtureMaintenanceHost } from "./helpers/worker-startup-view-fixture.js";
 /**
  * A mask beside an image in the scratch area (#310) lands in scratch too,
@@ -24,12 +25,11 @@ import { basename, dirname, join } from "path";
 
 import {
   assertScratchMask as productionAssertScratchMask,
-  claudeMaskFilename,
-  claudeReportedMaskPath,
   handleRequestImageMask,
   writeScratchMask as productionWriteScratchMask,
 } from "../src/server/bridge-tools/mask";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { privateMaintenanceTest } from "../../ui-server/tests/helpers/private-maintenance-test.js";
 
 let root: string;
 const SCRATCH = ".brain/scratch";
@@ -75,7 +75,14 @@ const mask = async (imagePath: string, bridge: BackendBridge = bridgeWith([])) =
 };
 
 describe("request_image_mask into scratch", () => {
-  test("an unavailable synchronous maintenance reader does not claim the valid ignore rule is missing", () => {
+  test("an unavailable synchronous maintenance reader does not claim the valid ignore rule is missing", async () => {
+    if (
+      await privateMaintenanceTest(
+        import.meta.path,
+        "an unavailable synchronous maintenance reader does not claim the valid ignore rule is missing",
+      )
+    )
+      return;
     ignore();
     const rootReal = realpathSync(root);
     let failure: unknown;

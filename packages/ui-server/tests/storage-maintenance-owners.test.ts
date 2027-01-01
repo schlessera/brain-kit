@@ -1,6 +1,6 @@
+import { CORE_CLI_ENTRY, installFakeBrain } from "./helpers/fake-brain-cli";
 import { expect, spyOn, test } from "bun:test";
 import {
-  chmodSync,
   existsSync,
   mkdtempSync,
   mkdirSync,
@@ -10,12 +10,12 @@ import {
   readdirSync,
   readFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture";
 import { createHostBoundary } from "../src/brain/host-boundary";
-import { createBrainClient, MIN_BRAIN_CLI_VERSION } from "../src/brain/client";
+import { createBrainClient } from "../src/brain/client";
 import { createUiDb } from "../src/db/client";
 import { createWriterGate } from "../src/brain/writer-gate";
 import { startScratchPrune } from "../src/cron/scratch-prune";
@@ -26,15 +26,11 @@ function fixture() {
     brain = join(root, "brain");
   mkdirSync(brain);
   writeFileSync(join(brain, "brain.config.ts"), "export default {};\n");
-  const core = resolve(import.meta.dir, "../../core/src/cli/brain.ts"),
-    bin = join(brain, "node_modules", ".bin", "brain");
-  mkdirSync(join(brain, "node_modules", ".bin"), { recursive: true });
   // This unreleased source fixture advertises the new command it actually imports.
-  writeFileSync(
-    bin,
-    `#!${process.execPath}\nconst args=process.argv.slice(2);if(args[0]==="--version"){console.log(${JSON.stringify(MIN_BRAIN_CLI_VERSION)});}else{process.argv=[process.execPath,${JSON.stringify(core)},...args];await import(${JSON.stringify(core)});}\n`,
-  );
-  chmodSync(bin, 0o700);
+  installFakeBrain(brain, {
+    mode: 0o700,
+    body: `process.argv=[process.execPath,${JSON.stringify(CORE_CLI_ENTRY)},...args]; await import(${JSON.stringify(CORE_CLI_ENTRY)});`,
+  });
   const native = createNativeAppFixture(brain),
     db = createUiDb(join(root, "ui.sqlite")),
     gate = createWriterGate(db, brain, { pollMs: 5 });

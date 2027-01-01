@@ -3,6 +3,7 @@ import {
   SHARE_MAX_TOTAL_BYTES,
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { SentDraftRef } from "../../drafts/store.js";
 import { resolveChatFiles } from "../../tracks/read.js";
 import { type MessageAttachment } from "../../attachments/context.js";
 import { envelopeBytes } from "../../attachments/photo-sets.js";
@@ -119,6 +120,24 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       return;
     }
   }
+  // Read before anything of this login can end: the turn names its session later (#6813).
+  let copy: SentDraftRef["copy"];
+  const { drafts } = host;
+  if (drafts && msg.draftRef && msg.requestId) {
+    const sent = {
+      draftRef: msg.draftRef,
+      requestId: msg.requestId,
+      text: msg.text,
+      fileIds: (msg.attachmentRefs ?? []).map((ref) => ref.fileId),
+    };
+    let read = drafts.sentCopy(connection.authorization.principalId, sent);
+    if (read === "ahead") {
+      await drafts.settled?.();
+      if (!connection.authorization.valid) return;
+      read = drafts.sentCopy(connection.authorization.principalId, sent);
+    }
+    if (read !== "ahead") copy = read ?? undefined;
+  }
   await handleChatMessage(host, ws, {
     authorization: connection.authorization,
     text: msg.text,
@@ -140,7 +159,15 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
     draftId: msg.draftId,
     ...(msg.profileDraftId && !msg.sessionId ? { profileDraftId: msg.profileDraftId } : {}),
     // Ignored entirely by a host that does not store drafts.
-    ...(msg.draftRef && host.drafts ? { draftRef: msg.draftRef } : {}),
+    ...(msg.draftRef && host.drafts
+      ? {
+          draftRef: {
+            draftId: msg.draftRef.draftId,
+            revision: msg.draftRef.revision,
+            ...(copy ? { copy } : {}),
+          },
+        }
+      : {}),
     thinkingLevel: msg.thinkingLevel,
     requestId: msg.requestId,
     ...(msg.localExchanges?.length ? { localExchanges: msg.localExchanges } : {}),

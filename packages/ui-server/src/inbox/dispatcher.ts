@@ -20,6 +20,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import type { FetchLike } from "../classification/jev-client.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { createInboxTriage, inboxEvidence } from "./triage.js";
 import { escalateInbox } from "./escalate.js";
@@ -36,6 +37,16 @@ import {
 } from "./autonomous-turn.js";
 import { applicationToolName, inboxOperationAllowed, inboxOperationFor } from "./envelope.js";
 import type { OriginThreadAdmission } from "./provenance.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const triageFactsRow = rowShape("triage checkpoint", { facts_json: text });
+const intakePrincipalRow = rowShape("intake receipt", { principal_id: text });
+const resolutionRow = rowShape("resolution", {
+  item_id: text,
+  option_id: text,
+  principal_id: text,
+});
+const readyItemRow = rowShape("inbox item", { id: text });
 
 /** Server-selected execution identity and admission bounds for one operation. */
 export interface InboxDispatchSelection {
@@ -92,6 +103,7 @@ const clip = (text: string, limit: number): string => {
 export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   const now = deps.now ?? Date.now;
   const store = createInboxStore(db, { now });
+  const skipped = skippedRows(deps.log);
   let selection: InboxDispatchSelection | null = null;
 
   const usable = (principalId: string | null): principalId is string => {
@@ -102,27 +114,33 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   const scheduled = (itemId: string): boolean =>
     db.query("SELECT 1 FROM schedule_occurrence_items WHERE item_id = ?").get(itemId) !== null;
   const route = (itemId: string): string | null => {
-    const row = db
-      .query("SELECT facts_json FROM inbox_checkpoints WHERE id = ?")
-      .get(`triage-result:${itemId}`) as { facts_json: string } | null;
+    const row = triageFactsRow.maybe(
+      db
+        .query("SELECT facts_json FROM inbox_checkpoints WHERE id = ?")
+        .get(`triage-result:${itemId}`),
+    );
     return row
       ? (JSON.parse(JSON.parse(row.facts_json).decisions[0]) as { route: string }).route
       : null;
   };
   /** The arrival's authenticated intake principal; never a model or client field. */
   const intakePrincipal = (itemId: string): string | null =>
-    (
+    intakePrincipalRow.maybe(
       db
         .query(
           "SELECT principal_id FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
         )
-        .get(itemId) as { principal_id: string } | null
+        .get(itemId),
     )?.principal_id ?? null;
   /** The principal whose validated resolution minted this follow-up. */
   const approver = (item: InboxQueueItem): string | null => {
-    const rows = db
-      .query("SELECT item_id, option_id, principal_id FROM inbox_resolutions WHERE thread_id = ?")
-      .all(item.threadId) as { item_id: string; option_id: string; principal_id: string }[];
+    // A damaged one approves nothing.
+    const rows = resolutionRow.readable(
+      db
+        .query("SELECT item_id, option_id, principal_id FROM inbox_resolutions WHERE thread_id = ?")
+        .all(item.threadId),
+      skipped,
+    );
     return (
       rows.find((row) => inboxIdentity("follow-up", row.item_id, row.option_id) === item.id)
         ?.principal_id ?? null
@@ -139,17 +157,24 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   async function routeArrivals(signal: AbortSignal): Promise<void> {
     selection = await deps.select().catch(() => null);
     const at = now();
-    const ready = (
-      db
-        .query(`SELECT i.id FROM inbox_items i WHERE i.deleted_at IS NULL AND i.queue = 'queue' AND i.type = 'triage'
+    const ready = readyItemRow
+      .readable(
+        db
+          .query(`SELECT i.id FROM inbox_items i WHERE i.deleted_at IS NULL AND i.queue = 'queue' AND i.type = 'triage'
       AND i.status = 'ready' AND i.expires_at > ? AND (i.wait_until IS NULL OR i.wait_until <= ?) AND i.attempts < i.max_attempts
       AND NOT EXISTS (SELECT 1 FROM inbox_checkpoints c WHERE c.id = 'triage-result:' || i.id) ORDER BY i.rowid`)
-        .all(at, at) as { id: string }[]
-    ).map((row) => row.id);
+          .all(at, at),
+        skipped,
+      )
+      .map((row) => row.id);
     const groups = new Map<string, string[]>();
     for (const id of ready) {
-      const principal = intakePrincipal(id);
-      if (usable(principal)) groups.set(principal, [...(groups.get(principal) ?? []), id]);
+      try {
+        const principal = intakePrincipal(id);
+        if (usable(principal)) groups.set(principal, [...(groups.get(principal) ?? []), id]);
+      } catch (error) {
+        leaveOut(error, skipped, { "inbox.item.id": id });
+      }
     }
     for (const [principalId, ids] of groups) {
       if (signal.aborted) return;
@@ -159,6 +184,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
         classification: deps.classification,
         budget: deps.budget,
         fetch: deps.fetch,
+        skipped,
         now,
       });
       try {
@@ -204,7 +230,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
   /** Durable decision options for a captured intent, admitted by the current envelope. */
   function decision(
     item: InboxQueueItem,
-    backendId: string,
+    bridgeToolPrefix: string | null,
     escalation: AutonomousEscalation,
   ): { action: InboxActionItem; allowed: InboxOperation[] } {
     const at = now(),
@@ -213,7 +239,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     let title: string, detail: string;
     if (escalation.kind === "permission") {
       const { toolName, input } = escalation.request;
-      const proposal = inboxOperationFor(backendId, toolName, input);
+      const proposal = inboxOperationFor(bridgeToolPrefix, toolName, input);
       if (proposal) {
         allowed.push(proposal);
         options.push({
@@ -367,17 +393,23 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
     if (
       !chosen ||
       !usable(principalId) ||
-      (approved && !inboxOperationAllowed(chosen.backend.id, approved))
+      (approved && !inboxOperationAllowed(chosen.backend.bridgeToolPrefix, approved))
     ) {
       settle(true);
       reconcileInboxBudgets(db, now());
       return;
     }
-    const backendId = chosen.backend.id;
+    const backendId = chosen.backend.id,
+      prefix = chosen.backend.bridgeToolPrefix;
     const reads = READ_TOOLS[backendId] ?? [];
     const allowedTools = approved
       ? [...reads, approved.toolName]
-      : [...reads, ...PROPOSAL_OPERATIONS.map((op) => applicationToolName(backendId, op))];
+      : [
+          ...reads,
+          ...(prefix === null
+            ? []
+            : PROPOSAL_OPERATIONS.map((op) => applicationToolName(prefix, op))),
+        ];
     let result: Awaited<ReturnType<typeof runAutonomousTurn>> | null = null;
     try {
       result = await runAutonomousTurn(
@@ -398,7 +430,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
           indexBatch: deps.indexBatch,
           checkpoint: (escalation) => {
             const current = store.getItem(item.id)!;
-            const { action, allowed } = decision(item, backendId, escalation);
+            const { action, allowed } = decision(item, prefix, escalation);
             escalateInbox(db, {
               itemId: item.id,
               expectedVersion: current.version,

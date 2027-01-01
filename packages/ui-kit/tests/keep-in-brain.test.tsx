@@ -30,7 +30,7 @@ const form = (state: KeepInBrainState, extra: { onOpen?: () => void; name?: stri
     />,
   );
 const buttons = (html: string) =>
-  [...html.matchAll(/role="button"[^>]*>(?:<[^>]+>)*([^<]+)/g)].map((m) => m[1]);
+  [...html.matchAll(/<button\b[^>]*>(?:<[^>]+>)*([^<]+)/g)].map((m) => m[1]);
 
 describe("keepInBrainPath", () => {
   test("joins a folder and a name, trimming slashes and spaces", () => {
@@ -67,7 +67,7 @@ describe("KeepInBrainForm", () => {
 
   test("without a name, Keep is dimmed and no path is shown", () => {
     const html = form({ kind: "editing" }, { name: " " });
-    expect(html).toMatch(/aria-disabled="true"[^>]*>(?:<[^>]+>)*Keep</);
+    expect(html).toMatch(/disabled=""[^>]*>(?:<[^>]+>)*Keep</);
     expect(html).toContain("—");
   });
 

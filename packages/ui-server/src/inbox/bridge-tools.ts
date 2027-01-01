@@ -1,5 +1,6 @@
 /** Concrete bridge over the same intake/store/resolver used by the UI. */
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import { readSnapshot } from "../db/write-worker.js";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import {
@@ -12,6 +13,7 @@ import type { V1ResolutionEffect } from "@schlessera/brain-ui-sdk/protocol";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import type { InboxIntake, IntakeHolds } from "./intake.js";
 import { AuthorityHeld } from "../brain/authority-hold.js";
+import { skippedRows } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { createInteractiveShares } from "./interactive-share.js";
 import type { createInboxResolver } from "./resolve.js";
@@ -61,8 +63,10 @@ export function createInboxBridgeTools(
   intake: InboxIntake,
   resolver: ReturnType<typeof createInboxResolver>,
   brainRoot?: string,
+  log?: Pick<Logger, "emit">,
 ) {
   const store = createInboxStore(db);
+  const skipped = skippedRows(log);
   const shares = brainRoot ? createInteractiveShares(db, brainRoot) : undefined;
   return {
     shares,
@@ -108,18 +112,18 @@ export function createInboxBridgeTools(
           const parsed = INBOX_LIST_INPUT_SCHEMA.parse(input);
           return readSnapshot(db, () => {
             authorizeRead("inbox_list");
-            const scoped = scope(parsed.threadId),
-              snapshot = store.snapshot();
+            const scoped = scope(parsed.threadId);
+            // One page of independent items: a damaged one is left out and logged, not the page.
             const items = store
-              .orderedItems()
+              .orderedItems(skipped)
               .map((row) => row.item)
               .filter((item) => item.queue === parsed.view && (!scoped || item.threadId === scoped))
               .slice(0, parsed.limit);
             return {
               items,
-              threads: snapshot.threads.filter((thread) =>
-                items.some((item) => item.threadId === thread.id),
-              ),
+              threads: [...new Set(items.map((item) => item.threadId))]
+                .sort()
+                .map((id) => store.getThread(id)!),
             };
           });
         },

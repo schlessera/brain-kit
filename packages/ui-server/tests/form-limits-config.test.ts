@@ -5,6 +5,7 @@ import { WsHost } from "../src/ws/host.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createUiDb } from "../src/db/client.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 test("environment defaults and all three overrides reach host configuration; invalid values refuse startup", () => {
   expect(resolveServerConfig({}).askUserFormLimits).toEqual({
@@ -19,6 +20,8 @@ test("environment defaults and all three overrides reach host configuration; inv
   });
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })], "fake"),
     catalog: createSessionCatalog(() => db),
     askUserFormLimits: config.askUserFormLimits,

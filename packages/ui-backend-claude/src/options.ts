@@ -22,11 +22,22 @@ export type BackendLogFn = (
   attrs?: Record<string, string | number | boolean>,
 ) => void;
 
+/** Internal clock wiring for a single backend instance, outside the package options. */
+export interface TurnTimers {
+  setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout> | undefined): void;
+}
+
+export interface TurnClocks {
+  ackGrace?: TurnTimers;
+  startup?: TurnTimers;
+}
+
 export interface ClaudeBackendOptions {
   /** Resolved host wrapper. Explicit {} disables wrapping; omission retains ambient compatibility. */
   exec?: import("@schlessera/brain-ui-sdk/server").ExecWrapperConfig;
   /** Host-only admission for short startup Git queries; absent standalone callers retain private defaults. */
-  maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
   /** Full SemVer minima, composed with the package's SDK range. Runtime checks precede prompt release on start and resume. */
   versionRequirements?: BackendVersionRequirements;
   /** Working directory for the agent — the brain repo the model operates on. */

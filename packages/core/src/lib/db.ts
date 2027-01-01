@@ -5,26 +5,53 @@ import { EMBEDDING_MODEL, EMBEDDING_DIMENSIONS } from "./llm-defaults.js";
 import { nameKeys } from "./name-key.js";
 import { builtFtsTokenizer } from "./search-language.js";
 import { maintenanceConfigRoots } from "../config/env.js";
+import {
+  blob,
+  nullable,
+  number,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const schemaVersionRow = rowShape("schema version", { schema_version: number });
+const tableRow = rowShape("table definition", { name: text, sql: nullable(text) });
+const columnRow = rowShape("column", { name: text });
+const tableSqlRow = rowShape("table definition", { sql: text });
+const titleRow = rowShape("document title", { id: number, title: text });
+const metadataRow = rowShape("index metadata", { value: text });
+const vectorRow = rowShape("stored vector", {
+  chunk_id: number,
+  embedding: blob,
+  is_archived: number,
+  doc_type: text,
+});
+const countRow = rowShape("count", { n: number });
+const vecVersionRow = rowShape("sqlite-vec version", { v: text });
+const documentHashRow = rowShape("document hash", {
+  path: text,
+  content_hash: nullable(text),
+});
 
 /**
  * The brain.db schema this build writes, and the ONE place the number lives.
  *
- * Exported because it is a published contract, not an implementation detail:
- * `brain doctor` compares an existing database against it, the
- * integration-contract doc quotes it, and out-of-tree readers (ui-server's
- * graph reader and keyterm builder) gate their SQL on it. Those all used to
- * carry their own copy of the digit, so a bump meant four silent edits.
- * `tests/brain-db-contract.test.ts` now fails when any of them drifts.
+ * The supported diagnostic lets `brain doctor` and clients identify the
+ * writer version. Query compatibility belongs to core. Callers must never
+ * infer a supported SQL layout from this number.
+ * `tests/brain-db-contract.test.ts` checks the stamped value, documented
+ * diagnostic and the host's internal publication floor.
  *
  * Bumping it is a contract change: update docs/integration-contract.md in the
  * same commit and re-check every floor the contract test lists.
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** Embedding identity written into index_metadata; defaults come from llm-defaults.ts. */
 export interface SchemaOptions {
   embeddingModel?: string;
   embeddingDimensions?: number;
+  /** Opened for `brain index --force`: repair what would refuse to open it. */
+  rebuild?: boolean;
 }
 
 /**
@@ -125,6 +152,7 @@ export function openDatabase(
     db.run("PRAGMA synchronous=NORMAL");
     db.run(`PRAGMA journal_size_limit=${JOURNAL_SIZE_LIMIT_BYTES}`);
     db.run("PRAGMA foreign_keys=ON");
+    if (options?.rebuild) repairMetadata(db);
     applySchema(db, options);
   }
 
@@ -163,23 +191,24 @@ const indexShapes = new WeakMap<Database, { cookie: number; shape: IndexShape }>
  * sees a migration another process ran.
  */
 export function indexShape(db: Database): IndexShape {
-  const cookie = (db.query("PRAGMA schema_version").get() as { schema_version: number })
-    .schema_version;
+  const cookie = schemaVersionRow.one(db.query("PRAGMA schema_version").get()).schema_version;
   const cached = indexShapes.get(db);
   if (cached && cached.cookie === cookie) return cached.shape;
   const tables = new Map(
-    (
-      db
-        .prepare(
-          `SELECT name, sql FROM sqlite_master WHERE type = 'table'
+    tableRow
+      .all(
+        db
+          .prepare(
+            `SELECT name, sql FROM sqlite_master WHERE type = 'table'
            AND name IN ('chunks_fts', 'name_keys', 'supersedes', 'vec_chunks', 'documents_fts')`,
-        )
-        .all() as { name: string; sql: string | null }[]
-    ).map((row) => [row.name, row.sql ?? ""]),
+          )
+          .all(),
+      )
+      .map((row) => [row.name, row.sql ?? ""]),
   );
   const shape: IndexShape = {
     documentColumns: new Set(
-      (db.prepare("PRAGMA table_info(documents)").all() as { name: string }[]).map((c) => c.name),
+      columnRow.all(db.prepare("PRAGMA table_info(documents)").all()).map((c) => c.name),
     ),
     chunksFts: tables.has("chunks_fts"),
     nameKeys: tables.has("name_keys"),
@@ -198,6 +227,22 @@ export function indexShape(db: Database): IndexShape {
  */
 export function hasDocumentsColumn(db: Database, name: string): boolean {
   return indexShape(db).documentColumns.has(name);
+}
+
+/**
+ * Metadata that was stored as a blob, as the text its bytes spell. Only a
+ * rebuild does this; any other reader refuses the row. Each value is compared
+ * with the one expected (a version, a provider, a hash), so bytes that spell
+ * something else are a mismatch, which already has its own answer.
+ */
+export function repairMetadata(db: Database): void {
+  try {
+    db.run(
+      "UPDATE index_metadata SET value = CAST(value AS TEXT) WHERE typeof(value) NOT IN ('text', 'null')",
+    );
+  } catch (error) {
+    if (!isNoSuchTable(error)) throw error; // A new database has none yet.
+  }
 }
 
 /**
@@ -275,7 +320,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
 
   if (currentVersion < 2) {
     // Migration: add content_hash column if missing
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     const hasContentHash = columns.some((c) => c.name === "content_hash");
     if (!hasContentHash) {
       db.run("ALTER TABLE documents ADD COLUMN content_hash TEXT");
@@ -298,7 +343,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
 
   if (currentVersion < 3) {
     // Migration: add asset_type column for multimodal asset support
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     const hasAssetType = columns.some((c) => c.name === "asset_type");
     if (!hasAssetType) {
       db.run("ALTER TABLE documents ADD COLUMN asset_type TEXT DEFAULT 'markdown'");
@@ -324,7 +369,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
   }
 
   if (currentVersion < 4) {
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
 
     // Filesystem modification time — detects edits without frontmatter update
     if (!columns.some((c) => c.name === "file_mtime")) {
@@ -351,7 +396,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
   if (currentVersion < 5) {
     // Contextual retrieval: LLM-generated chunk context, prepended to the
     // embedded text so each chunk carries its place in the document
-    const chunkColumns = db.prepare("PRAGMA table_info(chunks)").all() as { name: string }[];
+    const chunkColumns = columnRow.all(db.prepare("PRAGMA table_info(chunks)").all());
     if (!chunkColumns.some((c) => c.name === "context")) {
       db.run("ALTER TABLE chunks ADD COLUMN context TEXT");
     }
@@ -363,7 +408,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // Baseline for silent-edit detection: file mtimes explicitly accepted as
     // non-suspicious (e.g. after mechanical migrations that deliberately do
     // not bump `updated`). Set via `brain accept-mtime`.
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     if (!columns.some((c) => c.name === "accepted_mtime")) {
       db.run("ALTER TABLE documents ADD COLUMN accepted_mtime TEXT");
     }
@@ -375,7 +420,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // v7 — cheap change detection for binary assets: an mtimeMs-size
     // fingerprint lets the indexer skip re-reading and re-hashing hundreds
     // of MB of unchanged assets on every --embeddings run.
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     if (!columns.some((c) => c.name === "stat_fingerprint")) {
       db.run("ALTER TABLE documents ADD COLUMN stat_fingerprint TEXT");
     }
@@ -442,7 +487,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // re-chunks a document whose version is older, once, even when its file
     // is unchanged. Existing rows start NULL: chunked before versions were
     // recorded, so the next run re-chunks them.
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     if (!columns.some((c) => c.name === "chunker_version")) {
       db.run("ALTER TABLE documents ADD COLUMN chunker_version INTEGER");
     }
@@ -455,7 +500,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // produced from. Clearing the markdown rows' content hash makes the next
     // index run re-read every file, so the column is filled without
     // `--force`; unchanged chunks keep their rows and vectors.
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     if (!columns.some((c) => c.name === "generated_from")) {
       db.run("ALTER TABLE documents ADD COLUMN generated_from TEXT");
       db.run("UPDATE documents SET content_hash = NULL WHERE asset_type = 'markdown'");
@@ -501,9 +546,11 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // is recreated and filled from the documents table at once, searchable
     // straight away. Clearing the markdown rows' content hash has the next
     // index run rewrite each markdown row with its aliases.
-    const table = db
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'documents_fts'")
-      .get() as { sql: string } | null;
+    const table = tableSqlRow.maybe(
+      db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'documents_fts'")
+        .get(),
+    );
     if (!table || !/\baliases\b/.test(table.sql)) {
       // Keep the tokenizer the table has: `search.language` chose it.
       const tokenizer = builtFtsTokenizer(db) ?? "porter unicode61";
@@ -525,7 +572,8 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // The exact-name lookup: each markdown document's title and alias keys
     // (name-key.ts), so a query that names a document finds it through the
     // index, whatever the full-text lanes ranked. Titles are keyed now; the
-    // next index run, which rewrites every markdown row, adds the aliases.
+    // next index run, which rewrites every markdown row, adds the aliases,
+    // and the title of a damaged row, which is left out here.
     db.run(`CREATE TABLE IF NOT EXISTS name_keys (
       key TEXT NOT NULL,
       document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -535,9 +583,10 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     const insertKey = db.prepare(
       "INSERT OR IGNORE INTO name_keys (key, document_id) VALUES (?, ?)",
     );
-    for (const doc of db
-      .prepare("SELECT id, title FROM documents WHERE asset_type = 'markdown'")
-      .all() as { id: number; title: string }[]) {
+    for (const doc of titleRow.readable(
+      db.prepare("SELECT id, title FROM documents WHERE asset_type = 'markdown'").all(),
+      () => {},
+    )) {
       for (const key of nameKeys(doc.title, [])) insertKey.run(key, doc.id);
     }
 
@@ -549,7 +598,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     // audit` reads. Clearing the markdown rows' content hash makes the next
     // index run re-read every file, so the column is filled without
     // `--force`, as v11 did for `generated_from`.
-    const columns = db.prepare("PRAGMA table_info(documents)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(documents)").all());
     if (!columns.some((c) => c.name === "verification")) {
       db.run("ALTER TABLE documents ADD COLUMN verification TEXT");
       db.run("UPDATE documents SET content_hash = NULL WHERE asset_type = 'markdown'");
@@ -570,17 +619,30 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     setSchemaVersion(db, 16);
   }
 
-  if (currentVersion < SCHEMA_VERSION) {
+  if (currentVersion < 17) {
     // v17 — each chunk's source lines (#3683), which context assembly reads
     // to widen a folded chunk. Existing rows read NULL until the next index
     // run, which re-chunks every document for the chunker version that
     // records them.
-    const columns = db.prepare("PRAGMA table_info(chunks)").all() as { name: string }[];
+    const columns = columnRow.all(db.prepare("PRAGMA table_info(chunks)").all());
     if (!columns.some((c) => c.name === "start_line"))
       db.run("ALTER TABLE chunks ADD COLUMN start_line INTEGER");
     if (!columns.some((c) => c.name === "end_line"))
       db.run("ALTER TABLE chunks ADD COLUMN end_line INTEGER");
 
+    setSchemaVersion(db, 17);
+  }
+
+  if (currentVersion < SCHEMA_VERSION) {
+    // v18 — deliberately independent of document IDs and deletion sweeps.
+    db.run(`CREATE TABLE IF NOT EXISTS mtime_operations (
+      id TEXT PRIMARY KEY NOT NULL,
+      path TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('accept','revoke')),
+      observed TEXT NOT NULL
+    )`);
+    db.run("CREATE INDEX IF NOT EXISTS idx_mtime_identity ON mtime_operations(path,hash,kind,id)");
     setSchemaVersion(db, SCHEMA_VERSION);
   }
 }
@@ -622,9 +684,9 @@ function isNoSuchTable(error: unknown): boolean {
 
 function getSchemaVersion(db: Database): number {
   try {
-    const row = db
-      .prepare("SELECT value FROM index_metadata WHERE key = 'schema_version'")
-      .get() as { value: string } | null;
+    const row = metadataRow.maybe(
+      db.prepare("SELECT value FROM index_metadata WHERE key = 'schema_version'").get(),
+    );
     return row ? parseInt(row.value, 10) : 0;
   } catch (error) {
     if (isNoSuchTable(error)) return 0;
@@ -767,16 +829,21 @@ export async function migrateVecSchema(
           doc_type: string;
         }[] = [];
         try {
-          existing = db
-            .prepare(
-              `SELECT vc.chunk_id, vc.embedding,
+          // A damaged row costs its own vector, embedded again by the next
+          // embeddings run; the index stays readable for that run.
+          existing = vectorRow.readable(
+            db
+              .prepare(
+                `SELECT vc.chunk_id, vc.embedding,
                       CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END AS is_archived,
                       d.type AS doc_type
                FROM vec_chunks vc
                JOIN chunks c ON c.id = vc.chunk_id
                JOIN documents d ON d.id = c.document_id`,
-            )
-            .all() as typeof existing;
+              )
+              .all(),
+            () => {},
+          );
         } catch (error) {
           // Old vec_chunks missing: nothing to copy. Any other failure would
           // drop the vectors below, so it aborts the transaction instead.
@@ -840,9 +907,9 @@ function usableVectorWidth(value: string | null): number | null {
 /** The width `vec_chunks` is physically declared at, or null if it is absent. */
 function declaredVectorWidth(db: Database): number | null {
   try {
-    const row = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'vec_chunks'").get() as {
-      sql: string;
-    } | null;
+    const row = tableSqlRow.maybe(
+      db.prepare("SELECT sql FROM sqlite_master WHERE name = 'vec_chunks'").get(),
+    );
     return usableVectorWidth(row?.sql.match(/\bembedding\s+float\[(\d+)\]/i)?.[1] ?? null);
   } catch {
     return null;
@@ -883,7 +950,7 @@ export function hasVecSupport(db: Database): boolean {
 /** True when at least one vector is stored (cheap EXISTS probe). */
 export function vecStoreHasRows(db: Database): boolean {
   try {
-    const row = db.prepare("SELECT EXISTS(SELECT 1 FROM vec_chunks) AS n").get() as { n: number };
+    const row = countRow.one(db.prepare("SELECT EXISTS(SELECT 1 FROM vec_chunks) AS n").get());
     return row.n === 1;
   } catch {
     return false;
@@ -895,9 +962,9 @@ export function vecStoreHasRows(db: Database): boolean {
  */
 export function getMeta(db: Database, key: string): string | null {
   try {
-    const row = db.prepare("SELECT value FROM index_metadata WHERE key = ?").get(key) as {
-      value: string;
-    } | null;
+    const row = metadataRow.maybe(
+      db.prepare("SELECT value FROM index_metadata WHERE key = ?").get(key),
+    );
     return row?.value ?? null;
   } catch (error) {
     if (isNoSuchTable(error)) return null;
@@ -939,17 +1006,17 @@ export function setMeta(db: Database, key: string, value: string): void {
  * when the extension is not loaded into `db`.
  */
 export function vecVersion(db: Database): string {
-  return (db.prepare("SELECT vec_version() AS v").get() as { v: string }).v;
+  return vecVersionRow.one(db.prepare("SELECT vec_version() AS v").get()).v;
 }
 
 /** How many vectors `vec_chunks` holds. Throws when the table is absent or sqlite-vec is not loaded. */
 export function vectorCount(db: Database): number {
-  return (db.prepare("SELECT COUNT(*) as n FROM vec_chunks").get() as { n: number }).n;
+  return countRow.one(db.prepare("SELECT COUNT(*) as n FROM vec_chunks").get()).n;
 }
 
 /** How many documents the index holds. Throws when the index cannot be read. */
 export function documentCount(db: Database): number {
-  return (db.prepare("SELECT COUNT(*) AS n FROM documents").get() as { n: number }).n;
+  return countRow.one(db.prepare("SELECT COUNT(*) AS n FROM documents").get()).n;
 }
 
 /** Whether the index holds a document at `path`. */
@@ -959,8 +1026,8 @@ export function isIndexedDocument(db: Database, path: string): boolean {
 
 /** The indexed content hash of every markdown document, by path. */
 export function markdownContentHashes(db: Database): Map<string, string | null> {
-  const rows = db
-    .prepare("SELECT path, content_hash FROM documents WHERE asset_type = 'markdown'")
-    .all() as { path: string; content_hash: string | null }[];
+  const rows = documentHashRow.all(
+    db.prepare("SELECT path, content_hash FROM documents WHERE asset_type = 'markdown'").all(),
+  );
   return new Map(rows.map((r) => [r.path, r.content_hash]));
 }

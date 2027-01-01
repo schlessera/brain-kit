@@ -7,18 +7,10 @@
  * order, equality and trailing-separator answers; a deny-direction predicate
  * takes a root `/` as holding every absolute path (#3422).
  */
-import { afterAll, describe, expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "fs";
-import { tmpdir } from "os";
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, realpathSync, renameSync, rmSync, symlinkSync } from "fs";
 import { join, relative } from "path";
+import { containmentTree } from "../../../tests/helpers/containment-tree";
 
 import { maskInScratch, under as maskUnder } from "../src/server/bridge-tools/mask";
 import { resolveInRepo } from "@schlessera/brain-ui-sdk/internal";
@@ -35,28 +27,7 @@ import {
 import { within as rtkWithin } from "../src/server/worker-rtk";
 import { within as turnTempWithin } from "../src/server/worker-turn-temp";
 
-const base = realpathSync(mkdtempSync(join(tmpdir(), "brain-kit-containment-rows-")));
-afterAll(() => rmSync(base, { recursive: true, force: true }));
-const root = join(base, "brain");
-const outside = join(base, "brain-other");
-
-mkdirSync(join(root, "notes/sub"), { recursive: true });
-mkdirSync(outside);
-mkdirSync(join(root, ".brain/scratch"), { recursive: true });
-writeFileSync(join(root, "notes/a.md"), "a");
-writeFileSync(join(root, "file.md"), "f");
-writeFileSync(join(outside, "secret.md"), "s");
-writeFileSync(join(root, ".brain/scratch/s.txt"), "s");
-symlinkSync("notes", join(root, "link-in"));
-symlinkSync(outside, join(root, "link-out"));
-symlinkSync("notes/missing", join(root, "dangling-in"));
-symlinkSync(join(outside, "missing"), join(root, "dangling-out"));
-symlinkSync("cycle-b", join(root, "cycle-a"));
-symlinkSync("cycle-a", join(root, "cycle-b"));
-symlinkSync(outside, join(root, "bounce"));
-symlinkSync(join(root, "notes"), join(outside, "back"));
-symlinkSync("../../notes", join(root, ".brain/scratch/link"));
-symlinkSync(root, join(base, "root-link"));
+const { base, root, outside } = containmentTree();
 
 /** The answer relative to the fixture base, or `refused`. */
 const answer = (path: string | null) => (path === null ? "refused" : relative(base, path) || ".");

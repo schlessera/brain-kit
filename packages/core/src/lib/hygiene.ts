@@ -51,6 +51,7 @@ import {
 } from "./media-inventory.js";
 import type { BrainConfig } from "./config.js";
 import type { LoadedModule } from "./module-types.js";
+import { recordMtimes, unacknowledged } from "./mtime-operations.js";
 import { writeFileSafely } from "./safe-path.js";
 import type { Taxonomy } from "./taxonomy.js";
 import type { AuditIssue } from "./types.js";
@@ -60,6 +61,19 @@ import {
   type ValidationDetail,
   type ValidationRule,
 } from "./validate.js";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const silentEditRow = rowShape<SilentEdit>("silent edit", {
+  path: text,
+  title: text,
+  file_mtime: text,
+  updated: text,
+});
+const linkRow = rowShape("link", {
+  sourcePath: text,
+  target: text,
+  targetPath: nullable(text),
+});
 
 export const HYGIENE_DIR = "context/hygiene";
 const TEMPLATES_DIR = resolve(import.meta.dir, "../../skills/content-hygiene/templates");
@@ -492,37 +506,33 @@ export interface SilentEdit {
 
 /**
  * The one silent-edit query: every non-archived document whose file is newer
- * than its frontmatter `updated`, unless `brain accept-mtime` baselined that
- * mtime. Most recently changed file first; `limit` keeps only the first that
+ * than its frontmatter `updated`, unless the indexed bytes are acknowledged.
+ * Most recently changed file first; `limit` keeps only the first that
  * many. `brain briefing` lists these rows; hygiene keeps the ones that drifted
  * far enough (`silentEditCandidates`).
  */
 export function silentEdits(db: Database, opts: { limit?: number } = {}): SilentEdit[] {
   // A negative LIMIT is no limit in SQLite, so one statement serves both.
-  return db
-    .query(
-      `SELECT file_mtime, updated, path, title FROM documents
+  return silentEditRow.all(
+    db
+      .query(
+        `SELECT file_mtime, updated, path, title FROM documents
        WHERE file_mtime > updated
-         AND (accepted_mtime IS NULL OR file_mtime > accepted_mtime)
+         AND (${unacknowledged(db)})
          AND status != 'archived'
        ORDER BY file_mtime DESC LIMIT ?`,
-    )
-    .all(opts.limit ?? -1) as SilentEdit[];
+      )
+      .all(opts.limit ?? -1),
+  );
 }
 
 /**
- * Baseline the current file mtimes as non-suspicious, so `silentEdits` stops
- * reporting them: one indexed document's, or (no path) every document's.
+ * Acknowledge the indexed content, so `silentEdits` stops reporting it: one
+ * indexed document's, or (no path) every document's.
  * Returns how many documents changed.
  */
 export function acceptMtimes(db: Database, path?: string): number {
-  return path === undefined
-    ? db.run("UPDATE documents SET accepted_mtime = file_mtime WHERE file_mtime IS NOT NULL")
-        .changes
-    : db.run(
-        "UPDATE documents SET accepted_mtime = file_mtime WHERE path = ? AND file_mtime IS NOT NULL",
-        [path],
-      ).changes;
+  return recordMtimes(db, "accept", path);
 }
 
 /** SQLite's BINARY collation: byte order of the UTF-8 encodings. */
@@ -611,11 +621,13 @@ type ResolvedWikiLinks = ReadonlyMap<string, ReadonlyMap<string, string | null>>
 /** Reuse the indexer's wiki-link/alias result, built with the configured directory anchors. */
 function indexedWikiLinks(db: Database): ResolvedWikiLinks {
   const links = new Map<string, Map<string, string | null>>();
-  const rows = db
-    .query(`SELECT source.path AS sourcePath, l.target, target.path AS targetPath
+  const rows = linkRow.all(
+    db
+      .query(`SELECT source.path AS sourcePath, l.target, target.path AS targetPath
     FROM links l JOIN documents source ON source.id = l.source_id
     LEFT JOIN documents target ON target.id = l.target_id`)
-    .all() as { sourcePath: string; target: string; targetPath: string | null }[];
+      .all(),
+  );
   for (const row of rows) {
     const targets = links.get(row.sourcePath) ?? new Map<string, string | null>();
     targets.set(row.target, row.targetPath);

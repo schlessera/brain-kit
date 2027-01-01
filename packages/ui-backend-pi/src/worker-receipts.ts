@@ -15,7 +15,7 @@ import {
   WORKER_SCRATCH,
   type WorkerSandbox,
   type WorkerStateHandle,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 import type { CreatePiBackendOptions } from "./backend-options.js";
 import type { createPiBridgeTools } from "./bridge-tools.js";
@@ -69,30 +69,34 @@ interface PiWorkerReceiptOptions {
   backend: Pick<CreatePiBackendOptions, "log">;
 }
 
-/** The entry's message, when it is a message entry holding an object. */
-function messageOf(entry: Record<string, unknown>): Record<string, unknown> | undefined {
-  const message = entry.type === "message" ? entry.message : undefined;
-  return message && typeof message === "object" ? (message as Record<string, unknown>) : undefined;
-}
-/** Whether a runtime entry is an assistant message calling tool `id`; malformed content calls nothing. */
-function callsTool(entry: Record<string, unknown>, id: string): boolean {
-  const message = messageOf(entry);
-  return (
-    message?.role === "assistant" &&
-    Array.isArray(message.content) &&
-    message.content.some(
-      (part) =>
-        typeof part === "object" &&
-        part !== null &&
-        (part as { type?: unknown }).type === "toolCall" &&
-        (part as { id?: unknown }).id === id,
-    )
-  );
+/** What a transcript entry is to one tool call. `malformed`: its shape is not pi's, so it proves neither. */
+type EntryProbe = "match" | "other" | "malformed";
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Whether a runtime entry is an assistant message calling tool `id`. */
+export function probeCall(entry: Record<string, unknown>, id: string): EntryProbe {
+  if (entry.type !== "message") return "other";
+  const { message } = entry;
+  if (!isRecord(message) || typeof message.role !== "string") return "malformed";
+  if (message.role !== "assistant") return "other";
+  if (!Array.isArray(message.content)) return "malformed";
+  let probe: EntryProbe = "other";
+  for (const part of message.content as unknown[]) {
+    if (!isRecord(part) || (part.type === "toolCall" && typeof part.id !== "string"))
+      probe = "malformed";
+    else if (part.type === "toolCall" && part.id === id) return "match";
+  }
+  return probe;
 }
 /** Whether a runtime entry is the result of tool call `id`. */
-function answersTool(entry: Record<string, unknown>, id: string): boolean {
-  const message = messageOf(entry);
-  return message?.role === "toolResult" && message.toolCallId === id;
+export function probeAnswer(entry: Record<string, unknown>, id: string): EntryProbe {
+  if (entry.type !== "message") return "other";
+  const { message } = entry;
+  if (!isRecord(message) || typeof message.role !== "string") return "malformed";
+  if (message.role !== "toolResult") return "other";
+  if (typeof message.toolCallId !== "string") return "malformed";
+  return message.toolCallId === id ? "match" : "other";
 }
 
 export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorkerReceipts {
@@ -151,13 +155,36 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
       : undefined;
   /** Recovered results by call id: a later recovery reuses the same entry. */
   const recovered = new Map<string, Record<string, unknown>>();
+  let reportedMalformed = false;
+  /**
+   * The entry the probe matches. A malformed entry matches nothing, so a
+   * committed effect is still recovered, and is reported once per session.
+   */
+  function findEntry(
+    candidates: readonly Record<string, unknown>[],
+    probe: typeof probeCall,
+    id: string,
+  ): Record<string, unknown> | undefined {
+    return candidates.find((entry) => {
+      const found = probe(entry, id);
+      if (found === "malformed" && !reportedMalformed) {
+        reportedMalformed = true;
+        options.backend.log?.(
+          "warn",
+          "a pi transcript entry has a shape this version cannot read; tool receipts skip it",
+          { "session.id": sessionId },
+        );
+      }
+      return found === "match";
+    });
+  }
   function persist(recoverMissing = false): void {
     if (autonomous) return;
     // Receipt ownership survives even when no runtime call or snapshot exists.
     // Never synthesize a model call or replace a runtime-written result.
     const candidates = applications.size ? currentEntries() : [];
     for (const [id, receipt] of applications) {
-      const called = candidates.find((entry) => callsTool(entry, id));
+      const called = findEntry(candidates, probeCall, id);
       if (typeof called?.id === "string") receipt.anchor = called.id;
       else if (receipt.anchor === undefined) {
         // Direct effects can precede every native message. Null is an owned
@@ -219,8 +246,8 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     const next = [...latestEntries];
     if (recoverMissing)
       for (const [id, receipt] of applications) {
-        const called = candidates.some((entry) => callsTool(entry, id));
-        const answered = candidates.some((entry) => answersTool(entry, id));
+        const called = findEntry(candidates, probeCall, id);
+        const answered = findEntry(candidates, probeAnswer, id);
         if (!called || answered) continue;
         // The installed Pi adapter repairs orphaned calls with "No result provided".
         // Preserve the committed effect instead, only after the runtime has exited.

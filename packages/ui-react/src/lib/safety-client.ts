@@ -1,6 +1,30 @@
-import type { ClientMessage, ServerMessage, SafetyTarget } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ClientMessage,
+  ClientSafetyRead,
+  SafetyTarget,
+  ServerHello,
+  ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { safetySessionKeySchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiServices } from "../root.js";
+type Includes = Omit<ClientSafetyRead, "type" | "version" | "requestId" | "target">;
+
+/** What this host adds to a read: only what it says it can send. */
+function includesOf(capabilities: ServerHello["capabilities"]): Includes {
+  const has = (name: string) => capabilities?.[name] === true;
+  return {
+    ...(has("sessionSafetyEntryCorrelation") ? { includeEntries: true } : {}),
+    ...(has("sessionSafetyAdmissionEvidence") ? { includeAdmissions: true } : {}),
+    ...(has("sessionSafetyNonDelivery") ? { includeNonDelivery: true } : {}),
+    // The host decides attribution (#4513); the client never infers it.
+    ...(has("sessionSafetyAttribution") ? { includeAttribution: true } : {}),
+    // Repository read provenance only from a host that sends it (#3615).
+    ...(has("sessionSafetyRepositoryProvenance") ? { includeRepositoryProvenance: true } : {}),
+  };
+}
+const readable = (hello: ServerHello) =>
+  hello.capabilities?.sessionSafetyHistory === true && hello.safetyCapabilities?.read === true;
+
 /** One selected read subscription per socket. All reconnects start a fresh snapshot. */
 export function createSafetyClient(
   root: BrainUiServices,
@@ -12,13 +36,13 @@ export function createSafetyClient(
     awaitingPage = false,
     capacityRecoveryUsed = false;
   const store = root.stores.safety;
-  let connected = false,
-    admissions = false,
-    nonDelivery = false,
-    attribution = false,
-    repositories = false;
+  let connected = false;
+  let includes: Includes = {};
+  /** The read a connection's hello carries (#6278), until this client makes it. */
+  let offered: ClientSafetyRead | null = null;
   function disconnected(): void {
     connected = false;
+    offered = null;
     requestId = null;
     awaitingPage = true;
     store.getState().disconnected();
@@ -29,37 +53,42 @@ export function createSafetyClient(
   function read(next: SafetyTarget): void {
     if (disposed || !connected || !store.getState().supported) return;
     target = next;
-    requestId = crypto.randomUUID();
+    let message = readOf(next, includes);
+    // The hello asked for exactly this, on a connection that has no other.
+    if (
+      offered &&
+      JSON.stringify({ ...message, requestId: offered.requestId }) === JSON.stringify(offered)
+    )
+      message = offered;
+    else send({ type: "safety_unsubscribe", version: 1 });
+    offered = null;
+    requestId = message.requestId;
     awaitingPage = true;
     store.getState().begin(requestId);
-    send({ type: "safety_unsubscribe", version: 1 });
-    sendRead({
-      type: "safety_read",
-      version: 1,
-      requestId,
-      target,
-      ...(store.getState().entryCorrelation ? { includeEntries: true as const } : {}),
-      ...(admissions ? { includeAdmissions: true as const } : {}),
-      ...(nonDelivery ? { includeNonDelivery: true as const } : {}),
-      ...(attribution ? { includeAttribution: true as const } : {}),
-      ...(repositories ? { includeRepositoryProvenance: true as const } : {}),
-    });
+    sendRead(message);
+  }
+  const readOf = (of: SafetyTarget, include: Includes): ClientSafetyRead => ({
+    type: "safety_read",
+    version: 1,
+    requestId: crypto.randomUUID(),
+    target: of,
+    ...include,
+  });
+  // Host-only voice histories and older persisted keys are chat selections.
+  // Validate against the shared wire schema before starting a safety read.
+  function selection(): SafetyTarget | null {
+    const sessionId = root.stores.chat.getState().activeSessionId;
+    return sessionId &&
+      safetySessionKeySchema.safeParse({ sessionId, historyOwnerId: "0", historyGeneration: "0" })
+        .success
+      ? { sessionId }
+      : null;
   }
   function selected(): void {
     if (!connected) return;
     capacityRecoveryUsed = false;
-    const id = root.stores.chat.getState().activeSessionId;
-    // Host-only voice histories and older persisted keys are chat selections.
-    // Validate against the shared wire schema before starting a safety read.
-    if (
-      id &&
-      safetySessionKeySchema.safeParse({
-        sessionId: id,
-        historyOwnerId: "0",
-        historyGeneration: "0",
-      }).success
-    )
-      read({ sessionId: id });
+    const next = selection();
+    if (next) read(next);
     else {
       target = null;
       requestId = null;
@@ -83,12 +112,7 @@ export function createSafetyClient(
       if (disposed) return false;
       if (msg.type === "server_hello") {
         connected = true;
-        nonDelivery = msg.capabilities?.sessionSafetyNonDelivery === true;
-        // The host decides attribution (#4513); the client never infers it.
-        attribution = msg.capabilities?.sessionSafetyAttribution === true;
-        admissions = msg.capabilities?.sessionSafetyAdmissionEvidence === true;
-        // Repository read provenance only from a host that sends it (#3615).
-        repositories = msg.capabilities?.sessionSafetyRepositoryProvenance === true;
+        includes = includesOf(msg.capabilities);
         const future =
           msg.capabilities?.sessionSafetyFutureRules === true &&
           msg.safetyCapabilities?.review === true;
@@ -120,8 +144,7 @@ export function createSafetyClient(
         store
           .getState()
           .reset(
-            msg.capabilities?.sessionSafetyHistory === true &&
-              msg.safetyCapabilities?.read === true,
+            readable(msg),
             capabilities,
             msg.capabilities?.sessionSafetyEntryCorrelation === true,
             msg.principalKey ? `host:${msg.principalKey}` : `unbound:${crypto.randomUUID()}`,
@@ -152,11 +175,7 @@ export function createSafetyClient(
             requestId: msg.requestId,
             target,
             cursor: msg.page.nextCursor,
-            ...(store.getState().entryCorrelation ? { includeEntries: true as const } : {}),
-            ...(admissions ? { includeAdmissions: true as const } : {}),
-            ...(nonDelivery ? { includeNonDelivery: true as const } : {}),
-            ...(attribution ? { includeAttribution: true as const } : {}),
-            ...(repositories ? { includeRepositoryProvenance: true as const } : {}),
+            ...includes,
           });
         else {
           awaitingPage = false;
@@ -203,6 +222,12 @@ export function createSafetyClient(
         return true;
       }
       return false;
+    },
+    /** The read this client makes once a host like `hello`'s has greeted it. */
+    inHello(hello: ServerHello): ClientSafetyRead | null {
+      const next = disposed || !readable(hello) ? null : selection();
+      offered = next && readOf(next, includesOf(hello.capabilities));
+      return offered;
     },
     refresh(): void {
       selected();

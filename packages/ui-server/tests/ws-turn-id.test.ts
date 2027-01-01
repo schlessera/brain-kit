@@ -10,7 +10,7 @@ import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { turnIdMatches } from "../src/ws/dispatch";
 import { createWsHandlers } from "../src/ws/connection";
 import { testHost } from "./helpers/test-host";
-import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { interactiveCapabilities, makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeClient } from "./helpers/fake-socket";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
@@ -37,16 +37,8 @@ function approvalBackend() {
 
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    bridgeToolPrefix: "",
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn(req) {
       const sessionId = req.sessionId ?? `s${++counter}`;

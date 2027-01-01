@@ -98,7 +98,7 @@ const call = (
   output: unknown,
 ): ToolCall => ({
   id,
-  name: visibleToolName(GMAIL_TOOL_NAMES[tool], "claude"),
+  name: visibleToolName(GMAIL_TOOL_NAMES[tool], "mcp__brain-ui__"),
   input,
   inputJson: JSON.stringify(input),
   output: JSON.stringify(output),
@@ -166,7 +166,7 @@ for (const width of [320, 1280])
       await expect
         .poll(() => host!.querySelectorAll("[data-gmail-thread='content']").length)
         .toBe(1);
-      const show = [...host.querySelectorAll<HTMLElement>("[role='button']")].find((b) =>
+      const show = [...host.querySelectorAll<HTMLElement>("button, [role='button']")].find((b) =>
         b.textContent?.startsWith("Show the rest"),
       )!;
       await userEvent.click(show);

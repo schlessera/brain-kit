@@ -1,6 +1,6 @@
 /** Actual ordinary Claude spawn/state path; copied storage fixture, not Btrfs qualification. */
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/internal";
+import { acquireHostCredentialExclusion } from "@schlessera/brain-ui-sdk/server";
 import { INFERENCE_PLACEHOLDER } from "@schlessera/brain-host-runtime/internal";
 import { setupHostRelay } from "./host-relay-setup.js";
 import { createWorkerSpawn } from "../../src/worker-spawn.js";

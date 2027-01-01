@@ -68,7 +68,7 @@ export async function mount(
 
 /** Both halves of the rule, for one rendered scene. */
 export function reach(scope: ParentNode, label: string) {
-  const buttons = [...scope.querySelectorAll<HTMLElement>("[data-bk-button][role=button]")];
+  const buttons = [...scope.querySelectorAll<HTMLElement>("button[data-bk-button]")];
   expect(buttons.length, `${label}: the scene renders Buttons`).toBeGreaterThan(0);
   const inflated = buttons.filter((button) => button.style.minHeight === "44px").map(describeHit);
   expect(inflated, `${label}: no Button draws a 44px box to reach 44px`).toEqual([]);
@@ -76,7 +76,10 @@ export function reach(scope: ParentNode, label: string) {
     // Without this the edge probe passes vacuously: a Button with no reach is
     // probed at its paint. Under a coarse pointer every enabled Button whose
     // paint is under 44px must reach, and must reach 44px.
-    const enabled = buttons.filter((button) => button.getAttribute("aria-disabled") !== "true");
+    const enabled = buttons.filter(
+      (button) =>
+        !button.hasAttribute("disabled") && button.getAttribute("aria-disabled") !== "true",
+    );
     const unreached = enabled
       .filter((button) => {
         const r = button.getBoundingClientRect();

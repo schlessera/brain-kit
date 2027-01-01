@@ -3,6 +3,7 @@ import preview from "#.storybook/preview";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
 import { GoogleAllowanceList, type GoogleAllowanceListProps } from "../../src/index.js";
+import { expectHeldKeysBlocked } from "./_gmail.js";
 import {
   ARCHIVE,
   DRAFTS,
@@ -130,10 +131,7 @@ export const OneGrant = meta.story({
     const revokes = () =>
       (context.args.onRevoke as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
     const before = revokes();
-    for (const key of ["Enter", " "]) {
-      for (const init of [{ repeat: true }, { isComposing: true }])
-        revoke.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
-    }
+    await expectHeldKeysBlocked(revoke);
     await expect(revokes(), "a held or composing Enter or Space revokes nothing").toBe(before);
     await userEvent.click(revoke);
     await expect(context.args.onRevoke).toHaveBeenCalledWith("card-archive");

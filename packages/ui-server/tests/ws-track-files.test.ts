@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { hostBrain } from "./helpers/host-brain";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { WsHost } from "../src/ws/host.js";
 import { handleClientMessage } from "../src/ws/dispatch.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import { stageShare } from "../src/share/staging.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -48,13 +49,7 @@ test("actual dispatch carries nonempty server-derived track evidence through fir
         isNew: calls.length === 1,
       });
       if (calls.length === 1) await held;
-      req.bridge.emit({
-        type: "result",
-        sessionId: "track-session",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("track-session", { outcome: undefined, costUsd: undefined }));
     },
   });
   const db = createUiDb(":memory:");
@@ -135,6 +130,7 @@ test("the real socket parser refuses bad file references before a backend runs",
   });
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
   });
@@ -195,13 +191,9 @@ test("track Retry refuses changed original bytes before acceptance and retains e
     async startTurn(request) {
       calls.push(request);
       request.bridge.emit({ type: "session_info", sessionId: "retry-track-session", isNew: false });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "retry-track-session",
-        numTurns: 1,
-        durationMs: 1,
-        isError: false,
-      });
+      request.bridge.emit(
+        resultFrame("retry-track-session", { outcome: undefined, costUsd: undefined }),
+      );
     },
   });
   const db = createUiDb(":memory:");
@@ -301,13 +293,9 @@ test("a native live follow-up receives validated track evidence and replay resto
       transcript.push({ role: "user", content: request.prompt, toolCalls: [] });
       await held;
       transcript.push({ role: "assistant", content: "The original is available.", toolCalls: [] });
-      request.bridge.emit({
-        type: "result",
-        sessionId: "native-track-session",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      request.bridge.emit(
+        resultFrame("native-track-session", { outcome: undefined, costUsd: undefined }),
+      );
     },
     async followUp(request) {
       followUps.push(request);

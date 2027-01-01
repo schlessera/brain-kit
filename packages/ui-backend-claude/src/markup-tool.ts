@@ -1,3 +1,4 @@
+import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
   BRIDGE_TOOL_POSTURE,
@@ -37,4 +38,7 @@ export function createMarkupTool(handler: MarkupHandler) {
   );
 }
 
-export const MARKUP_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+export const MARKUP_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(
+  SHARED_TOOL_NAME,
+  BRIDGE_MCP_PREFIX,
+);

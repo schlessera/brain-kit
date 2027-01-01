@@ -65,6 +65,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { refusalRecordClock } from "../../../tests/helpers/refusal-record-clock.js";
+import { hostBrain } from "./helpers/host-brain";
 import { testServerConfig } from "./helpers/test-config";
 import {
   GOOGLE_TEST_KEY,
@@ -1060,6 +1061,7 @@ test("a turn no relay carries is refused before it starts when its chat holds Go
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "fake"),
     catalog: createSessionCatalog(() => db),
     ...(history ? { googleHistory: history } : {}),

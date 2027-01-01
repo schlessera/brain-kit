@@ -23,6 +23,8 @@ export function createGoogleUndoRoutes(deps: {
   undo: () => GoogleToolsHost["undo"];
   authorized(principalId: string): boolean;
   owns(principalId: string, sessionId: string): boolean;
+  /** The caller's own new chat, until its row is written (`announcedSession`, #6829); nothing to wait for otherwise. */
+  announced?(principalId: string, sessionId: string): Promise<void> | undefined;
   /**
    * The host's `brain` logger (#6059): each refusal the route answers writes one line of its code and reason
    * (`logGoogleCall`, `../google/call-log.ts`), never the chat, the undo or the principal it named. A request with no
@@ -60,12 +62,28 @@ export function createGoogleUndoRoutes(deps: {
   const NOT_OWNER = { code: "forbidden", reason: "not_owner" } as const;
   const NOT_IN_SESSION = { code: "not_found", reason: "not_in_session" } as const;
   const UNAVAILABLE = { code: "unavailable", reason: "undo_unavailable" } as const;
+  /** The refusal of an admitted request that lost its owner access, or its chat, during a wait; nothing while it has both. */
+  const lostAuthority = (c: Context<AppEnv>) => {
+    const principalId = c.get("principal")!.id;
+    if (!deps.authorized(principalId))
+      return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+    if (!deps.owns(principalId, c.req.param("id")!))
+      return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
+    return undefined;
+  };
   routes.use(`${path}*`, async (c, next) => {
     c.header("Cache-Control", "private, no-store");
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Authentication required." }, 401);
     if (!deps.authorized(principal.id))
       return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+    const pending =
+      c.req.method === "GET" ? deps.announced?.(principal.id, c.req.param("id")!) : undefined;
+    if (pending) {
+      await pending;
+      if (!deps.authorized(principal.id))
+        return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+    }
     if (!deps.owns(principal.id, c.req.param("id")!))
       return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
     await next();
@@ -76,10 +94,13 @@ export function createGoogleUndoRoutes(deps: {
       reason: "state_unavailable",
     }),
   );
-  routes.get(path, (c) => {
+  routes.get(path, async (c) => {
     const undo = deps.undo();
     if (!undo) return refuse(c, 503, "Gmail undo is not available on this host.", UNAVAILABLE);
-    return c.json(undo.list(c.req.param("id")));
+    const listing = await undo.list(c.req.param("id"));
+    // Authority is read again after the listing, which waits on the account's state (#5974): a principal that lost it
+    // meanwhile gets no row of it.
+    return lostAuthority(c) ?? c.json(listing);
   });
   const json = requireJson();
   routes.post(`${path}/compensation`, json, async (c) => {
@@ -114,13 +135,11 @@ export function createGoogleUndoRoutes(deps: {
         return refuse(c, 400, "Expected { inverseId }.", { code: "invalid_input", reason: "body" });
       const undo = deps.undo();
       if (!undo) return refuse(c, 503, "Gmail undo is not available on this host.", UNAVAILABLE);
+      // Authority is read again after the body: a principal that lost it while sending runs nothing.
+      const lost = lostAuthority(c);
+      if (lost) return lost;
       const principalId = c.get("principal")!.id,
         sessionId = c.req.param("id");
-      // Authority is read again after the body: a principal that lost it while sending runs nothing.
-      if (!deps.authorized(principalId))
-        return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
-      if (!deps.owns(principalId, sessionId))
-        return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
       const result = await undo.run(principalId, sessionId, parsed.data.inverseId);
       if (result.ok) return c.json(result);
       // The host's refusal is answered in the body, as it always was, and logged as the route's own are: its facts

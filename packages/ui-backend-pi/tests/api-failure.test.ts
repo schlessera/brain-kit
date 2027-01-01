@@ -17,6 +17,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import { createPiBackend } from "../src/backend";
 import { normalizeMessages, retriedAttempts } from "../src/history";
 import { createTurnFailureTracker, failureFromPiError } from "../src/turn-failure";
@@ -399,6 +400,7 @@ describe("a refusal the relay names", () => {
   // name included, so the turn binds it.
   test("pi's installed Anthropic provider repeats the refusal's name, and its failure is bound to it", async () => {
     const { relay, refusals } = refusingRelay();
+    const revoke = registerFixtureSocket(relay.socketPath);
     try {
       const result = await complete(
         {
@@ -429,6 +431,7 @@ describe("a refusal the relay names", () => {
         "PI_PROVIDER_FAILURE_BOUND_TO_ITS_REFUSAL",
       ).toEqual({ errorClass: "host_refused", status: 403, message: UNCONFIRMED });
     } finally {
+      revoke();
       relay.stop();
     }
   });
@@ -510,6 +513,7 @@ describe("a stream the relay ends itself", () => {
       observe: refusals.observe,
       forwarding: refusals.forwarding,
     });
+    const revoke = registerFixtureSocket(relay.socketPath);
     // The worker's loopback route to the relay's socket, as `worker-entry.ts` builds it.
     const forward = Bun.serve({
       hostname: "127.0.0.1",
@@ -530,6 +534,7 @@ describe("a stream the relay ends itself", () => {
       baseUrl: `http://127.0.0.1:${forward.port}`,
       stop() {
         void forward.stop(true);
+        revoke();
         relay.stop();
         void provider.stop(true);
       },

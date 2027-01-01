@@ -1,5 +1,5 @@
 /** Real isolated test/runtime processes, with native sentinels under the guard. */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -20,10 +21,13 @@ import {
   HOST_ONLY_ENV_PREFIXES,
   HOST_ONLY_SECRET_ENV,
 } from "../../packages/ui-sdk/src/server/subprocess-env.ts";
+import { probeWorkerHost } from "../../packages/host-runtime/src/server/worker-launcher.ts";
 import {
+  BUN_SUBCOMMANDS,
   GUARD_HOST_ONLY_ENV,
   GUARD_HOST_ONLY_ENV_PREFIXES,
   isolateHostEnvironment,
+  repositoryProbe,
   recordChosenEnv,
   testBunOptions,
 } from "../test-network-guard";
@@ -364,14 +368,7 @@ describe("offline test guard", () => {
       Bun.$.env(undefined);
     }
   });
-  for (const scenario of [
-    "local-sockets",
-    "local-tls",
-    "local",
-    "local-unix",
-    "manual",
-    "redirect-error",
-  ]) {
+  for (const scenario of ["local-sockets", "local-tls", "local", "manual", "redirect-error"]) {
     test(`${scenario} retains real loopback fixture behavior`, async () => {
       const result = await run(scenario);
       expect(result.calls.length).toBeGreaterThan(0);
@@ -379,6 +376,57 @@ describe("offline test guard", () => {
       expect(result.code, result.output).toBe(0);
     });
   }
+  const unixFetches = (result: { output: string }) => {
+    const report = /UNIX_FETCH=(\{[^\n]*\})/.exec(result.output);
+    expect(report, result.output).not.toBeNull();
+    return JSON.parse(report![1]!) as {
+      seen: Record<string, string>;
+      requests: Record<"own" | "other" | "tcp", string[]>;
+    };
+  };
+  test("a fetch over a Unix socket its fixture registered reaches only that socket, redirects included; only a listener of this process can be registered", async () => {
+    const result = await run("local-unix");
+    const { seen, requests } = unixFetches(result);
+    expect(requests.tcp, "UNIX_OPTION_MUST_NOT_FALL_BACK_TO_TCP").toEqual([]);
+    expect(requests, "REGISTERED_SOCKET_GETS_EVERY_HOP").toEqual({
+      own: ["/child", "/fixture", "/hop", "/echo"],
+      other: [],
+      tcp: [],
+    });
+    expect(seen).toEqual({
+      child: "sent",
+      childAfterRevoking: "refused",
+      get: "own:GET:",
+      redirected: "own:POST:Ithaca",
+      foreign: "refused",
+      absent: "refused",
+      directory: "refused",
+    });
+    expect(result.code, result.output).toBe(0);
+  });
+  test("a fetch over a Unix socket no fixture has registered now is refused before transport and never sent over TCP", async () => {
+    const result = await run("unix-refused");
+    const { seen, requests } = unixFetches(result);
+    expect(requests, "ONLY_REGISTERED_SOCKETS_ARE_REACHED").toEqual({
+      own: ["/fixture", "/outside", "/fixture"],
+      other: [],
+      tcp: [],
+    });
+    expect(seen).toEqual({
+      unregistered: "refused",
+      empty: "refused",
+      registered: "own:GET:",
+      redirectedOut: expect.stringContaining("escape.example.invalid"),
+      another: "refused",
+      removed: "refused",
+      replaced: "refused",
+      restored: "own:GET:",
+      revoked: "refused",
+    });
+    expect(result.calls.flat(), result.output).toEqual([]);
+    expect(result.code, "A_CAUGHT_REFUSAL_STILL_FAILS_THE_RUN").not.toBe(0);
+    expect(result.output).toContain("Offline test guard");
+  });
   for (const scenario of ["child-async", "child-object", "child-sync", "child-test"]) {
     test(`${scenario} propagates the guard with a replaced environment and cwd`, async () => {
       const result = await run(scenario);
@@ -389,6 +437,61 @@ describe("offline test guard", () => {
       expect(result.code, result.output).toBe(0);
     });
   }
+
+  test("bun x, bun exec and other Bun subcommands run as they are written, and a script keeps the preload", async () => {
+    const result = await run("bun-subcommands");
+    const line = result.output.split("\n").find((text) => text.startsWith("BUN_SUBCOMMANDS="));
+    const ran = JSON.parse((line ?? "=null").slice((line ?? "=").indexOf("=") + 1));
+    expect(ran, `BUN_SUBCOMMANDS_RUN_THEIR_COMMAND\n${result.output}`).toEqual({
+      x: "oar north",
+      exec: "rowed\nhome",
+      build: expect.stringContaining("built for Ithaca"),
+      run: "built for Ithaca, guarded: true",
+    });
+    expect(result.code, result.output).toBe(0);
+  });
+
+  test("every subcommand this Bun lists is known to the spawn wrapper", () => {
+    const help = Bun.spawnSync([process.execPath, "--help"], { env: { NO_COLOR: "1" } });
+    const commands = `${help.stdout}`.split("Commands:")[1]!.split("Flags:")[0]!;
+    const listed = [...commands.matchAll(/^ {2}([a-z]+)\b/gm)].map((match) => match[1]!);
+    const aliases = [...commands.matchAll(/\(bun ([a-z]+)\)/g)].map((match) => match[1]!);
+    expect(listed).toEqual(expect.arrayContaining(["run", "test", "x", "exec", "install"]));
+    expect(
+      [...listed, ...aliases].filter((name) => !BUN_SUBCOMMANDS.has(name)).sort(),
+      "BUN_SUBCOMMANDS_ARE_COMPLETE",
+    ).toEqual(["run", "test"]);
+  });
+
+  test("a host probe in the checkout fails the test that ran it and names its file", async () => {
+    const result = await run("repository-probe");
+    expect(result.code, `REPOSITORY_PROBE_FAILS_ITS_TEST\n${result.output}`).toBe(1);
+    expect(result.output).toContain("(fail) repository-probe");
+    expect(result.output, "REPOSITORY_PROBE_NAMES_ITS_FILE").toMatch(
+      new RegExp(`probe\\.test\\.ts probed ${ROOT}\n`),
+    );
+  });
+
+  test("the spawn wrapper recognises where the launcher's real host probe writes", () => {
+    const brain = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-probed-brain-")));
+    const spawned: string[] = [];
+    const spy = spyOn(Bun, "spawnSync").mockImplementation(((
+      cmd: string[],
+      options: { env: Record<string, string> },
+    ) => {
+      spawned.push(...cmd, ...Object.values(options.env));
+      return { exitCode: 1 };
+    }) as never);
+    try {
+      expect(probeWorkerHost(brain).ok).toBe(false);
+    } finally {
+      spy.mockRestore();
+      rmSync(brain, { recursive: true, force: true });
+    }
+    expect(repositoryProbe(spawned, brain), "THE_REAL_PROBE_IS_RECOGNISED").toBe(brain);
+    expect(repositoryProbe(spawned, join(brain, "elsewhere"))).toBeUndefined();
+    expect(repositoryProbe(spawned, join(brain, ".."))).toBe(brain);
+  });
 
   test("intentional measurement clients capture 410/403 outside test mode", async () => {
     const dir = mkdtempSync(join(tmpdir(), "network-measurement-"));

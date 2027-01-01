@@ -16,6 +16,7 @@
 import { useMemo } from "react";
 import {
   parseToolPayload,
+  BRIDGE_MCP_PREFIX,
   visibleToolName,
   type RendererPack,
   type ToolCallView,
@@ -101,8 +102,8 @@ function readSummary(result: GmailReadResult | null): string | null {
 }
 
 /**
- * The spellings `bind()` registers that can name a Gmail call: the Pi name and
- * the Claude bridge name, with the row's summary and meta read from the call
+ * The spellings `bind()` registers that can name a Gmail call: the canonical
+ * name and the Claude bridge name, with the row's summary and meta read from the call
  * itself (the effect class is known before any result arrives, and the search
  * query comes from the call's input). The pre-rename `mcp__brain_ui__`
  * spelling is left to the generic renderer: it predates the Gmail tools, so
@@ -114,10 +115,7 @@ const everySpelling = (
   contract: typeof SEARCH | typeof READ,
   renderer: Omit<ToolRenderer, "match">,
 ): ToolRenderer[] => {
-  const routed = new Set([
-    visibleToolName(contract.name, "pi"),
-    visibleToolName(contract.name, "claude"),
-  ]);
+  const routed = new Set([contract.name, visibleToolName(contract.name, BRIDGE_MCP_PREFIX)]);
   return boundToolNames(contract)
     .filter((name) => routed.has(name))
     .map((match) => ({ match, ...renderer }));

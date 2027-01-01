@@ -21,7 +21,32 @@ import { chunkContextKey } from "./caches.js";
 import { applyFtsTokenizer } from "./fts.js";
 import { extractWikiLinks, resolveAlias, createWikiLinkResolver } from "./links.js";
 import { loadExistingDocs, mayHoldMultiLineAlias } from "./scan.js";
-import type { ExistingDoc, IndexRun, ParseResult } from "./types.js";
+import { assetRowWriter } from "./assets.js";
+import type { DamagedDocs, ExistingDoc, IndexRun, ParseResult } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const titleRow = rowShape("title", { title: text });
+const aliasesRow = rowShape("aliases", { aliases: nullable(text) });
+const nameKeyRow = rowShape("name key", { key: text });
+const idRow = rowShape("id", { id: number });
+const chunkRow = rowShape("chunk", { id: number, heading: text, content: text });
+const bodyRow = rowShape("document body", { id: number, path: text, content: text });
+const linkRow = rowShape("link", {
+  source_id: number,
+  target: text,
+  target_id: nullable(number),
+});
+const supersedesRow = rowShape("supersedes", {
+  source_id: number,
+  target: text,
+  target_id: nullable(number),
+  path: text,
+});
+const documentPathRow = rowShape("document path", { id: number, path: text });
+const targetRow = rowShape("link target", {
+  target: text,
+  target_id: nullable(number),
+});
 
 /** Frontmatter values arrive as strings, Dates, or nothing at all. */
 function toDateString(value: any, fallback: string): string {
@@ -135,7 +160,36 @@ function wipeMarkdownState(db: Database): void {
   db.run("DELETE FROM links");
   db.run("DELETE FROM supersedes");
   db.run("DELETE FROM document_tags");
+  // A tag name no document can be given again: nothing else removes it.
+  db.run("DELETE FROM tags WHERE typeof(name) != 'text'");
   db.run("DELETE FROM documents WHERE asset_type = 'markdown'");
+}
+
+/** Remove the rows a rebuild cannot find by path or type, and write its damaged assets again. */
+function replaceDamaged(
+  run: IndexRun,
+  st: Statements,
+  damaged: DamagedDocs,
+  existingDocs: Map<string, ExistingDoc>,
+): void {
+  for (const id of damaged.ids) {
+    st.deleteFts.run(id);
+    st.deleteChunks.run(id);
+    st.deleteDoc.run(id);
+  }
+  const writeAsset = assetRowWriter(run.db, run.now);
+  for (const row of damaged.assets) {
+    const id = writeAsset(row);
+    // The asset phase of this run plans from the row it has now.
+    existingDocs.set(row.asset.path, {
+      id,
+      asset_type: row.asset.mimeType,
+      content_hash: row.hash,
+      chunker_version: null,
+      accepted_mtime: null,
+      stat_fingerprint: row.fingerprint,
+    });
+  }
 }
 
 /** Write one parsed file: document row, tags, FTS row, chunks. Returns its id and whether aliases changed. */
@@ -148,16 +202,14 @@ function writeDocument(
   const { path, data, content, hash, mtime, isChanged } = file;
   // The title the old chunks were embedded under, read before the upsert
   // overwrites it.
-  const previousTitle = existing
-    ? (st.getTitle.get(existing.id) as { title: string } | null)?.title
-    : undefined;
+  const previousTitle = existing ? titleRow.maybe(st.getTitle.get(existing.id))?.title : undefined;
   const previousAliases =
     isChanged && !run.force && existing
-      ? ((st.getAliases.get(existing.id) as { aliases: string | null } | null)?.aliases ?? "")
+      ? (aliasesRow.maybe(st.getAliases.get(existing.id))?.aliases ?? "")
       : undefined;
   const previousNameKeys =
     previousAliases !== undefined && previousAliases.includes("\n") && existing
-      ? new Set((st.getNameKeys.all(existing.id) as { key: string }[]).map((row) => row.key))
+      ? new Set(nameKeyRow.all(st.getNameKeys.all(existing.id)).map((row) => row.key))
       : undefined;
 
   // An updated file's old rows go first, except its chunks, which are
@@ -188,14 +240,16 @@ function writeDocument(
     mtime,
     deadline,
     nextReview,
-    existing?.accepted_mtime ?? null,
+    // A migration clears the hash to have the file read again. That says nothing
+    // about its content, and the date still tells a later edit apart.
+    existing && (existing.content_hash ?? hash) === hash ? existing.accepted_mtime : null,
     generatedFrom(data.generated_from),
     verification(data.verification),
     run.now,
     CHUNKER_VERSION,
   );
 
-  const docRow = st.getDocId.get(path) as { id: number } | null;
+  const docRow = idRow.maybe(st.getDocId.get(path));
   if (!docRow) return null;
 
   const tagNames = writeTags(st, docRow.id, data.tags);
@@ -240,11 +294,7 @@ function writeDocument(
   // keyed by the title it was embedded under, so a renamed document matches
   // nothing and is embedded afresh. The key is the one the context cache uses.
   const reusable = new Map<string, number[]>();
-  for (const old of st.oldChunks.all(docRow.id) as {
-    id: number;
-    heading: string;
-    content: string;
-  }[]) {
+  for (const old of chunkRow.all(st.oldChunks.all(docRow.id))) {
     const key = chunkContextKey(previousTitle ?? title, old.heading, old.content);
     const ids = reusable.get(key);
     if (ids) ids.push(old.id);
@@ -289,7 +339,7 @@ function writeTags(st: Statements, docId: number, tags: unknown): string[] {
   for (const tag of tags) {
     const name = String(tag);
     st.insertTag.run(name);
-    const tagRow = st.getTagId.get(name) as { id: number } | null;
+    const tagRow = idRow.maybe(st.getTagId.get(name));
     if (tagRow) st.insertDocTag.run(docId, tagRow.id);
     names.push(name);
   }
@@ -322,7 +372,7 @@ function sweepDeletions(
     const onDisk =
       existing.asset_type === "markdown" ? markdownOnDisk.has(path) : assetsOnDisk.has(path);
     if (onDisk) continue;
-    const row = st.getDocId.get(path) as { id: number } | null;
+    const row = idRow.maybe(st.getDocId.get(path));
     if (!row) continue;
     st.deleteFts.run(row.id);
     st.deleteChunks.run(row.id);
@@ -349,13 +399,13 @@ function sweepDeletions(
  * rows read here; no statement runs per link.
  */
 function rebuildLinks(run: IndexRun, st: Statements, parsed: ParseResult): void {
-  const docs = run.db.prepare<{ id: number; path: string; content: string }, []>(
+  const docs = run.db.prepare<unknown, []>(
     "SELECT id, path, content FROM documents WHERE asset_type = 'markdown'",
   );
   const resolveLink = createWikiLinkResolver(parsed.fileMap, run.taxonomy.dirAnchors);
   const idByPath = new Map<string, number>();
   const extracted: Array<{ sourceId: number; target: string; targetPath: string | null }> = [];
-  for (const doc of docs.iterate()) {
+  for (const doc of bodyRow.each(docs.iterate())) {
     idByPath.set(doc.path, doc.id);
     for (const link of extractWikiLinks(doc.content)) {
       const targetPath =
@@ -374,11 +424,9 @@ function rebuildLinks(run: IndexRun, st: Statements, parsed: ParseResult): void 
     resolved.set(link.sourceId, targets);
   }
 
-  const stored = run.db
-    .prepare<{ source_id: number; target: string; target_id: number | null }, []>(
-      "SELECT source_id, target, target_id FROM links",
-    )
-    .all();
+  const stored = linkRow.all(
+    run.db.prepare<unknown, []>("SELECT source_id, target, target_id FROM links").all(),
+  );
   const deleteLink = run.db.prepare("DELETE FROM links WHERE source_id = ? AND target = ?");
   const updateLink = run.db.prepare(
     "UPDATE links SET target_id = ? WHERE source_id = ? AND target = ?",
@@ -404,11 +452,13 @@ function rebuildLinks(run: IndexRun, st: Statements, parsed: ParseResult): void 
   const update = run.db.prepare(
     "UPDATE supersedes SET target_id = ? WHERE source_id = ? AND target = ?",
   );
-  const rows = run.db
-    .prepare(
-      "SELECT s.source_id, s.target, s.target_id, d.path FROM supersedes s JOIN documents d ON d.id = s.source_id",
-    )
-    .all() as { source_id: number; target: string; target_id: number | null; path: string }[];
+  const rows = supersedesRow.all(
+    run.db
+      .prepare(
+        "SELECT s.source_id, s.target, s.target_id, d.path FROM supersedes s JOIN documents d ON d.id = s.source_id",
+      )
+      .all(),
+  );
   for (const row of rows) {
     const targetPath =
       resolveLink(row.target, row.path) ?? resolveAlias(row.target, parsed.aliasMap, row.path);
@@ -438,10 +488,10 @@ function rebuildLinksTargeted(
 ): void {
   const idByPath = new Map<string, number>();
   const pathById = new Map<number, string>();
-  const docs = run.db.prepare<{ id: number; path: string }, []>(
+  const docs = run.db.prepare<unknown, []>(
     "SELECT id, path FROM documents WHERE asset_type = 'markdown'",
   );
-  for (const doc of docs.iterate()) {
+  for (const doc of documentPathRow.each(docs.iterate())) {
     idByPath.set(doc.path, doc.id);
     pathById.set(doc.id, doc.path);
   }
@@ -450,7 +500,7 @@ function rebuildLinksTargeted(
   const resolveTargetId = (target: string, sourcePath: string | undefined) =>
     idOf(resolveLink(target, sourcePath) ?? resolveAlias(target, parsed.aliasMap, sourcePath));
 
-  const storedForSource = run.db.prepare<{ target: string; target_id: number | null }, [number]>(
+  const storedForSource = run.db.prepare<unknown, [number]>(
     "SELECT target, target_id FROM links WHERE source_id = ?",
   );
   const deleteLink = run.db.prepare("DELETE FROM links WHERE source_id = ? AND target = ?");
@@ -463,7 +513,7 @@ function rebuildLinksTargeted(
     for (const link of extractWikiLinks(doc.content)) {
       if (!resolved.has(link)) resolved.set(link, resolveTargetId(link, doc.path));
     }
-    for (const row of storedForSource.all(sourceId)) {
+    for (const row of targetRow.all(storedForSource.all(sourceId))) {
       if (!resolved.has(row.target)) {
         deleteLink.run(sourceId, row.target);
         continue;
@@ -476,11 +526,9 @@ function rebuildLinksTargeted(
   }
 
   if (resolutionChanged) {
-    const storedLinks = run.db
-      .prepare<{ source_id: number; target: string; target_id: number | null }, []>(
-        "SELECT source_id, target, target_id FROM links",
-      )
-      .all();
+    const storedLinks = linkRow.all(
+      run.db.prepare<unknown, []>("SELECT source_id, target, target_id FROM links").all(),
+    );
     for (const row of storedLinks) {
       if (written.has(row.source_id)) continue;
       const nextId = resolveTargetId(row.target, pathById.get(row.source_id));
@@ -492,23 +540,24 @@ function rebuildLinksTargeted(
     "UPDATE supersedes SET target_id = ? WHERE source_id = ? AND target = ?",
   );
   if (resolutionChanged) {
-    const rows = run.db
-      .prepare(
-        "SELECT s.source_id, s.target, s.target_id, d.path FROM supersedes s JOIN documents d ON d.id = s.source_id",
-      )
-      .all() as { source_id: number; target: string; target_id: number | null; path: string }[];
+    const rows = supersedesRow.all(
+      run.db
+        .prepare(
+          "SELECT s.source_id, s.target, s.target_id, d.path FROM supersedes s JOIN documents d ON d.id = s.source_id",
+        )
+        .all(),
+    );
     for (const row of rows) {
       const targetId = resolveTargetId(row.target, row.path);
       const next = targetId === row.source_id ? null : targetId;
       if (next !== row.target_id) updateSupersedes.run(next, row.source_id, row.target);
     }
   } else if (written.size > 0) {
-    const supersedesForSource = run.db.prepare<
-      { target: string; target_id: number | null },
-      [number]
-    >("SELECT target, target_id FROM supersedes WHERE source_id = ?");
+    const supersedesForSource = run.db.prepare<unknown, [number]>(
+      "SELECT target, target_id FROM supersedes WHERE source_id = ?",
+    );
     for (const [sourceId, doc] of written) {
-      for (const row of supersedesForSource.all(sourceId)) {
+      for (const row of targetRow.all(supersedesForSource.all(sourceId))) {
         const targetId = resolveTargetId(row.target, doc.path);
         const next = targetId === sourceId ? null : targetId;
         if (next !== row.target_id) updateSupersedes.run(next, sourceId, row.target);
@@ -557,12 +606,15 @@ export function persistMarkdown(
   assetsOnDisk: Set<string>,
   /** A targeted run's named paths: only these rows may be swept. */
   sweepOnly?: ReadonlySet<string>,
+  /** A `--force` run's damaged rows. */
+  damaged?: DamagedDocs,
 ): boolean {
   const st = prepareStatements(run.db);
   const write = run.db.transaction(() => {
     if (sweepOnly && !sameRows(existingDocs, loadExistingDocs(run.db))) return false;
     applyFtsTokenizer(run);
     if (run.force) wipeMarkdownState(run.db);
+    if (damaged) replaceDamaged(run, st, damaged, existingDocs);
 
     const written = new Map<number, { path: string; content: string }>();
     let aliasesChanged = false;

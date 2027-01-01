@@ -1,4 +1,5 @@
 /** One privileged Markdown application boundary, owned by the server. */
+import { requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import * as fs from "node:fs";
@@ -115,40 +116,16 @@ export interface ApplicationPlanner {
 /** The in-process planner, for a server where no governed turn can run. */
 export const inProcessPlanner: ApplicationPlanner = {
   async planAdd(root, input, readDocument) {
-    const core = await import("@schlessera/brain/internal");
-    const context = await core.initContext({ root });
-    const db = core.openDatabase(context.dbPath);
-    try {
-      const plan = core.prepareIngest(
-        input as unknown as Parameters<typeof core.prepareIngest>[0],
-        db,
-        { root, taxonomy: context.taxonomy, readDocument },
-      );
-      return {
-        path: plan.path,
-        content: plan.content,
-        baseContent: plan.baseContent,
-        outcome: { ...plan.outcome },
-      };
-    } finally {
-      db.close();
-    }
+    const core = requireCore<typeof import("@schlessera/brain/host")>("host", ["planCapture"]);
+    return core.planCapture(
+      root,
+      input as unknown as Parameters<typeof core.planCapture>[1],
+      readDocument,
+    );
   },
   async index(root, _signal, paths) {
-    const core = await import("@schlessera/brain/internal");
-    const context = await core.initContext({ root });
-    const db = core.openDatabase(context.dbPath);
-    try {
-      await core.indexAll(db, {
-        root,
-        taxonomy: context.taxonomy,
-        quiet: true,
-        force: false,
-        ...(paths ? { paths: [...paths] } : {}),
-      });
-    } finally {
-      db.close();
-    }
+    const core = requireCore<typeof import("@schlessera/brain/host")>("host", ["indexBrain"]);
+    return core.indexBrain(root, paths);
   },
 };
 
@@ -520,7 +497,10 @@ export function createBrainApplication(options: {
         // Load core document helpers outside the brain lock and only for operations that need them (#6206).
         const core =
           input.operation === "update" || input.operation === "archive"
-            ? await import("@schlessera/brain/internal")
+            ? requireCore<typeof import("@schlessera/brain/host")>("host", [
+                "relevanceOnArchive",
+                "updateDocument",
+              ])
             : undefined;
         return options.policy.lock.withLock(
           BRAIN_LOCK_KEY,

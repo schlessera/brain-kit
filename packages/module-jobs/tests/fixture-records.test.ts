@@ -153,9 +153,11 @@ function capturesOf(dir: string): Capture[] {
  * A trimmed JSON-LD fixture must not claim entries it does not carry.
  *
  * Both structured-data fixtures were cut down, and both kept the served
- * `numberOfItems` — 15 against 12, 19 against 3. #34's mapper is pointed at
- * them, and "the list says 15 and I found 12" is precisely the kind of thing a
- * mapper is entitled to treat as a parse failure.
+ * `numberOfItems` — 15 against 12, 19 against 3. Structured-data consumers
+ * read them (`BuiltInAdapter` reads `builtin/listing-jsonld.html`; the #34
+ * mapper was retired in #4696), and "the list says 15 and I found 12" is
+ * precisely the kind of mismatch a consumer is entitled to treat as a parse
+ * failure.
  */
 describe("trimmed JSON-LD fixtures", () => {
   const structured = [

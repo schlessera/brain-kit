@@ -344,10 +344,12 @@ const detailLabel = () =>
   detail()?.querySelector("[data-policy-detail-label]")?.textContent ?? null;
 const action = (text: string) =>
   [
-    ...(detail()?.querySelectorAll<HTMLElement>("[data-policy-detail-actions] [role=button]") ??
-      []),
+    ...(detail()?.querySelectorAll<HTMLElement>(
+      "[data-policy-detail-actions] :is(button, [role=button])",
+    ) ?? []),
   ].find((b) => b.textContent === text) ?? null;
-const enabled = (b: HTMLElement | null) => !!b && b.getAttribute("aria-disabled") !== "true";
+const enabled = (b: HTMLElement | null) =>
+  !!b && !b.hasAttribute("disabled") && b.getAttribute("aria-disabled") !== "true";
 const SOURCE_LABELS: Record<string, string> = {
   web_fetch: "Web fetch",
   egress_connection: "Network input",
@@ -777,7 +779,7 @@ const asked: ChatMessage = {
   toolCalls: [
     {
       id: "tool_c",
-      name: visibleToolName(ASK_USER_CONTRACT.name, "claude"),
+      name: visibleToolName(ASK_USER_CONTRACT.name, "mcp__brain-ui__"),
       inputJson: "{}",
       input: {},
       status: "complete",
@@ -1968,7 +1970,7 @@ for (const width of [320, 1280])
     await userEvent.click(action("Always allow…")!);
     const rule = () => panel()!.querySelector<HTMLElement>("[data-policy-rule]");
     await expect.poll(rule).not.toBeNull();
-    const save = () => [...rule()!.querySelectorAll<HTMLElement>("[role=button]")].at(-1)!;
+    const save = () => [...rule()!.querySelectorAll<HTMLElement>("button, [role=button]")].at(-1)!;
     await expect.poll(() => save().textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
     expect(rule()!.textContent, "THIS_WILL_ACCEPTS_THE_NAMED_INPUT").toContain(
       "Accept 1 input in this chat",
@@ -2338,9 +2340,11 @@ for (const width of [390, 1280]) {
       await openRow(host);
       await userEvent.click(action("Always allow…")!);
       const save = () =>
-        [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(
-          -1,
-        );
+        [
+          ...(panel()?.querySelectorAll<HTMLElement>(
+            "[data-policy-rule] :is(button, [role=button])",
+          ) ?? []),
+        ].at(-1);
       await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
       let release!: () => void;
       const held = new Promise<void>((resolve) => {
@@ -2493,7 +2497,7 @@ for (const width of [390, 1280])
       await userEvent.click(action("Always allow…")!);
       const screen = () => panel()?.querySelector("[data-policy-rule]");
       const save = () =>
-        [...(screen()?.querySelectorAll<HTMLElement>("[role=button]") ?? [])].at(-1);
+        [...(screen()?.querySelectorAll<HTMLElement>("button, [role=button]") ?? [])].at(-1);
       await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
       // The receipt becomes readable on focus, never on a read triggered
       // by the earlier live verdict.
@@ -2666,7 +2670,9 @@ for (const width of [390, 1280])
         await userEvent.click(action("Always allow…")!);
         const save = () =>
           [
-            ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? []),
+            ...(panel()?.querySelectorAll<HTMLElement>(
+              "[data-policy-rule] :is(button, [role=button])",
+            ) ?? []),
           ].at(-1);
         await expect
           .poll(() => save()?.textContent, { timeout: watchdogMs(5000) })
@@ -2697,7 +2703,7 @@ for (const width of [390, 1280])
           await expect.poll(detailLabel).toBe(host);
           expect(enabled(action("Accept")), "NO_COMPETING_ACCEPT_AFTER_BACK").toBe(false);
           expect(enabled(action("Always allow…"))).toBe(false);
-          expect(action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+          expect(action("Saving rule…")?.hasAttribute("disabled")).toBe(true);
           expect(detail()?.querySelectorAll('[data-occurrence="accepting"]')).toHaveLength(1);
           await back();
           expect(filter().getAttribute("aria-pressed")).toBe("true");
@@ -2739,7 +2745,9 @@ for (const width of [390, 1280]) {
         await userEvent.click(action("Always allow…")!);
         const save = () =>
           [
-            ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? []),
+            ...(panel()?.querySelectorAll<HTMLElement>(
+              "[data-policy-rule] :is(button, [role=button])",
+            ) ?? []),
           ].at(-1);
         await expect.poll(() => save()?.textContent).toBe("Save rule");
         let receipt: unknown;
@@ -2915,7 +2923,10 @@ function holdUpdates() {
   };
 }
 const saveButton = () =>
-  [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(-1);
+  [
+    ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] :is(button, [role=button])") ??
+      []),
+  ].at(-1);
 
 for (const width of [390, 1280]) {
   test(

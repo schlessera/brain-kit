@@ -17,7 +17,34 @@ import {
 } from "./chunker.js";
 import { blocksWithCode, topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
 import { chunkMatchLinesByIds, hybridSearch } from "./search-engine.js";
-import type { ChunkMatch, SearchResult } from "./types.js";
+import type { ChunkMatch, IndexedResult } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const pathRow = rowShape("path", { path: text });
+const foldedChunkRow = rowShape("folded chunk", {
+  chunk_id: number,
+  path: text,
+  chunk_index: number,
+  heading: text,
+  content: text,
+  content_hash: nullable(text),
+  start_line: nullable(number),
+  end_line: nullable(number),
+  chunker_version: nullable(number),
+});
+const neighbourDocRow = rowShape<NeighbourDoc>("neighbour document", {
+  path: text,
+  title: text,
+  summary: nullable(text),
+  status: nullable(text),
+});
+const linkedDocRow = rowShape<NeighbourDoc & { hit_path: string }>("linked document", {
+  path: text,
+  title: text,
+  summary: nullable(text),
+  status: nullable(text),
+  hit_path: text,
+});
 
 export interface AssembleOptions {
   query: string;
@@ -255,7 +282,7 @@ function blockSafe(text: string): string {
 
 /** A hit's one-line header. Every field is flattened to one line, so a
  * multiline title or summary cannot open a section of its own. */
-function hitHeader(result: SearchResult): string {
+function hitHeader(result: IndexedResult): string {
   const facts = [`(${oneLine(result.path)})`];
   if (result.updated) facts.push(`updated ${oneLine(result.updated.slice(0, 10))}`);
   if (result.status) facts.push(oneLine(result.status));
@@ -287,7 +314,8 @@ type SourceReader = (relativePath: string) => SourceDoc | null;
 function readMarkdownContent(root: string, relativePath: string): SourceDoc | null {
   try {
     const fullPath = resolve(root, relativePath);
-    const raw = readFileSync(fullPath, "utf-8");
+    const bytes = readFileSync(fullPath);
+    const raw = bytes.toString("utf-8");
     const { content, data } = parseFrontmatter(raw, { dataOnly: true });
     // The summary opens a line of the output, so it must not open a block.
     const summary =
@@ -297,7 +325,7 @@ function readMarkdownContent(root: string, relativePath: string): SourceDoc | nu
     const leading = /^(?:[ \t]*\r?\n)*/.exec(content)![0];
     const body = content.slice(leading.length).trimEnd();
     const dropped = leading.split("\n").length - 1;
-    const hash = createHash("sha256").update(raw).digest("hex");
+    const hash = createHash("sha256").update(bytes).digest("hex");
     // The body is the file's tail after its frontmatter, so its first line
     // is counted in the file; otherwise it cannot be placed.
     const at = raw.endsWith(content) ? raw.length - content.length + leading.length : -1;
@@ -555,7 +583,7 @@ export async function assembleContext(
     // on the budget, and only the budget left after all of them grows each
     // one, in rank order, into its best chunk's section. A hit whose section
     // would fit a larger budget therefore never pushes out a later hit.
-    const placedHits: Array<{ result: SearchResult; index: number }> = [];
+    const placedHits: Array<{ result: IndexedResult; index: number }> = [];
     for (const result of results) {
       if (included.has(result.path)) continue;
       if (budget < BUDGET_FLOOR) {
@@ -706,9 +734,7 @@ export async function assembleContext(
  * search lanes filter on exact paths.
  */
 function scopedPaths(db: Database, scope: ContextScope): { allow?: string[]; deny?: string[] } {
-  const paths = (db.prepare("SELECT path FROM documents").all() as Array<{ path: string }>).map(
-    (row) => row.path,
-  );
+  const paths = pathRow.all(db.prepare("SELECT path FROM documents").all()).map((row) => row.path);
   return scope.include
     ? { allow: paths.filter((path) => scope.allows(path)) }
     : { deny: paths.filter((path) => scope.excludes(path)) };
@@ -846,41 +872,31 @@ function indexedChunks(
   if (targets.length === 0) return result;
   const byPath = new Map(targets.map((t) => [t.path, t.chunk]));
   const paths = [...byPath.keys()];
-  type Row = {
-    chunk_id: number;
-    path: string;
-    chunk_index: number;
-    heading: string;
-    content: string;
-    content_hash: string | null;
-    start_line?: number | null;
-    end_line?: number | null;
-    chunker_version?: number | null;
-  };
   const placeholders = paths.map(() => "?").join(",");
   const fromWhere = `FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.path IN (${placeholders})`;
-  let rows: Row[];
+  let rows: unknown[];
   try {
     rows = db
       .prepare(
         `SELECT c.id AS chunk_id, d.path, c.chunk_index, c.heading, c.content,
                 d.content_hash, c.start_line, c.end_line, d.chunker_version ${fromWhere}`,
       )
-      .all(...paths) as Row[];
+      .all(...paths);
   } catch {
     // An older schema has no line columns: the same snapshot, without lines.
     try {
       rows = db
         .prepare(
           `SELECT c.id AS chunk_id, d.path, c.chunk_index, c.heading, c.content,
-                  d.content_hash ${fromWhere}`,
+                  d.content_hash, NULL AS start_line, NULL AS end_line,
+                  NULL AS chunker_version ${fromWhere}`,
         )
-        .all(...paths) as Row[];
+        .all(...paths);
     } catch {
       return result;
     }
   }
-  for (const row of rows) {
+  for (const row of foldedChunkRow.all(rows)) {
     const wanted = byPath.get(row.path);
     if (
       !wanted ||
@@ -1123,7 +1139,7 @@ interface HitSection {
  * longer holds the chunk.
  */
 function hitSection(
-  result: SearchResult,
+  result: IndexedResult,
   best: ChunkMatch,
   matchLine: string | null,
   read: SourceReader,
@@ -1257,11 +1273,13 @@ function neighbours(
   const indexDocs = new Map<string, NeighbourDoc>();
   if (ancestorCandidates.size > 0) {
     const candidates = [...ancestorCandidates];
-    const rows = db
-      .prepare(
-        `SELECT path, title, summary, status FROM documents WHERE path IN (${candidates.map(() => "?").join(",")})`,
-      )
-      .all(...candidates) as NeighbourDoc[];
+    const rows = neighbourDocRow.all(
+      db
+        .prepare(
+          `SELECT path, title, summary, status FROM documents WHERE path IN (${candidates.map(() => "?").join(",")})`,
+        )
+        .all(...candidates),
+    );
     for (const row of rows) indexDocs.set(row.path, row);
   }
   for (const list of hitAncestors) {
@@ -1278,9 +1296,10 @@ function neighbours(
   // Batch 1-hop links for all hits in one query; UNION deduplicates (hit, neighbour)
   // pairs so each hit contributes at most +1 to a neighbour's count, identical to per-hit UNION.
   const hitPlaceholders = hits.map(() => "?").join(",");
-  const linkedRows = db
-    .prepare(
-      `SELECT src.path AS hit_path, d.path, d.title, d.summary, d.status
+  const linkedRows = linkedDocRow.all(
+    db
+      .prepare(
+        `SELECT src.path AS hit_path, d.path, d.title, d.summary, d.status
          FROM links l
          JOIN documents src ON src.id = l.source_id
          JOIN documents d ON d.id = l.target_id
@@ -1291,8 +1310,9 @@ function neighbours(
          JOIN documents dst ON dst.id = l.target_id
          JOIN documents d ON d.id = l.source_id
          WHERE dst.path IN (${hitPlaceholders})`,
-    )
-    .all(...hits, ...hits) as Array<NeighbourDoc & { hit_path: string }>;
+      )
+      .all(...hits, ...hits),
+  );
 
   const counts = new Map<string, { doc: NeighbourDoc; hits: number }>();
   for (const row of linkedRows) {

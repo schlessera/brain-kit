@@ -223,8 +223,10 @@ export function createActivityRuntime(
     writer: deps.writer,
     ...(offloop ? { writes: offloop.push } : {}),
   });
-  const offloopActions = deps.writer ? createOffloopActionNotifier(db, deps.writer) : undefined;
-  const actionNotices = offloopActions?.notices ?? createActionNotifier(db);
+  const offloopActions = deps.writer
+    ? createOffloopActionNotifier(db, deps.writer, log)
+    : undefined;
+  const actionNotices = offloopActions?.notices ?? createActionNotifier(db, { log });
 
   // Boot sweep: close this server's orphans from a previous life (interrupted).
   const sweepFailed = (err: unknown) => {

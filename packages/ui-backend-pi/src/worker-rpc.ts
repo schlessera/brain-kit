@@ -23,7 +23,7 @@ import type {
   LaunchedWorker,
   NativeFileVersions,
   WorkerSandbox,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 import type { SessionCaps } from "./backend-options.js";
 import {
@@ -53,6 +53,7 @@ type PiWorkerRpcMethod = PiWorkerRpc["method"];
 type PiWorkerGrant = { name: string; input: string };
 
 /** Lazily cached parsed input per grant object (keeps grant shape `{ name, input }` intact, #6301). */
+const APPLICATION_TOOLS: ReadonlySet<string> = new Set(Object.values(BRAIN_APPLICATION_TOOLS));
 const grantParsedCache = new WeakMap<PiWorkerGrant, Record<string, unknown>>();
 
 function grantInput(grant: PiWorkerGrant): Record<string, unknown> {
@@ -298,7 +299,7 @@ async function permission(
     };
   }
   const application =
-    Object.values(BRAIN_APPLICATION_TOOLS).includes(msg.toolName as any) &&
+    APPLICATION_TOOLS.has(msg.toolName) &&
     !(workerSandbox?.profile === "governed" && ["write_file", "edit_file"].includes(msg.toolName));
   if (!turnContext.autonomous && application && !bridge.applyBrain)
     return { behavior: "deny", message: "No server application route is available in this turn." };

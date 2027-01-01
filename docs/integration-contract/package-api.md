@@ -3,6 +3,49 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+<a id="ui-kit-native-actionable-button-breaking-0470-1474"></a>
+
+## UI-kit native actionable Button (breaking, 0.47.0, #1474)
+
+`@schlessera/brain-ui-kit`'s `Button` (`Button`,
+`packages/ui-kit/src/primitives/Button.tsx`) renders a native `<button>` with
+`type="button"` by default and requires an action on every call. Decision
+record: [native-button.md](../decisions/native-button.md).
+
+- **Native element and refs (breaking):** `Button` renders `<button>` instead
+  of `<div role="button">`, forwards `ref` as `HTMLButtonElement`, and retains
+  `buttonRef?: Ref<HTMLButtonElement>` (both receive the same element).
+  Explicit `type="submit"` and `type="reset"` participate in native form
+  submission and reset; `type` is never inferred from surrounding markup.
+  Supported ARIA attributes, `data-*` attributes (never replacing
+  `data-bk-button`), `id`, `title`, `tabIndex` (ignored when `disabled`),
+  `autoFocus`, and native form attributes (`form`, `name`, `value`,
+  `formAction`, `formEncType`, `formMethod`, `formNoValidate`, `formTarget`)
+  forward to the `<button>`, with `ariaLabel` and `ariaDescribedBy` taking
+  precedence over raw `aria-label` and `aria-describedby`. Inert `disabled`
+  sets HTML `disabled` and omits `aria-disabled`; focusable explanatory
+  `ariaDisabled` sets `aria-disabled="true"` without HTML `disabled`, keeps
+  focus and pointer reach, and prevents default form submit/reset while calling
+  `onClick`. When both are set, `disabled` wins. Custom `onKeyDown` synthesis
+  is removed so the browser fires native Enter and Space activation once.
+  - **Migration:** narrow `buttonRef` / `ref` types from `HTMLDivElement` to
+    `HTMLButtonElement`, update DOM/CSS selectors and test queries that assumed
+    `[role="button"]` to match native `<button>`, and check native `disabled`
+    (rather than `aria-disabled="true"`) on inert disabled `Button`s.
+- **Actionable-only contract (breaking):** `ButtonProps` requires either
+  `onClick` (with `type?: "button"`) or an explicit `type: "submit" | "reset"`
+  (with optional `onClick`). Dynamic/JavaScript callers passing an invalid
+  `type`, a non-function `onClick`, or omitting `onClick` on `type="button"`
+  receive a component-boundary error rather than a silent inert `<button>` or
+  fallback `<div>`. No new public decorative component or element-switching
+  prop is added.
+  - **Migration:** pass an `onClick` handler or explicit `type="submit"` /
+    `type="reset"` for interactive controls, or replace purely decorative
+    button visuals with noninteractive markup.
+
+Both breaking changes were approved by the maintainer on #1474 and ship
+together in pre-1.0 minor `0.47.0`.
+
 ## Transcript windows (additive, #6706)
 
 `@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
@@ -197,6 +240,71 @@ Why it looks as it does:
 
 Wire shape: [wire.md](wire.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
+
+<a id="incremental-history-additive-0470-6277"></a>
+
+## Incremental history (additive, 0.47.0, #6277)
+
+`@schlessera/brain-ui-sdk/protocol` adds `INCREMENTAL_HISTORY_CAPABILITY`,
+`historyDigestSession` and `historyDigestRow`: the text both peers hash with
+SHA-256. `ClientSessionResume` gains optional `sinceIndex` and `headDigest`;
+`ServerSessionHistory` gains optional `incremental`, `unchanged`, `startIndex`,
+`totalMessages` and `headDigest`. `BrainUiClient` declares the capability in its
+hello. It neither offers a proof nor completes a partial reply: a consumer that
+sends no proof only ever receives full histories. The React client does both.
+See [the wire contract](wire.md#incremental-history-additive-0470-6277).
+
+<a id="compact-history-additive-0470-6280"></a>
+
+## Compact history (additive, 0.47.0, #6280)
+
+`@schlessera/brain-ui-sdk/protocol` adds `COMPACT_HISTORY_CAPABILITY`,
+`compactHistoryRow` and `CompactHistoryMessage`. `parseServerMessage` restores
+compact rows before it validates them, so its result and `SessionHistoryMessage`
+do not change. `BrainUiClient` declares the capability in its hello. A client
+that reads frames without `parseServerMessage` must not declare it.
+See [the wire contract](wire.md#compact-history-additive-0470-6280).
+
+<a id="requests-in-the-hello-and-inbox-catch-up-additive-0470-6278"></a>
+
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+`@schlessera/brain-ui-sdk/protocol` adds `HELLO_BOOTSTRAP_CAPABILITY`,
+`MAX_BOOTSTRAP_REQUESTS`, `EXPLICIT_RESUME_PARAM`, `ClientBootstrap`,
+`BootstrapRequest`, `INBOX_CATCH_UP_CAPABILITY` and `InboxCatchUp`;
+`ClientHello` gains optional `bootstrap`, `ClientInboxSubscribe` optional
+`sinceCursor` and `baseline`, and `InboxSnapshot` optional `baseline`.
+`@schlessera/brain-ui-sdk/schemas` adds `inboxCatchUpSchema`.
+
+`BrainUiClientOptions.url` also accepts a function, asked for every connection
+attempt. The new `bootstrap` option returns the requests for the connection
+that just opened, or null. The consumer still calls `send` for each of them
+when it is due: `send` reports success without a frame while the hello's
+requests are unsettled, and the client sends the ones a host did not take once
+after its first valid frame. A consumer without the option sends the hello and
+the frames it always sent.
+
+`BrainUiClient` declares `inboxCatchUp`. It neither keeps a baseline nor sends
+a cursor: a consumer that sends none only ever receives snapshots. The React
+client uses all three.
+See [requests in the hello](wire.md#requests-in-the-hello-additive-0470-6278)
+and [inbox catch-up](wire.md#inbox-catch-up-additive-0470-6278).
+
+<a id="save-and-send-additive-0470-6281"></a>
+
+## Save and send in one frame (additive, 0.47.0, #6281)
+
+`@schlessera/brain-ui-sdk/protocol` adds `DRAFT_SAVE_AND_SEND_CAPABILITY`,
+`ClientDraftSaveAndSend`, `DraftSendMessage`, `ServerDraftSaveReceipt` and
+`DraftSaveFailure`; `ClientMessage` and `ServerMessage` gain the two frames.
+`@schlessera/brain-ui-sdk/schemas` adds `clientDraftSaveAndSendSchema` and
+`draftSaveReceiptSchema`. The client schema checks the message and leaves the
+save to the host, which answers a bad one with a receipt.
+
+`BrainUiClient` sends the frame as any other and does not check the
+capability: a consumer reads `BrainUiClient.capabilities` first. The React
+client does so by itself, and its public API does not change.
+See [the wire contract](wire.md#save-and-send-additive-0470-6281).
 
 ## Deferred questions (additive, 0.46.0, #5691)
 
@@ -1274,7 +1382,9 @@ payload contract changes here.
   `{ hidden_labels }`. The optional `invite` list enables the Calendar
   control and its `invite` pending key. It uses `checkSendTo` for the
   shared address rules. A class or an operation is offered only the modes
-  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class. A check that returns a
+  `GOOGLE_SETTINGS_CLASS_MODES` lists for its class; since #6003
+  `googleOperationModes({ id, base })` gives an operation's, which adds `allow`
+  for `gmail.trash`. A check that returns a
   string refuses the entry in place and proposes nothing. While `pending` is
   set or `editable` is `false`, no control proposes. One gesture calls
   `onPropose` once, and every control (the modes, the per-operation
@@ -1386,7 +1496,8 @@ changes here.
   optional `onAllow`, `onDeny` and `shortcuts`; draft save and modify also take
   `effect` (`GoogleEffect`, `"reversible" | "irreversible"`), `offers`
   (`GoogleStandingOffers`: `allowAlways`, `allowForSession`) and
-  `onStanding`. Send and trash are irreversible only. A draft save's messages
+  `onStanding`. A trash takes `effect` alone (default `"irreversible"`,
+  `"reversible"` since #6003); a send is irreversible only. A draft save's messages
   are `GoogleMailMessage` (`from`, `to`, `cc`, `bcc`, `replyTo` of
   `GoogleMailbox` `{ address, displayName }`, `subject`, `inReplyTo`,
   `body`); a send's is `GoogleMailSendMessage`, exactly the `send_message`
@@ -1395,10 +1506,13 @@ changes here.
   no send-as prop; targets are `GoogleMailTarget`; a send's
   `recipientMatches` are `GoogleRecipientMatch` `{ field, address, entry }`.
   There is no draft delete card: draft deletion left the v1 catalog (#4214).
-- An irreversible card shows no standing choice and has no `a` key.
-  `googleApprovalKeys(effect)` returns the keys a card prints and the host
-  binds: `{ deny: "d" }` when irreversible, `{ allow: "a", deny: "d" }` when
-  reversible.
+- An irreversible card shows no standing choice and has no `a` key, and
+  neither does a trash, even a `"reversible"` one (#6003).
+  `googleApprovalKeys(effect, operation?)` returns the keys a card prints and
+  the host binds: `{ deny: "d" }` when irreversible or when `operation` is
+  `"gmail.trash"`, else `{ allow: "a", deny: "d" }`. A host that binds keys
+  itself passes the card's `operation` (additive since #6003): without it a
+  reversible trash gets the allow key.
 - `GOOGLE_SEND_RECIPIENT_REFUSAL` is the sentence for a send the host refused
   because a recipient is not on the send list.
 - `ApprovalCard` gains optional `top` (a banner between the head and the
@@ -1525,13 +1639,17 @@ additive; nothing existing changes shape.
   `write_record_unreadable` or `undo_record_unreadable`; `at` a host-formatted
   `GmailDate`), and the list then says under that change that Brain could not
   read its record, or its undo's, when it restarted, and set it aside then.
+  Additively since #5968, it takes an optional `reads:
+  GoogleUndoAnsweredRead[]`: the read requests that change's undo answered,
+  drawn under it as under a journal row.
 
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
 `GoogleUndoResult` and `GoogleUndoReason`
 (`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`), and, additively
 since #5774, `GoogleUndoAnsweredRead`, the optional `reads` of an entry, an
-unknown change and either result.
+unknown change and either result, and since #5974 the optional `withheld` of
+the listing ([HTTP](http.md#gmail-undo-additive-4217)).
 `JournalGoogleAction.undoAvailable` stays the literal `false`: availability
 comes from the listing only.
 
@@ -1551,7 +1669,7 @@ running in every other journal of the chat; a failed read keeps the last
 listing, so each row keeps what it last said and only Undo is withheld; and the
 listing is read again just after the earliest live inverse expires and, while
 the host lists an undo running that this screen did not start, until it has
-finished. A journal says Undo is not available only where the host does not
+finished, or marks the listing `withheld`, until it no longer does (#5974). A journal says Undo is not available only where the host does not
 offer it (401, 403 or 404 before any listing); any other failed read says the
 undos could not be checked, and replaces an earlier "not available". No request
 strands the record: a listing read that does not answer in time counts as
@@ -1582,13 +1700,13 @@ or component changes. This ships in a minor.
 
 ## UI-kit Button reach (additive #3252)
 
-`ButtonProps.reach?: boolean`, when the Button has `onClick`, adds the kit's
-`.bk-hit` class. Under `any-pointer: coarse` the target then reaches 44px on
-each axis, centred on the unchanged paint. Without the prop, without a handler
-or under a fine pointer, a Button renders and hit-tests exactly as before.
-Callers keep the gap to each interactive neighbour that the design-kit record
-states. The `.bk-hit` class is usable on any element with a handler, from the
-same stylesheet.
+`ButtonProps.reach?: boolean` adds the kit's `.bk-hit` class to `Button`. Under
+`any-pointer: coarse` the target then reaches 44px on each axis, centred on the
+unchanged paint. Without the prop or under a fine pointer, a Button renders and
+hit-tests exactly as before. Callers keep the gap to each interactive neighbour
+that the design-kit record states. The `.bk-hit` class is usable on any element
+with a handler, from the same stylesheet. (As of #1474, `Button` is always
+actionable.)
 
 ## UI-kit IconButton reach (additive, 0.46.0, #5243)
 
@@ -1693,8 +1811,9 @@ attributes, which stay implementation details.
 - `StatusIndicatorProps.triggerRef?: Ref<HTMLButtonElement>`: the trigger
   button while one is rendered, `null` while the slot is empty. A remounted
   indicator hands over its new trigger.
-- `ButtonProps.buttonRef?: Ref<HTMLDivElement>`: the button's role-bearing
-  element.
+- `ButtonProps.buttonRef?: Ref<HTMLButtonElement>`: the native `<button>`
+  element (narrowed from `HTMLDivElement` in 0.47.0, #1474; `Button` also
+  forwards `ref`).
 - `StartCardProps.startRef?: Ref<HTMLButtonElement>`: the Start button.
 - `VoiceFieldProps.controlsRef?: Ref<HTMLDivElement>`: the element holding
   `controls`, while they are shown.
@@ -1808,8 +1927,10 @@ the first append sets the choice, and `calendarTools()` reads it on resume.
 Pass `calendarRoster()` to `googleSessionContracts` to preserve the tool
 descriptions that the session opened with. The value is `false` for Gmail
 only, `"reads"` for the original Calendar roster, `"no-guests"` for sessions
-opened with #4226, `"invitations"` for the first invitation and RSVP sessions
-and `true` for sessions opened with the separate free/busy instructions.
+opened with #4226, `"invitations"` for the first invitation and RSVP sessions,
+`"trash-asks"` for sessions opened with the separate free/busy instructions
+before #6003, and `true` for sessions whose trash description says the policy
+decides each call. Every value but `true` keeps the earlier trash description.
 The exported `CalendarRoster` type covers these values. An existing session
 keeps its first system brief. The same tool contracts entry point exposes
 `isMixedCalendarFreeBusy(input)` for recognizing a request that would be
@@ -2297,16 +2418,19 @@ private member is.
 
 Entry points named `/internal` (`@schlessera/brain/internal`,
 `@schlessera/brain/internal/graph`, `@schlessera/brain/internal/apify` (additive, #3162),
-`@schlessera/brain/internal/read-definitions` (additive, #4325: the read tools' static definitions, loading no database),
 `@schlessera/brain-apify/internal` and `@schlessera/brain-apify/internal/catalog` (additive, #3162; moved out of `brain-common` by #5256),
 `@schlessera/brain-host-runtime/internal` (#5256),
 `@schlessera/brain-common/internal/module-settings-fields` (additive, #4716),
 `@schlessera/brain-scrape/internal`, `@schlessera/brain-render-template/internal`,
 `@schlessera/brain-ui-kit/internal`, `@schlessera/brain-ui-sdk/internal`,
 `@schlessera/brain-ui-sdk/internal/client`, `@schlessera/brain-ui-server/internal`,
-`@schlessera/brain-geo/internal` and the two backends' `/internal`)
+and `@schlessera/brain-backend-pi/internal`)
 are first-party implementation sharing with no compatibility guarantee. Use
-them only with the same lockstep version, if at all.
+them only with the same lockstep version, if at all. One exists only while
+something outside its package imports it: #1401 removed
+`@schlessera/brain/internal/read-definitions`, `@schlessera/brain-geo/internal`
+and `@schlessera/brain-backend-claude/internal`
+([the ruling](../decisions/unused-internal-entries.md)).
 
 **Breaking pre-1.0 narrowing (#1053).** The surfaces #534 left public because
 a public declaration reached them, or because their classification was
@@ -2347,13 +2471,13 @@ uncertain, follow a maintainer ruling per item:
   `LocationHandlerOptions`), `wrapCommand` and `execWrapperSpawnOptions` from
   `/server`; `describeRetry`, `canonicalModelId` and `resolveThinkingLevel`
   from every SDK entry (to `/internal`, and browser-safe to
-  `/internal/client`); `createToolRendererRegistry` from `/client`,
+  `/internal/client`; `canonicalModelId` is on `/server` since #6814); `createToolRendererRegistry` from `/client`,
   `pruneStoredShares`, `ShareTargetError`, `isShareTargetRequest` and
   `handleShareTargetRequest` from `/share-target` (to `/internal/client`;
   `registerShareTarget` and `readShareLaunchParams` stay); the kit's `TOKENS`,
   `LIGHT_TOKENS`, `canvas` and their `TokenName` key type; render-template's
   `applyExportLinkPolicy` and `protectExportLinkDestinations`; geo's
-  `MAX_ROUTE_BYTES`, in the new `@schlessera/brain-geo/internal`.
+  `MAX_ROUTE_BYTES` (public again since #6814).
 
 **Breaking pre-1.0 (0.45.0, #5256): the host runtime package.** The Linux
 worker sandbox and launcher, the maintenance worker, the egress proxy, the
@@ -2401,6 +2525,135 @@ Claude backend's display-title helper `stripHostContextFromTitle` moved into
 that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
+
+**Additive (0.47.0, #2490): which bridge tools a turn can run.**
+`@schlessera/brain-ui-sdk/server` gains `bridgeToolAvailabilityRefusal` with
+`BridgeToolTurn` and `BridgeToolAvailabilityOptions`,
+`bridgeToolOutsideCapabilities`, `VISUAL_BRIDGE_TOOLS`,
+`INTERACTIVE_BRIDGE_TOOLS` and `BRIDGE_TOOL_HANDLERS`, all `@experimental`
+([the ruling](../decisions/bridge-tool-availability.md)). Both shipped backends
+decide with it; which tools a posture refuses is unchanged.
+
+**Fix (0.47.0, #2538): the host's turn limits hold for every backend.** The
+live authority check on a bridge's effects, the voice limits, the recheck
+before a card's answer is applied and the Google note rule no longer depend on
+the backend's id being `claude` or `pi`. A backend passed through
+`CreateAppOptions.registry` needs no change: a refused call rejects or returns
+`deny`, as it already did for the shipped ones. An embedder that constructs
+`WsHost` itself with such a backend must now pass
+`WsHostOptions.isPrincipalAuthorized`; without it nobody is authorized and
+those effects are refused. `createApp` always passes it.
+
+**Additive (0.47.0, #2492): geocoding settings and the state-room rule.**
+`@schlessera/brain-ui-sdk/server` gains `resolveReverseGeocodeConfig(env)` and
+`REVERSE_GEOCODE_ENV_VARS` with `ReverseGeocodeEnvVar`, so every backend reads
+`BRAIN_UI_REVERSE_GEOCODE` and the `NOMINATIM_*` variables with the same
+defaults. `@schlessera/brain-ui-sdk/protocol` gains `stateRoomEligible(failure)`:
+false for `worker_state_busy`, `session_too_large` and `worker_state_exceeded`,
+whose `result` carries no `stateRoom`, and true otherwise. All are
+`@experimental`. Variable names, defaults and which results carry `stateRoom`
+are unchanged.
+
+**Additive (0.47.0, #2772): spawn option, probe timeout and mask names.**
+`@schlessera/brain-ui-sdk/server` gains `execWrapperSpawnOptions` and
+`VERSION_PROBE_TIMEOUT_MS`. `@schlessera/brain-backend-claude` gains
+`claudeMaskFilename` and `claudeReportedMaskPath`, and
+`@schlessera/brain-backend-pi` gains `piMaskFilename` and
+`piReportedMaskPath`; the server reads the naming rule from the loaded backend
+package. All are `@experimental`, and they leave the `/internal` entries
+([the ruling](../decisions/host-and-one-backend-helpers.md)). Spawn behaviour,
+the timeout and mask paths are unchanged.
+
+**Additive (0.47.0, #2491): the application policy.**
+`@schlessera/brain-ui-sdk/server` gains `brainApplicationPolicyFor`
+(`@experimental`), which builds the result of
+`AgentBackend.brainApplicationPolicy` from the request's allowlist, the names
+that grant each operation, and the write lock. It considers every operation in
+`BRAIN_APPLICATION_TOOLS`. Both shipped backends use it; which operations a
+request may run is unchanged.
+
+**Additive (0.47.0, #2489): the rest of the shared worker toolkit.** What both
+shipped backends still imported from `@schlessera/brain-host-runtime/internal`
+is public and `@experimental` until 1.0
+([the ruling](../decisions/host-runtime-toolkit.md)). On
+`@schlessera/brain-host-runtime`:
+
+- sandbox and launch: `prepareWorkerSandbox`, `prepareWorkerSandboxAsync`,
+  `requireWorkerHost`, `requireWorkerHostAsync`, `launchAgentWorker`,
+  `launchAgentWorkerAsync`, `launchLimits`, `workerSandboxNote`,
+  `workerSandboxWarnings`, `retainWorkerStartupView`, `WORKER_SCRATCH`,
+  `WORKER_XDG_DIRS`;
+- limits, state and cleanup: `createLimitTracker`, `workerNoteLimits`,
+  `processStateLedger`, `processCleanupReconciler`,
+  `reportStrandedWorkerCleanup`, `workerCleanupUnconfirmed`;
+- output and turn temp: `prepareNativeWorkerOutput`, `outputStagingLimit`,
+  `NativeFileVersions`, `resolveTurnTempLimits`, `turnTempLimit`,
+  `createTurnTempPressure`, `createTurnTempPromoter`, `TURN_TEMP_ROOT`,
+  `TURN_TEMP_LEFT_FACT`, `turnTempLeftFact`, `turnTempLeftovers`;
+- the inference relay and egress: `startInferenceRelay`,
+  `ANTHROPIC_INFERENCE_ROUTES`, `INFERENCE_PLACEHOLDER`,
+  `WORKER_INFERENCE_SOCKET`, `InferenceRefusalEvidence`,
+  `inferenceRefusalText`, `WORKER_EGRESS_DIR`;
+- outward actions: `prepareOutwardPlan`, `commitOutwardPlan`,
+  `observeOutwardPlan`, `workerOutwardNote`, `OUTWARD_VOICE_REFUSAL`;
+- native history: `createSessionRetirement`, `removeOwnedArtifact`,
+  `removeMetadataFile`, `ownedNames`, `combineRemovalOutcomes`,
+  `nativeObservationIdentity`;
+
+and every type their signatures reach, by name, here or on a public entry of
+the SDK that declares it. `reportStrandedWorkerCleanup` takes any backend's id,
+and `EgressOperationTerminal` names how an `InferenceRelayOperation` finishes.
+The new entry
+`@schlessera/brain-host-runtime/worker` has the part code inside the worker
+needs, without loading the host's modules: `WORKER_SCRATCH`,
+`WORKER_DATA_ROOT`, `TURN_TEMP_ROOT`, `WORKER_INFERENCE_DIR`,
+`WORKER_INFERENCE_SOCKET`, `WORKER_EGRESS_TRANSPORT_ENV`, `RTK_WORKER_ENV`,
+`createTurnTempPressure`, `NativeFileVersions`, `nativeFileVersion` and their
+types. It replaces `/internal/worker-runtime`, which carried no promise.
+Behaviour is unchanged. The test above now also covers the host runtime's
+`/internal` entries, by shared name across both packages.
+
+**Additive (0.47.0, #6814): the last private helpers extensions imported.**
+A helper one extension shares with its home package or the host is public on
+the owning package, `@experimental` until 1.0
+([the ruling](../decisions/extension-public-imports.md)). Behaviour is unchanged.
+
+- `@schlessera/brain-host-runtime`:
+  - host errors and paths: `WorkerHostError`, `WorkerResourceLimitError`,
+    `privateStateRefusalOf`, `restrictedReadPaths`, `WORKER_AREA_ROOT`,
+    `WORKER_EMPTY_HOME`, `WORKER_STATE`, `WORKER_TMP_MOUNT_ROOTS`;
+  - limits: `resolveWorkerStateLimits`, `WORKER_STATE_BYTES_ENV`,
+    `limitFailureMessage`, `mib`;
+  - a verified host handed from the admission check to a launch:
+    `consumeWorkerHostQualification`, `invalidateWorkerHostQualification`,
+    `invalidateWorkerHostOnLaunchFailure`, `recordWorkerHostLaunchProbeFailure`;
+  - files and the worker's start: `createWorkerFileObserver`,
+    `prepareRecoveredWorkerFiles`, `recoveredWorkerFile`,
+    `recoveredWorkerFiles`, `rewriteWorkerRtk`, `egressBootstrapEntry`;
+  - `nativeStartupCheckpoint(view)`, a copy of the snapshot identity a live
+    managed startup view was mounted from. It throws for a released or
+    unmanaged view and never exposes the native store's manager;
+  - and every type those signatures reach, with `WorkerDataTree`,
+    `WorkerProviderMasks` and `WorkerHostQualificationHandoff`.
+- `@schlessera/brain-ui-sdk/server`: `canonicalModelId`,
+  `isMcpTimingServerName`, `acquireHostCredentialExclusion`,
+  `HostCredentialExclusionError`, `HostCredentialDomain`, `turnTempSpace` with
+  `TurnTempSpace`, `classifyOutwardCall` with its types,
+  `outwardAdmissionRefusal` and `WORKER_PROVIDER_CREDENTIAL_ENV`. They leave
+  `/internal`.
+- `@schlessera/brain/read-definitions`: `brainReadDefinitions` and
+  `BRAIN_READ_DEFINITION_VERSION`, the read tools' static definitions. The entry
+  loads no database.
+- `@schlessera/brain-scrape`: `hostOf` and `Semaphore`.
+- `@schlessera/brain-geo`: `MAX_ROUTE_BYTES`.
+
+**Additive (0.47.0, #1398): the CLI as a resolvable program.**
+`@schlessera/brain/cli` (`@experimental`) resolves to the `brain` program: the
+source under Bun, the build otherwise
+([the ruling](../decisions/brain-cli-entry.md)). It is for launching a
+subprocess only: resolve it and run `brain` or `brain mcp` as a child, with the
+[CLI](cli.md) or [MCP](mcp.md) contract. It exports no names, and importing it
+runs the CLI and can exit the calling process. The `brain` bin is unchanged.
 
 **Additive (0.46.0, #5715): once-per-chat facts.** The store
 `sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
@@ -2550,9 +2803,10 @@ the subprocess environment filter (`filterSubprocessEnv`,
 `assertLoadedSdk`, `rtkRewriteCommand`; and the bundled
 `DEFAULT_CONFIRM_BASH_PATTERNS`, whose entries may still evolve as a documented
 user-visible change. Their behavior is unchanged; they leave
-`@schlessera/brain-ui-sdk/internal`. Helpers only one backend, or the host and
-one backend, import stay internal (`bashCommand`, `SUBPROCESS_ENV`,
-`execWrapperSpawnOptions`, `GIT_LOCK_KEY`, `canonicalModelId`). The
+`@schlessera/brain-ui-sdk/internal`. Helpers no backend
+imports stay internal (`SUBPROCESS_ENV`, `GIT_LOCK_KEY`); one backend's shared
+helpers are public since #6814. `bashCommand` joined the toolkit later (#1372):
+it returns a Bash call's command as sent, or null when there is none. The
 [toolkit record](../decisions/backend-authoring-toolkit.md) has the inventory.
 
 **Additive: ui-react share and stats exports (#1382).** For shells that
@@ -2601,8 +2855,8 @@ optional `completions`, the brain's `completions` config block as written, so
 a module command resolves the configured provider instead of reading core's
 process context. First-party modules import this entry and never
 `@schlessera/brain/internal`. Index reads stay behind `ctx.queries` and
-`@schlessera/brain/queries`. The `/internal` entry keeps the same names for
-the first-party packages that still import them.
+`@schlessera/brain/queries`. No shipped package imports the `/internal`
+entry, which keeps the same names for this repository's tests and checks.
 
 <a id="strictest-path-containment-answers-breaking-before-10-0450-3422"></a>
 **Breaking before 1.0: strictest path containment answers (0.45.0, #3422).**
@@ -3196,9 +3450,9 @@ requires `reranker.enabled: true` in canonical `brain.config.ts` or
 provider, `--rerank jev`, MCP `rerank: "jev"` or `BRAIN_RERANK_MODE=jev`.
 The boolean is runtime validated; provider is optional (default `jev`).
 The same setting governs CLI search/context/process, MCP search/context,
-eval and configured library/backend access. First-party `hybridSearch`
-injection (through the unsupported `@schlessera/brain/internal` entry) also
-requires `SearchDeps.rerankerEnabled: true`; provider construction through
+eval and configured library/backend access. Calling the engine's
+`hybridSearch` directly (from the unsupported `@schlessera/brain/internal`
+entry) also requires `SearchDeps.rerankerEnabled: true`; provider construction through
 `resolveReranker` alone does not activate it. `rerankSetup` forwards the flag.
 
 Off uses local lifecycle `heuristic` ordering, or retrieval order for `none`.
@@ -3418,6 +3672,35 @@ cache that lives for one scrape run behaves as before; one held for days, like
 the hosted Apify site-permission checker's, now reads robots.txt again daily
 and retries a failed fetch after five minutes. Additive; ships in a minor.
 
+## Feed descriptions as HTML (additive, 0.47.0, #1816)
+
+`@schlessera/brain-scrape` exports
+`parseRssItemsWithHtmlDescription(xml): FeedItem[]`. It reads the same items as
+`parseRssItems` and returns `description` as the HTML the feed sent. The result
+is the same whether the feed wraps that HTML in CDATA, escapes it with named,
+decimal or hexadecimal XML references, splits it over several CDATA sections or
+mixes these. XML escaping is undone once, so an entity of the HTML itself is
+still written out. HTML the feed wrote with no escaping, an unclosed CDATA
+section and a reference that XML does not have are returned as written.
+
+Every other field is what `parseRssItems` returns, with its XML escaping.
+`parseRssItems` itself is unchanged: `description` keeps its escaping there
+unless the whole value is one CDATA section. This ships in a minor.
+
+## Feed fields without XML escaping (additive, 0.47.0, #6912)
+
+`@schlessera/brain-scrape` exports `parseRssItemsDecoded(xml): FeedItem[]`. It
+returns the same items, in the same order and with the same fields, as
+`parseRssItems`, and undoes the XML escaping of every value once: text fields,
+addresses and the `_url` of a self-closing tag. `description` is its HTML, as in
+`parseRssItemsWithHtmlDescription`. Text in CDATA is returned as it is. A value
+with unescaped markup, an unclosed CDATA section and a reference that XML does
+not have are returned as written.
+
+A caller that stored a `guid` or a `link` as the feed wrote it reads that
+identity from the item at the same index of `parseRssItems`. Both existing
+functions return what they returned before. This ships in a minor.
+
 <a id="scrape-fetch-max-bytes-additive-4768"></a>
 
 ## Bounded response bodies (additive, #4768)
@@ -3554,13 +3837,13 @@ It limits resolved incoming sources to 200, reads index metadata only, and refus
 a symlinked index. Zero observed sources never establishes that a file is unused.
 Its [complete API specification](../content-index-queries.md) is part of this
 contract: signatures/reachable exports, validation/defaults/caps/order,
-detached result and safe error envelopes, feature compatibility, read-only
+detached result and safe error envelopes, including `corrupt_index` for an
+[invalid stored value](../content-index-queries.md#invalid-stored-values), feature compatibility, read-only
 per-operation snapshot lifetime and replacement behavior. Ordinary conditional
 exports ship TypeScript source, JavaScript and declarations from the same build.
 Supported result/behavior additions ship in a minor; changes follow this file's
-versioning policy. The [SQL-boundary ruling](../decisions/index-query-api.md) keeps
-the direct-SQL guarantees below binding during the separate consumer migrations.
-No SQL/handle/provider interface is exposed by the query entry.
+versioning policy. Core owns the [internal SQL layout](frontmatter.md#braindb-direct-sql-reads).
+The query entry exposes no SQL, native handle or provider interface.
 
 The pi backend's `brain_list` and `brain_graph` use these results in process,
 without loading executable config or providers for those two reads. Their
@@ -3577,19 +3860,75 @@ unavailable indexes and invalid inputs produce generic errors. Pi throws these
 sanitized errors through its existing tool executor error path, never SQLite
 diagnostics. Query input validation follows the linked API specification.
 
-`@schlessera/brain/internal` is an explicitly unsupported first-party entry,
-with no compatibility guarantee; use the same lockstep package version. Its
-`archiveDocument`, `assembleContext`, `hybridSearch`, `indexAll`, `ingest`,
-`loadVecSupport` and `openDatabase` exports serve pi's remaining search/context
-and write implementation. They may accept native handles and are not supported
-query APIs. This scoped classification added the internal entry and migrated
-pi's imports; the [export curation](#package-entry-points) removed these
-helpers from the ordinary `@schlessera/brain` entry, and moved the other
-helpers pi and the modules share (path safety, scratch, generated regions,
-taxonomy, context and write helpers) to the same internal entry. Modules now
-take theirs from the supported `@schlessera/brain/module` entry
-([package entry points](#package-entry-points)).
-Existing direct-SQL guarantees remain binding until the explicit retirement.
+`@schlessera/brain/internal` is an explicitly unsupported entry with no
+compatibility guarantee; use the same lockstep package version. No shipped
+package imports it. This repository's tests, check scripts and packed probes
+do. Its `archiveDocument`, `assembleContext`, `hybridSearch`, `indexAll`,
+`ingest`, `loadVecSupport` and `openDatabase` exports may accept native
+handles and are not supported query APIs.
+
+Pi searches and reads document parts through the `brain` CLI, assembles
+context through `brain mcp`, lists documents and walks the graph through
+`@schlessera/brain/queries`, and sends writes to the host server. Hosts use
+[`@schlessera/brain/host`](#host-operations) and modules use
+`@schlessera/brain/module` ([package entry points](#package-entry-points)).
+
+<a id="host-operations"></a>
+
+### Supported host operations (additive, #2488)
+
+`@schlessera/brain/host` exposes concrete operations for Bun hosts. Its
+functions and signature-reachable types follow the package contract and
+remain experimental until 1.0. [The amendment](../decisions/host-core-peer.md)
+records the compatibility evidence.
+
+- `planCapture` takes a root, `IngestInput`, a caller-controlled document
+  reader and an optional read-only index flag. It returns the destination,
+  proposed content, base content (null for a new file) and ingest outcome
+  without writing the document. `indexBrain` refreshes committed Markdown,
+  optionally limited to changed paths when the index permits. Both evaluate
+  brain configuration and close the database before returning. Governed
+  hosts run them in credential-free maintenance workers. The caller still
+  enforces masking, checks the base and authorizes the write.
+- `updateDocument` and `relevanceOnArchive` apply core's text-edit and archive
+  rules without writing files. `canonicalFindings`, `selectHygieneNext` and
+  `hygieneReviewRank` let a host join its own findings to a review.
+- `computeBuiltinInfo` reports one installed provider's remote expiry support
+  and default credential variable name. `createHostedComputeOps` requires
+  caller identity, environment, state directory, source policy, approval and
+  accounting. It returns health, plan, run, status, cancel and collect.
+  Optional `abandonHosted` requires a fresh authorization callback for
+  audited abandonment. Hosts refuse abandonment if the peer lacks this
+  method. CLI-only `abandon` and `reconcile` stay off the host entry.
+  `createApifySitePermission` constructs a cached public-address robots
+  checker. These operations confer no permission to start a job.
+
+The server resolves `@schlessera/brain/package.json` and the selected entry
+on demand. A feature requires a matching package name, a version in range,
+a resolved entry inside that installation and every function it calls.
+Storage readers exclude installations inside the brain. Missing or
+incompatible features retain their own unavailable or degraded behavior.
+A `./host` refusal names the entry, range, failed check and installed version,
+without paths. A release that lacks the entry reports `not_installed` with
+its version. Features that retry read the manifest again each time. Bun can
+keep a failed lookup for the life of the process, so restart the server after
+installing core or upgrading to a release that adds an entry.
+The peer stays optional for installation and for typechecking the server.
+
+| Entry and operations | Manifest range |
+| --- | --- |
+| `./queries` graph and voice | `>=0.40.0 <1.0.0` |
+| `./module` protected scratch pruning for masks and markup | `>=0.42.0 <1.0.0` |
+| `./storage` inventory, attachment operations and facts, plus `./queries` storage references | `>=0.44.0 <1.0.0` |
+| `./host` operations above | `>=0.46.0 <1.0.0` **with the new entry**. The pre-versioning workspace and its test packs carry 0.46.0. Published 0.46.0 lacks the entry and fails this check. |
+
+The range says which installations the server calls. Core separately decides
+which indexes it can read, so a peer older than the CLI that wrote the index
+can answer `incompatible_index`. Published readers through 0.44.0 accept
+layouts up to 15, and 0.45.0 through 0.46.0 accept up to 17. Through 0.43.1
+core opened a root-level `brain.db`. The server points those graph and voice
+readers at `.brain-index/`, never at a leftover root-level copy. Keep the peer
+at the server's version to read every layout the server accepts.
 
 <a id="ui-server-optional-core-peer-breaking-host-migration-697"></a>
 
@@ -3599,13 +3938,11 @@ Existing direct-SQL guarantees remain binding until the explicit retirement.
 voice vocabulary through this entry, never through its own SQL. It declares
 `@schlessera/brain` in `peerDependencies` (`*`, the lockstep convention) with
 `peerDependenciesMeta` marking it optional, so **a host that wants the graph
-view or keyterms must now install `@schlessera/brain` itself**. Install the same
-lockstep version as the server; the server accepts `>=0.40.0 <1.0.0`, 0.40.0
-being the first release whose `./queries` entry ships all six operations it
-calls. The [package ruling](../decisions/index-query-api.md#package-access--lazy-optional-core-peer-2026-10-03)
+view or keyterms must now install `@schlessera/brain` itself**. Graph and
+voice accept `>=0.40.0 <1.0.0` with the six required query functions. The [package ruling](../decisions/index-query-api.md#package-access--lazy-optional-core-peer-2026-10-03)
 approved this as a pre-1.0 break.
 
-The peer is resolved lazily, once per app. Before use, the server checks that
+Graph and voice share one lazy resolution per app. Before use, the server checks that
 the resolved `@schlessera/brain/package.json` names that package, that its
 version is in range, that the loaded `./queries` entry belongs to the same
 installation, and that each feature's operations are functions — the five
@@ -3613,7 +3950,7 @@ installation, and that each feature's operations are functions — the five
 binary on `PATH`, handwritten SQL and a per-query subprocess are never
 substitutes. Published server declarations do not reference core.
 
-When the package check fails, every other server feature is unaffected:
+A failed graph or voice check affects only the feature that needs it.
 
 - All five `/api/graph/*` endpoints, `meta` included, answer 503
   `{ "error": "graph_unavailable", "reason": "core_unavailable" }` after their
@@ -3643,10 +3980,11 @@ incompatible index to overrides without caching, and reports a corrupt, locked
 or unreadable index as an error. `writeCache` no longer persists a degraded
 result for any caller, including the post-sync rebuild.
 
-`openBrainDb`, `withBrainDb`, `BrainDbUnavailableError` and
-`MIN_BRAIN_SCHEMA_VERSION` stay exported for embedders' own readers under the
-direct-SQL guarantees below; the server's graph and voice paths no longer use
-them.
+The public server entry no longer exports `openBrainDb`, `withBrainDb`,
+`BrainDbUnavailableError` or `MIN_BRAIN_SCHEMA_VERSION`. Embedders
+[migrate to `@schlessera/brain/queries`](../content-index-queries.md#migrate-a-direct-reader)
+and handle typed results per operation. The host still checks publication
+even without the optional core peer.
 
 **Migrating a host:** add `@schlessera/brain` at the server's version to the
 host's dependencies (`bun add @schlessera/brain`), reinstall and restart. A
@@ -3761,8 +4099,8 @@ The built-in name `boat` resolves the separate
 `@schlessera/brain-compute-boat` package, core's optional peer; its exports
 are [their own component](#boat-compute-provider-additive-3106).
 
-The job lifecycle, store and reconciliation are first-party sharing through
-`@schlessera/brain/internal` with no compatibility promise; the CLI and MCP
+The job lifecycle, store and reconciliation carry no compatibility promise.
+Hosts reach them through [`@schlessera/brain/host`](#host-operations); the CLI and MCP
 operations and their JSON shapes are specified with their own component when
 they ship. [The decision](../decisions/external-compute.md) is the contract
 design and [the guide](../extending/compute-providers.md) the authoring
@@ -3780,7 +4118,7 @@ through `COMPUTE_COLLECT_CONTRACT`), their names, the strict input schemas
 and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 `ComputeToolName` and the three input types. The contracts join
 `BRIDGE_TOOL_CONTRACTS` after the reference tools, so
-`BRIDGE_TOOL_POSTURE.names` and `allowedTools(adapter)` end with them, and
+`BRIDGE_TOOL_POSTURE.names` and `allowedTools(prefix)` end with them, and
 `SurfaceTools` gains `computeHealth` through `computeCollect`. `/server` gains
 `handleComputeTool(name, input, bridge, toolUseId?)`, which validates the
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
@@ -4228,13 +4566,47 @@ typed invalid-JSON failures and occupied-id collisions. A backend that passed
 the earlier suite may fail these stricter cases; the testing harness's
 `permission` member is newly required.
 
-Module manifests are two-phase: `defineModule({ name, configSchema?, setup })`,
-where `setup(validatedConfig)` returns the contribution. The contribution is
-schema-validated at load — unknown keys are load errors — and module commands
-receive `{ root, json, config, taxonomy }`, so a command must NOT re-read
-`brain.config` itself. The explicit `brain travel migrate` source-edit job
-above is an exception: it never computes effective configuration or
-serializes evaluated TypeScript. See [modules.md](../modules.md).
+## Module authoring
+
+The [module-authoring API](../modules.md#what-a-module-is) and its load-time
+lifecycle are `@experimental` until 1.0. From 1.0, breaking either requires a
+major. Compatible additions ship in minors. The [authoring decision](../decisions/module-authoring.md)
+applies the [public export boundary](../decisions/public-export-boundary.md)
+to every type reachable through these signatures, including types without
+their own import. The [core API report](../../api-report/core.txt) records
+the full declarations.
+
+| Authoring surface in `@schlessera/brain` | Supported inputs and results |
+| --- | --- |
+| `defineModule`, `ModuleManifest<C>` | `name`, optional `canBeDormant`, `dormancyReason`, `configSchema`, `settings`, required `setup(config: C)` |
+| `ModuleSettings<C>` | Recursive `ModuleSettingsField` and `ModuleSettingsOption`, actions, notes and a migration planner returning `ModuleSettingsMigrationPlan` |
+| `ModuleContribution<C>` | Optional `taxonomy` (types, classifier hints, asset title rules, propagation via `TypeSpec`, `AssetTitleRule`, `PropagationRule`), `skills`, `instructions`, `commands`, `tools`, `hygieneChecks`, `indexRules`, `exclude`, `renderers` (`ModuleRenderer`) and `cron` (`ModuleCronEntry`) |
+| `CommandModule<C>`, `CommandContext<C>` | Lazy command with summary, optional help and async `run(args, ctx)`. Context supplies `root`, `json`, parsed `config`, merged `taxonomy` (`Taxonomy`), optional `completions` (`BrainConfig["completions"]`), optional `geoConfig()` (returns `GeoConfig` from `@schlessera/brain-geo`, with the validated settings and contained cache path) and optional `stateDir()`. The CLI always supplies both functions. |
+| `defineModuleTool`, `ModuleTool<C, I, O>`, `ToolContext<C>` | Strict Zod input and output schemas, annotations, async handler with `root`, parsed `config`, `taxonomy` and cancellation `signal` |
+| `hygieneChecks` (reachable `HygieneCheck<C>`), `HygieneContext<C>` | Sync or awaited `AuditIssue[]` with `root`, parsed `config` and frozen `queries: ContentIndexQueries`. Its nine [bound reads](../modules.md#hygiene-checks-read-the-index-through-ctxqueries) retain the [query options and results](../content-index-queries.md) except for caller `brainPath`. No raw handle. |
+| `LoadedModule<C>` | Its public shape, including the resolved contribution (`ResolvedManifest<C>`), is supported. Import caches and registration bookkeeping remain private. |
+
+The [helper inventory](../modules.md#the-module-authoring-entry) covers
+`@schlessera/brain/module`, including path and write options, scratch reports,
+state, parsing, generated regions, taxonomy, registry results, completions,
+fences and offline rendering. Standalone `@schlessera/brain/queries` and
+the user-facing [settings format](../supported-inputs.md) retain their own
+compatibility guarantees.
+
+Core reads the manifest, separates `enabled` and `repositories`, overlays
+saved module settings where supported, then calls the optional schema's
+`parse` before synchronous `setup`. Rejection fails load before setup.
+The parsed value, including transformations and defaults, reaches setup and
+the module's commands, checks and tools. Unknown contribution keys fail load
+before registration. Commands use that config directly. The explicit
+`brain travel migrate` source edit never computes effective configuration
+or serializes evaluated TypeScript.
+
+A module declaring tools uses a name matching `^[a-z][a-z0-9-]{0,30}$`
+other than `brain`. [Namespaced tools](../modules.md#authoring-mcp-tools)
+register at MCP startup for active modules only. Dormant modules keep their
+declarations but skip audit checks and cannot run commands. Changing enabled
+state takes effect on the next load, with no mid-process tool replacement.
 
 <a id="hygiene-review-data-additive-1024"></a>
 
@@ -4593,7 +4965,6 @@ non-null-status `opportunity` whose path is exactly `status.md` or ends in
 `/status.md` with ASCII case folding, in path order and uncapped. Migration: replace
 each `ctx.db` SQL read with the query returning the same rows and keep any path
 matching in module code ([modules.md](../modules.md#hygiene-checks-read-the-index-through-ctxqueries)).
-The [direct-SQL guarantees](frontmatter.md#braindb-direct-sql-reads) for other readers are unchanged.
 
 <a id="module-dormancy-additive-527"></a>
 
@@ -5081,8 +5452,9 @@ never genuine empty matches. Attribution accompanies usable OSM replies.
 
 ### Shared background geometry and SDK adapters
 
-The geo root exports the existing SDK pure coastline helpers/types, without server
-I/O. SDK server exports retain their names/types and alias the shared implementation.
+The geo root exports the pure coastline helpers/types, without server I/O;
+`fetchCoastline` is on geo's `./server` entry. The SDK server entry no longer
+repeats them ([migration](#geo-names-left-the-sdk-server-entry-2770)).
 `CoastlineConfig` additively accepts optional canonical `geo: GeoConfigInput` and
 shared runtime `admissionDir`. Required legacy enabled/url/User-Agent and optional
 timeout/fetch injection remain supported. `fetchCoastline(request, config)` retains
@@ -5137,8 +5509,7 @@ images' `imagesDir`) validates with it, which refuses absolute, `~`,
 backslash and `..` paths before the module resolves the value under the brain
 root.
 
-SDK server additively exports `GeoConfig`, `GeoConfigInput` and `geoConfigSchema`
-from the concrete geo library. UI server `CoastlineConfig.geo` is optional for
+`GeoConfig`, `GeoConfigInput` and `geoConfigSchema` come from the geo root. UI server `CoastlineConfig.geo` is optional for
 existing explicit configurations; `BRAIN_GEO_CONFIG_JSON` supplies it from the
 environment, validated at startup. Relative response-cache paths resolve from
 `BRAIN_PATH`; invalid/empty/malformed configuration fails rather than silently
@@ -5146,6 +5517,25 @@ using legacy public endpoints. Canonical service settings take precedence over
 legacy Overpass settings. Legacy disabled prevents requests. Existing permanent
 geometry cache keys/results and 5-degree route bounds remain unchanged.
 The server environment setting is not forwarded to child processes by default.
+
+<a id="geo-names-left-the-sdk-server-entry-2770"></a>
+
+### Geo names left the SDK server entry (#2770)
+
+Breaking import migration. `@schlessera/brain-ui-sdk/server` no longer re-exports
+anything from `@schlessera/brain-geo`. Names, types and behavior are the same at
+the new entry; add `@schlessera/brain-geo` to your dependencies at the same
+version. There is no deprecated alias.
+
+| Removed from `@schlessera/brain-ui-sdk/server` | Import it from |
+| --- | --- |
+| `OSM_ATTRIBUTION`, `clipLine`, `closeAgainstViewport`, `closedRings`, `detailFor`, `prepare`, `prepareLand`, `signedArea`, `simplify`, `stitch`, `toleranceMetres` | `@schlessera/brain-geo` |
+| types `BBox`, `Coord`, `CoastlineConfig`, `CoastlineRequest`, `CoastlineResult`, `FetchLike`, `LandOptions`, `MapDetail` | `@schlessera/brain-geo` |
+| `geoConfigSchema`, types `GeoConfig`, `GeoConfigInput` | `@schlessera/brain-geo` |
+| `fetchCoastline` | `@schlessera/brain-geo/server` |
+
+`reverseGeocode`, `resolveReverseGeocodeConfig`, `REVERSE_GEOCODE_ENV_VARS` and
+their types stay on the SDK server entry: they are SDK behavior, not aliases.
 
 <a id="local-vector-static-maps"></a>
 
@@ -8947,3 +9337,68 @@ The optional `ChatMessage.fromHistory` flag marks rows reconstructed from
 native history for display ordering. It grants no turn identity. The SDK's
 `DialogueEvidence` includes the negotiated tool positions described in
 [the wire contract](wire.md).
+
+<a id="bridge-tool-naming"></a>
+
+## Bridge tool naming (breaking, #1371)
+
+A backend declares how its runtime spells the host's bridge tools, as one
+serializable prefix on its `AgentBackend`:
+`bridgeToolPrefix: string | null`. Every bridge tool's visible name is that
+prefix and the canonical name: `""` means bare names, null means the backend
+exposes no bridge tools. The registry checks it for discovered and injected
+backends alike and refuses one that is missing, is neither a string nor null,
+holds anything but letters, digits, `_` and `-` or more than 64 of them, or
+makes one tool read as another. The error names the backend and the reason.
+
+`/api/providers` carries it per backend ([wire contract](wire.md)), and the
+browser's `ToolCallView` gains optional `bridgeTool?: string | null`: the
+canonical tool a call is on the backend that ran it, null for a name that only
+looks like one, absent where the streamed name already says so. A renderer
+registered globally under a canonical name therefore draws the tool on every
+backend. `/tool-contracts` gains `HOST_BRIDGE_TOOL_NAMES`,
+`bridgeToolNameFor(visibleName, prefix)` (exact, or null) and
+`bridgeToolPrefixProblem(prefix)`. The names Claude and pi stream are unchanged.
+
+The closed adapter union is gone. There is no overload or default for the old
+calls:
+
+| Removed | Use instead |
+| --- | --- |
+| `type ToolAdapter = "claude" \| "pi"` | the backend's `bridgeToolPrefix` |
+| `visibleToolName(name, adapter)` | `visibleToolName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.visibleName(name, adapter)` | `BRIDGE_TOOL_POSTURE.visibleName(name, prefix)` |
+| `BRIDGE_TOOL_POSTURE.allowedTools(adapter)` | `BRIDGE_TOOL_POSTURE.allowedTools(prefix)` |
+| `bridgeContractForToolName(name)`, which matched either spelling | `bridgeContractForToolName(name, prefix)` |
+| an `AgentBackend` without `bridgeToolPrefix` | declare it; it is required |
+
+Replace `"claude"` with `BRIDGE_MCP_PREFIX` and `"pi"` with `""`. Both arguments
+are strings, so a call left as `visibleToolName(name, "claude")` still compiles
+and names a tool `claudeask_user`: search for the old ids rather than relying on
+the compiler.
+
+## Pi web-search settings adapter (additive, #1374)
+
+`@schlessera/brain-backend-pi` exports `webSearchSettings` (`@experimental`),
+what a host needs to show and edit `web-search.json` without knowing pi's
+provider catalog. Its functions are pure over the parsed file: the host reads
+and writes it.
+
+| Member | What it gives |
+| --- | --- |
+| `envNames` | the environment variables the functions read from `env` |
+| `configPath(env)` | where the file is |
+| `status(config, env)` | the enabled chain, a single-provider override and each provider's state; whether a key exists, never its value |
+| `update(config, change, env)` | the changed config with every key it does not manage kept, or `{ ok: false, error }` |
+| `brief(config, { toolName, env })` | the SDK's `WebSearchBrief` for the system prompt |
+
+The types `WebSearchSettings`, `WebSearchStatus`, `WebSearchProviderStatus`,
+`WebSearchChange` and `WebSearchUpdate` are exported with it. A change applies
+to conversations started afterwards, with no restart.
+
+The UI server loads the adapter only when pi is configured. If the package is
+missing or does not export the adapter, `GET` and `PUT /api/web-search` answer
+503 with the reason, and everything else keeps working. The file's format,
+location and precedence and the two routes' other answers are unchanged. The
+helpers this replaces were on the SDK's `/internal` entry only, so no public
+name is removed. This ships in a minor.

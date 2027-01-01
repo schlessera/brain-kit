@@ -15,9 +15,9 @@ import {
   FastOutputUnavailableError,
   usageTokenCount,
 } from "@schlessera/brain-ui-sdk/server";
-import { WorkerResourceLimitError } from "@schlessera/brain-host-runtime/internal";
-import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
-import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
+import { WorkerResourceLimitError } from "@schlessera/brain-host-runtime";
+import type { SessionRetirement } from "@schlessera/brain-host-runtime";
+import { FIRST_PARTY_FAILURE_CLASSES, stateRoomEligible } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveThinkingLevel } from "@schlessera/brain-ui-sdk/server";
 import type { CreatePiBackendOptions } from "./backend-options.js";
 import { configuredProfiles, resolveModelSpec } from "./profiles.js";
@@ -119,11 +119,7 @@ export function createPiTurnRunner(
     const emit = (msg: ServerMessage) =>
       req.bridge.emit(
         scopeFrame(
-          msg.type === "result" &&
-            session.stateRoom &&
-            !["worker_state_busy", "session_too_large", "worker_state_exceeded"].includes(
-              msg.failure?.errorClass ?? "",
-            )
+          msg.type === "result" && session.stateRoom && stateRoomEligible(msg.failure)
             ? { ...msg, stateRoom: session.stateRoom }
             : msg,
           sessionId,

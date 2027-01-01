@@ -863,7 +863,7 @@ describe("skill and web-search root ownership", () => {
       expect(view.queryByText("obsolete warning")).toBeNull();
       expect(a.requests).toHaveLength(2);
       expect(b.requests).toHaveLength(1);
-      expect(view.getByRole("button", { name: "Save" }).getAttribute("aria-disabled")).toBeNull();
+      expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(false);
     } finally {
       view.unmount();
       a.root.dispose();
@@ -965,7 +965,7 @@ describe("skill and web-search root ownership", () => {
       expect((view.getByPlaceholderText("Paste API key") as HTMLInputElement).value).toBe(
         "beta-test-key",
       );
-      expect(view.getByRole("button", { name: "Save" }).getAttribute("aria-disabled")).toBe("true");
+      expect(view.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
       expect(view.getByText("Beta search")).toBeTruthy();
       await reply(b.requests[1], webConfig("Beta search"));
       expect((view.getByPlaceholderText("Paste API key") as HTMLInputElement).value).toBe("");
@@ -1127,14 +1127,10 @@ describe("model and pi account root ownership", () => {
       await reply(a.matching("/models")[0], catalog("Obsolete load"));
       await reply(a.matching("/models/refresh", "POST")[0], catalog("Obsolete refresh"));
       expect(view.getByLabelText("Billing for Beta one")).toBeTruthy();
-      expect(view.getByRole("button", { name: "Refreshing…" }).getAttribute("aria-disabled")).toBe(
-        "true",
-      );
+      expect(view.getByRole("button", { name: "Refreshing…" }).hasAttribute("disabled")).toBe(true);
       await reply(b.matching("/models/refresh", "POST")[0], catalog("New beta"));
       expect(view.getByLabelText("Billing for New beta one")).toBeTruthy();
-      expect(
-        view.getByRole("button", { name: "Refresh" }).getAttribute("aria-disabled"),
-      ).toBeNull();
+      expect(view.getByRole("button", { name: "Refresh" }).hasAttribute("disabled")).toBe(false);
     } finally {
       view.unmount();
       a.root.dispose();
@@ -1166,9 +1162,7 @@ describe("model and pi account root ownership", () => {
       expect(b.requests).toHaveLength(2);
       expect(view.getByText("beta-code")).toBeTruthy();
       expect(a.matching("/pi-auth/login/alpha")).toHaveLength(0);
-      expect(view.getByRole("button", { name: "Connect" }).getAttribute("aria-disabled")).toBe(
-        "true",
-      );
+      expect(view.getByRole("button", { name: "Connect" }).hasAttribute("disabled")).toBe(true);
     } finally {
       view.unmount();
       a.root.dispose();
@@ -1500,9 +1494,9 @@ describe("authentication and passkey root ownership", () => {
       });
       expect(platform.ceremonies).toHaveLength(0);
       expect(view.getByText("Beta key")).toBeTruthy();
-      expect(
-        view.getByRole("button", { name: "Add a passkey" }).getAttribute("aria-disabled"),
-      ).toBeNull();
+      expect(view.getByRole("button", { name: "Add a passkey" }).hasAttribute("disabled")).toBe(
+        false,
+      );
     } finally {
       view.unmount();
       platform.restore();
@@ -1531,9 +1525,9 @@ describe("authentication and passkey root ownership", () => {
         await flushPromises();
       });
       expect(a.matching("/auth/passkey/register-verify", "POST")).toHaveLength(0);
-      expect(
-        view.getByRole("button", { name: "Adding a passkey…" }).getAttribute("aria-disabled"),
-      ).toBe("true");
+      expect(view.getByRole("button", { name: "Adding a passkey…" }).hasAttribute("disabled")).toBe(
+        true,
+      );
       await act(async () => {
         platform.ceremonies[1].resolve(credential());
         await flushPromises();

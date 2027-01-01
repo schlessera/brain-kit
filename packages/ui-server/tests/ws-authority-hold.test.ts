@@ -26,6 +26,7 @@ import type { TurnScope } from "../src/brain/turn-scope.js";
 import type { AuthorityHold } from "../src/brain/authority-hold.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -457,6 +458,7 @@ test("afterHolds skips timer and setImmediate when journal is synchronously idle
   });
   await journal.ready;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     journal,
@@ -484,7 +486,11 @@ test("afterHolds skips timer and setImmediate when journal is synchronously idle
   clearTimeout(turn.timeoutHandle);
   let releaseHold: (() => void) | undefined;
   try {
-    const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+    const ctx = createBridgeContext(host, turn, {
+      promptText: "Read",
+      backendId: "pi",
+      bridgeToolPrefix: "",
+    });
     // 1. When journal is synchronously idle, afterHolds skips setTimeout and setImmediate completely.
     const timeoutSpy = spyOn(globalThis, "setTimeout");
     const immediateSpy = spyOn(globalThis, "setImmediate");
@@ -543,6 +549,7 @@ test("afterHolds never runs an effect whose hold cleared only once its bound pas
   const db = createUiDb(":memory:");
   let authorized = true;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => authorized,
@@ -565,7 +572,11 @@ test("afterHolds never runs an effect whose hold cleared only once its bound pas
     startedAt: Date.now(),
   };
   clearTimeout(turn.timeoutHandle);
-  const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+  const ctx = createBridgeContext(host, turn, {
+    promptText: "Read",
+    backendId: "pi",
+    bridgeToolPrefix: "",
+  });
   /** A fixed number of event-loop turns, which fake timers leave real. */
   const turns = async () => {
     for (let n = 0; n < 10; n++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -680,6 +691,7 @@ async function journalBound() {
     idle: () => work.promise,
   } as unknown as TurnJournal;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
     catalog: createSessionCatalog(() => db),
     journal,
@@ -703,7 +715,11 @@ async function journalBound() {
     startedAt: Date.now(),
   };
   clearTimeout(turn.timeoutHandle);
-  const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+  const ctx = createBridgeContext(host, turn, {
+    promptText: "Read",
+    backendId: "pi",
+    bridgeToolPrefix: "",
+  });
   const start = Date.now();
   vi.useFakeTimers({ now: start });
   const gated = (holds = true) => {

@@ -33,12 +33,14 @@ import {
   googleReadApprovalFrame,
   googleReadInput,
   type GoogleReadChoice,
+  effectOf,
 } from "../../lib/tool-approval.js";
 import { offersAlwaysAllow, type ToolCall } from "../../stores/chat-store.js";
 import { formatNetworkOriginLabel } from "../../stores/chat-slices/approvals.js";
 import { focusAfterDecision, singleKey } from "../../lib/single-key.js";
 import { useRefusedPressFocus } from "../../lib/refused-press-focus.js";
-import { effectOf, getToolLabel, getToolSummary, PlainInputView } from "../chat/tool-views.js";
+import { claudeToolSummary } from "../chat/renderers/claude-tools.js";
+import { getToolLabel, PlainInputView } from "../chat/tool-views.js";
 import { googleReadItem } from "../chat/google-read-approval.js";
 import { KeyCap } from "../layout/key-cap.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
@@ -263,8 +265,8 @@ export function approvalOutcome(
 }
 
 export function ApprovalCard(p: ApprovalCardProps) {
-  const label = getToolLabel(p.tool.name);
-  const summary = getToolSummary(p.tool);
+  const label = getToolLabel(p.tool);
+  const summary = claudeToolSummary(p.tool);
   const finePointer = useFinePointer();
   const printKeys = p.keys && finePointer;
   const networkOffer = p.tool.approvalNetwork;
@@ -419,7 +421,7 @@ export function ApprovalCard(p: ApprovalCardProps) {
     // only with Google's choices. A write card answers to the keys the chat binds for it
     // (`googleApprovalKeys`), and prints them only where the chat does: with a fine pointer (#5560).
     const writeKeys =
-      mail || calendar ? googleApprovalKeys(mail ? mail.effect : "irreversible") : null;
+      mail || calendar ? googleApprovalKeys(mail?.effect ?? "irreversible", mail?.operation) : null;
     const onWriteKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (!writeKeys || !p.keys || sending) return;
       const key = singleKey(event);

@@ -42,8 +42,11 @@ Validation checks file/config correctness. Audit reports maintenance findings;
 its informational findings are distinct from errors and warnings. Stats shows
 current health, the thresholds in force and inventory. Read the findings before
 changing content. After reviewing a mechanical edit that deliberately did not
-change `updated`, `brain accept-mtime` accepts the new file timestamp as the
-baseline for silent-edit detection.
+change `updated`, run `brain index`, then `brain accept-mtime <path>`. That
+acknowledges the exact indexed content, so any later change is checked again.
+It is recorded in the local index until `brain sync` commits it. Sync before
+you delete the index or move to another device
+([details](cli.md#acknowledging-a-mechanical-edit)).
 
 To retire the inspection note without deleting its history:
 

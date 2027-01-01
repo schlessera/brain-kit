@@ -28,11 +28,67 @@ import {
 } from "@schlessera/brain-ui-sdk/schemas";
 import { assertInboxTransition, clampInboxStakes, inboxPriority } from "./state.js";
 import { recordActionEpisode } from "./notify.js";
+import type { SkippedRow } from "../db/skipped-rows.js";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  RowShapeError,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const threadDbRow = rowShape<ThreadRow>("inbox thread", {
+  id: text,
+  trust_class: oneOf("trusted", "untrusted"),
+  source: oneOf("share", "cli"),
+  status: oneOf("open", "closed"),
+  stakes: number,
+  deadline: nullable(number),
+  created_at: number,
+  last_seen_at: number,
+  state_md: text,
+  projection_seq: number,
+  compaction_pending: number,
+  deleted_at: nullable(number),
+});
+const itemDbRow = rowShape<ItemRow>("inbox item", {
+  id: text,
+  thread_id: text,
+  dedup_key: text,
+  data_json: text,
+  deleted_at: nullable(number),
+});
+const threadSeqRow = rowShape("thread sequence", { seq: number });
+const checkpointRow = rowShape<CheckpointRow>("checkpoint", {
+  id: text,
+  thread_id: text,
+  item_id: nullable(text),
+  run_id: nullable(text),
+  seq: number,
+  created_at: number,
+  kind: oneOf("run", "compaction"),
+  state_md: text,
+  facts_json: text,
+});
+const highWaterRow = rowShape("thread sequence", { thread_id: text, seq: number });
+const cursorRow = rowShape("change cursor", { cursor: number });
+const changeRow = rowShape("inbox change", {
+  change_id: number,
+  thread_id: text,
+  seq: number,
+  data_json: text,
+});
 
 export type InboxStoreSnapshot = Pick<
   InboxSnapshot,
   "threads" | "items" | "highWaterSeq" | "cursor"
 >;
+export interface InboxStoreCatchUp {
+  changes: InboxChange[];
+  highWaterSeq: Record<string, number>;
+  cursor: number;
+}
 /** Retained prompt facts are audit data, never an authority source. */
 export interface InboxCheckpointFacts {
   decisions: string[];
@@ -222,6 +278,25 @@ function wireThread(row: ThreadRow): InboxThread {
 function wireItem(row: ItemRow): InboxItem {
   return inboxItemSchema.parse(JSON.parse(row.data_json));
 }
+/** A damaged item that may be a finding's review card. Flat, so it crosses the write worker. */
+export interface HeldCard {
+  /** The damaged item, or null when its id is what cannot be read. */
+  heldItemId: string | null;
+  /** Whether what can be read ties the item to this one finding. If not, it may be any finding's. */
+  heldOneFinding: boolean;
+}
+const heldCard = (error: RowShapeError, heldItemId: unknown, heldOneFinding: boolean) =>
+  Object.assign(error, {
+    heldItemId: typeof heldItemId === "string" ? heldItemId : null,
+    heldOneFinding,
+  } satisfies HeldCard);
+function parsed(json: unknown): unknown {
+  try {
+    return typeof json === "string" ? JSON.parse(json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 function checkpoint(row: CheckpointRow): InboxCheckpoint {
   return {
     id: row.id,
@@ -333,14 +408,14 @@ export class InboxStore {
     return this.db.transaction(fn).immediate();
   }
   private threadRow(id: string): ThreadRow {
-    const row = this.db
-      .query("SELECT * FROM inbox_threads WHERE id = ?")
-      .get(id) as ThreadRow | null;
+    const row = threadDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_threads WHERE id = ?").get(id),
+    );
     if (!row) throw new Error("Inbox thread not found");
     return row;
   }
   private itemRow(id: string): ItemRow {
-    const row = this.db.query("SELECT * FROM inbox_items WHERE id = ?").get(id) as ItemRow | null;
+    const row = itemDbRow.maybe(this.db.query("SELECT * FROM inbox_items WHERE id = ?").get(id));
     if (!row) throw new Error("Inbox item not found");
     return row;
   }
@@ -357,9 +432,9 @@ export class InboxStore {
         "INSERT INTO inbox_thread_sequences (thread_id, seq) VALUES (?, 1) ON CONFLICT(thread_id) DO UPDATE SET seq = seq + 1",
       )
       .run(threadId);
-    const { seq } = this.db
-      .query("SELECT seq FROM inbox_thread_sequences WHERE thread_id = ?")
-      .get(threadId) as { seq: number };
+    const { seq } = threadSeqRow.one(
+      this.db.query("SELECT seq FROM inbox_thread_sequences WHERE thread_id = ?").get(threadId),
+    );
     this.db
       .query(
         "INSERT INTO inbox_changes (thread_id, item_id, seq, kind, data_json) VALUES (?, ?, ?, ?, ?)",
@@ -469,9 +544,9 @@ export class InboxStore {
     if (input.source !== "share" && input.source !== "cli")
       throw new Error("Unsupported inbox source");
     return this.write(() => {
-      const existing = this.db
-        .query("SELECT * FROM inbox_items WHERE dedup_key = ?")
-        .get(input.dedupKey) as ItemRow | null;
+      const existing = itemDbRow.maybe(
+        this.db.query("SELECT * FROM inbox_items WHERE dedup_key = ?").get(input.dedupKey),
+      );
       const now = this.now();
       assertTime(now);
       if (existing) {
@@ -522,23 +597,119 @@ export class InboxStore {
   }
 
   getThread(id: string): InboxThread | null {
-    const row = this.db
-      .query("SELECT * FROM inbox_threads WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as ThreadRow | null;
+    const row = threadDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_threads WHERE id = ? AND deleted_at IS NULL").get(id),
+    );
     return row ? wireThread(row) : null;
   }
   getItem(id: string): InboxItem | null {
-    const row = this.db
-      .query("SELECT * FROM inbox_items WHERE id = ? AND deleted_at IS NULL")
-      .get(id) as ItemRow | null;
+    const row = itemDbRow.maybe(
+      this.db.query("SELECT * FROM inbox_items WHERE id = ? AND deleted_at IS NULL").get(id),
+    );
     return row ? wireItem(row) : null;
   }
+  /** {@link getItem} for an item only `finding`'s card can be: a damaged one holds that finding. */
+  private cardItem(id: string): InboxItem | null {
+    try {
+      return this.getItem(id);
+    } catch (error) {
+      if (error instanceof RowShapeError) throw heldCard(error, id, true);
+      throw error;
+    }
+  }
+  /**
+   * A finding's review card, or null when no stored item can be it. `successor`
+   * names the card that follows a finished one, if one does. A damaged item is
+   * passed over only when what is left of it shows it is not this card.
+   * Otherwise its error is thrown with a {@link HeldCard}: read as absent, the
+   * finding would get a second card.
+   */
+  hygieneCard(
+    finding: { id: string; fingerprint: string },
+    firstId: string,
+    successor: (prior: InboxItem) => string | null,
+  ): { id: string; card: InboxItem | null } {
+    let id = firstId;
+    for (let prior = this.cardItem(id); prior; prior = this.cardItem(id)) {
+      const next = successor(prior);
+      if (next === null) break;
+      id = next;
+    }
+    const live: InboxActionItem[] = [];
+    // An item's queue and type never change, so readable ones decide here.
+    const rows = this.db
+      .query(
+        "SELECT * FROM inbox_items WHERE queue IS NOT 'queue' AND type IS NOT 'fyi' AND typeof(deleted_at) != 'integer' ORDER BY id",
+      )
+      .all();
+    for (const row of rows) {
+      let item: InboxItem;
+      try {
+        item = wireItem(itemDbRow.one(row));
+      } catch (error) {
+        if (!(error instanceof RowShapeError)) throw error;
+        const stored = row as Record<string, unknown>;
+        const names = this.damagedCardNames(stored, finding);
+        const over = typeof stored.status === "string" && TERMINAL.has(stored.status);
+        if (stored.id !== id && (names === false || (over && typeof stored.id === "string")))
+          continue;
+        throw heldCard(error, stored.id, names === true || stored.id === id);
+      }
+      if (
+        item.queue === "actions" &&
+        item.hygiene?.findingId === finding.id &&
+        item.hygiene.fingerprint === finding.fingerprint &&
+        ["pending", "snoozed"].includes(item.status)
+      )
+        live.push(item);
+    }
+    live.sort((a, b) => a.createdAt - b.createdAt);
+    const card = live[0];
+    if (!card) return { id, card: this.cardItem(id) };
+    try {
+      // Nobody can answer a card whose thread cannot be read.
+      this.getThread(card.threadId);
+    } catch (error) {
+      if (error instanceof RowShapeError) throw heldCard(error, card.id, true);
+      throw error;
+    }
+    return { id, card };
+  }
+  /**
+   * Whether a damaged item's content, or else the options recorded when it was
+   * admitted, name `finding`. Undefined when neither can be read.
+   */
+  private damagedCardNames(
+    row: Record<string, unknown>,
+    finding: { id: string; fingerprint: string },
+  ): boolean | undefined {
+    const item = inboxItemSchema.safeParse(parsed(row.data_json)).data;
+    if (item)
+      return (
+        item.queue === "actions" &&
+        item.hygiene?.findingId === finding.id &&
+        item.hygiene.fingerprint === finding.fingerprint
+      );
+    if (typeof row.id !== "string") return undefined;
+    const context = this.db
+      .query("SELECT options_json FROM inbox_action_contexts WHERE item_id = ?")
+      .get(row.id) as { options_json: unknown } | null;
+    const options = inboxOptionSchema.array().min(1).safeParse(parsed(context?.options_json)).data;
+    return options?.some(
+      ({ effect }) =>
+        effect.kind === "hygiene" &&
+        effect.findingId === finding.id &&
+        effect.fingerprint === finding.fingerprint,
+    );
+  }
   checkpoints(threadId: string): InboxCheckpoint[] {
-    return (
-      this.db
-        .query("SELECT * FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq")
-        .all(threadId) as CheckpointRow[]
-    ).map(checkpoint);
+    return checkpointRow
+      .all(
+        this.db
+          .query("SELECT * FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq")
+          .all(threadId),
+      )
+      .map(checkpoint);
   }
   projectionForRun(threadId: string): {
     thread: InboxThread;
@@ -912,28 +1083,40 @@ export class InboxStore {
     }
   }
 
+  /** Live threads and items. Without `skipped`, a damaged row refuses the read. */
+  private records(skipped?: SkippedRow): Pick<InboxStoreSnapshot, "threads" | "items"> {
+    const threads = this.db
+      .query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id")
+      .all();
+    const items = this.db
+      .query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id")
+      .all();
+    return {
+      threads: (skipped ? threadDbRow.readable(threads, skipped) : threadDbRow.all(threads)).map(
+        wireThread,
+      ),
+      items: (skipped ? itemDbRow.readable(items, skipped) : itemDbRow.all(items)).map(wireItem),
+    };
+  }
+  /**
+   * The whole of it or none. Replicas and backups take a snapshot as complete:
+   * a record left out of one reads as removed, and no field could say otherwise.
+   */
   snapshot(): InboxStoreSnapshot {
     const read = (): InboxStoreSnapshot => {
-      const threads = (
-        this.db
-          .query("SELECT * FROM inbox_threads WHERE deleted_at IS NULL ORDER BY id")
-          .all() as ThreadRow[]
-      ).map(wireThread);
-      const items = (
-        this.db
-          .query("SELECT * FROM inbox_items WHERE deleted_at IS NULL ORDER BY id")
-          .all() as ItemRow[]
-      ).map(wireItem);
+      const { threads, items } = this.records();
       const highWaterSeq = Object.fromEntries(
-        (
-          this.db
-            .query("SELECT thread_id, seq FROM inbox_thread_sequences ORDER BY thread_id")
-            .all() as { thread_id: string; seq: number }[]
-        ).map((row) => [row.thread_id, row.seq]),
+        highWaterRow
+          .all(
+            this.db
+              .query("SELECT thread_id, seq FROM inbox_thread_sequences ORDER BY thread_id")
+              .all(),
+          )
+          .map((row) => [row.thread_id, row.seq]),
       );
-      const { cursor } = this.db
-        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
-        .get() as { cursor: number };
+      const { cursor } = cursorRow.one(
+        this.db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
       return { threads, items, highWaterSeq, cursor };
     };
     return readSnapshot(this.db, read);
@@ -942,14 +1125,11 @@ export class InboxStore {
     assertTime(cursor);
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10_000)
       throw new Error("Invalid inbox change limit");
-    const rows = this.db
-      .query("SELECT * FROM inbox_changes WHERE change_id > ? ORDER BY change_id LIMIT ?")
-      .all(cursor, limit) as {
-      change_id: number;
-      thread_id: string;
-      seq: number;
-      data_json: string;
-    }[];
+    const rows = changeRow.all(
+      this.db
+        .query("SELECT * FROM inbox_changes WHERE change_id > ? ORDER BY change_id LIMIT ?")
+        .all(cursor, limit),
+    );
     return rows.map((row) =>
       inboxChangeSchema.parse({
         ...JSON.parse(row.data_json),
@@ -959,11 +1139,33 @@ export class InboxStore {
       }),
     );
   }
-  orderedItems(): Array<{ item: InboxItem; priority: number }> {
-    const snapshot = this.snapshot(),
+  /**
+   * Every change after `cursor`, with the sequence each changed thread ends
+   * at and the cursor they reach. Null when more than `limit` changes follow,
+   * or when `cursor` is past the log.
+   */
+  catchUp(cursor: number, limit: number): InboxStoreCatchUp | null {
+    return readSnapshot(this.db, () => {
+      const changes = this.changesSince(cursor, limit + 1);
+      const last = cursorRow.one(
+        this.db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
+      if (changes.length > limit || last.cursor < cursor) return null;
+      const highWaterSeq: Record<string, number> = Object.create(null);
+      for (const change of changes) highWaterSeq[change.threadId] = change.seq;
+      return { changes, highWaterSeq, cursor: last.cursor };
+    });
+  }
+  /**
+   * Live items by priority. With `skipped`, for a caller that takes one item
+   * at a time, a damaged item, and every item of a damaged thread, is left out.
+   */
+  orderedItems(skipped?: SkippedRow): Array<{ item: InboxItem; priority: number }> {
+    const live = readSnapshot(this.db, () => this.records(skipped)),
       now = this.now();
-    const threads = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-    return snapshot.items
+    const threads = new Map(live.threads.map((thread) => [thread.id, thread]));
+    return live.items
+      .filter((item) => !skipped || threads.has(item.threadId))
       .map((item) => {
         const thread = threads.get(item.threadId)!;
         return {

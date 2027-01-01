@@ -25,7 +25,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 
@@ -163,13 +163,7 @@ test("a governed turn's looped brain search is metered through the relay until i
         workerEnv = parts.pop() ?? "";
         outputs.push(...parts.map((part) => part.trim()));
       }
-      request.bridge.emit({
-        type: "result",
-        sessionId: "voyage-meter",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("voyage-meter", { outcome: undefined, costUsd: undefined }));
     },
   });
   const host = new WsHost({

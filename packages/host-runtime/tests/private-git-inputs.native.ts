@@ -9,6 +9,7 @@ import { prepareMaintenanceOutput } from "../../ui-server/src/brain/maintenance-
 import { prepareMaintenanceGit } from "../../ui-server/src/brain/maintenance-git.js";
 import { createHostBoundary } from "../../ui-server/src/brain/host-boundary.js";
 import type { MaintenanceCommand } from "../src/server/maintenance-worker.js";
+import { watchGitMaskTarget } from "./helpers/git-mask-target.js";
 const positiveOnly = new URL(import.meta.url).searchParams.has("positive-only");
 const started = performance.now();
 const observe = (phase: string) =>
@@ -119,6 +120,8 @@ const boundary = createHostBoundary({
 observe("boundary-prepare:start");
 await boundary.prepare();
 observe("boundary-prepare:done");
+// No worker, probe or boundary preparation above is the first maintenance operation.
+const modules = watchGitMaskTarget(brain, "absent", { uid: 21001, gid: 21001, mode: "2755" });
 let actual: Awaited<ReturnType<typeof boundary.run>> | undefined, failure: unknown;
 observe("boundary-run:start");
 try {
@@ -152,6 +155,10 @@ expect(failure, "PRIVATE_GIT_SOURCE_COLLECTION_SUCCEEDS").toBeUndefined();
 expect(actual!.exitCode, actual!.stderr).toBe(0);
 expect(actual!.stdout, "ACTUAL_PRIVATE_GIT_CONSUMERS").toBe(
   "PRIVATE_GIT_ATTRIBUTE_HOOK_CONSUMERS_PASS\n",
+);
+const moduleAfter = modules.check("GIT_MASK_TARGET_FIRST_PREPARED_BY_PRIVATE_INPUT_RUN");
+console.log(
+  JSON.stringify({ actualFirstGitMaskPreparation: { moduleBefore: modules.initial, moduleAfter } }),
 );
 if (!positiveOnly) {
   const base = (): MaintenanceCommand => ({

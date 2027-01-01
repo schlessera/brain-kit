@@ -38,6 +38,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 
 const COMPARISON = `| | Ithaca | Pylos |
 |---|---|---|
@@ -964,6 +965,7 @@ describe("a turn that did not succeed never reaches the pass", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: {
         getStoredProviderId: () => null,

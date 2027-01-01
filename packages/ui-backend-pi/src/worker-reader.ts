@@ -13,11 +13,8 @@ import {
   textOfParts,
 } from "@schlessera/brain-ui-sdk/server";
 import type { DeploymentCapability, sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
-import type {
-  LaunchedWorker,
-  NativeFileVersions,
-  WorkerResourceLimitError,
-} from "@schlessera/brain-host-runtime/internal";
+import type { LaunchedWorker, NativeFileVersions } from "@schlessera/brain-host-runtime";
+import type { WorkerResourceLimitError } from "@schlessera/brain-host-runtime";
 
 import type { CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
 import type { TurnContext } from "./turn-context.js";
@@ -30,6 +27,7 @@ import {
   SessionTooLargeError,
   snapshotFrameBytes,
   type PiWorkerMessage,
+  type ServerToWorkerMessage,
 } from "./worker-protocol.js";
 import type { PiWorkerReceipts } from "./worker-receipts.js";
 import type { PiWorkerRpc } from "./worker-rpc.js";
@@ -82,7 +80,7 @@ export interface PiWorkerReader {
   };
   toolExecution: SessionEnv["toolExecution"];
   dispatch(msg: PiWorkerRpc): Promise<unknown>;
-  send(value: unknown): void;
+  send(message: ServerToWorkerMessage): void;
   fail(reason: unknown): void;
   reportLimitHits(): void;
   limitEnded(): Promise<WorkerResourceLimitError | undefined>;

@@ -7,20 +7,15 @@
  * envelope, and the only server they can reach is the loopback inference
  * fixture. Peaks land in tmp/worker-limit-workloads.json.
  */
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bundledClaudeBinary } from "../packages/ui-server/tests/helpers/claude-binary";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
-const chromium =
-  process.env.PUPPETEER_EXECUTABLE_PATH ??
-  [
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find(existsSync);
+const chromium = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
 if (!chromium && process.env.BRAIN_REQUIRE_CHROME === "1")
   throw new Error("The worker-limit workloads require real Chrome");
 if (!chromium)
@@ -36,15 +31,7 @@ async function workloads() {
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

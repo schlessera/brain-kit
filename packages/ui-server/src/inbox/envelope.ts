@@ -12,9 +12,14 @@ import {
   brainApplicationInput,
   type BrainApplicationOperation,
 } from "@schlessera/brain-ui-sdk/server";
+import { BRIDGE_MCP_PREFIX, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 
+const optionsRow = rowShape("Action context", { options_json: text });
+
+/** The prefixes the first-party runtimes declare. */
+const FIRST_PARTY_PREFIXES: readonly (string | null)[] = [BRIDGE_MCP_PREFIX, ""];
 /** Non-destructive single-document operations an approval may name in v1. */
-const FIRST_PARTY = ["claude", "pi"] as const;
 const APPROVABLE = [
   "write",
   "edit",
@@ -24,22 +29,19 @@ const APPROVABLE = [
 /** A decision carries its exact proposal; larger effects need fresh intake. */
 export const INBOX_OPERATION_MAX_BYTES = 65_536;
 
-/** The runtime name of a hosted application tool for one first-party backend. */
-export function applicationToolName(
-  backendId: string,
-  operation: BrainApplicationOperation,
-): string {
-  const name = BRAIN_APPLICATION_TOOLS[operation];
-  return backendId === "claude" ? `mcp__brain-ui__${name}` : name;
+/** The runtime name of a hosted application tool on a backend declaring `prefix`. */
+export function applicationToolName(prefix: string, operation: BrainApplicationOperation): string {
+  return visibleToolName(BRAIN_APPLICATION_TOOLS[operation], prefix);
 }
 
 /** The application operation a runtime tool name denotes, or null. */
 export function applicationOperationOf(
-  backendId: string,
+  prefix: string | null,
   toolName: string,
 ): BrainApplicationOperation | null {
+  if (prefix === null) return null;
   for (const operation of Object.keys(BRAIN_APPLICATION_TOOLS) as BrainApplicationOperation[])
-    if (applicationToolName(backendId, operation) === toolName) return operation;
+    if (applicationToolName(prefix, operation) === toolName) return operation;
   return null;
 }
 
@@ -54,14 +56,15 @@ function policyOrHidden(path: string): boolean {
 }
 
 /**
- * Whether `operation` is inside the current server envelope for `backendId`:
+ * Whether `operation` is inside the current server envelope for a
+ * backend declaring `prefix`:
  * one supported non-destructive application tool, its exact schema-valid
  * input, and a bounded Markdown target that the input itself names.
  */
-export function inboxOperationAllowed(backendId: string, operation: InboxOperation): boolean {
+export function inboxOperationAllowed(prefix: string | null, operation: InboxOperation): boolean {
   const parsed = inboxOperationSchema.safeParse(operation);
   if (!parsed.success) return false;
-  const kind = applicationOperationOf(backendId, operation.toolName);
+  const kind = applicationOperationOf(prefix, operation.toolName);
   if (!kind || !(APPROVABLE as readonly string[]).includes(kind)) return false;
   if (Buffer.byteLength(JSON.stringify(operation.input), "utf8") > INBOX_OPERATION_MAX_BYTES)
     return false;
@@ -79,11 +82,11 @@ export function inboxOperationAllowed(backendId: string, operation: InboxOperati
 
 /** The exact operation a captured application proposal names, or null. */
 export function inboxOperationFor(
-  backendId: string,
+  prefix: string | null,
   toolName: string,
   input: Record<string, unknown>,
 ): InboxOperation | null {
-  const kind = applicationOperationOf(backendId, toolName);
+  const kind = applicationOperationOf(prefix, toolName);
   if (!kind) return null;
   const parsed = brainApplicationInput.safeParse(input);
   if (!parsed.success) return null;
@@ -96,19 +99,25 @@ export function inboxOperationFor(
     input: JSON.parse(JSON.stringify(input)) as Record<string, unknown>,
     targetPath,
   };
-  return inboxOperationAllowed(backendId, operation) ? operation : null;
+  return inboxOperationAllowed(prefix, operation) ? operation : null;
 }
 
 /**
  * The resolver's current envelope for a thread: candidates named by the
  * thread's open decisions, admitted only by the fresh predicate above.
  */
-export function createInboxOperationEnvelope(db: Database) {
+export function createInboxOperationEnvelope(
+  db: Database,
+  /** The prefixes the loaded backends declare, besides the first-party ones, read at each decision. */
+  declared: () => readonly (string | null)[] = () => [],
+) {
   return (_principalId: string, thread: InboxThread): readonly InboxOperation[] => {
-    const rows = db
-      .query(`SELECT c.options_json FROM inbox_action_contexts c JOIN inbox_items i ON i.id = c.item_id
+    const rows = optionsRow.all(
+      db
+        .query(`SELECT c.options_json FROM inbox_action_contexts c JOIN inbox_items i ON i.id = c.item_id
       WHERE i.thread_id = ? AND i.deleted_at IS NULL AND i.queue = 'actions' AND i.status IN ('pending', 'snoozed', 'resolved')`)
-      .all(thread.id) as { options_json: string }[];
+        .all(thread.id),
+    );
     const operations: InboxOperation[] = [];
     for (const row of rows)
       for (const option of JSON.parse(row.options_json) as {
@@ -116,9 +125,14 @@ export function createInboxOperationEnvelope(db: Database) {
       }[]) {
         const operation =
           option.effect?.kind === "enqueue" ? option.effect.payload?.operation : undefined;
-        // The hosted tool name determines its first-party runtime; dispatch
+        // The hosted tool name must be one a known runtime declares; dispatch
         // rechecks the operation against the backend actually selected.
-        if (operation && FIRST_PARTY.some((id) => inboxOperationAllowed(id, operation)))
+        if (
+          operation &&
+          [...FIRST_PARTY_PREFIXES, ...declared()].some((prefix) =>
+            inboxOperationAllowed(prefix, operation),
+          )
+        )
           operations.push(operation);
       }
     return operations;
