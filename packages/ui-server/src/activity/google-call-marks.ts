@@ -12,6 +12,9 @@
  * recorded before #5604 item 67 names no card and replays nothing.
  */
 import type { Database } from "bun:sqlite";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const googleCallLine = rowShape("Google call line", { turn_id: nullable(text), payload: text });
 
 /** One read card whose allowing answer never left, as its call's audit line names it. */
 interface GoogleWithheldCardMark {
@@ -43,18 +46,18 @@ const REASON = /^[a-z0-9_]{1,64}$/;
  * all.
  */
 export function googleWithheldCardMarks(db: Database, sessionId: string): GoogleWithheldCardMarks {
-  const rows = db
-    .query(
-      `SELECT turn_id, payload FROM governance_events
+  let unreadable = 0;
+  const rows = googleCallLine.readable(
+    db
+      .query(
+        `SELECT turn_id, payload FROM governance_events
        WHERE session_id = ? AND kind = 'google_call' AND instr(payload, '"toolUseId"') > 0
        ORDER BY id DESC LIMIT ?`,
-    )
-    .all(sessionId, GOOGLE_WITHHELD_MARK_LINES) as Array<{
-    turn_id: string | null;
-    payload: string;
-  }>;
+      )
+      .all(sessionId, GOOGLE_WITHHELD_MARK_LINES),
+    () => unreadable++,
+  );
   const marks = new Map<string, GoogleWithheldCardMark>();
-  let unreadable = 0;
   for (const row of rows.reverse()) {
     let approvals: unknown;
     try {

@@ -33,7 +33,7 @@ import { rerankSetup, type RerankSetup } from "../registry.js";
 import { safeResolve } from "../safe-path.js";
 import { filterSearch, hybridSearch, type SearchDeps } from "../search-engine.js";
 import type { EmbeddingProvider } from "../seams.js";
-import type { SearchOptions, SearchResult, SearchSort } from "../types.js";
+import type { SearchOptions, IndexedResult, SearchSort } from "../types.js";
 
 /** What a read operation needs from the running brain. */
 export interface ReadDeps {
@@ -74,7 +74,7 @@ interface SearchInput {
 
 /** One search hit as the tools return it. */
 export type SearchedDocument = Pick<
-  SearchResult,
+  IndexedResult,
   | "path"
   | "title"
   | "type"
@@ -98,7 +98,7 @@ export async function searchDocuments(
   deps: ReadDeps & Pick<SearchDeps, "rerankPreview">,
   input: SearchInput,
 ): Promise<{
-  results: SearchResult[];
+  results: IndexedResult[];
   warnings: string[];
   matches?: GrepMatch[];
   passages?: Passage[];
@@ -248,7 +248,7 @@ interface ListInput {
 
 /** One listed document as the tools return it. */
 type ListedDocument = Pick<
-  SearchResult,
+  IndexedResult,
   "path" | "title" | "type" | "relevance" | "status" | "tags"
 >;
 
@@ -256,7 +256,7 @@ type ListedDocument = Pick<
 export function listDocuments(
   db: Database,
   input: ListInput & { full: true },
-): { documents: SearchResult[] };
+): { documents: IndexedResult[] };
 export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] };
 export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] } {
   const results = filterSearch(db, {

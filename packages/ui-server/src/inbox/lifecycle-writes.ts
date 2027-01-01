@@ -1,6 +1,8 @@
 /** Recovery, store mutations and cleanup commits on the hosted write queue. */
 import type { Database } from "bun:sqlite";
+import type { LogRecord } from "@opentelemetry/api-logs";
 import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { procedureCaller } from "../db/write-worker.js";
 import { inboxWriter } from "./write-runtime.js";
 import { createInboxStore, type InboxMutation } from "./store.js";
@@ -8,6 +10,10 @@ import { reconcileInboxBudgets } from "./budget.js";
 import { failInboxWork, sweepInboxLifecycle } from "./actions.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { inboxRunIsLive, inboxThreadAwaitingSettlement } from "./lifetime.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const expiredClaimRow = rowShape("claimed item", { id: text, run_id: nullable(text) });
+const cursorRow = rowShape("change cursor", { cursor: number });
 
 export const url = import.meta.url;
 export function setup(db: Database) {
@@ -15,20 +21,34 @@ export function setup(db: Database) {
   const now = () => at,
     store = createInboxStore(db, { now });
   const HEARTBEAT_NAME = "inbox-drain";
+  // What each pass left out, returned to the app's log with its result.
+  const records: LogRecord[] = [];
+  const skipped = skippedRows({
+    emit: (record) => {
+      records.push(record);
+    },
+  });
   function recoverLeases(): number {
     return db
       .transaction(() => {
-        reconcileInboxBudgets(db, now());
-        const rows = db
-          .query(
-            "SELECT id, run_id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND status = 'claimed' AND lease_until <= ? ORDER BY id",
-          )
-          .all(now()) as { id: string; run_id: string | null }[];
+        reconcileInboxBudgets(db, now(), skipped);
+        const rows = expiredClaimRow.readable(
+          db
+            .query(
+              "SELECT id, run_id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND status = 'claimed' AND lease_until <= ? ORDER BY id",
+            )
+            .all(now()),
+          skipped,
+        );
         let recovered = 0;
         for (const { id, run_id } of rows) {
           if (run_id && inboxRunIsLive(db, run_id)) continue;
-          failInboxWork(db, id, store.getItem(id)!.version, now());
-          recovered++;
+          try {
+            failInboxWork(db, id, store.getItem(id)!.version, now());
+            recovered++;
+          } catch (error) {
+            leaveOut(error, skipped, { "inbox.item.id": id });
+          }
         }
         return recovered;
       })
@@ -37,9 +57,9 @@ export function setup(db: Database) {
 
   function heartbeat(): void {
     db.transaction(() => {
-      const { cursor } = db
-        .query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes")
-        .get() as { cursor: number };
+      const { cursor } = cursorRow.one(
+        db.query("SELECT COALESCE(MAX(change_id), 0) AS cursor FROM inbox_changes").get(),
+      );
       store.commit([
         { kind: "heartbeat", name: HEARTBEAT_NAME, tickAt: now(), changeCursor: cursor },
       ]);
@@ -100,15 +120,17 @@ export function setup(db: Database) {
     startup(time: number) {
       at = time;
       recoverLeases();
-      sweepInboxLifecycle(db, time);
+      sweepInboxLifecycle(db, time, undefined, skipped);
       heartbeat();
+      return records.splice(0);
     },
     recover(time: number) {
       at = time;
-      return recoverLeases();
+      return { recovered: recoverLeases(), records: records.splice(0) };
     },
     sweep(time: number) {
-      return sweepInboxLifecycle(db, time);
+      sweepInboxLifecycle(db, time, undefined, skipped);
+      return records.splice(0);
     },
     heartbeat(time: number) {
       at = time;

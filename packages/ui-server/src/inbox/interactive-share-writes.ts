@@ -22,6 +22,30 @@ import { enqueueInboxCleanup, inboxIdentity, retireInboxAction } from "./actions
 import { recoverAutonomousItem } from "./yield.js";
 import { markdownLinkTargets } from "./share-links.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const bindingRow = rowShape<Binding>("interactive share", {
+  item_id: text,
+  staging_id: text,
+  principal_id: text,
+  session_id: nullable(text),
+  run_id: text,
+  completion_json: nullable(text),
+});
+const itemIdRow = rowShape("share item", { item_id: text });
+const shareSessionRow = rowShape("interactive share", { session_id: nullable(text) });
+const applicationRow = rowShape<Application>("filing receipt", {
+  id: text,
+  input_json: text,
+  result_json: nullable(text),
+  run_id: text,
+});
+const countRow = rowShape("count", { n: number });
+const filingResultRow = rowShape("filing receipt", { result_json: nullable(text) });
+const intakeResultRow = rowShape("intake receipt", {
+  result_json: text,
+  binary_hashes_json: text,
+});
 
 interface Binding {
   item_id: string;
@@ -77,9 +101,9 @@ export function setup(db: Database, { root }: { root: string }) {
   const store = createInboxStore(db);
   const lives = new Map<string, ReturnType<typeof acquireInboxRunLifetime>>();
   const bindingFor = (sessionId: string) =>
-    db
-      .query("SELECT * FROM inbox_interactive_shares WHERE session_id = ?")
-      .get(sessionId) as Binding | null;
+    bindingRow.maybe(
+      db.query("SELECT * FROM inbox_interactive_shares WHERE session_id = ?").get(sessionId),
+    );
   function authorize(principalId: string, current: () => boolean) {
     assertInboxRecoveryReady(db);
     const principal = resolvePrincipal(db, principalId);
@@ -104,15 +128,19 @@ export function setup(db: Database, { root }: { root: string }) {
         if (!stagingId && !binding) return;
         authorize(principalId, current);
         if (stagingId) {
-          const receipt = db
-            .query(
-              "SELECT item_id FROM inbox_intake_receipts WHERE staging_id = ? AND principal_id = ? AND source = 'share' AND state = 'committed'",
-            )
-            .get(stagingId, principalId) as { item_id: string } | null;
+          const receipt = itemIdRow.maybe(
+            db
+              .query(
+                "SELECT item_id FROM inbox_intake_receipts WHERE staging_id = ? AND principal_id = ? AND source = 'share' AND state = 'committed'",
+              )
+              .get(stagingId, principalId),
+          );
           if (!receipt) throw new Error("No authenticated share intake matches this start");
-          const prior = db
-            .query("SELECT * FROM inbox_interactive_shares WHERE item_id = ?")
-            .get(receipt.item_id) as Binding | null;
+          const prior = bindingRow.maybe(
+            db
+              .query("SELECT * FROM inbox_interactive_shares WHERE item_id = ?")
+              .get(receipt.item_id),
+          );
           if (
             prior &&
             (prior.session_id ? prior.session_id !== sessionId : inboxRunIsLive(db, prior.run_id))
@@ -245,24 +273,28 @@ export function setup(db: Database, { root }: { root: string }) {
       requested: string | undefined,
     ): string | undefined {
       authorize(principalId, current);
-      const receipt = db
-        .query(
-          "SELECT item_id FROM inbox_intake_receipts WHERE staging_id = ? AND principal_id = ? AND source = 'share' AND state = 'committed'",
-        )
-        .get(stagingId, principalId) as { item_id: string } | null;
+      const receipt = itemIdRow.maybe(
+        db
+          .query(
+            "SELECT item_id FROM inbox_intake_receipts WHERE staging_id = ? AND principal_id = ? AND source = 'share' AND state = 'committed'",
+          )
+          .get(stagingId, principalId),
+      );
       if (!receipt) throw new Error("No authenticated share intake matches this start");
-      const prior = db
-        .query("SELECT session_id FROM inbox_interactive_shares WHERE item_id = ?")
-        .get(receipt.item_id) as { session_id: string | null } | null;
+      const prior = shareSessionRow.maybe(
+        db
+          .query("SELECT session_id FROM inbox_interactive_shares WHERE item_id = ?")
+          .get(receipt.item_id),
+      );
       if (prior?.session_id && requested && requested !== prior.session_id)
         throw new Error("Share belongs to a different filing session");
       return prior?.session_id ?? requested;
     },
     bind(runId: string, sessionId: string) {
       db.transaction(() => {
-        const row = db
-          .query("SELECT * FROM inbox_interactive_shares WHERE run_id = ?")
-          .get(runId) as Binding | null;
+        const row = bindingRow.maybe(
+          db.query("SELECT * FROM inbox_interactive_shares WHERE run_id = ?").get(runId),
+        );
         if (!row) return;
         if (row.session_id && row.session_id !== sessionId)
           throw new Error("Share session identity changed");
@@ -275,9 +307,9 @@ export function setup(db: Database, { root }: { root: string }) {
     end(runId: string) {
       lives.get(runId)?.close();
       lives.delete(runId);
-      const row = db
-        .query("SELECT item_id FROM inbox_interactive_shares WHERE run_id = ?")
-        .get(runId) as { item_id: string } | null;
+      const row = itemIdRow.maybe(
+        db.query("SELECT item_id FROM inbox_interactive_shares WHERE run_id = ?").get(runId),
+      );
       const item = row ? store.getItem(row.item_id) : null;
       if (item?.queue === "queue") {
         if (item.status === "claimed") recoverAutonomousItem(db, item);
@@ -312,9 +344,11 @@ export function setup(db: Database, { root }: { root: string }) {
         ),
       );
       if (binding.completion_json) {
-        const prior = db
-          .query("SELECT * FROM inbox_share_applications WHERE item_id = ? AND operation_key = ?")
-          .get(binding.item_id, operationKey) as Application | null;
+        const prior = applicationRow.maybe(
+          db
+            .query("SELECT * FROM inbox_share_applications WHERE item_id = ? AND operation_key = ?")
+            .get(binding.item_id, operationKey),
+        );
         if (prior) {
           const previous = replayResult(prior);
           if (!(
@@ -332,9 +366,13 @@ export function setup(db: Database, { root }: { root: string }) {
       const receiptId = db
         .transaction(() => {
           bound(principalId, runId, sessionId, current);
-          const prior = db
-            .query("SELECT * FROM inbox_share_applications WHERE item_id = ? AND operation_key = ?")
-            .get(binding.item_id, operationKey) as Application | null;
+          const prior = applicationRow.maybe(
+            db
+              .query(
+                "SELECT * FROM inbox_share_applications WHERE item_id = ? AND operation_key = ?",
+              )
+              .get(binding.item_id, operationKey),
+          );
           if (prior) {
             const previous = prior.result_json
               ? (JSON.parse(prior.result_json) as BrainApplicationResult)
@@ -360,9 +398,11 @@ export function setup(db: Database, { root }: { root: string }) {
             }
             return prior;
           }
-          const count = db
-            .query("SELECT COUNT(*) AS n FROM inbox_share_applications WHERE item_id = ?")
-            .get(binding.item_id) as { n: number };
+          const count = countRow.one(
+            db
+              .query("SELECT COUNT(*) AS n FROM inbox_share_applications WHERE item_id = ?")
+              .get(binding.item_id),
+          );
           if (count.n >= 32)
             throw new Error("Share filing receipt limit reached; preserve originals for recovery");
           const id = crypto.randomUUID();
@@ -401,11 +441,13 @@ export function setup(db: Database, { root }: { root: string }) {
           // Each path is proven by whichever passed receipt matches its content.
           const claims = new Map<string, { id: string; contentHash: string }[]>();
           for (const id of input.receiptIds) {
-            const row = db
-              .query(
-                "SELECT result_json FROM inbox_share_applications WHERE id = ? AND item_id = ?",
-              )
-              .get(id, binding.item_id) as { result_json: string | null } | null;
+            const row = filingResultRow.maybe(
+              db
+                .query(
+                  "SELECT result_json FROM inbox_share_applications WHERE id = ? AND item_id = ?",
+                )
+                .get(id, binding.item_id),
+            );
             const receipt = row?.result_json
               ? (JSON.parse(row.result_json) as BrainApplicationResult)
               : null;
@@ -433,11 +475,13 @@ export function setup(db: Database, { root }: { root: string }) {
           // made in the same chat. It is evidence of association, never a trust grant.
           if (!documents.some((d) => d.content.includes(`share-source:${binding.staging_id}`)))
             throw new Error("Filing must reference this share's source identity");
-          const row = db
-            .query(
-              "SELECT result_json, binary_hashes_json FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
-            )
-            .get(binding.item_id) as { result_json: string; binary_hashes_json: string };
+          const row = intakeResultRow.one(
+            db
+              .query(
+                "SELECT result_json, binary_hashes_json FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
+              )
+              .get(binding.item_id),
+          );
           const manifest = JSON.parse(row.result_json) as ShareIntakeResult;
           const originalHashes = JSON.parse(row.binary_hashes_json) as {
             path: string;
