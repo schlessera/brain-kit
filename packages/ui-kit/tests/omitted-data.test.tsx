@@ -55,6 +55,7 @@ import { DataTable } from "../src/evidence/DataTable.js";
 import { Receipt } from "../src/evidence/Receipt.js";
 import { SearchResultCard } from "../src/evidence/SearchResultCard.js";
 import { TraceSteps } from "../src/evidence/TraceSteps.js";
+import { DecorativeButtonVisual } from "../src/internal/button-visual.js";
 import { Button } from "../src/primitives/Button.js";
 import { Chip } from "../src/primitives/Chip.js";
 import { DiffBlock } from "../src/primitives/DiffBlock.js";
@@ -387,7 +388,15 @@ const CASES: Case[] = [
   row("TraceSteps", TraceSteps, [], { steps: [{ tool: "take_sounding", text: "nine fathoms" }] }, [
     "steps",
   ]),
-  row("Button", Button, [], { label: "Weigh anchor" }, ["label"]),
+  row(
+    "Button",
+    // A Button needs an action, and a missing label must not give it a name.
+    (p: { label?: string }) => <Button {...p} onClick={() => {}} />,
+    [],
+    { label: "Weigh anchor" },
+    ["label"],
+  ),
+  row("DecorativeButtonVisual", DecorativeButtonVisual, [], { label: "Weigh anchor" }, ["label"]),
   row("Chip", Chip, [], { label: "ashore" }, ["label"]),
   row("DiffBlock", DiffBlock, [], { text: "+ a new oar" }, ["text"]),
   row("Label", Label, [], { text: "Stores", meta: "3 jars" }, ["text", "meta"]),
