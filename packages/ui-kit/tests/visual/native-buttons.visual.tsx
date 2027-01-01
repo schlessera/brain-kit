@@ -1,10 +1,10 @@
 /// <reference types="@vitest/browser-playwright" />
-import { createElement, createRef } from "react";
+import { Component, createElement, createRef, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, inject, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
-import { Button } from "../../src/primitives/Button.js";
+import { Button, type ButtonProps } from "../../src/primitives/Button.js";
 import { IconButton } from "../../src/primitives/IconButton.js";
 import { TextButton } from "../../src/primitives/TextButton.js";
 import { CONTROL_RING, ring } from "../../stories/_stage.js";
@@ -93,7 +93,7 @@ async function mountReach(size: "sm" | "md", gap: number, reach = true) {
       ),
     ),
   );
-  const buttons = [...host.querySelectorAll<HTMLElement>('[role="button"]')];
+  const buttons = [...host.querySelectorAll<HTMLButtonElement>("button")];
   expect(buttons, "two reaching Buttons mounted").toHaveLength(2);
   return { buttons, onClick };
 }
@@ -156,16 +156,261 @@ for (const size of ["sm", "md"] as const) {
       );
   });
 }
-test("Button without reach or without a handler grows no target", async () => {
+class BoundaryCatcher extends Component<
+  { onError: (error: Error) => void; children?: ReactNode },
+  { caught: boolean }
+> {
+  state = { caught: false };
+  static getDerivedStateFromError() {
+    return { caught: true };
+  }
+  componentDidCatch(error: Error) {
+    this.props.onError(error);
+  }
+  render() {
+    return this.state.caught ? null : this.props.children;
+  }
+}
+
+test("Button without reach grows no target, and handlerless dynamic Button is rejected", async () => {
   const { buttons } = await mountReach("sm", 16, false);
   for (const button of buttons) expect(button.classList.contains("bk-hit")).toBe(false);
-  flushSync(() =>
-    root!.render(
-      createElement(Button, { size: "sm", block: false, reach: true, label: "Decorative" }),
-    ),
-  );
-  expect(host!.querySelector(".bk-hit"), "no handler, no invisible target").toBeNull();
+  let caught: Error | null = null;
+  const origError = console.error;
+  console.error = () => {};
+  try {
+    flushSync(() =>
+      root!.render(
+        createElement(
+          BoundaryCatcher,
+          { onError: (err: Error) => (caught = err) },
+          createElement(Button, {
+            size: "sm",
+            block: false,
+            reach: true,
+            label: "Decorative",
+          } as unknown as ButtonProps),
+        ),
+      ),
+    );
+  } finally {
+    console.error = origError;
+  }
+  expect(caught, "dynamic handlerless Button rejected at boundary").not.toBeNull();
+  expect(caught!.message).toContain("onClick");
+  expect(host!.querySelector("button, [role='button'], .bk-hit"), "no fallback control").toBeNull();
 });
+
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme} Button native form submit, reset, default type=button, and disabled/ariaDisabled`, async () => {
+    premise();
+    await page.viewport(360, 600);
+    document.documentElement.dataset.theme = theme;
+    host = document.createElement("div");
+    host.style.cssText =
+      "padding:24px;background:var(--bk-color-surface);color:var(--bk-color-ink)";
+    document.body.append(host);
+    root = createRoot(host);
+
+    const submitted: { value: string; submitter: string | null }[] = [];
+    const nonSubmitClick = vi.fn();
+    const explainClick = vi.fn();
+    const bothClick = vi.fn();
+    const fwdRef = createRef<HTMLButtonElement>();
+    const legacyRef = createRef<HTMLButtonElement>();
+
+    flushSync(() =>
+      root!.render(
+        createElement(
+          "div",
+          null,
+          createElement(
+            "form",
+            {
+              id: "voyage-form",
+              onSubmit: (e: Event) => {
+                e.preventDefault();
+                const form = e.currentTarget as HTMLFormElement;
+                const input = form.elements.namedItem("dest") as HTMLInputElement;
+                const se = e as unknown as { nativeEvent?: SubmitEvent };
+                const submitter = se.nativeEvent?.submitter as HTMLButtonElement | null;
+                submitted.push({ value: input.value, submitter: submitter?.value ?? null });
+              },
+            },
+            createElement("input", { name: "dest", defaultValue: "Ithaca" }),
+            createElement(Button, {
+              ref: fwdRef,
+              buttonRef: legacyRef,
+              label: "Check wind",
+              tone: "ghost",
+              size: "sm",
+              block: false,
+              onClick: nonSubmitClick,
+              "aria-expanded": true,
+              "aria-controls": "wind-panel",
+              "aria-haspopup": "dialog",
+              "data-action": "check-wind",
+              "data-bk-button": "override-attempt",
+            }),
+            createElement(Button, {
+              label: "Reset route",
+              type: "reset",
+              tone: "quiet",
+              size: "sm",
+              block: false,
+              "data-action": "reset-route",
+            }),
+            createElement(Button, {
+              label: "Chart course",
+              type: "submit",
+              name: "intent",
+              value: "chart",
+              tone: "primary",
+              size: "sm",
+              block: false,
+              "data-action": "submit-route",
+            }),
+            createElement(Button, {
+              label: "Blocked submit",
+              type: "submit",
+              disabled: true,
+              tone: "affirm",
+              size: "sm",
+              block: false,
+              "data-action": "disabled-submit",
+            }),
+            createElement(Button, {
+              label: "Explain submit",
+              type: "submit",
+              ariaDisabled: true,
+              onClick: explainClick,
+              tone: "quiet",
+              size: "sm",
+              block: false,
+              "data-action": "aria-disabled-submit",
+            }),
+            createElement(Button, {
+              label: "Disabled wins",
+              disabled: true,
+              ariaDisabled: true,
+              onClick: bothClick,
+              tone: "danger",
+              size: "sm",
+              block: false,
+              "data-action": "both-disabled",
+            }),
+          ),
+          createElement(Button, {
+            label: "External submit",
+            type: "submit",
+            form: "voyage-form",
+            name: "intent",
+            value: "external",
+            tone: "suggest",
+            size: "sm",
+            block: false,
+            "data-action": "external-submit",
+          }),
+        ),
+      ),
+    );
+
+    const input = host.querySelector<HTMLInputElement>('input[name="dest"]')!;
+    const checkBtn = host.querySelector<HTMLButtonElement>('button[data-action="check-wind"]')!;
+    const resetBtn = host.querySelector<HTMLButtonElement>('button[data-action="reset-route"]')!;
+    const submitBtn = host.querySelector<HTMLButtonElement>('button[data-action="submit-route"]')!;
+    const disabledSubmit = host.querySelector<HTMLButtonElement>(
+      'button[data-action="disabled-submit"]',
+    )!;
+    const ariaDisabledSubmit = host.querySelector<HTMLButtonElement>(
+      'button[data-action="aria-disabled-submit"]',
+    )!;
+    const bothBtn = host.querySelector<HTMLButtonElement>('button[data-action="both-disabled"]')!;
+    const extSubmit = host.querySelector<HTMLButtonElement>(
+      'button[data-action="external-submit"]',
+    )!;
+
+    // Default type=button, forwarded ref + buttonRef, ARIA + data forwarding, data-bk-button owned.
+    expect(checkBtn.type, "default Button type is button").toBe("button");
+    expect(checkBtn.getAttribute("role"), "native button has no redundant role").toBeNull();
+    expect(fwdRef.current, "forwarded ref reaches native button").toBe(checkBtn);
+    expect(legacyRef.current, "buttonRef reaches native button").toBe(checkBtn);
+    expect(checkBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(checkBtn.getAttribute("aria-controls")).toBe("wind-panel");
+    expect(checkBtn.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(checkBtn.getAttribute("data-bk-button"), "data-bk-button cannot be overridden").toBe("");
+
+    // Clicking or pressing Enter/Space on default Button inside form fires onClick once each and NEVER submits.
+    input.value = "Pylos";
+    await userEvent.click(checkBtn);
+    expect(nonSubmitClick, "click activates once").toHaveBeenCalledTimes(1);
+    expect(submitted, "default Button never submits enclosing form").toEqual([]);
+    checkBtn.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(
+      nonSubmitClick,
+      "native Enter activates once (no double activation)",
+    ).toHaveBeenCalledTimes(2);
+    await userEvent.keyboard(" ");
+    expect(
+      nonSubmitClick,
+      "native Space activates once (no double activation)",
+    ).toHaveBeenCalledTimes(3);
+    expect(submitted, "keyboard on default Button never submits form").toEqual([]);
+
+    // Explicit type=reset without onClick resets input without submitting.
+    await userEvent.click(resetBtn);
+    expect(input.value, "type=reset restores defaultValue").toBe("Ithaca");
+    expect(submitted).toEqual([]);
+
+    // Explicit type=submit without onClick submits once on click and once on Enter, with submitter.
+    input.value = "Sparta";
+    await userEvent.click(submitBtn);
+    expect(submitted).toEqual([{ value: "Sparta", submitter: "chart" }]);
+    submitBtn.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(submitted).toHaveLength(2);
+
+    // External form attribute submits the associated form.
+    await userEvent.click(extSubmit);
+    expect(submitted).toHaveLength(3);
+    expect(submitted[2]).toEqual({ value: "Sparta", submitter: "external" });
+
+    // Disabled submit is natively inert and cannot submit.
+    expect(disabledSubmit.disabled).toBe(true);
+    expect(disabledSubmit.getAttribute("aria-disabled")).toBeNull();
+    disabledSubmit.click();
+    disabledSubmit.focus();
+    expect(document.activeElement).not.toBe(disabledSubmit);
+    expect(submitted).toHaveLength(3);
+
+    // ariaDisabled submit remains focusable and fires explanatory onClick without submitting.
+    expect(ariaDisabledSubmit.disabled).toBe(false);
+    expect(ariaDisabledSubmit.getAttribute("aria-disabled")).toBe("true");
+    ariaDisabledSubmit.focus();
+    expect(document.activeElement, "ariaDisabled Button remains focusable").toBe(
+      ariaDisabledSubmit,
+    );
+    await userEvent.keyboard("{Enter}");
+    expect(
+      explainClick,
+      "ariaDisabled Enter fires explanatory callback once",
+    ).toHaveBeenCalledTimes(1);
+    expect(submitted, "ariaDisabled submit does not submit form").toHaveLength(3);
+
+    // disabled wins over ariaDisabled.
+    expect(bothBtn.disabled, "disabled wins").toBe(true);
+    expect(bothBtn.getAttribute("aria-disabled")).toBeNull();
+    bothBtn.click();
+    bothBtn.focus();
+    expect(document.activeElement).not.toBe(bothBtn);
+    expect(bothClick).not.toHaveBeenCalled();
+
+    // Native button inherits text-align from its container (matches previous div geometry).
+    expect(getComputedStyle(checkBtn).textAlign).toBe("start");
+    expect(getComputedStyle(checkBtn).marginTop).toBe("0px");
+  });
+}
 
 for (const theme of ["dark", "light"] as const) {
   test(`${theme} icon sm pointer box`, async () => {

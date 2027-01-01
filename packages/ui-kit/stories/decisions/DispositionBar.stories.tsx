@@ -111,7 +111,7 @@ export const Applying = meta.story({
     const buttons = canvas.getAllByRole("button");
     await expect(buttons, "commit, Later and Dismiss are all drawn").toHaveLength(3);
     for (const button of buttons) {
-      await expect(button.getAttribute("aria-disabled")).toBe("true");
+      await expect(button).toBeDisabled();
       // A pointer cannot reach it (pointer-events: none); a programmatic
       // click must not fire either.
       button.click();
@@ -132,8 +132,7 @@ export const Disabled = meta.story({
   },
   play: async ({ canvas }) => {
     await expect(canvas.getByText("needs the host")).toBeTruthy();
-    for (const button of canvas.getAllByRole("button"))
-      await expect(button.getAttribute("aria-disabled")).toBe("true");
+    for (const button of canvas.getAllByRole("button")) await expect(button).toBeDisabled();
   },
 });
 

@@ -224,7 +224,7 @@ for (const theme of ["dark", "light"] as const) {
       expect(document.activeElement?.tagName).toBe("H2");
       const add = await readUntil(
         () =>
-          [...dialog.querySelectorAll<HTMLElement>("[role=button]")].find((b) =>
+          [...dialog.querySelectorAll<HTMLElement>("button, [role=button]")].find((b) =>
             b.textContent?.startsWith("+ Add failure reason"),
           ),
         "the inclusion",
@@ -240,7 +240,7 @@ for (const theme of ["dark", "light"] as const) {
         textarea.clientWidth + 1,
       );
       for (const control of dialog.querySelectorAll<HTMLElement>(
-        "[role=button]:not([aria-disabled=true])",
+        "button:not(:disabled), [role=button]:not([aria-disabled=true])",
       )) {
         const box = control.getBoundingClientRect();
         if (box.width === 0) continue;
@@ -248,8 +248,8 @@ for (const theme of ["dark", "light"] as const) {
           "met",
         );
       }
-      const openGitHub = [...dialog.querySelectorAll<HTMLElement>("[role=button]")].find((b) =>
-        b.textContent?.startsWith("Open issue on GitHub"),
+      const openGitHub = [...dialog.querySelectorAll<HTMLElement>("button, [role=button]")].find(
+        (b) => b.textContent?.startsWith("Open issue on GitHub"),
       )!;
       await userEvent.click(openGitHub);
       await userEvent.click(openGitHub);

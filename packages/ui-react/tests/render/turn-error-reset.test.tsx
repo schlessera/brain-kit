@@ -27,7 +27,7 @@ const NOW = new Date(2026, 6, 12, 9, 0).getTime();
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-function retryLabel(resetsAt: number): { text: string; disabled: string | null } {
+function retryLabel(resetsAt: number): { text: string; disabled: boolean } {
   setSystemTime(new Date(NOW));
   const root = createBrainUiRoot({ storage: null, storagePrefix: "turn-error-reset" });
   roots.push(root);
@@ -51,7 +51,7 @@ function retryLabel(resetsAt: number): { text: string; disabled: string | null }
   const retry = [...view.container.querySelectorAll('[role="button"], button')].find((el) =>
     el.textContent?.startsWith("Retry"),
   )!;
-  return { text: retry.textContent!.trim(), disabled: retry.getAttribute("aria-disabled") };
+  return { text: retry.textContent!.trim(), disabled: retry.hasAttribute("disabled") };
 }
 
 const weekday = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short" });
@@ -63,7 +63,7 @@ test("a reset three days away names its weekday and time, with no seconds figure
   const { text, disabled } = retryLabel(resetsAt);
   expect(text).toBe(`Retry · resets ${weekday(resetsAt)} 09:00`);
   expect(text).not.toMatch(/\d+s\b/);
-  expect(disabled, "Retry stays disabled until the reset").toBe("true");
+  expect(disabled, "Retry stays disabled until the reset").toBe(true);
 });
 
 test("a reset eight days away also names the date", () => {
@@ -71,7 +71,7 @@ test("a reset eight days away also names the date", () => {
   const { text, disabled } = retryLabel(resetsAt);
   expect(text).toBe(`Retry · resets ${dayMonth(resetsAt)} 09:30`);
   expect(text).not.toContain(weekday(resetsAt));
-  expect(disabled).toBe("true");
+  expect(disabled).toBe(true);
 });
 
 test("a reset six days away keeps the weekday form", () => {
@@ -82,7 +82,7 @@ test("a reset six days away keeps the weekday form", () => {
 test("a reset thirty minutes away keeps the seconds countdown", () => {
   const { text, disabled } = retryLabel(NOW + 30 * MINUTE);
   expect(text).toBe("Retry · in 1800s");
-  expect(disabled).toBe("true");
+  expect(disabled).toBe(true);
 });
 
 test("a reset exactly one hour away still counts down", () => {

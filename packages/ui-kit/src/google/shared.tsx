@@ -588,7 +588,7 @@ export function FailedRead({
 }
 
 /** Try again, found in the list it belongs to. */
-const RETRY = "[data-google-failed] [role='button']";
+const RETRY = "[data-google-failed] button";
 
 /**
  * Try again leaves the failed state, and with it the button: when Try again
@@ -756,7 +756,9 @@ function targetOf(root: HTMLElement | null, id: string): HTMLElement | null {
   if (!root) return null;
   for (const host of root.querySelectorAll<HTMLElement>(`[${TARGET_ATTR}]`)) {
     if (host.getAttribute(TARGET_ATTR) !== id) continue;
-    return host.hasAttribute("tabindex") ? host : host.querySelector<HTMLElement>("[tabindex]");
+    return host.hasAttribute("tabindex")
+      ? host
+      : host.querySelector<HTMLElement>("button:not(:disabled), [tabindex]");
   }
   return null;
 }

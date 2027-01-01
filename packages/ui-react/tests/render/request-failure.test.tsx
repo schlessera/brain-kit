@@ -778,7 +778,9 @@ describe("the draft indicator's Check again", () => {
     }
     fireEvent.click(page.baseElement.querySelector<HTMLElement>(".bk-status-indicator-btn")!);
     const check = () =>
-      page.baseElement.querySelector<HTMLElement>('[data-draft-action="check"] [role="button"]');
+      page.baseElement.querySelector<HTMLElement>(
+        '[data-draft-action="check"] button, [data-draft-action="check"] [role="button"]',
+      );
     await drawn(() => expect(check(), "CHECK_AGAIN_OFFERED").not.toBeNull());
     fireEvent.click(check()!);
     expect(check()?.textContent, "THE_CHECK_STARTED").toBe("Checking…");

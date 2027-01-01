@@ -29,7 +29,7 @@ export const Pending = meta.story({
   play: async ({ canvasElement }) => {
     const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
     await expect(overflowing(card)).toEqual([]);
-    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     }
   },
@@ -44,7 +44,7 @@ export const Armed = Pending.extend({
   },
   play: async ({ canvasElement, userEvent, args }) => {
     const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
-    const buttons = [...card.querySelectorAll<HTMLElement>('[role="button"]')];
+    const buttons = [...card.querySelectorAll<HTMLElement>('button, [role="button"]')];
     await expect(buttons.length).toBeGreaterThanOrEqual(2);
     for (const btn of buttons) {
       await expect(btn.getAttribute("aria-disabled")).toBe("true");
@@ -160,7 +160,7 @@ export const ManagedAcquisitionWide = ManagedAcquisition.extend({ parameters: wi
 
 /** The buttons whose label ends in the printed allow key, by accessible name. */
 const printedAllowKey = (card: HTMLElement) =>
-  [...card.querySelectorAll<HTMLElement>('[role="button"]')]
+  [...card.querySelectorAll<HTMLElement>('button, [role="button"]')]
     .filter((b) => (b.textContent ?? "").endsWith(" a"))
     .map((b) => b.getAttribute("aria-label"));
 
@@ -176,7 +176,7 @@ export const AllowKeyOnThisSite = Pending.extend({
       "Allow ithaca.example for this chat",
     ]);
     await expect(overflowing(card)).toEqual([]);
-    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     }
   },
@@ -194,7 +194,7 @@ export const AllowKeyOnAllSites = Pending.extend({
     ]);
     await expect(overflowing(card)).toEqual([]);
     // Its own play replaces the inherited one, so it keeps the touch-target check itself (#5588).
-    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(
         btn.getBoundingClientRect().height,
         `ALL_SITES_TARGET_44: ${btn.getAttribute("aria-label")}`,
@@ -265,7 +265,7 @@ export const MobileKeyboardCollapsed = meta.story({
     const stack = canvasElement.querySelector("[data-kit-approval-stack]") as HTMLElement;
     await expect(stack.getAttribute("data-collapsed")).toBe("true");
     await expect(overflowing(stack)).toEqual([]);
-    for (const btn of stack.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of stack.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     }
   },
@@ -279,7 +279,7 @@ export const RecipientRuleOffered = Pending.extend({
     await userEvent.click(canvas.getByText("Always allow this host"));
     await expect(args.onRequestRule).toHaveBeenCalledTimes(1);
     await expect(overflowing(card)).toEqual([]);
-    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     }
   },
@@ -312,7 +312,7 @@ export const RecipientRuleConfirm = Pending.extend({
     await expect(args.onCancelRule).toHaveBeenCalledTimes(1);
     const card = canvasElement.querySelector("[data-kit-network-approval-card]") as HTMLElement;
     await expect(overflowing(card)).toEqual([]);
-    for (const btn of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const btn of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       await expect(btn.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
     }
   },

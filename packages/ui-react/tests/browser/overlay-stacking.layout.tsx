@@ -237,9 +237,11 @@ async function maskReady(dialog: HTMLElement) {
   // The image load enables this last focus stop in a React commit. Taking
   // trap's snapshot before that commit makes Brush look like the last stop.
   await expect
-    .poll(() => useArea.tabIndex, { message: "Use this area joins the focus stops" })
-    .toBe(0);
-  expect(useArea.getAttribute("aria-disabled"), "loaded mask control is enabled").not.toBe("true");
+    .poll(() => useArea.hasAttribute("disabled"), {
+      message: "Use this area joins the focus stops",
+    })
+    .toBe(false);
+  expect(useArea.hasAttribute("disabled"), "loaded mask control is enabled").toBe(false);
 }
 
 test("Files → More: native sheet wins, Escape closes only the topmost and returns each opener", async (ctx) => {
@@ -314,7 +316,7 @@ test("Search act panel traps focus and covers the phone bar", async (ctx) => {
   const s = await mount(ctx);
   const opener =
     s.host.querySelector<HTMLElement>('[data-bk-button][aria-label="Search the brain"]') ??
-    [...s.host.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+    [...s.host.querySelectorAll<HTMLElement>('button, [role="button"]')].find((el) =>
       el.textContent?.includes("Search…"),
     )!;
   expect(opener, "real Search opener").toBeTruthy();
@@ -345,7 +347,7 @@ test("Settings mint: credential stays above the drawer, requires acknowledgement
   await import("../../src/components/settings/devices-agents-tab.js");
   await expect.poll(() => s.host.querySelector("#agent-label")).not.toBeNull();
   await userEvent.fill(s.host.querySelector<HTMLInputElement>("#agent-label")!, "Eumaeus");
-  const mint = [...s.host.querySelectorAll<HTMLElement>('[role="button"]')].find(
+  const mint = [...s.host.querySelectorAll<HTMLElement>('button, [role="button"]')].find(
     (el) => el.textContent === "Create agent credential",
   )!;
   mint.focus();
@@ -360,7 +362,7 @@ test("Settings mint: credential stays above the drawer, requires acknowledgement
   );
   await trap(dialog);
   const done = page.getByRole("button", { name: "Done", exact: true }).element() as HTMLElement;
-  expect(done.getAttribute("aria-disabled"), "Done requires saved acknowledgement").toBe("true");
+  expect(done.hasAttribute("disabled"), "Done requires saved acknowledgement").toBe(true);
   await userEvent.keyboard("{Escape}");
   await frame();
   expect(
@@ -528,8 +530,7 @@ test("mask fullscreen wraps before and after the native image enables its last c
     dialog.querySelector<HTMLImageElement>("img")!.complete,
     "native response remains held",
   ).toBe(false);
-  expect(useArea.tabIndex, "loading control is outside the focus stops").toBe(-1);
-  expect(useArea.getAttribute("aria-disabled"), "loading control is disabled").toBe("true");
+  expect(useArea.hasAttribute("disabled"), "loading control is disabled").toBe(true);
   await trap(dialog);
   await commands.overlayImageRelease();
   await maskReady(dialog);

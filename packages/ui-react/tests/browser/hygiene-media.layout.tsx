@@ -140,7 +140,8 @@ const status = () =>
   card().querySelector<HTMLElement>('[role="status"][data-media-status]')!.textContent;
 const alertText = () => card().querySelector<HTMLElement>("[data-media-alert]")!.textContent;
 const commit = () => card().querySelectorAll<HTMLElement>("[data-bk-button]")[0]!;
-const disabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
+const disabled = (el: HTMLElement) =>
+  el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
 const radio = (name: string | RegExp) => page.getByRole("radio", { name });
 async function destination(value: string, enter = true) {
   const input = page.getByRole("textbox", { name: /Destination|Rule/ });

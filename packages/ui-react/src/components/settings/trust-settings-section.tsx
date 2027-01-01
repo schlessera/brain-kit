@@ -887,7 +887,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                     node;
                 }}
                 reach
-                block={false}
+                center
                 disabled={
                   !canMutate ||
                   busy ||
