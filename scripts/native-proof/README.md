@@ -512,6 +512,16 @@ loop2429. It owns a fully allocated 1 GiB brain store and a separate sparse
 `quota enable --simple`. It then runs `reference-pool.native.ts` against the
 real manager with 256 MiB combined and 32 MiB per-operation limits.
 
+Each shard records the synchronized baseline and every final pool status,
+including the allocation counters and root counts from the same observation.
+After all roots are reclaimed and reservations are clear, a charge more than
+4 MiB above baseline gets at most 20 further measurements, 250 ms apart,
+as in the efficiency case. No release is repeated. A refusal, missing
+accounting, a different pool or outstanding work fails immediately. The
+final charge must be within 4 MiB of the original baseline in either direction.
+The merged report labels each row with its shard and keeps one final summary
+from the core shard. Each shard retains its own full report.
+
 The cases cover empty, metadata-heavy, noncompressible, compressed, sparse,
 inline, preallocated, hardlinked, reflinked, partially cloned, snapshotted,
 COW-edited and Git roots. They also cover write-time `EDQUOT`, concurrent
