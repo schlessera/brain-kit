@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
@@ -861,7 +861,7 @@ function Choices({
     const always = ALWAYS.has(value);
     const effect = always ? "Google account" : known ? undefined : "Google's words";
     buttons.push(
-      <Button
+      <OptionalActionButton
         key={`${i}-${value}`}
         label={known ? text : revealInvisibles(text)}
         ariaLabel={[known ? text : accessibleName(text), effect].filter(Boolean).join(", ")}
@@ -891,7 +891,7 @@ function Choices({
           style={{ display: "flex", flexDirection: "column", gap: 4 }}
           data-google-session-choice=""
         >
-          <Button
+          <OptionalActionButton
             label="Allow for this session"
             ariaLabel="Allow for this session, Brain"
             ariaDescribedBy={sessionNote}

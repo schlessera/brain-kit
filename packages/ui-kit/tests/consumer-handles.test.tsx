@@ -97,11 +97,16 @@ test("StatusIndicator hands its trigger to triggerRef, and null while the slot i
   ).toBe(true);
 });
 
-test("Button hands its element to buttonRef", () => {
-  const ref = createRef<HTMLDivElement>();
-  render(<Button label="Compare drafts" tone="ghost" onClick={noop} buttonRef={ref} />);
+test("Button hands its native button element to both ref and buttonRef", () => {
+  const ref = createRef<HTMLButtonElement>();
+  const legacyRef = createRef<HTMLButtonElement>();
+  render(
+    <Button label="Compare drafts" tone="ghost" onClick={noop} ref={ref} buttonRef={legacyRef} />,
+  );
+  const button = host.querySelector("button");
+  expect(ref.current !== null && ref.current === button, "FORWARDED_REF_IS_THE_BUTTON").toBe(true);
   expect(
-    ref.current !== null && ref.current === host.querySelector('[role="button"]'),
+    legacyRef.current !== null && legacyRef.current === button,
     "BUTTON_REF_IS_THE_BUTTON",
   ).toBe(true);
 });

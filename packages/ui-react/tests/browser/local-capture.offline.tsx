@@ -25,6 +25,7 @@ import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { LocalCaptureScreen } from "../../src/components/connectivity/local-capture-screen.js";
 import {
   detectLocalCaptureSupport,
   startLocalCapture,
@@ -668,4 +669,123 @@ test("a recorder that fails to start reaches no sink and leaves no microphone op
     gum.streams[0]!.getTracks().map((t) => t.readyState),
     "the stream was released",
   ).toEqual(["ended"]);
+});
+
+test("LocalCaptureScreen returns focus to Record on this device after track-end and mic denial without stealing moved focus", async (ctx) => {
+  const gum = { calls: 0, streams: [] as MediaStream[] };
+  let denyNext = false;
+  let holdOpening: (() => void) | null = null;
+  const originalGum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  const spy = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockImplementation(async (c) => {
+    gum.calls++;
+    if (holdOpening) {
+      await new Promise<void>((resolve) => {
+        const done = holdOpening!;
+        holdOpening = () => {
+          done();
+          resolve();
+        };
+      });
+    }
+    if (denyNext) {
+      throw new DOMException("Permission denied", "NotAllowedError");
+    }
+    const stream = await originalGum(c);
+    gum.streams.push(stream);
+    return stream;
+  });
+
+  const sink = new TestSink();
+  const root = createBrainUiRoot({
+    storage: null,
+    localCapture: { durable: false, timesliceMs: 200, sink: () => sink },
+  });
+  Object.assign(root, {
+    unassignedRecordings: {
+      list: async () => [],
+      recover: async () => ({}),
+      budget: async () => ({ bytes: 10_000_000 }),
+      subscribe: () => () => {},
+      onEvent: () => () => {},
+      stop: async () => {},
+      dispose: () => {},
+    },
+    partitions: { sizes: async () => [] },
+  });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const renderer = createRoot(host);
+  try {
+    flushSync(() =>
+      renderer.render(
+        <BrainUiProvider root={root}>
+          <LocalCaptureScreen reachable onContinue={() => {}} />
+        </BrainUiProvider>,
+      ),
+    );
+    const recordBtn = () =>
+      page
+        .elementLocator(host)
+        .getByRole("button", { name: "Record on this device", exact: true })
+        .element() as HTMLButtonElement;
+    const continueBtn = () =>
+      page
+        .elementLocator(host)
+        .getByRole("button", { name: "Continue", exact: true })
+        .element() as HTMLButtonElement;
+
+    await expect.poll(() => recordBtn().disabled).toBe(false);
+
+    // 1) Track-end while focused inside the recording sheet returns focus to Record.
+    recordBtn().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => root.stores.voice.getState().local).toBe("recording");
+    await expect
+      .poll(() => document.activeElement?.getAttribute("aria-label"))
+      .toBe("Stop and save");
+    ctx.signal.throwIfAborted();
+    for (const track of gum.streams[0]!.getTracks()) track.stop();
+    await expect.poll(() => root.stores.voice.getState().local).toBe("idle");
+    await expect
+      .poll(() => document.activeElement, {
+        message: "track-end returns focus to enabled Record button",
+      })
+      .toBe(recordBtn());
+
+    // 2) Mic denial after activating Record returns focus to Record.
+    denyNext = true;
+    recordBtn().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => root.stores.voice.getState().localNotice).toBe("denied");
+    await expect
+      .poll(() => document.activeElement, {
+        message: "mic denial returns focus to Record button",
+      })
+      .toBe(recordBtn());
+
+    // 3) Moving focus to Continue while opening is in flight must not be stolen on denial.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    holdOpening = () => {};
+    spy.mockImplementationOnce(async () => {
+      await gate;
+      throw new DOMException("Permission denied", "NotAllowedError");
+    });
+    recordBtn().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => root.stores.voice.getState().local).toBe("opening");
+    continueBtn().focus();
+    expect(document.activeElement).toBe(continueBtn());
+    release();
+    await expect.poll(() => root.stores.voice.getState().local).toBe("idle");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement, "moved focus on Continue is never stolen").toBe(continueBtn());
+  } finally {
+    spy.mockRestore();
+    flushSync(() => renderer.unmount());
+    root.dispose();
+    host.remove();
+  }
 });

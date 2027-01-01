@@ -2321,7 +2321,9 @@ describe("a failed End leaves the grant live and its End ready to press again (#
               ? within(at)
                   .queryAllByRole("button", { name: END })
                   .map((el) =>
-                    el.getAttribute("aria-disabled") === "true" ? "disabled" : "enabled",
+                    el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
+                      ? "disabled"
+                      : "enabled",
                   )
               : [],
             shown: at?.querySelector("[data-google-grant-ended]")?.textContent ?? null,
@@ -2433,7 +2435,11 @@ describe("the grant list's other answers from the host (#5384)", () => {
     at
       ? within(at)
           .queryAllByRole("button", { name: /^End this chat's grant for / })
-          .map((el) => (el.getAttribute("aria-disabled") === "true" ? "disabled" : "enabled"))
+          .map((el) =>
+            el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true"
+              ? "disabled"
+              : "enabled",
+          )
       : [];
   type Standing = {
     list: boolean;

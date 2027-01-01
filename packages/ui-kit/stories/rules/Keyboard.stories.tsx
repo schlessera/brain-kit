@@ -6,6 +6,7 @@ import { Composer } from "../../src/chrome/Composer.js";
 import { TabBar } from "../../src/chrome/TabBar.js";
 import { ActionCard } from "../../src/decisions/ActionCard.js";
 import { SideRail } from "../../src/desktop/SideRail.js";
+import { DecorativeButtonVisual } from "../../src/internal/button-visual.js";
 import { Button } from "../../src/primitives/Button.js";
 import type { IconName } from "../../src/primitives/Icon.js";
 import { Toggle } from "../../src/primitives/Toggle.js";
@@ -251,7 +252,7 @@ export const NothingIsReachableWithoutAHandler = meta.story({
     <div
       style={{ display: "flex", flexDirection: "column", gap: 14, width: "100%", maxWidth: 420 }}
     >
-      <Button label="Approve this edit" effect="enqueue" tone="affirm" />
+      <DecorativeButtonVisual label="Approve this edit" effect="enqueue" tone="affirm" />
       <Toggle />
       <ChoiceOption title="omens/day-3651-eagle.md" selected mono mark />
       <FilterRow items={["All", "Waiting"].map((label) => ({ label }))} active={0} mono />
@@ -266,7 +267,9 @@ export const NothingIsReachableWithoutAHandler = meta.story({
     </div>
   ),
   play: async ({ canvasElement, userEvent }) => {
-    await expect(canvasElement.querySelectorAll("[tabindex]")).toHaveLength(0);
+    await expect(
+      canvasElement.querySelectorAll("button, [role='button'], [tabindex]"),
+    ).toHaveLength(0);
     await expect(canvasElement.querySelectorAll(".bk-control, .bk-row, .bk-switch")).toHaveLength(
       0,
     );

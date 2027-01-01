@@ -490,10 +490,7 @@ export const EditRefused = meta.story({
     await expect(field()).toHaveValue(`${pendingFollowUps[0]!.text} At dawn.`);
     // Emptied, it cannot be saved: the row says what can be done instead.
     await userEvent.clear(field());
-    await expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    await expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     await expect(document.querySelector("[data-pending-note]")).toHaveTextContent(
       "A message needs some text. Delete it if you no longer want it.",
     );

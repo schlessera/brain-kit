@@ -192,7 +192,7 @@ describe("DevicesAgentsTab", () => {
     expect(page.getByRole("alertdialog")).toBeTruthy();
     expect(page.getByText("This is the only time you will see this value.")).toBeTruthy();
     expect(page.getByText("one-time-secret-value")).toBeTruthy();
-    expect(page.getByRole("button", { name: "Done" }).getAttribute("aria-disabled")).toBe("true");
+    expect(page.getByRole("button", { name: "Done" }).hasAttribute("disabled")).toBe(true);
     const escape = new KeyboardEvent("keydown", {
       key: "Escape",
       bubbles: true,
@@ -525,9 +525,7 @@ describe("LoginForm", () => {
     expect(both.getByRole("heading", { name: "Example brain" })).toBeTruthy();
     expect(both.getByText("Use your passkey or enter the password.")).toBeTruthy();
     // No password typed: sign-in is dimmed and inert, the passkey route is live.
-    expect(both.getByRole("button", { name: "Sign in" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(both.getByRole("button", { name: "Sign in" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(both.getByRole("button", { name: "Sign in" }));
     expect(onPassword).not.toHaveBeenCalled();
     fireEvent.click(both.getByRole("button", { name: "Sign in with a passkey" }));
@@ -572,8 +570,8 @@ describe("LoginForm", () => {
     expect(only.queryByPlaceholderText("Password")).toBeNull();
     expect(only.getByText("Sign in with your passkey.")).toBeTruthy();
     expect(
-      only.getByRole("button", { name: "Sign in with a passkey" }).getAttribute("aria-disabled"),
-    ).toBe("true");
+      only.getByRole("button", { name: "Sign in with a passkey" }).hasAttribute("disabled"),
+    ).toBe(true);
     only.unmount();
 
     const none = render(
@@ -706,11 +704,11 @@ describe("WebSearchChain", () => {
         {...h}
       />,
     );
-    expect(busy.getByRole("button", { name: "Save" }).getAttribute("aria-disabled")).toBe("true");
-    expect(busy.getByRole("button", { name: "Clear" }).getAttribute("aria-disabled")).toBe("true");
+    expect(busy.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
+    expect(busy.getByRole("button", { name: "Clear" }).hasAttribute("disabled")).toBe(true);
     expect(
-      busy.getByRole("button", { name: "Use the chain instead" }).getAttribute("aria-disabled"),
-    ).toBe("true");
+      busy.getByRole("button", { name: "Use the chain instead" }).hasAttribute("disabled"),
+    ).toBe(true);
     busy.unmount();
   });
 });
@@ -818,9 +816,9 @@ describe("PasskeyList", () => {
         {...h}
       />,
     );
-    expect(
-      view.getByRole("button", { name: "Adding a passkey…" }).getAttribute("aria-disabled"),
-    ).toBe("true");
+    expect(view.getByRole("button", { name: "Adding a passkey…" }).hasAttribute("disabled")).toBe(
+      true,
+    );
     expect(view.getByText("other.example")).toBeTruthy();
     expect(view.getByText("synced")).toBeTruthy();
     expect(view.queryByText("brain.local")).toBeNull();
@@ -887,9 +885,7 @@ describe("SkillsList and SkillEditor", () => {
     fireEvent.click(view.getByRole("button", { name: "Create" }));
     expect(h.onCreate).toHaveBeenCalledTimes(1);
     // Install needs a source: the button is inert until one is typed.
-    expect(view.getByRole("button", { name: "Install" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(view.getByRole("button", { name: "Install" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Edit beta SKILL.md" }));
     expect(h.onOpen).toHaveBeenLastCalledWith(skills[1]);
     fireEvent.click(view.getByRole("switch", { name: "Enable beta on all backends" }));
@@ -919,10 +915,8 @@ describe("SkillsList and SkillEditor", () => {
     expect(
       (busy.getByRole("button", { name: "Edit alpha SKILL.md" }) as HTMLButtonElement).disabled,
     ).toBe(true);
-    expect(busy.getByRole("button", { name: "Install" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
-    expect(busy.getByRole("button", { name: "Create" }).getAttribute("aria-disabled")).toBe("true");
+    expect(busy.getByRole("button", { name: "Install" }).hasAttribute("disabled")).toBe(true);
+    expect(busy.getByRole("button", { name: "Create" }).hasAttribute("disabled")).toBe(true);
     busy.unmount();
 
     const empty = render(
@@ -1003,9 +997,7 @@ describe("SkillsList and SkillEditor", () => {
       />,
     );
     expect(saving.getByText("New skill")).toBeTruthy();
-    expect(saving.getByRole("button", { name: "Saving…" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(saving.getByRole("button", { name: "Saving…" }).hasAttribute("disabled")).toBe(true);
     saving.unmount();
   });
 });
@@ -1038,7 +1030,7 @@ describe("AddForm", () => {
         {...h}
       />,
     );
-    expect(empty.getByRole("button", { name: "Add" }).getAttribute("aria-disabled")).toBe("true");
+    expect(empty.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(true);
     expect(empty.container.querySelector('option[value="talk"]')).not.toBeNull();
     changeControlledInput(
       empty.getByPlaceholderText("What do you want to remember?") as HTMLTextAreaElement,
@@ -1082,9 +1074,7 @@ describe("AddForm", () => {
         {...h}
       />,
     );
-    expect(saving.getByRole("button", { name: "Saving…" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(saving.getByRole("button", { name: "Saving…" }).hasAttribute("disabled")).toBe(true);
     saving.unmount();
   });
 
@@ -1127,9 +1117,7 @@ describe("AddForm", () => {
         {...h}
       />,
     );
-    expect(indexing.getByRole("button", { name: "Indexing…" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(indexing.getByRole("button", { name: "Indexing…" }).hasAttribute("disabled")).toBe(true);
     indexing.unmount();
 
     const indexed = render(
@@ -1295,8 +1283,8 @@ describe("settings views", () => {
     expect(view.getByText("This device")).toBeTruthy();
     expect(view.getByText("Agent")).toBeTruthy();
     expect(
-      view.getByRole("button", { name: "Create agent credential" }).getAttribute("aria-disabled"),
-    ).toBe("true");
+      view.getByRole("button", { name: "Create agent credential" }).hasAttribute("disabled"),
+    ).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Revoke Build agent" }));
     expect(h.onRevoke).toHaveBeenCalledWith("agent");
     changeControlledInput(view.getByLabelText("Label") as HTMLInputElement, "Deploy agent");
@@ -1373,9 +1361,7 @@ describe("settings views", () => {
     expect(waiting.getByRole("link", { name: /Open verification page/ }).getAttribute("href")).toBe(
       "https://example.invalid/device",
     );
-    expect(waiting.getByRole("button", { name: "Connect" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(waiting.getByRole("button", { name: "Connect" }).hasAttribute("disabled")).toBe(true);
     fireEvent.click(waiting.getByRole("button", { name: "Cancel" }));
     expect(h.onCancelFlow).toHaveBeenCalledTimes(1);
     waiting.unmount();
@@ -1554,9 +1540,7 @@ describe("ModelsCatalogView", () => {
     expect(empty.getByText("No models available.")).toBeTruthy();
     expect(empty.getByText(/Discovery is disabled/)).toBeTruthy();
     expect(empty.getByRole("alert").textContent).toContain("save failed");
-    expect(empty.getByRole("button", { name: "Refreshing…" }).getAttribute("aria-disabled")).toBe(
-      "true",
-    );
+    expect(empty.getByRole("button", { name: "Refreshing…" }).hasAttribute("disabled")).toBe(true);
     empty.unmount();
   });
 });

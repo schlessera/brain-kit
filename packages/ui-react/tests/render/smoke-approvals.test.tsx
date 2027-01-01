@@ -33,6 +33,18 @@ import { ApprovalCard, approvalOutcome } from "../../src/components/activity/app
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { activeChat } from "../../src/stores/chat-store.js";
+
+function pressKey(target: HTMLElement, init: KeyboardEventInit) {
+  const allowed = fireEvent.keyDown(target, init);
+  if (
+    allowed &&
+    (init.key === "Enter" || init.key === " ") &&
+    target.tagName === "BUTTON" &&
+    !(target as HTMLButtonElement).disabled
+  ) {
+    fireEvent.click(target);
+  }
+}
 import { timedSpans as recordedTimedSpans } from "../lane-fixtures.js";
 import { recordedLanes as actualRecordedLanes } from "../../src/components/activity/run-lanes.js";
 import { laneStart as recordedLaneStart } from "../lane-fixtures.js";
@@ -221,7 +233,7 @@ describe("approval cards follow rememberability (#147)", () => {
         // Exercise the real kit Button's Enter/Space handler, or the card's
         // single-key handler. A closed socket refuses at the shared WS send.
         socket.readyState = 3;
-        fireEvent.keyDown(pressed, { key });
+        pressKey(pressed, { key });
         expect(
           document.activeElement?.id,
           "a refused Actions decision retains the original focus",
@@ -230,7 +242,7 @@ describe("approval cards follow rememberability (#147)", () => {
         expect(approvals()).toEqual([]);
         expect(page.container.querySelectorAll("[data-approval-card]")).toHaveLength(2);
         expect(pressed.isConnected).toBe(true);
-        expect(pressed.getAttribute("aria-disabled")).not.toBe("true");
+        expect(pressed.hasAttribute("disabled")).toBe(false);
         // The open run's evidence rail mounts the receipt whenever setReceipt runs,
         // so a regression that sets it before the send guard fails here (#5365).
         expect(
@@ -243,7 +255,7 @@ describe("approval cards follow rememberability (#147)", () => {
         ).not.toContain(receiptText);
 
         socket.readyState = 1;
-        fireEvent.keyDown(pressed, { key });
+        pressKey(pressed, { key });
         await act(flushPromises);
         expect(approvals()).toEqual([
           approved
@@ -334,7 +346,7 @@ describe("approval cards follow rememberability (#147)", () => {
           cards[1]!.id = "approval-next";
           pressed.focus();
           socket.readyState = 3;
-          fireEvent.keyDown(pressed, { key });
+          pressKey(pressed, { key });
           expect(document.activeElement?.id, `refused ${kind} ${label} retains focus`).toBe(
             "approval-choice",
           );
@@ -345,7 +357,7 @@ describe("approval cards follow rememberability (#147)", () => {
           expect(approvals(), `refused ${kind} ${label} sends nothing`).toEqual([]);
           expect(page.container.querySelectorAll("[data-approval-card]")).toHaveLength(2);
           expect(pressed.isConnected).toBe(true);
-          expect(pressed.getAttribute("aria-disabled")).not.toBe("true");
+          expect(pressed.hasAttribute("disabled")).toBe(false);
           expect(evidence.textContent, `refused ${kind} ${label} prints no receipt`).not.toContain(
             "Last decision",
           );
@@ -355,7 +367,7 @@ describe("approval cards follow rememberability (#147)", () => {
           ).not.toContain(receiptText);
 
           socket.readyState = 1;
-          fireEvent.keyDown(pressed, { key });
+          pressKey(pressed, { key });
           await act(flushPromises);
           expect(approvals(), `accepted ${kind} ${label} sends one frame`).toEqual([
             approved
@@ -496,7 +508,7 @@ describe("approval cards follow rememberability (#147)", () => {
         cards[1]!.id = "network-next";
         pressed.focus();
         socket.readyState = 3;
-        fireEvent.keyDown(pressed, { key });
+        pressKey(pressed, { key });
         expect(document.activeElement?.id, `refused network ${label} retains focus`).toBe(
           "network-choice",
         );
@@ -504,7 +516,7 @@ describe("approval cards follow rememberability (#147)", () => {
           "Sending…",
         );
         expect(cards[0]!.textContent).toContain("Live approval");
-        expect(pressed.getAttribute("aria-disabled")).not.toBe("true");
+        expect(pressed.hasAttribute("disabled")).toBe(false);
         expect(approvals(), `refused network ${label} sends nothing`).toEqual([]);
         expect(
           evidence.textContent,
@@ -516,7 +528,7 @@ describe("approval cards follow rememberability (#147)", () => {
         ).not.toContain(hostReceipt);
 
         socket.readyState = 1;
-        fireEvent.keyDown(pressed, { key });
+        pressKey(pressed, { key });
         await act(flushPromises);
         const expected = [
           approved
@@ -542,7 +554,7 @@ describe("approval cards follow rememberability (#147)", () => {
         expect(page.container.querySelectorAll("[data-approval-card]")).toHaveLength(2);
         expect(cards[0]!.textContent).toContain("Sending…");
         expect(cards[0]!.textContent).toContain("waiting on host");
-        if (control) expect(pressed.getAttribute("aria-disabled")).toBe("true");
+        if (control) expect(pressed.hasAttribute("disabled")).toBe(true);
         // Host owns the terminal receipt: Run evidence shows nothing until tool_resolution arrives (#5365).
         expect(
           evidence.textContent,
@@ -554,7 +566,7 @@ describe("approval cards follow rememberability (#147)", () => {
         ).not.toContain(hostReceipt);
         // Neither the disabled control nor its card shortcut resends while the
         // host owns the pending decision. Focus remains on the next card.
-        fireEvent.keyDown(pressed, { key });
+        pressKey(pressed, { key });
         fireEvent.keyDown(cards[0]!, { key: "a" });
         fireEvent.keyDown(cards[0]!, { key: "d" });
         expect(approvals()).toEqual(expected);
@@ -607,7 +619,7 @@ describe("approval cards follow rememberability (#147)", () => {
       const pressed = page.getByRole("button", { name: "Allow once" });
       pressed.id = "no-frame-choice";
       pressed.focus();
-      fireEvent.keyDown(pressed, { key: "Enter" });
+      pressKey(pressed, { key: "Enter" });
       expect(document.activeElement?.id, "a no-frame decision retains focus").toBe(
         "no-frame-choice",
       );
@@ -615,7 +627,7 @@ describe("approval cards follow rememberability (#147)", () => {
       expect(page.container.querySelectorAll("[data-approval-card]")).toHaveLength(1);
       expect(page.getByText("Live approval")).toBeTruthy();
       expect(page.queryByText("Sending…")).toBeNull();
-      expect(pressed.getAttribute("aria-disabled")).not.toBe("true");
+      expect(pressed.hasAttribute("disabled")).toBe(false);
     } finally {
       done();
     }
@@ -632,19 +644,19 @@ describe("approval cards follow rememberability (#147)", () => {
   for (const [label, control, frame, status] of [
     [
       "Allow",
-      "[data-kit-approval-actions] [role=button]:nth-child(1)",
+      "[data-kit-approval-actions] :is(button, [role=button]):nth-child(1)",
       { type: "tool_approval", toolUseId: "t1", channel: "card" },
       "approved",
     ],
     [
       "Deny",
-      "[data-kit-approval-actions] [role=button]:nth-child(2)",
+      "[data-kit-approval-actions] :is(button, [role=button]):nth-child(2)",
       { type: "tool_denial", toolUseId: "t1", message: "Denied by user", channel: "card" },
       "denied",
     ],
     [
       "Allow for this chat",
-      "[data-kit-approval-always] [role=button]",
+      "[data-kit-approval-always] :is(button, [role=button])",
       { type: "tool_approval", toolUseId: "t1", forSession: true, channel: "card" },
       "approved",
     ],
@@ -3294,7 +3306,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
             named("the fallback is the kit's unreadable card"),
           ).not.toBeNull();
           expect(
-            [...cards[0]!.querySelectorAll('[role="button"]')].map(
+            [...cards[0]!.querySelectorAll('button, [role="button"]')].map(
               (b) => b.getAttribute("aria-label") ?? b.textContent,
             ),
             named("the fallback offers only Don't allow"),
@@ -3387,7 +3399,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         }
         // A click, or the key on the control itself, so the kit Button's own handler runs (#5289).
         const press = () =>
-          row.key ? fireEvent.keyDown(pressed, { key: row.key }) : fireEvent.click(pressed);
+          row.key ? pressKey(pressed, { key: row.key }) : fireEvent.click(pressed);
         const evidence = () =>
           page!.container.querySelector<HTMLElement>('aside[aria-label="Run evidence"]')
             ?.textContent ?? null;
@@ -4289,7 +4301,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           ).toBeNull();
           // The fallback is the kit's unreadable card (#5483), which may print its deny key after the label.
           expect(
-            [...own()!.querySelectorAll('[role="button"]')].map(
+            [...own()!.querySelectorAll('button, [role="button"]')].map(
               (b) => b.getAttribute("aria-label") ?? b.textContent,
             ),
             named("the fallback offers only Don't allow"),
@@ -4308,7 +4320,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         card.next().id = "google-next";
         // A click, or the key on the control itself, so the kit Button's own handler runs (#5289).
         const press = () =>
-          row.key ? fireEvent.keyDown(pressed, { key: row.key }) : fireEvent.click(pressed);
+          row.key ? pressKey(pressed, { key: row.key }) : fireEvent.click(pressed);
 
         // 2. The socket closes: the shared WS send refuses every frame.
         card.socket.readyState = 3;

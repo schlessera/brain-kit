@@ -470,7 +470,7 @@ for (const [width, height] of [
       0,
     );
     const before = document.activeElement;
-    await userEvent.click(notice()!.querySelector<HTMLElement>('[role="button"]')!);
+    await userEvent.click(notice()!.querySelector<HTMLElement>('button, [role="button"]')!);
     await expect.poll(notice).toBeNull();
     expect(document.activeElement, "focus moved on, not lost").not.toBe(document.body);
     expect(document.activeElement, "and no soft keyboard").not.toBe(composer());

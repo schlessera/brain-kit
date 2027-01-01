@@ -155,7 +155,7 @@ function OverrideWarning({
             label="Use the chain instead"
             tone="ghost"
             size="sm"
-            block={false}
+            center
             disabled={busy}
             onClick={onClear}
           />

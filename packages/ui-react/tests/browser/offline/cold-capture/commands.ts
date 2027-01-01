@@ -474,8 +474,8 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         );
         const local = page.getByRole("button", { name: "Record without signing in" });
         assert.equal(
-          await local.getAttribute("aria-disabled"),
-          "true",
+          await local.isDisabled(),
+          true,
           "local entry is disabled while same-account restoration is pending",
         );
         await local.evaluate((el) => (el as HTMLElement).click());
@@ -570,10 +570,8 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         "startup recovery exposes no unrepaired playback controls",
       );
       assert.equal(
-        await page
-          .getByRole("button", { name: "Record on this device", exact: true })
-          .getAttribute("aria-disabled"),
-        "true",
+        await page.getByRole("button", { name: "Record on this device", exact: true }).isDisabled(),
+        true,
         "capture waits for startup recovery",
       );
       await context.setOffline(false);
@@ -581,8 +579,8 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       await page.getByText("Your server is back.", { exact: true }).waitFor();
       const proceed = page.getByRole("button", { name: "Continue", exact: true });
       assert.equal(
-        await proceed.getAttribute("aria-disabled"),
-        "true",
+        await proceed.isDisabled(),
+        true,
         "Continue waits for successful startup recovery",
       );
       await proceed.evaluate((el) => (el as HTMLElement).click());

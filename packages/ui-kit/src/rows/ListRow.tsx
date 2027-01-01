@@ -1,6 +1,6 @@
 import { useId, type CSSProperties, type KeyboardEvent } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { DecorativeButtonVisual } from "../internal/button-visual.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Toggle } from "../primitives/Toggle.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -198,7 +198,9 @@ function StandardRow(p: ListRowProps) {
       {p.toggle !== undefined ? (
         <Toggle on={p.toggle === true} tone={p.toggleTone || "amber"} labelledBy={titleId} />
       ) : null}
-      {p.actionLabel ? <Button label={p.actionLabel} tone="ghost" size="sm" block={false} /> : null}
+      {p.actionLabel ? (
+        <DecorativeButtonVisual label={p.actionLabel} tone="ghost" size="sm" block={false} />
+      ) : null}
       {p.chevron === true ? <Icon icon="next" size={16} color={color.inkMute} /> : null}
     </div>
   );

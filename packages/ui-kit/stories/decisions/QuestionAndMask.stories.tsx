@@ -444,7 +444,7 @@ export const ListNoSkipFlags = meta.story({
     const submit = canvas.getByRole("button", { name: "5 left to answer" });
     // Dimmed in meaning, not in the DOM: announced, focusable, tappable.
     await expect(submit).toHaveAttribute("aria-disabled", "true");
-    await expect(submit).toHaveAttribute("tabindex", "0");
+    await expect(submit.tabIndex).toBe(0);
     await expect(getComputedStyle(submit).opacity).toBe("1");
     await userEvent.click(submit);
     // Never a silent no-op: it sent nothing, and it said why.
@@ -995,7 +995,7 @@ export const MultiQuestionLongest = meta.story({
     );
     await groupFits(canvasElement);
     const controls = canvasElement.querySelectorAll<HTMLElement>(
-      '[role="radio"], [role="checkbox"], [role="button"]',
+      '[role="radio"], [role="checkbox"], button, [role="button"]',
     );
     await expect(controls).toHaveLength(22);
     for (const control of controls)

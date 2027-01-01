@@ -162,7 +162,8 @@ export const Unsent = meta.story({
       alert.getBoundingClientRect().top,
       "under Don't allow, where the press was",
     ).toBeGreaterThanOrEqual(deny.getBoundingClientRect().bottom);
-    await expect(deny.getAttribute("aria-disabled"), "and Don't allow stays pressable").toBeNull();
+    await expect(deny, "and Don't allow stays pressable").not.toBeDisabled();
+    await expect(deny.getAttribute("aria-disabled")).toBeNull();
     await refusesOnly(canvasElement, args.onDeny, userEvent);
   },
 });

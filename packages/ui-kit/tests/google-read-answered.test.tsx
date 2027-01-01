@@ -208,10 +208,9 @@ describe("the answered line", () => {
         onEndGrant={() => {}}
       />,
     );
-    expect(
-      endControls(ending)[0]!.getAttribute("aria-disabled"),
-      "an end on its way is inert",
-    ).toBe("true");
+    expect(endControls(ending)[0]!.hasAttribute("disabled"), "an end on its way is inert").toBe(
+      true,
+    );
     const noHandler = draw(
       <GoogleReadAnsweredLine
         entries={[answeredThread]}

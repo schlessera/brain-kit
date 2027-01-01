@@ -14,7 +14,7 @@ let host: HTMLDivElement | undefined;
 let previousTheme: string | undefined;
 let previousViewport: { width: number; height: number } | undefined;
 
-async function mount(theme: string, props: ButtonProps = {}) {
+async function mount(theme: string, props: Partial<ButtonProps> = {}) {
   previousTheme = document.documentElement.dataset.theme;
   previousViewport = { width: innerWidth, height: innerHeight };
   document.documentElement.dataset.theme = theme;
@@ -23,10 +23,15 @@ async function mount(theme: string, props: ButtonProps = {}) {
   host.style.cssText = "padding:24px;width:320px";
   document.body.append(host);
   root = createRoot(host);
-  flushSync(() =>
-    root!.render(createElement(Button, { label: "Sail for Ithaca", size: "sm", ...props })),
-  );
-  const button = host.firstElementChild as HTMLElement;
+  const buttonProps = {
+    label: "Sail for Ithaca",
+    size: "sm",
+    onClick: vi.fn(),
+    ...props,
+  } as ButtonProps;
+  flushSync(() => root!.render(createElement(Button, buttonProps)));
+  const button = host.firstElementChild as HTMLButtonElement;
+  expect(button.tagName).toBe("BUTTON");
   expect(button.textContent).toBe("Sail for Ithaca");
   expect(button.getBoundingClientRect().width).toBeGreaterThan(0);
   return button;
@@ -102,37 +107,29 @@ for (const theme of ["dark", "light"]) {
       expect(getComputedStyle(button).filter).toBe("none");
     });
 
-    for (const state of ["decorative", "disabled"] as const) {
-      test(`shared Button inert paint: ${theme} ${tone} ${state}`, async () => {
-        const click = vi.fn();
-        const button = await mount(theme, {
-          tone,
-          onClick: state === "disabled" ? click : undefined,
-          disabled: state === "disabled",
-        });
-        const rest = expectedPaint(tone, false);
-        expect(paint(button)).toEqual(rest);
-        // Disabled hit testing targets its host; hovering it still sends a real mouse.
-        await userEvent.hover(state === "disabled" ? host! : button);
-        expect(paint(button), "inert Button hover keeps rest paint").toEqual(rest);
-        button.click();
-        button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-        expect(click).not.toHaveBeenCalled();
-        if (state === "disabled") {
-          expect(button.getAttribute("aria-disabled")).toBe("true");
-          expect(button.tabIndex).toBe(-1);
-          expect(getComputedStyle(button).opacity).toBe("0.45");
-          expect(getComputedStyle(button).pointerEvents).toBe("none");
-        } else {
-          expect(button.getAttribute("role")).toBeNull();
-          expect(button.getAttribute("tabindex")).toBeNull();
-          expect(button.className).toBe("");
-        }
-        expect(getComputedStyle(button).transform).toBe("none");
-        await userEvent.unhover(host!);
-        expect(paint(button), "inert Button leave keeps rest paint").toEqual(rest);
+    test(`shared Button inert paint: ${theme} ${tone} disabled`, async () => {
+      const click = vi.fn();
+      const button = await mount(theme, {
+        tone,
+        onClick: click,
+        disabled: true,
       });
-    }
+      const rest = expectedPaint(tone, false);
+      expect(paint(button)).toEqual(rest);
+      // Disabled hit testing targets its host; hovering it still sends a real mouse.
+      await userEvent.hover(host!);
+      expect(paint(button), "inert Button hover keeps rest paint").toEqual(rest);
+      button.click();
+      button.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(click).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute("aria-disabled")).toBeNull();
+      expect(getComputedStyle(button).opacity).toBe("0.45");
+      expect(getComputedStyle(button).pointerEvents).toBe("none");
+      expect(getComputedStyle(button).transform).toBe("none");
+      await userEvent.unhover(host!);
+      expect(paint(button), "inert Button leave keeps rest paint").toEqual(rest);
+    });
   }
 
   test(`shared Button keyboard focus and activation: ${theme}`, async () => {
@@ -220,7 +217,7 @@ for (const theme of ["dark", "light"]) {
           ),
         ),
       );
-      expect(host!.querySelectorAll('[role="button"]')).toHaveLength(6);
+      expect(host!.querySelectorAll("button")).toHaveLength(6);
       await commands.buttonCapture(`${theme}-${width}`);
     });
   }

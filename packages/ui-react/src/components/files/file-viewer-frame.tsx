@@ -164,7 +164,7 @@ export function ViewerFailure({
       )}
       {retry && (
         <div className="mt-5 w-full laptop:w-fit">
-          <Button label="Try again" tone="ghost" size="md" block={false} reach onClick={onRetry} />
+          <Button label="Try again" tone="ghost" size="md" center reach onClick={onRetry} />
         </div>
       )}
     </div>

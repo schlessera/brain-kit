@@ -564,9 +564,10 @@ function mount(profile?: ChatProfileSlot) {
     });
   const openRow = (name: string) => press(rowButton(name));
   const detail = () => q("[data-policy-detail]");
-  const actions = () => qa("[data-policy-detail-actions] [role=button]");
+  const actions = () => qa("[data-policy-detail-actions] :is(button, [role=button])");
   const action = (text: string) => actions().find((b) => b.textContent === text) ?? null;
-  const enabled = (b: HTMLElement | null) => !!b && b.getAttribute("aria-disabled") !== "true";
+  const enabled = (b: HTMLElement | null) =>
+    !!b && !b.hasAttribute("disabled") && b.getAttribute("aria-disabled") !== "true";
   const back = () => press(q("[data-policy-back]"));
   const occurrences = () => qa("[data-occurrence]").map((o) => o.dataset.occurrence);
   /** Accept one input from its row's detail. */
@@ -2203,7 +2204,7 @@ const will = (p: ReturnType<typeof mount>) =>
     .qa("[data-policy-rule] [data-will]")
     .map((l) => `${l.dataset.will}: ${l.lastElementChild?.textContent}`);
 const save = (p: ReturnType<typeof mount>) =>
-  [...ruleScreen(p)!.querySelectorAll<HTMLElement>("[role=button]")].at(-1)!;
+  [...ruleScreen(p)!.querySelectorAll<HTMLElement>("button, [role=button]")].at(-1)!;
 const scopeOption = (p: ReturnType<typeof mount>, value: string) =>
   p.q(`[data-policy-rule] [role=radio][data-scope="${value}"]`)!;
 
@@ -2465,7 +2466,7 @@ test("an unconfirmed publication shows Rule not confirmed · Check, accepts noth
   expect(p.q("[data-policy-rule-unconfirmed]")!.textContent, "SAYS_NOTHING_WAS_ACCEPTED").toContain(
     "Nothing was accepted",
   );
-  expect(save(p).getAttribute("aria-disabled"), "NO_SECOND_SAVE").toBe("true");
+  expect(save(p).hasAttribute("disabled"), "NO_SECOND_SAVE").toBe(true);
   p.press(save(p));
   await flush();
   expect(
@@ -2774,7 +2775,7 @@ test("review: a scope changed while the first prepare is in flight is prepared o
     release();
     for (let i = 0; i < 4; i++) await flush();
     expect(rulePrepares().at(-1)!.future.scope, "THE_SELECTED_SCOPE_IS_PREPARED").toBeUndefined();
-    expect(save(p).getAttribute("aria-disabled"), "SAVE_COMES_BACK").toBeNull();
+    expect(save(p).hasAttribute("disabled"), "SAVE_COMES_BACK").toBe(false);
     expect(save(p).textContent).toBe("Save rule");
   } finally {
     root.api.safetyHostFuturePrepare = request;
@@ -2993,9 +2994,9 @@ test("review: a failed prepare is shown and can be prepared again", async () => 
       "will-not: Could not prepare this rule. Refresh evidence before trying again.",
     ]);
     expect(
-      [save(p).textContent, save(p).getAttribute("aria-disabled")],
+      [save(p).textContent, save(p).hasAttribute("disabled")],
       "IT_CAN_BE_ASKED_AGAIN",
-    ).toEqual(["Prepare again", null]);
+    ).toEqual(["Prepare again", false]);
     p.press(save(p));
     await flush();
     await flush();
@@ -5758,7 +5759,7 @@ test("a submitted rule without inputs cannot be saved again or undone before its
     await focusPanel();
     expect(p.row(HARBOR)?.textContent, "NO_EARLY_UNDO").not.toContain("Undo");
     p.openRow(HARBOR);
-    expect(p.action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+    expect(p.action("Saving rule…")?.hasAttribute("disabled")).toBe(true);
     p.back();
   } finally {
     release();

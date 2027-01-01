@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { DiffBlock } from "../primitives/DiffBlock.js";
@@ -188,7 +189,7 @@ export function ApprovalCardFrame(p: Omit<ApprovalCardProps, "target"> & { targe
         </div>
       ) : null}
       <div style={actions} data-kit-approval-actions>
-        <Button
+        <OptionalActionButton
           label={`${p.allowLabel || "Allow"}${p.shortcuts?.allow ? ` ${p.shortcuts.allow}` : ""}`}
           ariaLabel={
             p.shortcuts
@@ -202,7 +203,7 @@ export function ApprovalCardFrame(p: Omit<ApprovalCardProps, "target"> & { targe
           style={allowMount}
           onClick={p.onAllow}
         />
-        <Button
+        <OptionalActionButton
           label={`${p.denyLabel || "Deny"}${p.shortcuts ? ` ${p.shortcuts.deny}` : ""}`}
           ariaLabel={p.shortcuts ? p.denyLabel || "Deny" : undefined}
           tone="danger"

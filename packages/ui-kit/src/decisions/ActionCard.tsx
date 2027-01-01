@@ -1,5 +1,13 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useId, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { fromNestedControl } from "../internal/nested-control.js";
+import {
+  useId,
+  useRef,
+  type CSSProperties,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 
 import { Chip } from "../primitives/Chip.js";
 import {
@@ -321,8 +329,14 @@ export function ActionCard(p: ActionCardProps) {
   // role's keys are wired here; a/d/s belong to whatever renders the three
   // buttons, because a shortcut has to reach a specific action and this card
   // does not know which of its children is "allow".
+  function onClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || fromNestedControl(event)) return;
+    p.onClick?.();
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.defaultPrevented || fromNestedControl(event)) return;
     event.preventDefault();
     p.onClick?.();
   }
@@ -335,7 +349,7 @@ export function ActionCard(p: ActionCardProps) {
       className={act ? "bk-row" : undefined}
       role={act ? "button" : undefined}
       tabIndex={act ? 0 : undefined}
-      onClick={act ? p.onClick : undefined}
+      onClick={act ? onClick : undefined}
       onKeyDown={act ? onKeyDown : undefined}
     >
       <div style={head}>
