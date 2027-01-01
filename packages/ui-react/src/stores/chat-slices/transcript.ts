@@ -751,8 +751,49 @@ function holdsAnyCall(saved: ChatMessage, calls: ToolCall[]): boolean {
   );
 }
 
-const isClipped = (saved: ChatMessage) =>
-  /\n…\[\d+ (?:chars|tool calls) elided\]/.test(drawnText(saved));
+const isClipped = (saved: CutMessage) =>
+  !!saved.cutCalls || /\n…\[\d+ chars elided\]/.test(drawnText(saved));
+
+/** A row while it is reconciled. The host sends a long row with its first calls
+ * only, and a notice that counts the rest. That count is kept here meanwhile,
+ * so the notice is not compared, moved or cut as text of the reply. */
+type CutMessage = ChatMessage & { cutCalls?: number };
+
+function hideNotice(m: ChatMessage): CutMessage {
+  const notice = /^\n…\[(\d+) tool calls elided\](?:\n\n)?/;
+  for (const [at, part] of m.parts.entries()) {
+    const found = part.kind === "text" && part.text.match(notice);
+    if (!found) continue;
+    const rest = cutText(part, found[0].length);
+    return {
+      ...m,
+      parts: m.parts.toSpliced(at, 1, ...(rest.text ? [rest] : [])),
+      content: m.content.replace(found[0], ""),
+      cutCalls: Number(found[1]),
+    };
+  }
+  return m;
+}
+
+/** The notice stands where the calls were cut, below the last one drawn. What a
+ * running reply still writes goes below it. */
+function showNotice(m: CutMessage): ChatMessage {
+  if (!("cutCalls" in m)) return m;
+  const { cutCalls, ...row } = m;
+  if (!cutCalls) return row;
+  const text = `\n…[${cutCalls} tool calls elided]${row.isStreaming ? "\n\n" : ""}`;
+  const at = 1 + row.parts.findLastIndex((part) => part.kind === "tool");
+  const parts: MessagePart[] = row.parts.toSpliced(at, 0, { kind: "text", text });
+  const drawn = row.content === textIn(row.parts) ? textIn(parts) : row.content + text;
+  return { ...row, parts, content: drawn };
+}
+
+const withNotices = <T extends Pick<SessionChat, "messages">>(drawn: T): T => ({
+  ...drawn,
+  messages: drawn.messages.map(showNotice),
+});
+
+const hideNotices = (rows: ChatMessage[]): CutMessage[] => rows.map(hideNotice);
 
 /** A reply's text above and below a call it holds. */
 function textsAround(m: ChatMessage, id: string): [string, string] {
@@ -808,7 +849,7 @@ function missesCalls(
  * replay still see every message.
  */
 function keepDrawnMessages(
-  next: ChatMessage[],
+  next: CutMessage[],
   previous: Pick<SessionChat, "messages" | "isStreaming">,
   partial = true,
   kept: ChatMessage[] = [],
@@ -875,30 +916,21 @@ function keepDrawnMessages(
         const owner = replyTurnAt(next, i);
         if (owner && owner !== knownTurn) return received;
       }
-      const toolsElided = received.content.match(/\n…\[(\d+) tool calls elided\]$/);
-      const boundedTools = toolsElided && compatibleToolOrder(received.toolCalls, old.toolCalls);
-      const content = boundedTools
-        ? received.content.slice(0, toolsElided.index)
-        : received.content;
+      const boundedTools =
+        received.cutCalls !== undefined && compatibleToolOrder(received.toolCalls, old.toolCalls);
+      const { content } = received;
       const unclippedContent = keepUnclippedText(content, old.content)!;
-      const m: ChatMessage = {
+      const more = boundedTools
+        ? old.toolCalls.filter((t) => !received.toolCalls.some((n) => n.id === t.id))
+        : [];
+      const cutCalls = received.cutCalls && Math.max(0, received.cutCalls - more.length);
+      const m: CutMessage = {
         ...received,
+        cutCalls,
         content: unclippedContent,
         thinking: keepUnclippedText(received.thinking, old.thinking),
-        parts: restoreClippedParts(
-          received.parts.filter(
-            (part) => !boundedTools || part.kind !== "text" || part.text !== toolsElided![0],
-          ),
-          old,
-        ),
-        toolCalls: [
-          ...received.toolCalls,
-          ...(boundedTools
-            ? old.toolCalls
-                .filter((t) => !received.toolCalls.some((n) => n.id === t.id))
-                .map(retainOmittedApproval)
-            : []),
-        ].map((tool) => ({
+        parts: restoreClippedParts(received.parts, old),
+        toolCalls: [...received.toolCalls, ...more.map(retainOmittedApproval)].map((tool) => ({
           ...tool,
           output: keepUnclippedText(
             tool.output,
@@ -944,7 +976,7 @@ function keepDrawnMessages(
       // shared opening until the scoped status settles its turn. Tool/request
       // identities and a different proven turn still reject a replacement.
       const boundedContinuation =
-        !!boundedTools ||
+        boundedTools ||
         (clipped &&
           opening?.kind === "text" &&
           mine.length > 0 &&
@@ -973,7 +1005,7 @@ function keepDrawnMessages(
       if (!same || !sameTools) return m;
       if (live && i === tail) {
         streaming = true;
-        return mergeLive(old, m);
+        return { ...mergeLive(old, m), cutCalls };
       }
       if (
         (continuing &&
@@ -983,7 +1015,7 @@ function keepDrawnMessages(
           (boundedTools ||
             m.parts.some((p) => p.kind === "text" && /\n…\[\d+ chars elided\]$/.test(p.text))))
       ) {
-        return { ...mergeLive(old, m), isStreaming: false };
+        return { ...mergeLive(old, m), isStreaming: false, cutCalls };
       }
       return {
         ...m,
@@ -1063,16 +1095,18 @@ function keepDrawnMessages(
  * reader's view clear a tracker (D52 §4). The frames' turn stays for
  * correlation.
  */
-function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
+function mergeLive(old: ChatMessage, m: CutMessage): ChatMessage {
   const thinkingSize = (message: ChatMessage) =>
     message.parts.reduce((n, p) => n + (p.kind === "thinking" ? p.text.length : 0), 0);
   const moreThinking = thinkingSize(m) > thinkingSize(old);
   const unresolvedClip = m.parts.some(
     (p) => p.kind === "text" && /\n…\[\d+ chars elided\]$/.test(p.text),
   );
+  // A long row can come without the blocks below its cut calls. Its content
+  // still has their text, but nothing places it.
   const base =
     unresolvedClip ||
-    !includesDrawnText(drawnText(m), drawnText(old)) ||
+    !includesDrawnText(m.cutCalls === undefined ? drawnText(m) : textIn(m.parts), drawnText(old)) ||
     (drawnText(old).length === drawnText(m).length &&
       !moreThinking &&
       m.toolCalls.length <= old.toolCalls.length)
@@ -1347,7 +1381,7 @@ function savedText(
 const unclip = (part: MessagePart): MessagePart =>
   part.kind === "tool"
     ? part
-    : { ...part, text: part.text.replace(/\n…\[\d+ (?:chars|tool calls) elided\]$/, "") };
+    : { ...part, text: part.text.replace(/\n…\[\d+ chars elided\]$/, "") };
 
 /** What a saved step gained since it was drawn. */
 function grownStep(saved: ChatMessage, drawn: ChatMessage): ChatMessage {
@@ -1673,9 +1707,14 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
       mutateBuffer(key, (existing) => {
         const base = existing.historyPage;
         if (!base) return {};
+        const shown = replace ? hideNotices(existing.messages) : existing.messages;
         const next = replace
-          ? reconcilePage(messages, existing, base)
-          : [...messages, ...existing.messages];
+          ? reconcilePage(
+              hideNotices(messages),
+              { ...existing, messages: shown },
+              base,
+            ).map(showNotice)
+          : [...messages, ...shown];
         if (replace) {
           keepPageApprovals(next, existing.messages);
           revokeAttachmentUrls(existing.messages, next);
@@ -1708,18 +1747,22 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           };
         }
         const existing = state.buffers[key];
-        const base = existing
+        const received = hideNotices(messages);
+        const shown = existing && hideNotices(existing.messages);
+                const base = shown
           ? placeShells(
               {
                 messages: existing.historyPage
-                  ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
-                  : existing.messages,
+                  ? [...received.slice(0, existing.historyPage.startIndex), ...shown]
+                  : shown,
                 isStreaming: existing.isStreaming,
               },
-              messages,
+              received,
             )
           : null;
-        const drawn = base ? keepDrawnMessages(messages, base) : { messages, isStreaming: false };
+        const drawn = base
+          ? withNotices(keepDrawnMessages(received, base))
+          : { messages, isStreaming: false };
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
@@ -1751,7 +1794,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...networkState,
                 ...drawn,
                 historyPage,
-                replay: { base, received: messages },
+                replay: { base, received },
                 ...(existing?.carried ? { carried: existing.carried } : {}),
                 historyConfirmed: true as const,
               }
@@ -1781,15 +1824,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // kept back as still being written is not drawn twice. The answer
           // as it stands now (deltas since) is the live one.
           const { base, received } = existing.replay;
-          const now = existing.messages.at(-1);
+          const all = [...received, ...hideNotices(messages)];
+          const shown = hideNotices(existing.messages);
+          const now = shown.at(-1);
           const live = base.messages.at(-1);
-          const all = [...received, ...messages];
-          const current = placeShells(
+          const before =
             now && live && now.id === live.id
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
-              : base,
-            all,
-          );
+              : base;
+          const current = placeShells(before, all);
           // What earlier chunks reconciled stays as it is (#4747): only this
           // chunk's messages are reconciled, plus the earlier chunk's last
           // message when that chunk held it back as the live answer (it was
@@ -1801,8 +1844,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             boundary >= 0 &&
             base.isStreaming &&
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
-          const kept = existing.messages.slice(0, held ? boundary : received.length);
-          const drawn = keepDrawnMessages(all, current, true, kept);
+          const kept = shown.slice(0, held ? boundary : received.length);
+          const drawn = withNotices(keepDrawnMessages(all, current, true, kept));
           releaseMisplacedAsks(drawn.messages, received);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);
@@ -1863,7 +1906,14 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         ) {
           return settled;
         }
-        const drawn = keepDrawnMessages(received, existing, false);
+        const shown = hideNotices(existing.messages);
+        const drawn = withNotices(
+          keepDrawnMessages(
+            received,
+            { messages: shown, isStreaming: existing.isStreaming },
+            false,
+          ),
+        );
         reconcileAsks(drawn.messages, existing.messages);
         revokeAttachmentUrls(existing.messages, drawn.messages);
         return { ...drawn, ...settled };

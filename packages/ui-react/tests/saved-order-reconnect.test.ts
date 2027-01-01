@@ -72,7 +72,7 @@ interface Call {
 }
 
 /** One chat on one backend, and the page that shows it. */
-function voyage(backend: Backend) {
+function voyage(backend: Backend, paged = false) {
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const root = createBrainUiRoot({
     storage: null,
@@ -154,13 +154,15 @@ function voyage(backend: Backend) {
     send({
       type: "server_hello",
       protocolRev: PROTOCOL_REV,
-      capabilities: { askReceipts: true },
+      capabilities: { askReceipts: true, ...(paged ? { historyPaging: true } : {}) },
       principalKey: "odysseus",
     });
   };
 
   const host = {
     root,
+    /** The messages of each frame the last history took. */
+    frames: [] as SessionHistoryMessage[][],
     /** A frame as the host sends it, for one no helper below sends. */
     frame: send,
     /** The answers this page has sent. */
@@ -218,6 +220,14 @@ function voyage(backend: Backend) {
       host.ask(first, kind);
       endStep = ends;
       host.ask(second);
+    },
+    /** One step with every call `body` makes. It is saved before the first one runs. */
+    step(body: () => void) {
+      const ends = endStep;
+      if (backend === "pi") endStep = () => {};
+      body();
+      endStep = ends;
+      endStep();
     },
     /** The host puts the question, or asks for the approval, to the page. */
     request(id: string, kind: Kind = "ask_user") {
@@ -301,6 +311,16 @@ function voyage(backend: Backend) {
       } else send({ type: "status", sessionId: undefined, status: "idle" });
       requests();
     },
+    /** The page reads the newest rows, or the ones above those it has. */
+    async page(beforeIndex?: number) {
+      root.connection.send({
+        type: "session_resume",
+        sessionId: SESSION,
+        ...(beforeIndex === undefined ? {} : { beforeIndex }),
+        limit: 100,
+      } as never);
+      await host.history();
+    },
     async history() {
       const resume = Socket.last.sent.findLast(
         (frame) => frame.type === "session_resume" && frame.sessionId === SESSION,
@@ -314,10 +334,11 @@ function voyage(backend: Backend) {
         saved,
         undefined,
         undefined,
-        undefined,
+        resume.pageId ? (resume as never) : undefined,
         null,
         { resume } as never,
       );
+      host.frames = raw.map((data) => JSON.parse(data).messages);
       for (const data of raw) {
         Socket.last.raw(data);
         inOrder();
@@ -330,6 +351,8 @@ function voyage(backend: Backend) {
   root.connection.connect();
   open();
   chat().setActiveSession(SESSION);
+  // Only a chat that has shown nothing yet opens on a page.
+  if (paged) return host;
   Socket.last.raw(
     JSON.stringify({
       type: "session_history",
@@ -3263,4 +3286,114 @@ for (const backend of BACKENDS)
     h.lag(1);
     await h.history();
     expect(h.drawn().join(""), "ONCE").toBe("> Set sail[mast]Oars out. [oars]");
+  });
+
+const OARS = 80;
+/** So much that the host cuts the row of 80 calls that return it. */
+const STOWED = "oar ".repeat(2000);
+
+for (const backend of BACKENDS) {
+  test(`#6950 a page that missed some cut calls counts only those, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.take();
+    const oars = Array.from({ length: OARS }, (_, i) => `oar-${i}`);
+    h.step(() => {
+      for (const id of oars) {
+        if (id === "oar-70") h.leave();
+        h.call(id);
+      }
+    });
+    for (const id of oars) h.finish(id, STOWED);
+    await h.end();
+    h.greet();
+    for (const when of ["ended", "read again"]) {
+      await h.history();
+      const drawn = h.drawn().join("");
+      expect(drawn, `NOTICE, ${when}`).toContain("[oar-69]\n…[10 tool calls elided]");
+      expect(drawn, `NOTICE, ${when}`).not.toContain("[oar-70]");
+    }
+  });
+
+  test(`#6950 a long row keeps the notice it shows when older rows make the host send it all again, ${backend}`, async () => {
+    const h = voyage(backend, true);
+    h.leave();
+    for (let i = 0; i < 160; i++) {
+      h.prompt(`zero-${i}`, `Where? ${i}`, "elsewhere");
+      h.say("Ithaca. ");
+      await h.end();
+    }
+    h.prompt("one", "Set sail", "elsewhere");
+    h.step(() => {
+      for (let i = 0; i < OARS; i++) h.call(`oar-${i}`);
+    });
+    for (let i = 0; i < OARS; i++) h.finish(`oar-${i}`, STOWED);
+    await h.end();
+    h.greet();
+    await h.page();
+    const first = h.buffer().historyPage!.startIndex;
+    const notices = () => h.drawn().join("").split("…[16 tool calls elided]").length - 1;
+    expect([first > 0, notices()], "PAGED").toEqual([true, 1]);
+    h.prompt("two", "Row on");
+    h.say("Oars out. ");
+    await h.end();
+    await h.page(first);
+    expect(h.frames.flat()[0]?.content, "SENT_ALL_AGAIN").toBe("Where? 0");
+    expect(notices(), "NOTICE").toBe(1);
+  });
+}
+
+test("#6950 a long row that grew while the page was away counts what the page did not see, claude", async () => {
+  const h = voyage("claude");
+  h.leave();
+  h.prompt("one", "Set sail", "elsewhere");
+  const row = (from: number, to: number) => {
+    for (let i = from; i < to; i++) {
+      h.call(`oar-${i}`);
+      h.finish(`oar-${i}`, STOWED);
+    }
+  };
+  row(0, 80);
+  h.greet();
+  await h.history();
+  expect(h.drawn().join(""), "READ").toContain("…[16 tool calls elided]");
+  row(80, 84);
+  h.leave();
+  row(84, 90);
+  await h.end();
+  h.greet();
+  for (const when of ["ended", "read again"]) {
+    await h.history();
+    const calls = h.buffer().messages.flatMap((m) => m.toolCalls.map((t) => t.id));
+    expect(calls, `EACH_CALL_ONCE, ${when}`).toHaveLength(68);
+    expect(h.drawn().join(""), `NOTICE, ${when}`).toContain("[oar-83]\n…[22 tool calls elided]");
+  }
+});
+
+for (const backend of BACKENDS)
+  test(`#6950 a long row keeps its notice when history ends above what the page drew, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.leave();
+    h.prompt("one", "Set sail", "elsewhere");
+    h.step(() => {
+      for (let i = 0; i < OARS; i++) h.call(`oar-${i}`);
+    });
+    for (let i = 0; i < OARS; i++) h.finish(`oar-${i}`, STOWED);
+    await h.end();
+    h.greet();
+    await h.history();
+    for (const id of ["two", "three"]) {
+      h.prompt(id, `Row on, ${id}`);
+      h.take();
+      h.say("Oars out. ");
+      await h.end();
+    }
+    h.lag(4);
+    h.leave();
+    h.greet();
+    for (const when of ["read", "read again"]) {
+      await h.history();
+      const drawn = h.drawn().join("");
+      expect(drawn.split("…[16 tool calls elided]"), `NOTICE, ${when}`).toHaveLength(2);
+    }
   });
