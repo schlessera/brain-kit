@@ -7,8 +7,8 @@ import { flushSync } from "react-dom";
  */
 export async function showHeldMessages(root: ParentNode) {
   for (;;) {
-    const earlier = [...root.querySelectorAll<HTMLElement>('[role="button"]')].find((button) =>
-      /earlier messages? · \d+ hidden$/.test(button.textContent ?? ""),
+    const earlier = [...root.querySelectorAll<HTMLElement>('button, [role="button"]')].find(
+      (button) => /earlier messages? · \d+ hidden$/.test(button.textContent ?? ""),
     );
     if (!earlier) return;
     flushSync(() => earlier.click());

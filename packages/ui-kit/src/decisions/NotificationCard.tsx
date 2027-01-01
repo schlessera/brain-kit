@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { ButtonTone, Tone } from "../types.js";
@@ -115,7 +115,7 @@ export function NotificationCard(p: NotificationCardProps) {
         {actions ? (
           <div style={actionRow}>
             {actions.map((a, i) => (
-              <Button
+              <OptionalActionButton
                 key={`${a.label}-${i}`}
                 label={a.label}
                 tone={a.tone}

@@ -97,7 +97,7 @@ export const RemovalAndUndo = meta.story({
       const select = await screen.findByRole("button", {
         name: "Select file",
       });
-      await waitFor(() => expect(select).not.toHaveAttribute("aria-disabled", "true"));
+      await waitFor(() => expect(select).toBeEnabled());
       await userEvent.click(select);
     }
     await userEvent.click(screen.getByRole("button", { name: "Review removal" }));

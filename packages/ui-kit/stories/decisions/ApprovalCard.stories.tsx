@@ -134,7 +134,7 @@ export const ButtonsFitTheCard = meta.story({
 export const AllowLeadsDenyHasAFloor = meta.story({
   play: async ({ canvasElement }) => {
     const card = canvasElement.querySelector("div > div") as HTMLElement;
-    const [allow, deny] = [...card.querySelectorAll<HTMLElement>('[role="button"]')];
+    const [allow, deny] = [...card.querySelectorAll<HTMLElement>('button, [role="button"]')];
     const a = allow!.getBoundingClientRect();
     const d = deny!.getBoundingClientRect();
     await expect(d.width).toBeGreaterThanOrEqual(96);

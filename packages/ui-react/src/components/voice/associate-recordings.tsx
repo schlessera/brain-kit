@@ -126,7 +126,7 @@ export function AssociateRecordings({ onClose }: { onClose: () => void }) {
                 label="Play"
                 ariaLabel={`Play recording from ${recordingClock(row)}, ${recordingDuration(row)}`}
                 tone="ghost"
-                block={false}
+                center
                 reach
                 disabled={busy || !row.chunkCount}
                 onClick={() => void play(row)}

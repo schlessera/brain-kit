@@ -68,6 +68,8 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     backButton = useRef<HTMLDivElement>(null),
     keepButton = useRef<HTMLDivElement>(null),
     freeUp = useRef<HTMLDivElement>(null),
+    headerActionButton = useRef<HTMLButtonElement>(null),
+    restoreHeaderFocus = useRef(false),
     trigger = useRef<HTMLElement | null>(null),
     entering = useRef(false),
     leaving = useRef(false);
@@ -165,7 +167,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     if (view.filtering && entering.current) findHeading.current?.focus();
     if (!view.filtering && leaving.current) {
       leaving.current = false;
-      findButton.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+      findButton.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
     }
   }, [view.filtering]);
   useEffect(() => {
@@ -175,7 +177,8 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     entering.current = false;
   }, [view.filtering, view.loading, view.files]);
   useEffect(() => {
-    if (confirmBack) keepButton.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+    if (confirmBack)
+      keepButton.current?.querySelector<HTMLElement>('button, [role="button"]')?.focus();
   }, [confirmBack]);
 
   function enterFind() {
@@ -213,27 +216,50 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
     target.focus();
   }
 
+  useEffect(() => {
+    if (!restoreHeaderFocus.current || view.busy) return;
+    const button = headerActionButton.current;
+    if (!button || button.disabled) return;
+    restoreHeaderFocus.current = false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) {
+      button.focus({ preventScroll: true });
+    }
+  }, [view.busy, status.action]);
+
   const headerAction =
     status.action === "cancel" ? (
       <Button
         label="Cancel"
         ariaLabel="Cancel measurement"
+        buttonRef={headerActionButton}
         tone="quiet"
         size="sm"
         reach
         block={false}
         disabled={view.busy}
-        onClick={() => void view.cancelScan()}
+        onClick={() => {
+          if (document.activeElement === headerActionButton.current) {
+            restoreHeaderFocus.current = true;
+          }
+          void view.cancelScan();
+        }}
       />
     ) : status.action ? (
       <Button
         label={status.action === "measure" ? "Measure" : "Measure again"}
+        buttonRef={headerActionButton}
         tone={status.action === "measure" ? "primary" : "quiet"}
         size="sm"
         reach
         block={false}
         disabled={view.busy}
-        onClick={() => void view.refresh()}
+        onClick={() => {
+          if (document.activeElement === headerActionButton.current) {
+            restoreHeaderFocus.current = true;
+          }
+          void view.refresh();
+        }}
       />
     ) : null;
 
@@ -402,7 +428,7 @@ function StorageSession({ root }: { root: BrainUiRoot }) {
                           setConfirmBack(false);
                           requestAnimationFrame(() =>
                             backButton.current
-                              ?.querySelector<HTMLElement>('[role="button"]')
+                              ?.querySelector<HTMLElement>('button, [role="button"]')
                               ?.focus(),
                           );
                         }}

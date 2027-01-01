@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEv
 import { edgeFor } from "../internal/roving.js";
 import { DecisionRowText } from "./DecisionRow.js";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { useAskDraft } from "../internal/ask-draft.js";
@@ -293,9 +294,7 @@ export function ScaleList(p: ScaleListProps) {
     if (!target) return;
     pendingFocus.current = null;
     if (target.submit) {
-      const buttons = rootRef.current?.querySelectorAll<HTMLElement>(
-        '[data-submit] [role="button"]',
-      );
+      const buttons = rootRef.current?.querySelectorAll<HTMLElement>("[data-submit] button");
       if (embedded) onComplete?.();
       else buttons?.[buttons.length - 1]?.focus();
     } else if (target.note) {
@@ -621,7 +620,13 @@ export function ScaleList(p: ScaleListProps) {
           ) : null}
           {!embedded ? (
             <div style={{ display: "flex", gap: 8, marginLeft: "auto" }} data-submit="">
-              <Button label="Dismiss" tone="quiet" size="sm" block={false} onClick={p.onDismiss} />
+              <OptionalActionButton
+                label="Dismiss"
+                tone="quiet"
+                size="sm"
+                block={false}
+                onClick={p.onDismiss}
+              />
               <Button
                 label={submitLabel(answered, items.length, allowSkip)}
                 tone={blocked ? "quiet" : "affirm"}

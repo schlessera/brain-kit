@@ -110,7 +110,7 @@ for (const theme of ["dark", "light"])
         await userEvent.click(button(el, "Show all · 4418 chars"));
         expect(el.querySelector("pre")?.textContent?.length).toBe(4418);
         expect(overflowing(el).filter((line) => !line.includes("bk-sr"))).toEqual([]);
-        for (const control of el.querySelectorAll<HTMLElement>('[role="button"]'))
+        for (const control of el.querySelectorAll<HTMLElement>('button, [role="button"]'))
           expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       });
     test(`${theme} ${width}: replay has no alert or historical Retry`, async () => {

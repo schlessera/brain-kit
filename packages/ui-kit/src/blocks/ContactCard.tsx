@@ -3,7 +3,7 @@ import { Fragment, type CSSProperties } from "react";
 import { Cue } from "../internal/cue.js";
 import { warnOnce } from "../internal/dev.js";
 import { VALUE_CUE } from "../internal/tone-cue.js";
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -240,7 +240,7 @@ export function ContactCard(p: ContactCardProps) {
         <div style={{ display: "flex", gap: 7, flexWrap: "wrap" }}>
           {actions.map((a, i) => (
             <div key={i} style={{ position: "relative", flex: "0 0 auto" }}>
-              <Button
+              <OptionalActionButton
                 label={a.label}
                 icon={a.loading ? undefined : a.icon}
                 tone={a.tone}

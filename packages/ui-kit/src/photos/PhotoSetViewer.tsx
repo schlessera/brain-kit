@@ -114,7 +114,7 @@ function Viewer(p: ViewerProps) {
   const noticeId = useId();
   const textId = useId();
   const thumb = useRef<HTMLButtonElement>(null);
-  const again = useRef<HTMLDivElement>(null);
+  const again = useRef<HTMLButtonElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const takeFocus = useRef(false);
   /** What is typed; null shows the photo on screen. */

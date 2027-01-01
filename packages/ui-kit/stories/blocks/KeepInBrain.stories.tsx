@@ -201,10 +201,7 @@ export const KeepDialog = meta.story({
 export const KeepDialogWithoutName = meta.story({
   render: () => <Dialog state={{ kind: "editing" }} name="" />,
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole("button", { name: "Keep" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    await expect(canvas.getByRole("button", { name: "Keep" })).toBeDisabled();
   },
 });
 
@@ -212,10 +209,7 @@ export const KeepDialogWithoutName = meta.story({
 export const KeepDialogSaving = meta.story({
   render: () => <Dialog state={{ kind: "saving" }} />,
   play: async ({ canvas }) => {
-    await expect(canvas.getByRole("button", { name: "Keeping…" })).toHaveAttribute(
-      "aria-disabled",
-      "true",
-    );
+    await expect(canvas.getByRole("button", { name: "Keeping…" })).toBeDisabled();
     await expect(canvas.getByLabelText("Name")).toBeDisabled();
   },
 });
@@ -284,9 +278,7 @@ export const KeepDialogRefusals = meta.story({
     await expect(alerts).toHaveLength(6);
     await expect(alerts[0]).toHaveTextContent(/protected/);
     // A refusal leaves the fields editable and Keep available for another try.
-    await expect(canvas.getAllByRole("button", { name: "Keep" })[0]).not.toHaveAttribute(
-      "aria-disabled",
-    );
+    await expect(canvas.getAllByRole("button", { name: "Keep" })[0]).toBeEnabled();
   },
 });
 

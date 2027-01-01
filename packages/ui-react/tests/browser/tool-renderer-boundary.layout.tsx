@@ -215,12 +215,14 @@ for (const location of ["main", "subagent"] as const) {
       spanRun: { [parent.spanId]: parent.runId, [child.spanId]: parent.runId },
     });
     await expect
-      .poll(() => host!.querySelectorAll('[role="button"][aria-label="Allow"]').length)
+      .poll(() => host!.querySelectorAll(':is(button, [role="button"])[aria-label="Allow"]').length)
       .toBe(1);
     expect(host!.querySelector("[data-approval-card]")!.getAttribute("aria-label")).toBe(
       "Approval: odyssey_rigging",
     );
-    await userEvent.click(host!.querySelector<HTMLElement>('[role="button"][aria-label="Allow"]')!);
+    await userEvent.click(
+      host!.querySelector<HTMLElement>(':is(button, [role="button"])[aria-label="Allow"]')!,
+    );
     expect(decided).toEqual([["rig-approval", true]]);
   });
 }

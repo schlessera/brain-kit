@@ -236,14 +236,15 @@ defineScene({
     releaseRecovery();
   },
   beginRestoreWithLocalClick() {
-    const button = [...document.querySelectorAll<HTMLElement>('[role="button"]')].find(
+    const button = [...document.querySelectorAll<HTMLElement>('button, [role="button"]')].find(
       (el) => el.textContent === "Record without signing in",
     )!;
     return new Promise((resolve) => {
       const unwatch = ui.authLock.state.subscribe((state) => {
         if (state.phase !== "restoring") return;
         unwatch();
-        const enabled = button.getAttribute("aria-disabled") !== "true";
+        const enabled =
+          !button.hasAttribute("disabled") && button.getAttribute("aria-disabled") !== "true";
         button.click();
         resolve({ enabled, phase: state.phase });
       });
