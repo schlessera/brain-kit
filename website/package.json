@@ -4,7 +4,7 @@
   "type": "module",
   "engines": { "node": "26.14.0" },
   "devDependencies": {
-    "@astrojs/markdown-remark": "7.3.10",
+    "@astrojs/markdown-remark": "7.4.0",
     "astro": "7.4.14",
     "github-slugger": "2.0.0",
     "mdast-util-to-string": "4.0.0",
