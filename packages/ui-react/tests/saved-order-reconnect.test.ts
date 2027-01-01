@@ -3288,9 +3288,134 @@ for (const backend of BACKENDS)
     expect(h.drawn().join(""), "ONCE").toBe("> Set sail[mast]Oars out. [oars]");
   });
 
+/** A turn of 80 large calls and then an answered question. Pi saves a row per
+ * step, so its history takes several frames. A reply saved as one row is over
+ * the host's limit: 64 calls are sent, and a notice stands for the rest. */
 const OARS = 80;
 /** So much that the host cuts the row of 80 calls that return it. */
 const STOWED = "oar ".repeat(2000);
+const PYLOS = { "Which harbour first?": "Pylos" };
+type Long = {
+  backend: Backend;
+  earlier: number;
+  joins: "watched" | "joined" | "joined late";
+  /** The turns before it asked a question with the same ID. */
+  reused?: boolean;
+  unnamed?: boolean;
+  paged?: boolean;
+  saved: "per step" | "in one row";
+  from: "this page" | "another page";
+};
+
+/** Every row has its own ID, each call of the turn is drawn once at most, and
+ * the question has one card, with its answer and on its own turn. */
+function expectWhole(h: ReturnType<typeof voyage>, when: string) {
+  const { messages } = h.buffer();
+  const ids = messages.map((m) => m.id);
+  expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
+  expect(
+    h.cards().map((e) => [e.requestId, e.turnId ?? "one", shownAnswer(e)]),
+    `ONE_CARD, ${when}`,
+  ).toEqual([["sail", "one", PYLOS]]);
+  const calls = messages.flatMap((m) => m.toolCalls.map((t) => t.id));
+  expect(calls, `EACH_CALL_ONCE, ${when}`).toEqual([...new Set(calls)]);
+  for (const m of messages)
+    expect(m.parts.filter((p) => p.kind === "tool")).toHaveLength(m.toolCalls.length);
+}
+
+/** The page after the question was answered, before it reads any of it. */
+async function longTurn({ backend, earlier, joins, saved, from, paged, reused, unnamed }: Long) {
+  const h = voyage(backend, paged);
+  if (paged || unnamed) h.leave();
+  for (let i = 0; i < earlier; i++) {
+    h.prompt(`zero-${i}`, `Where? ${i}`, paged || unnamed ? "elsewhere" : "here");
+    if (reused) {
+      h.call("mast");
+      h.finish("mast");
+      h.ask("sail");
+      h.request("sail");
+      h.finish("sail", JSON.stringify({ answers: { "Which harbour first?": "Ithaca" } }));
+    }
+    h.say(earlier > 1 && !paged ? `Ithaca ${i}. ${"oar ".repeat(2000)}` : "Ithaca. ");
+    await h.end();
+  }
+  if (paged || unnamed) h.greet();
+  if (earlier) await (paged ? h.page() : h.history());
+  const away = joins !== "watched";
+  if (away) h.leave();
+  h.prompt("one", "Set sail", away ? "elsewhere" : "here");
+  if (!away) h.take();
+  const oars = Array.from({ length: OARS }, (_, i) => `oar-${i}`);
+  if (saved === "in one row")
+    h.step(() => {
+      for (const id of oars) h.call(id);
+      h.ask("sail");
+    });
+  for (const id of oars) {
+    if (saved === "per step") h.call(id);
+    h.finish(id, STOWED);
+  }
+  if (saved === "per step") h.ask("sail");
+  if (away) h.greet();
+  h.request("sail");
+  if (from === "this page") await submitHere(h, "sail", { kind: "ask_user", answers: PYLOS });
+  h.answer("sail");
+  return h;
+}
+
+/** What is drawn of the turn, from its prompt on. */
+const turnOne = (h: ReturnType<typeof voyage>) => {
+  const drawn = h.drawn();
+  const prompt = drawn.indexOf("> Set sail");
+  return drawn.slice(prompt < 0 ? drawn.findIndex((row) => /^\[|\{/.test(row)) : prompt);
+};
+
+for (const earlier of [0, 1, 60])
+  for (const joins of ["watched", "joined", "joined late"] as const)
+    for (const from of ["this page", "another page"] as const)
+      for (const [backend, ends] of earlier === 60
+        ? ([
+            ["claude", "text"],
+            ["pi", "text"],
+          ] as const)
+        : ([
+            ["pi", "text"],
+            ["pi", "a call"],
+          ] as const))
+        test(`#6950 an answered question stays single when history takes several frames, ${joins}, ${earlier} earlier turns, answered on ${from}, ends on ${ends}, ${backend}`, async () => {
+          const h = await longTurn({ backend, earlier, joins, saved: "per step", from });
+          const read = async (when: string) => {
+            await h.history();
+            expect(h.frames.length, "SEVERAL_FRAMES").toBeGreaterThan(1);
+            expectWhole(h, when);
+          };
+          expectWhole(h, "answered");
+          if (joins !== "joined late") {
+            await read("read");
+            for (const again of ["first", "second"]) {
+              h.leave();
+              h.greet();
+              await read(`${again} reconnect`);
+            }
+          }
+          h.say("Oars out. ");
+          expectWhole(h, "text");
+          if (ends === "a call") {
+            h.call("rope");
+            h.finish("rope");
+            expectWhole(h, "call");
+          }
+          await h.end();
+          expectWhole(h, "ended");
+          await read("ended, read");
+          const turn = turnOne(h).join("");
+          for (const id of ["oar-0", "oar-79", "sail", ...(ends === "a call" ? ["rope"] : [])])
+            if (backend === "pi") expect(turn.split(`[${id}]`), `COMPLETE, ${id}`).toHaveLength(2);
+          expect(turn.split("Oars out."), "COMPLETE").toHaveLength(2);
+          h.leave();
+          h.greet();
+          await read("reconnect after the end");
+        });
 
 for (const backend of BACKENDS) {
   test(`#6950 a page that missed some cut calls counts only those, ${backend}`, async () => {

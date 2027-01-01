@@ -1640,6 +1640,15 @@ function keepPageApprovals(next: ChatMessage[], prior: ChatMessage[]) {
   }
 }
 
+/** The leading rows a later chunk leaves alone. An earlier chunk that stopped
+ * inside a reply drew what is left of it, or its first step, in the reply's own
+ * row. That row now stands further down, and is not kept above as well (#6950). */
+function keptRows(rows: ChatMessage[], placed: ChatMessage[]): ChatMessage[] {
+  const places = new Map(placed.map((m, i) => [m.id, i]));
+  const moved = rows.findIndex((m, i) => (places.get(m.id) ?? i) !== i);
+  return moved < 0 ? rows : rows.slice(0, moved);
+}
+
 type TranscriptSliceSlice = Pick<
   ChatState,
   | "historySettles"
@@ -1844,7 +1853,10 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             boundary >= 0 &&
             base.isStreaming &&
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
-          const kept = shown.slice(0, held ? boundary : received.length);
+          const kept = keptRows(
+            shown.slice(0, held ? boundary : received.length),
+            current.messages,
+          );
           const drawn = withNotices(keepDrawnMessages(all, current, true, kept));
           releaseMisplacedAsks(drawn.messages, received);
           reconcileAsks(drawn.messages, current.messages);

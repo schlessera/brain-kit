@@ -86,6 +86,7 @@ async function openChat() {
   cleanups.push(() => net.restore());
   const ui = createBrainUiRoot({ storage: null, request: net.request });
   cleanups.push(() => ui.dispose());
+  cleanups.push(() => localStorage.removeItem("brain-ui:notice-client"));
   const style = document.createElement("style");
   style.textContent = await commands.formConsumerStyles();
   document.head.append(style);
@@ -252,4 +253,117 @@ for (const kind of KINDS)
       for (const once of ["Where?", "Home.", PROMPT, "Oars out."])
         expect(text.split(once).length - 1, `COMPLETE, ${once}`).toBe(1);
       expect(chat.answers(), "SENT_ONCE").toHaveLength(from === "this page" ? 1 : 0);
+    });
+
+const COURSE = "crossing";
+const ended = [
+  {
+    type: "result",
+    turnId: COURSE,
+    outcome: "success",
+    isError: false,
+    durationMs: 0,
+    numTurns: 1,
+  },
+  { type: "status", turnId: COURSE, status: "idle" },
+];
+
+/** A turn asks and is answered. This page started it and watched its `calls`, or
+ * it was away while another client did. */
+async function answered(earlier: object[], calls?: string[]) {
+  const chat = await openChat();
+  const { asks, result } = ANSWER.ask_user;
+  const status = { type: "status", turnId: COURSE, status: "thinking" };
+  chat.send({ type: "session_history", messages: earlier });
+  chat.send({ type: "status", status: "idle" });
+  const begin = (id: string, name: string, input: object) => {
+    const named = { turnId: COURSE, toolUseId: id, toolName: name };
+    chat.send({ type: "tool_use_start", ...named });
+    chat.send({ type: "tool_use_complete", ...named, input });
+  };
+  if (calls) {
+    const store = chat.ui.stores.chat.getState();
+    store.addUserMessage(SESSION, PROMPT, "typed", undefined, { requestId: "send" });
+    store.startAssistantMessage(SESSION, undefined, "send");
+    chat.send({ type: "session_info", isNew: false, turnId: COURSE, requestId: "send" });
+    for (const id of calls) {
+      const { name, input, output } = call(id);
+      begin(id, name, input);
+      chat.send({ type: "tool_result", turnId: COURSE, toolUseId: id, output, isError: false });
+    }
+    begin("sail", TOOL.ask_user, INPUT.ask_user);
+  } else {
+    await chat.reconnect();
+    chat.send({ type: "session_info", isNew: false, turnId: COURSE });
+    chat.send(status);
+  }
+  chat.send(requestFrame("ask_user", "sail", COURSE, SESSION));
+  const output = JSON.stringify(result);
+  chat.send({ type: "tool_result", turnId: COURSE, toolUseId: "sail", output, isError: false });
+  const one = async (when: string) => {
+    await frame();
+    expect(
+      chat.cards().map(([id, , answer]) => [id, answer]),
+      `ONE_CARD, ${when}`,
+    ).toEqual([["sail", result && (result as { answers: object }).answers]]);
+    const text = chat.text();
+    expect(text.split(asks).length - 1, `ONE_QUESTION, ${when}`).toBe(1);
+    expect(text, `ITS_ANSWER, ${when}`).toContain("Pylos");
+    const ids = chat.ui.stores.chat.getState().buffers[SESSION]!.messages.map((m) => m.id);
+    expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
+    return text;
+  };
+  return { chat, status, output, one };
+}
+
+const call = (id: string, output = "Stowed") => ({
+  id,
+  name: "Write",
+  input: { file_path: `${id}.md` },
+  output,
+  isError: false,
+});
+const toolPart = (toolIndex: number) => ({ kind: "tool", toolIndex });
+
+for (const earlier of [
+  [],
+  [row("user", "Where?"), row("assistant", "Home.", { turnId: "harbour" })],
+])
+  for (const reads of ["while the turn runs", "once the turn has ended"])
+    test(`an answered question stays single when history comes in parts ${reads}, ${earlier.length} earlier rows`, async () => {
+      // The first part alone has more rows than the chat shows at once.
+      const calls = Array.from({ length: 12 }, (_, i) => `oar-${i}`);
+      const { chat, status, output, one } = await answered(
+        earlier,
+        reads === "while the turn runs" ? calls : undefined,
+      );
+      const step = (c: object) => row("assistant", "", { parts: [toolPart(0)], toolCalls: [c] });
+      const sail = { ...call("sail", output), name: TOOL.ask_user, input: INPUT.ask_user };
+      const history = (...last: object[]) => {
+        chat.send({
+          type: "session_history",
+          messages: [...earlier, row("user", PROMPT), ...calls.map((id) => step(call(id)))],
+        });
+        chat.send({
+          type: "session_history",
+          append: true,
+          messages: [step(sail), ...last],
+        });
+      };
+      await one("answered");
+      if (reads === "while the turn runs")
+        for (const when of ["read", "read again"]) {
+          history();
+          chat.send(status);
+          await one(when);
+        }
+      chat.send({ type: "text_delta", turnId: COURSE, text: "Oars out." });
+      await one("text");
+      for (const body of ended) chat.send(body);
+      for (const when of ["ended", "ended, read again"]) {
+        history(row("assistant", "Oars out.", { turnId: COURSE }));
+        chat.send({ type: "status", status: "idle" });
+        const text = await one(when);
+        expect(text.split("Oars out.").length - 1, `COMPLETE, ${when}`).toBe(1);
+      }
     });
