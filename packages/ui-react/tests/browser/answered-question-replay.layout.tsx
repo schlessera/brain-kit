@@ -401,3 +401,29 @@ test("an answered question the host cut from a long row stays, with the notice",
     expect(text.split("Oars out.").length - 1, `COMPLETE, ${when}`).toBe(1);
   }
 });
+
+const textPart = (text: string) => ({ kind: "text", text });
+const idle = { type: "status", status: "idle" };
+const notice = (count: number) => `…[${count} tool calls elided]`;
+/** The texts in the order they are shown, each of them once. */
+const inOrder = (shown: string, texts: string[], when: string) => {
+  for (const text of texts) expect(shown.split(text).length - 1, `ONCE, ${text}, ${when}`).toBe(1);
+  const places = texts.map((text) => shown.indexOf(text));
+  expect(places, `IN_ORDER, ${when}`).toEqual(places.toSorted((a, b) => a - b));
+};
+
+test("reply text that looks like the notice stays in its place above the real one", async () => {
+  const chat = await openChat();
+  const texts = [`\n${notice(3)}\nSo says the log.`, "Oars out.", `\n${notice(2)}`];
+  const reply = row("assistant", texts.join(""), {
+    parts: [toolPart(0), textPart(texts[0]!), toolPart(1), ...texts.slice(1).map(textPart)],
+    toolCalls: [call("mast"), call("sheet")],
+    turnId: COURSE,
+  });
+  for (const when of ["read", "read again"]) {
+    chat.send({ type: "session_history", messages: [row("user", PROMPT), reply] });
+    chat.send(idle);
+    await frame();
+    inOrder(chat.text(), [notice(3), "So says the log.", "Oars out.", notice(2)], when);
+  }
+});

@@ -3836,3 +3836,81 @@ for (const backend of BACKENDS)
       expect(drawn.split("…[16 tool calls elided]"), `NOTICE, ${when}`).toHaveLength(2);
     }
   });
+
+const oarIds = (n: number, name = "oar") => Array.from({ length: n }, (_, i) => `${name}-${i}`);
+const marks = (ids: string[]) => ids.map((id) => `[${id}]`).join("");
+
+for (const backend of BACKENDS) {
+  const LITERAL = "\n…[2 tool calls elided]";
+  for (const joins of ["watched", "joined"] as const)
+    for (const [name, text, below] of [
+      ["with more text", `${LITERAL}\nSo the log says. `, true],
+      ["with nothing else", LITERAL, true],
+      ["at the end", LITERAL, false],
+      ["at the end, in a sentence", `${LITERAL} is in the log. `, false],
+    ] as const)
+      test(`#6950 reply text that looks like the notice stays as it was written, ${name}, ${joins}, ${backend}`, async () => {
+        const h = voyage(backend);
+        if (joins === "joined") h.leave();
+        h.prompt("one", "Set sail", joins === "joined" ? "elsewhere" : "here");
+        if (joins === "watched") h.take();
+        h.step(() => {
+          h.call("mast");
+          h.say(text);
+          if (below) h.call("sheet");
+        });
+        h.finish("mast");
+        if (below) h.finish("sheet");
+        if (joins === "joined") h.greet();
+        const whole = `> Set sail[mast]${text}${below ? "[sheet]" : ""}`;
+        for (const when of ["read", "read again"]) {
+          await h.history();
+          // Claude can save a reply with its text while it still runs.
+          expect(h.drawn().join(""), when).toBe(whole);
+        }
+        await h.end();
+        for (const when of ["ended", "ended, read again"]) {
+          await h.history();
+          expect(h.drawn().join(""), when).toBe(whole);
+          h.leave();
+          h.greet();
+        }
+      });
+
+  for (const seen of [0, 70, 80])
+    for (const count of [2, 16])
+      test(`#6950 reply text that looks like the notice stays above the real one, says ${count}, ${seen} calls seen, ${backend}`, async () => {
+        const literal = `\n…[${count} tool calls elided]`;
+        const h = voyage(backend);
+        if (!seen) h.leave();
+        h.prompt("one", "Set sail", seen ? "here" : "elsewhere");
+        if (seen) h.take();
+        h.step(() => {
+          for (const [i, id] of oarIds(OARS).entries()) {
+            if (seen && i === seen) h.leave();
+            if (i === 10) h.say(literal);
+            h.call(id);
+          }
+        });
+        for (const id of oarIds(OARS)) h.finish(id, STOWED);
+        if (!seen) h.greet();
+        if (!seen) await h.history();
+        h.leave();
+        await h.end();
+        h.greet();
+        const left = OARS - (seen || 64);
+        for (const when of ["ended", "read again"]) {
+          await h.history();
+          const [, reply] = h.drawn();
+          const calls = oarIds(OARS);
+          const placed = h.buffer().messages[1]!.parts.filter((p) => p.kind === "tool").length;
+          expect(reply, when).toBe(
+            marks(calls.slice(0, 10)) +
+              literal +
+              marks(calls.slice(10, placed)) +
+              (left ? `\n…[${left} tool calls elided]` : ""),
+          );
+          expect(h.buffer().messages[1]!.toolCalls, `CALLS, ${when}`).toHaveLength(seen || 64);
+        }
+      });
+}

@@ -3,6 +3,7 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
+import { isCutNotice } from "../../lib/cut-notice.js";
 import {
   drawnTurnOf,
   replyTurnAt,
@@ -146,7 +147,7 @@ export function appendPart(
   later = false,
 ): MessagePart[] {
   const last = parts[parts.length - 1];
-  if (last && last.kind === kind) {
+  if (last && last.kind === kind && !isCutNotice(last)) {
     const from = laterFrom(last) ?? (later ? last.text.length : undefined);
     return [...parts.slice(0, -1), markLater({ ...last, text: last.text + text }, from)];
   }

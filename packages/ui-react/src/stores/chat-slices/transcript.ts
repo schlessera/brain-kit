@@ -3,6 +3,7 @@
  * the reconciliation that keeps what the reader already saw — exchange
  * turns, streamed text, tools and attachment previews.
  */
+import { cutNotice, isCutNotice } from "../../lib/cut-notice.js";
 import type {
   AskUserExchange,
   ChatMessage,
@@ -758,41 +759,76 @@ const isClipped = (saved: CutMessage) =>
  * so the notice is not compared, moved or cut as text of the reply. */
 type CutMessage = ChatMessage & { cutCalls?: number };
 
-function hideNotice(m: ChatMessage): CutMessage {
-  const notice = /^\n…\[(\d+) tool calls elided\](?:\n\n)?/;
-  for (const [at, part] of m.parts.entries()) {
-    const found = part.kind === "text" && part.text.match(notice);
-    if (!found) continue;
-    const rest = cutText(part, found[0].length);
-    return {
-      ...m,
-      parts: m.parts.toSpliced(at, 1, ...(rest.text ? [rest] : [])),
-      content: m.content.replace(found[0], ""),
-      cutCalls: Number(found[1]),
-    };
-  }
-  return m;
+const NOTICE = /^\n…\[(\d+) tool calls elided\]$/;
+
+function withoutNotice(m: ChatMessage, at: number): CutMessage {
+  const part = m.parts[at];
+  if (part?.kind !== "text") return m;
+  const parts = m.parts.toSpliced(at, 1);
+  const from = m.content.lastIndexOf(part.text);
+  return {
+    ...m,
+    parts,
+    content:
+      m.content === textIn(m.parts)
+        ? textIn(parts)
+        : from < 0
+          ? m.content
+          : m.content.slice(0, from) + m.content.slice(from + part.text.length),
+    cutCalls: Number(part.text.match(/\d+/)![0]),
+  };
+}
+
+/** The page's own rows: it has marked the notice. */
+const hideNotices = (rows: ChatMessage[]): CutMessage[] =>
+  rows.map((m) => withoutNotice(m, m.parts.findIndex(isCutNotice)));
+
+/** Rows the host sent: the notice is their last part. A reply can end with the same
+ * words. That shows only if the page `drew` them as text of that reply. */
+function receiveNotices(rows: ChatMessage[], drew: CutMessage[] = []): CutMessage[] {
+  const says = (parts: MessagePart[], text: string) =>
+    parts.some((part) => part.kind === "text" && part.text.includes(text));
+  return rows.map((m) => {
+    const last = m.parts.at(-1);
+    if (last?.kind !== "text" || !NOTICE.test(last.text) || !m.content.endsWith(last.text))
+      return m;
+    const isText =
+      !says(m.parts.slice(0, -1), last.text) &&
+      drew.some(
+        (own) =>
+          says(own.parts, last.text) &&
+          (!m.toolCalls.length ||
+            own.toolCalls.some((t) => m.toolCalls.some((o) => o.id === t.id))),
+      );
+    return isText ? m : withoutNotice(m, m.parts.length - 1);
+  });
 }
 
 /** The notice stands where the calls were cut, below the last one drawn. What a
  * running reply still writes goes below it. */
-function showNotice(m: CutMessage): ChatMessage {
+function showNotice(m: CutMessage, next: ChatMessage[]): ChatMessage {
   if (!("cutCalls" in m)) return m;
   const { cutCalls, ...row } = m;
   if (!cutCalls) return row;
-  const text = `\n…[${cutCalls} tool calls elided]${row.isStreaming ? "\n\n" : ""}`;
+  // A turn that history names has ended, also if the page has yet to hear of it.
+  const runs = row.isStreaming && !next.some((saved) => saved.turnId && saved.turnId === m.turnId);
+  const text = `\n…[${cutCalls} tool calls elided]${runs ? "\n\n" : ""}`;
   const at = 1 + row.parts.findLastIndex((part) => part.kind === "tool");
-  const parts: MessagePart[] = row.parts.toSpliced(at, 0, { kind: "text", text });
+  const parts = row.parts.toSpliced(at, 0, cutNotice(text));
   const drawn = row.content === textIn(row.parts) ? textIn(parts) : row.content + text;
   return { ...row, parts, content: drawn };
 }
 
-const withNotices = <T extends Pick<SessionChat, "messages">>(drawn: T): T => ({
-  ...drawn,
-  messages: drawn.messages.map(showNotice),
-});
+const showNotices = (rows: CutMessage[], next: ChatMessage[]): ChatMessage[] =>
+  rows.map((m) => showNotice(m, next));
 
-const hideNotices = (rows: ChatMessage[]): CutMessage[] => rows.map(hideNotice);
+const withNotices = <T extends Pick<SessionChat, "messages">>(
+  drawn: T,
+  next: ChatMessage[],
+): T => ({
+  ...drawn,
+  messages: showNotices(drawn.messages, next),
+});
 
 /**
  * Once a turn has ended, history holds all of it. What the page drew of it and
@@ -1772,12 +1808,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         if (!base) return {};
         const shown = replace ? hideNotices(existing.messages) : existing.messages;
         const next = replace
-          ? reconcilePage(
-              restoreCut(hideNotices(messages), shown),
-              { ...existing, messages: shown },
-              base,
-            ).map(showNotice)
-          : [...messages, ...shown];
+          ? showNotices(
+              reconcilePage(
+                restoreCut(receiveNotices(messages, shown), shown),
+                { ...existing, messages: shown },
+                base,
+              ),
+              messages,
+            )
+          : [...showNotices(receiveNotices(messages), messages), ...shown];
         if (replace) {
           keepPageApprovals(next, existing.messages);
           revokeAttachmentUrls(existing.messages, next);
@@ -1810,8 +1849,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           };
         }
         const existing = state.buffers[key];
-        const received = hideNotices(messages);
         const shown = existing && hideNotices(existing.messages);
+        const received = receiveNotices(messages, shown);
         const next = shown ? restoreCut(received, shown) : received;
         const base = shown
           ? placeShells(
@@ -1825,8 +1864,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             )
           : null;
         const drawn = base
-          ? withNotices(keepDrawnMessages(next, base))
-          : { messages, isStreaming: false };
+          ? withNotices(keepDrawnMessages(next, base), next)
+          : { messages: showNotices(received, messages), isStreaming: false };
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
@@ -1865,7 +1904,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             : {
                 ...emptyChat(),
                 ...networkState,
-                messages,
+                messages: drawn.messages,
                 historyPage,
                 historyConfirmed: true as const,
               },
@@ -1888,8 +1927,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // kept back as still being written is not drawn twice. The answer
           // as it stands now (deltas since) is the live one.
           const { base, received } = existing.replay;
-          const all = [...received, ...hideNotices(messages)];
           const shown = hideNotices(existing.messages);
+          const all = [...received, ...receiveNotices(messages, shown)];
           const now = shown.at(-1);
           const live = base.messages.at(-1);
           const before =
@@ -1916,7 +1955,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               .slice(0, restored < 0 ? undefined : restored),
             current.messages,
           );
-          const drawn = withNotices(keepDrawnMessages(next, current, true, kept));
+          const drawn = withNotices(keepDrawnMessages(next, current, true, kept), next);
           releaseMisplacedAsks(drawn.messages, received);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);
@@ -1937,7 +1976,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             ...state.buffers,
             [key]: {
               ...existing,
-              messages: [...existing.messages, ...messages],
+              messages: [...existing.messages, ...showNotices(receiveNotices(messages), messages)],
               lastTouched: Date.now(),
             },
           },
@@ -1984,6 +2023,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             { messages: shown, isStreaming: existing.isStreaming },
             false,
           ),
+          received,
         );
         reconcileAsks(drawn.messages, existing.messages);
         revokeAttachmentUrls(existing.messages, drawn.messages);
