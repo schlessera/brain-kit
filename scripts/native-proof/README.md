@@ -519,6 +519,8 @@ After all roots are reclaimed and reservations are clear, a charge more than
 as in the efficiency case. No release is repeated. A refusal, missing
 accounting, a different pool or outstanding work fails immediately. The
 final charge must be within 4 MiB of the original baseline in either direction.
+The merged report labels each row with its shard and keeps one final summary
+from the core shard. Each shard retains its own full report.
 
 The cases cover empty, metadata-heavy, noncompressible, compressed, sparse,
 inline, preallocated, hardlinked, reflinked, partially cloned, snapshotted,
