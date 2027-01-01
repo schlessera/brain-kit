@@ -3,6 +3,7 @@
  * never gets one, stays an owner diagnostic (#4350). The boot sweep closes a
  * receipt a stopped process left open, and must not make it the run.
  */
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { handleQueryActivity, type ActivityQuery } from "@schlessera/brain-ui-sdk/server";
@@ -121,3 +122,54 @@ test("a real root still names its run when a receipt was written first", async (
     db.close();
   }
 });
+
+test.each(["the receipt", "the turn"])(
+  "a run with %s damaged closes only after its repair, and never as the receipt",
+  async (damaged) => {
+    const db = createUiDb(":memory:");
+    const reported: unknown[] = [];
+    const log = { emit: (record: LogRecord) => void reported.push(record.attributes?.["run.id"]) };
+    const sweep = () =>
+      createActivityStore(db, {
+        writer: "server-new",
+        log: log as unknown as Logger,
+      }).sweepOwnOrphans();
+    const rollups = () =>
+      db.query("SELECT run_id, name FROM activity_run_rollups ORDER BY run_id").all();
+    const damage = (value: string | null) =>
+      db
+        .query(
+          `UPDATE activity_spans SET input_tokens = ?
+         WHERE run_id = 'voyage-home' AND (name = 'invoke_agent') = ?`,
+        )
+        .run(value, damaged === "the turn");
+    try {
+      await leaveOpen(db, "index_update");
+      const before = createActivityStore(db, { writer: "server-old" });
+      for (const runId of ["voyage-home", "aeolus"])
+        before.startSpan({
+          spanId: `${runId}:turn`,
+          runId,
+          name: "invoke_agent",
+          kind: "turn",
+          origin: "session",
+          sessionId: "chat-ithaca",
+        });
+      expect(damage("unreadable").changes).toBe(1);
+      sweep();
+      expect(rollups(), "ONLY_THE_READABLE_RUN_CLOSES").toEqual([
+        { run_id: "aeolus", name: "invoke_agent" },
+      ]);
+      expect(reported, "DAMAGED_RUN_IS_REPORTED").toContain("voyage-home");
+
+      damage(null);
+      expect(sweep(), "REPAIRED_RUN_IS_STILL_OPEN").toBe(2);
+      expect(rollups(), "REPAIRED_RUN_KEEPS_ITS_NAME").toEqual([
+        { run_id: "aeolus", name: "invoke_agent" },
+        { run_id: "voyage-home", name: "invoke_agent" },
+      ]);
+    } finally {
+      db.close();
+    }
+  },
+);
