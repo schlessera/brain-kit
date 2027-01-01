@@ -181,6 +181,74 @@ describe("getHistory normalization", () => {
       },
     );
 
+    test.each([
+      ["content", { content: 7 }],
+      ["error flag", { content: "Torn", is_error: "yes" }],
+    ])(
+      "a result with an unreadable %s leaves its call without one and the next result to the next call (#6960)",
+      async (_, unreadable) => {
+        // One step, saved as an entry for each of its calls.
+        const calls = (step: string, count: number) =>
+          Array.from({ length: count }, () => {
+            const content = [{ type: "tool_use", id: "sail", name: "Read", input: {} }];
+            return { ...entry("assistant", content), message: { id: step, content } };
+          });
+        const got = (content: string | null) => ({
+          type: "tool_result",
+          tool_use_id: "sail",
+          content,
+        });
+        const bad = { type: "tool_result", tool_use_id: "sail", ...unreadable };
+        const { replayed, logged } = await read([
+          entry("user", "Two sails, the first result unreadable"),
+          ...calls("both", 2),
+          entry("user", [bad]),
+          entry("user", [got("Mended")]),
+          entry("user", "Three sails, in one entry"),
+          ...calls("three", 3),
+          entry("user", [got(null), bad, got("Stowed")]),
+          entry("user", "An answered call"),
+          ...calls("answered", 1),
+          entry("user", [got("Standing")]),
+          entry("user", [bad]),
+          entry("user", "A corrected result"),
+          ...calls("corrected", 1),
+          entry("user", [bad]),
+          entry("user", [got("Aweigh")]),
+          entry("user", "Results that name no call"),
+          ...calls("unnamed", 1),
+          entry("user", [
+            { ...bad, tool_use_id: "oar" },
+            { ...bad, tool_use_id: 7 },
+            got("Hauled"),
+          ]),
+        ]);
+        expect(
+          replayed
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.toolCalls.map((made) => [made.output, made.isError])),
+          "AN_UNREADABLE_RESULT_KEEPS_ITS_PLACE",
+        ).toEqual([
+          [
+            [undefined, undefined],
+            ["Mended", false],
+          ],
+          [
+            ["", false],
+            [undefined, undefined],
+            ["Stowed", false],
+          ],
+          [["Standing", false]],
+          [["Aweigh", false]],
+          [["Hauled", false]],
+        ]);
+        expect(logged).toEqual([
+          "warn sess: chat history left out transcript content it cannot read: " +
+            'malformed "tool_result" block (6)',
+        ]);
+      },
+    );
+
     test("an unknown entry kind is skipped and logged, without repeating text found in its place", async () => {
       const { replayed, logged } = await read([
         entry("summary", "The voyage so far"),

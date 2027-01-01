@@ -30,11 +30,19 @@ const consumedBlock = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("image") }),
 ]);
-/** A call that cannot be shown. Its result is still its own, not an earlier call's with the same ID. */
-const unreadableCall = z
-  .object({ type: z.literal("tool_use"), id: z.string() })
-  .transform(({ id }) => ({ type: "unreadable_tool_use" as const, id }));
-type TranscriptBlock = z.infer<typeof consumedBlock> | z.infer<typeof unreadableCall>;
+/**
+ * A call or result that cannot be shown but names its call. It keeps its place,
+ * so no other call with the same ID is paired with the wrong result.
+ */
+const unreadableBlock = z.union([
+  z
+    .object({ type: z.literal("tool_use"), id: z.string() })
+    .transform(({ id }) => ({ type: "unreadable_tool_use" as const, id })),
+  z
+    .object({ type: z.literal("tool_result"), tool_use_id: z.string() })
+    .transform(({ tool_use_id }) => ({ type: "unreadable_tool_result" as const, tool_use_id })),
+]);
+type TranscriptBlock = z.infer<typeof consumedBlock> | z.infer<typeof unreadableBlock>;
 const CONSUMED_BLOCKS: ReadonlySet<unknown> = new Set(
   consumedBlock.options.map((option) => option.shape.type.value),
 );
@@ -91,7 +99,7 @@ export function readTranscriptEntries(transcript: readonly unknown[]): Transcrip
     const parsed = consumedBlock.safeParse(block);
     if (parsed.success) return parsed.data;
     skip(`malformed ${kindName(type)} block`);
-    return unreadableCall.safeParse(block).data;
+    return unreadableBlock.safeParse(block).data;
   };
   const entries: TranscriptEntry[] = [];
   for (const raw of transcript) {

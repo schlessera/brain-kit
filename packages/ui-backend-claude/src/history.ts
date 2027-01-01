@@ -177,6 +177,9 @@ export async function buildSessionHistory(
 
     if (entry.type === "user") {
       for (const block of entry.blocks) {
+        if (block?.type === "unreadable_tool_result") {
+          results.result(block.tool_use_id, undefined);
+        }
         if (block?.type !== "tool_result") continue;
         // Replay joins the blocks as the live stream did (stream-adapter.ts).
         const output = Array.isArray(block.content)
