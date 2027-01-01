@@ -120,7 +120,7 @@ export const DraftIndicator = memo(function DraftIndicator({
   }
 
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const compareButton = useRef<HTMLDivElement>(null);
+  const compareButton = useRef<HTMLButtonElement>(null);
   const trigger = () => triggerRef.current;
 
   const check = async () => {

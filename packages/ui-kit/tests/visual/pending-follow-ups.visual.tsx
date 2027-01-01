@@ -619,7 +619,9 @@ test("while a tap names a place, no control takes it, and a row that has none mo
   await tap(handles()[1]!);
   const picked = () => document.body.querySelector("[data-picked]");
   await expect.poll(picked).not.toBeNull();
-  const buttons = [...rows()[at]!.querySelectorAll(".bk-pending-actions [role=button]")];
+  const buttons = [
+    ...rows()[at]!.querySelectorAll(".bk-pending-actions :is(button, [role=button])"),
+  ];
   expect(buttons).toHaveLength(2);
   for (const button of buttons) await tap(button);
   expect(done).toEqual([]);

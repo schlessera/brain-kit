@@ -202,7 +202,8 @@ function SeparateChange({
         <Button
           label={busy ? "Checking Calendar…" : "Review separate change"}
           reach
-          onClick={busy ? undefined : () => void review()}
+          disabled={busy}
+          onClick={() => void review()}
         />
       )}
     </div>

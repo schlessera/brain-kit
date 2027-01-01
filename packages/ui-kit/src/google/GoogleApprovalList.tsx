@@ -1,6 +1,6 @@
 import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { DecorativeButtonVisual } from "../internal/button-visual.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
@@ -289,7 +289,12 @@ function ApprovalRow(p: ApprovalRowProps) {
         since {p.since.full}
       </span>
       <span className="bk-google-row-action">
-        <Button label={p.busy ? RUNNING : "Revoke"} tone="ghost" size="sm" block={false} />
+        <DecorativeButtonVisual
+          label={p.busy ? RUNNING : "Revoke"}
+          tone="ghost"
+          size="sm"
+          block={false}
+        />
       </span>
     </div>
   );

@@ -191,19 +191,26 @@ export function ToolRow(p: ToolRowProps) {
         </div>
         {action.kind !== "none" && handler ? (
           <span className="bk-tool-action">
-            <Button
-              tone="quiet"
-              size="sm"
-              center
-              reach
-              label={action.label}
-              ariaLabel={`${action.label === "Cancelling…" ? "Cancelling" : action.label} ${p.name}`}
-              disabled={action.disabled || p.actionDisabled === true}
-              onClick={() => {
-                if (action.kind === "cancel") setCancelPressed(true);
-                handler();
-              }}
-            />
+            {(() => {
+              const held = action.disabled || p.actionDisabled === true;
+              return (
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  center
+                  reach
+                  label={action.label}
+                  ariaLabel={`${action.label === "Cancelling…" ? "Cancelling" : action.label} ${p.name}`}
+                  ariaDisabled={held}
+                  style={held ? { opacity: 0.45, cursor: "not-allowed" } : undefined}
+                  onClick={() => {
+                    if (held) return;
+                    if (action.kind === "cancel") setCancelPressed(true);
+                    handler();
+                  }}
+                />
+              );
+            })()}
           </span>
         ) : null}
       </div>

@@ -33,6 +33,7 @@ export function containedActions(names: string[]) {
     expect(bounds.right).toBeLessThanOrEqual(card.right);
     expect(bounds.top).toBeGreaterThanOrEqual(card.top);
     expect(bounds.bottom).toBeLessThanOrEqual(card.bottom);
+    expect(button.hasAttribute("disabled")).toBe(false);
     expect(button.getAttribute("aria-disabled")).not.toBe("true");
   }
 }
