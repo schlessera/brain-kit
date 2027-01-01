@@ -5,6 +5,10 @@ import { extractWikiLinks, createWikiLinkResolver } from "../indexer/links.js";
 import { safeResolve } from "../safe-path.js";
 import type { Taxonomy } from "../taxonomy.js";
 import type { GraphRoot } from "./types.js";
+import { number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const idRow = rowShape("id", { id: number });
+const rootCandidateRow = rowShape("root candidate", { id: number, path: text, title: text });
 
 /**
  * Entry files tried when the config names no root, in order. README.md is
@@ -48,7 +52,7 @@ export function resolveGraphRoot(db: Database, options: ResolveGraphRootOptions)
   const findDoc = db.prepare("SELECT id FROM documents WHERE path = ? AND asset_type = 'markdown'");
 
   for (const candidate of candidates) {
-    const row = findDoc.get(candidate.path) as { id: number } | null;
+    const row = idRow.maybe(findDoc.get(candidate.path));
     if (row) return { kind: "document", path: candidate.path, id: row.id };
 
     const seedIds = resolveEntryFileLinks(db, candidate.path, options);
@@ -88,9 +92,11 @@ function resolveEntryFileLinks(
   const links = extractWikiLinks(content);
   if (links.length === 0) return [];
 
-  const rows = db
-    .prepare("SELECT id, path, title FROM documents WHERE asset_type = 'markdown' ORDER BY id")
-    .all() as { id: number; path: string; title: string }[];
+  const rows = rootCandidateRow.all(
+    db
+      .prepare("SELECT id, path, title FROM documents WHERE asset_type = 'markdown' ORDER BY id")
+      .all(),
+  );
 
   const fileMap = new Map<string, string>();
   const idByPath = new Map<string, number>();

@@ -6,6 +6,14 @@ import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createInboxStore } from "./store.js";
 import { failInboxWork } from "./actions.js";
 import { recordInboxProvenance } from "./provenance.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const claimedItemRow = rowShape("claimed item", { id: text });
+const reservedItemRow = rowShape("budget reservation", { item_id: text });
+const completedCallRow = rowShape("completed tool call", {
+  tool_name: text,
+  input_json: text,
+});
 
 const digest = (...parts: string[]) =>
   createHash("sha256").update(JSON.stringify(parts)).digest("hex");
@@ -34,30 +42,34 @@ const READS = new Set([
 
 function claimedItems(db: Database, runId: string): InboxQueueItem[] {
   const store = createInboxStore(db);
-  return (
-    db
-      .query(
-        "SELECT id FROM inbox_items WHERE queue = 'queue' AND status = 'claimed' AND run_id = ? AND deleted_at IS NULL",
-      )
-      .all(runId) as { id: string }[]
-  ).map(({ id }) => store.getItem(id) as InboxQueueItem);
+  return claimedItemRow
+    .all(
+      db
+        .query(
+          "SELECT id FROM inbox_items WHERE queue = 'queue' AND status = 'claimed' AND run_id = ? AND deleted_at IS NULL",
+        )
+        .all(runId),
+    )
+    .map(({ id }) => store.getItem(id) as InboxQueueItem);
 }
 
 export function completedCallsForRun(db: Database, runId: string): CompletedAutonomousToolCall[] {
-  const item = db
-    .query("SELECT item_id FROM inbox_budget_reservations WHERE run_id = ?")
-    .get(runId) as { item_id: string } | null;
+  const item = reservedItemRow.maybe(
+    db.query("SELECT item_id FROM inbox_budget_reservations WHERE run_id = ?").get(runId),
+  );
   if (!item) throw new Error("Missing autonomous reservation owner");
-  return (
-    db
-      .query(
-        "SELECT tool_name, input_json FROM inbox_completed_tool_calls WHERE item_id = ? ORDER BY completed_at, id",
-      )
-      .all(item.item_id) as { tool_name: string; input_json: string }[]
-  ).map((row) => ({
-    toolName: row.tool_name,
-    input: JSON.parse(row.input_json) as Record<string, unknown>,
-  }));
+  return completedCallRow
+    .all(
+      db
+        .query(
+          "SELECT tool_name, input_json FROM inbox_completed_tool_calls WHERE item_id = ? ORDER BY completed_at, id",
+        )
+        .all(item.item_id),
+    )
+    .map((row) => ({
+      toolName: row.tool_name,
+      input: JSON.parse(row.input_json) as Record<string, unknown>,
+    }));
 }
 
 export function recordCompletedCall(

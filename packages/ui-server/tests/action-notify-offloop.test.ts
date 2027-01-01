@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import type { Logger } from "@opentelemetry/api-logs";
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import type { InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPrincipal } from "../src/db/principals.js";
@@ -258,6 +258,25 @@ test("an action notice tick still committing is not submitted again", async () =
     const next = actions.tick();
     expect(next, "ACTION_NOTICE_NEXT_TICK_AFTER_COMMIT").not.toBe(first);
     await next;
+  } finally {
+    await f.close();
+  }
+});
+
+test("a damaged episode the worker's tick left out is reported on the app's log", async () => {
+  const f = fixture();
+  try {
+    f.db.exec(`DROP TRIGGER inbox_notice_episode_identity; PRAGMA ignore_check_constraints = ON;
+      UPDATE inbox_notice_episodes SET started_at = 'unreadable' WHERE item_id = 'sail'`);
+    const records: LogRecord[] = [];
+    const actions = createOffloopActionNotifier(f.db, f.writer, {
+      emit: (record) => void records.push(record),
+    });
+    await actions.tick();
+    await actions.tick();
+    expect(records.map(({ body, attributes }) => [body, attributes?.["error.type"]])).toEqual([
+      ["damaged stored row left out", "ROW_SHAPE"],
+    ]);
   } finally {
     await f.close();
   }

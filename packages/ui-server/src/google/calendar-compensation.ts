@@ -33,6 +33,7 @@ import {
 import { calendarTargetDigest, calendarPreconditionMatches } from "./calendar-evidence.js";
 import type { GoogleInverseReader } from "./undo.js";
 import type { GoogleCallAudit } from "./host.js";
+import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 import {
   calendarRefusedOutright,
   googleWriteConfirmations,
@@ -181,6 +182,7 @@ export function createCalendarCompensation(options: Options) {
     signal: AbortSignal,
     audit: Partial<GoogleCallAudit>,
     purged: () => boolean,
+    generation?: GovernanceWriterGeneration,
   ): Promise<Answer> {
     const fail = (error: GoogleError = stopped): Answer => ({ ok: false, error });
     // A refused answer must not become usable later if the policy or
@@ -371,6 +373,7 @@ export function createCalendarCompensation(options: Options) {
           },
         },
         null,
+        generation,
       );
       if (!Number.isSafeInteger(receipt.eventId) || receipt.inverseId !== null || check())
         return fail();

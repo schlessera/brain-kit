@@ -148,8 +148,9 @@ export function setup(db: Database) {
     /**
      * Empties one store but the kept chats' own rows, and an account-scoped one of the disconnected account's rows
      * (every row when that account is unknown); answers how many rows it should have removed remain. `fence`, for the
-     * audit store: the host's audit writer and the epoch its purge began in (#5604 review F1), raised before the
-     * deletion, so a `google_call` line of an earlier generation is refused from here on, wherever it still is.
+     * audit store and the write receipts: the host's audit writer and the epoch its purge began in (#5604 review F1),
+     * raised before the deletion, so a `google_call` line, or since #5974 a write's receipt, of an earlier generation is
+     * refused from here on, wherever it still is, in a kept chat too.
      */
     purge(
       store: GoogleHostStore,
@@ -163,7 +164,8 @@ export function setup(db: Database) {
       const { table, clause, args } = scoped(store, keep, disconnected);
       return db
         .transaction(() => {
-          if (fence && store === "google_call_events") raiseWriterFence(db, fence);
+          if (fence && (store === "google_call_events" || store === "google_write_receipts"))
+            raiseWriterFence(db, fence);
           db.query(`DELETE FROM ${table} WHERE ${clause}`).run(...args);
           return (
             db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${clause}`).get(...args) as {

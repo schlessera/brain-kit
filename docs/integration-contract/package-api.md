@@ -1602,7 +1602,8 @@ additive; nothing existing changes shape.
 `GoogleUndoResult` and `GoogleUndoReason`
 (`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`), and, additively
 since #5774, `GoogleUndoAnsweredRead`, the optional `reads` of an entry, an
-unknown change and either result.
+unknown change and either result, and since #5974 the optional `withheld` of
+the listing ([HTTP](http.md#gmail-undo-additive-4217)).
 `JournalGoogleAction.undoAvailable` stays the literal `false`: availability
 comes from the listing only.
 
@@ -1622,7 +1623,7 @@ running in every other journal of the chat; a failed read keeps the last
 listing, so each row keeps what it last said and only Undo is withheld; and the
 listing is read again just after the earliest live inverse expires and, while
 the host lists an undo running that this screen did not start, until it has
-finished. A journal says Undo is not available only where the host does not
+finished, or marks the listing `withheld`, until it no longer does (#5974). A journal says Undo is not available only where the host does not
 offer it (401, 403 or 404 before any listing); any other failed read says the
 undos could not be checked, and replaces an earlier "not available". No request
 strands the record: a listing read that does not answer in time counts as
@@ -3900,7 +3901,8 @@ It limits resolved incoming sources to 200, reads index metadata only, and refus
 a symlinked index. Zero observed sources never establishes that a file is unused.
 Its [complete API specification](../content-index-queries.md) is part of this
 contract: signatures/reachable exports, validation/defaults/caps/order,
-detached result and safe error envelopes, feature compatibility, read-only
+detached result and safe error envelopes, including `corrupt_index` for an
+[invalid stored value](../content-index-queries.md#invalid-stored-values), feature compatibility, read-only
 per-operation snapshot lifetime and replacement behavior. Ordinary conditional
 exports ship TypeScript source, JavaScript and declarations from the same build.
 Supported result/behavior additions ship in a minor; changes follow this file's
