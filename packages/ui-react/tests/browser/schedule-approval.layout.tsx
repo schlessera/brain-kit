@@ -158,9 +158,10 @@ for (const width of [320, 1280])
         expect(box.right, "CARD_INSIDE_THE_PAGE").toBeLessThanOrEqual(width);
 
         // The decision comes after the request, and scrolling reaches it.
-        const allow = [...card.querySelectorAll<HTMLElement>('[role="button"]')].find(
-          (button) => button.textContent?.trim() === "Allow",
-        )!;
+        const allow = page
+          .elementLocator(card)
+          .getByRole("button", { name: "Allow", exact: true })
+          .element() as HTMLElement;
         expect(allow.getBoundingClientRect().top, "DECISION_AFTER_THE_REQUEST").toBeGreaterThan(
           request!.getBoundingClientRect().bottom,
         );
