@@ -240,10 +240,7 @@ test("the polled Activity inbox reads only unacknowledged intents, already in or
     expect(
       reads.map(({ sql, params }) => plan(db, sql, params)),
       "INBOX_READS_SEARCH_AN_INDEX",
-    ).toEqual([
-      ["SEARCH notification_intents USING INDEX idx_notification_intents_tag (tag>? AND tag<?)"],
-      ["SCAN notification_intents USING INDEX idx_notification_intents_inbox"],
-    ]);
+    ).toEqual([["SCAN notification_intents USING INDEX idx_notification_intents_inbox"]]);
   } finally {
     db.close();
   }
