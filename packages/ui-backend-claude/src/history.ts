@@ -1,5 +1,8 @@
 import { claudePromptContext } from "./prompt-context.js";
-import { pairToolResults } from "@schlessera/brain-common/internal/tool-result-pairing";
+import {
+  pairToolResults,
+  type ToolResult,
+} from "@schlessera/brain-common/internal/tool-result-pairing";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { stripHostContextFromTitle } from "./host-context-title.js";
 import { sessionReplay } from "@schlessera/brain-ui-sdk/server";
@@ -167,7 +170,7 @@ export async function buildSessionHistory(
   // One prompt-context read per history read, taken at the first user entry (#4859).
   let userText: ((providerId: string, wire: string) => string) | undefined;
   const messages: SessionHistoryMessage[] = [];
-  const results = pairToolResults<SessionHistoryMessage["toolCalls"][number]>();
+  const results = pairToolResults<Partial<ToolResult>>();
 
   for (const entry of history) {
     const { content } = entry;
@@ -254,7 +257,7 @@ export async function buildSessionHistory(
       let thinking = "";
       const toolCalls: SessionHistoryMessage["toolCalls"] = [];
       // Claude saves the blocks of one step as entries that share the message's ID.
-      const step = (entry as { message?: { id?: unknown } }).message?.id ?? entry;
+      const step = entry.messageId ?? entry;
       // Chronological segments: blocks arrive in true order within each
       // assistant entry (thinking/text/tool_use interleaved).
       const parts: MessagePart[] = [];
@@ -278,6 +281,10 @@ export async function buildSessionHistory(
           const displayed = displayText(entry.uuid, index, block.text);
           text += displayed;
           pushText("text", displayed);
+        }
+        // Takes its own result, which is shown nowhere, as the call is not.
+        if (block.type === "unreadable_tool_use") {
+          results.call(block.id, {}, step);
         }
         if (block.type === "tool_use") {
           const call = {

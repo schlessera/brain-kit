@@ -128,6 +128,59 @@ describe("getHistory normalization", () => {
       expect(replayed).toEqual([keptMessage]);
     });
 
+    test.each([
+      ["no name", { type: "tool_use", id: "sail", input: {} }],
+      ["unreadable input", { type: "tool_use", id: "sail", name: "Bash", input: "row" }],
+    ])(
+      "a call with %s keeps its result from an earlier call with its ID (#6960)",
+      async (_, unreadable) => {
+        const step = (id: string, ...content: unknown[]) => ({
+          ...entry("assistant", content),
+          message: { id, content },
+        });
+        const call = (id: string) => ({ type: "tool_use", id, name: "Read", input: {} });
+        const got = (id: string, content: string) =>
+          entry("user", [{ type: "tool_result", tool_use_id: id, content }]);
+        const { replayed, logged } = await read([
+          entry("user", "Is the sail mended?"),
+          step("look", call("sail")),
+          // One step, saved as two entries. Its first call is unreadable.
+          step("mend", unreadable, call("oar")),
+          step("mend", call("sail")),
+          got("sail", "Torn"),
+          got("oar", "Rowed"),
+          entry("user", "And the mast?"),
+          step("mast", call("sail")),
+          got("sail", "Standing"),
+          step("again", unreadable),
+          got("sail", "Fallen"),
+          entry("user", "And the anchor?"),
+          step("anchor", call("sail")),
+          step("weigh", unreadable),
+          got("sail", "Aweigh"),
+        ]);
+        expect(
+          replayed.map((message) => message.toolCalls.map((made) => [made.id, made.output])),
+          "EACH_CALL_KEEPS_ITS_OWN_RESULT",
+        ).toEqual([
+          [],
+          [
+            ["sail", undefined],
+            ["oar", "Rowed"],
+            ["sail", undefined],
+          ],
+          [],
+          [["sail", "Standing"]],
+          [],
+          [["sail", undefined]],
+        ]);
+        expect(logged).toEqual([
+          "warn sess: chat history left out transcript content it cannot read: " +
+            'malformed "tool_use" block (3)',
+        ]);
+      },
+    );
+
     test("an unknown entry kind is skipped and logged, without repeating text found in its place", async () => {
       const { replayed, logged } = await read([
         entry("summary", "The voyage so far"),

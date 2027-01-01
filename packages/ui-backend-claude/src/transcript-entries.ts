@@ -30,7 +30,11 @@ const consumedBlock = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("image") }),
 ]);
-type TranscriptBlock = z.infer<typeof consumedBlock>;
+/** A call that cannot be shown. Its result is still its own, not an earlier call's with the same ID. */
+const unreadableCall = z
+  .object({ type: z.literal("tool_use"), id: z.string() })
+  .transform(({ id }) => ({ type: "unreadable_tool_use" as const, id }));
+type TranscriptBlock = z.infer<typeof consumedBlock> | z.infer<typeof unreadableCall>;
 const CONSUMED_BLOCKS: ReadonlySet<unknown> = new Set(
   consumedBlock.options.map((option) => option.shape.type.value),
 );
@@ -45,7 +49,11 @@ const consumedEntry = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("assistant"),
     uuid: z.string().catch(""),
-    message: z.object({ content: z.array(z.unknown()) }),
+    message: z.object({
+      content: z.array(z.unknown()),
+      // Entries of one model response share it; each entry is its own response without one.
+      id: z.string().optional().catch(undefined),
+    }),
   }),
 ]);
 
@@ -54,6 +62,8 @@ interface TranscriptEntry {
   uuid: string;
   /** The entry's own message object, for readers of its other fields. */
   message: unknown;
+  /** The model response an assistant entry is part of. */
+  messageId: string | undefined;
   content: string | unknown[];
   /** Each content block in transcript order; undefined where history reads nothing from it. */
   blocks: readonly (TranscriptBlock | undefined)[];
@@ -81,7 +91,7 @@ export function readTranscriptEntries(transcript: readonly unknown[]): Transcrip
     const parsed = consumedBlock.safeParse(block);
     if (parsed.success) return parsed.data;
     skip(`malformed ${kindName(type)} block`);
-    return undefined;
+    return unreadableCall.safeParse(block).data;
   };
   const entries: TranscriptEntry[] = [];
   for (const raw of transcript) {
@@ -102,6 +112,7 @@ export function readTranscriptEntries(transcript: readonly unknown[]): Transcrip
       type,
       uuid: parsed.data.uuid,
       message: (raw as { message: unknown }).message,
+      messageId: parsed.data.type === "assistant" ? parsed.data.message.id : undefined,
       content,
       blocks: typeof content === "string" ? [] : content.map(readBlock),
     });
