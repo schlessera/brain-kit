@@ -49,13 +49,19 @@ interface Scene {
   /** How many are held now. */
   waiting(): number;
   release(): void;
+  /** Marks this scene signed out so later API requests receive 401. */
+  signOut(): void;
 }
-/** The scene whose requests come in now: the tests of this file run one after another. */
-let current: Pick<Scene, "calls" | "downloads"> & {
+/** Per-scene request state, bound to its browser context by a scene header so late requests cannot bleed across scenes. */
+const SCENE_HEADER = "x-photo-scene";
+let nextSceneId = 0;
+interface SceneState extends Pick<Scene, "calls" | "downloads"> {
   held: RegExp | null;
   waiting: (() => void)[];
   signedOut: boolean;
-};
+  closed: boolean;
+}
+const scenes = new Map<string, SceneState>();
 
 const isPhotoRead = (call: string) => /^GET .*\/photos\/\d+$/.test(call);
 
@@ -84,22 +90,27 @@ beforeAll(async () => {
       config: ({ brain, db }) => testServerConfig({ brain, db }),
       fetch: (app) => async (request: Request, server?: object) => {
         const { pathname } = new URL(request.url);
-        const { calls, held, waiting, signedOut } = current;
+        const sceneId = request.headers.get(SCENE_HEADER);
+        const scene = sceneId ? scenes.get(sceneId) : undefined;
+        if (!scene)
+          return sceneId ? new Response(null, { status: 503 }) : app.fetch(request, server);
+        if (scene.closed) return new Response(null, { status: 503 });
         const call = `${request.method} ${pathname}`;
         const photos = /\/photo-set$|^\/api\/attachments\/[^/]+\/(photos|finish|reopen)/.test(
           pathname,
         );
         if (photos) {
-          calls.push(call);
+          scene.calls.push(call);
           if (isPhotoRead(call))
-            current.downloads.push({
+            scene.downloads.push({
               url: request.url,
               destination: request.headers.get("sec-fetch-dest"),
             });
         }
-        if ((photos || pathname.endsWith(".js")) && held?.test(call))
-          await new Promise<void>((resolve) => waiting.push(resolve));
-        if (signedOut && pathname.startsWith("/api/"))
+        if ((photos || pathname.endsWith(".js")) && scene.held?.test(call))
+          await new Promise<void>((resolve) => scene.waiting.push(resolve));
+        if (scene.closed) return new Response(null, { status: 503 });
+        if (scene.signedOut && pathname.startsWith("/api/"))
           return Response.json({ error: "UNAUTHENTICATED" }, { status: 401 });
         return app.fetch(request, server);
       },
@@ -116,50 +127,71 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => host?.close());
 
-async function openPhone(browser = host.browser) {
+async function openPhone(browser = host.browser, sceneId?: string) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    ...(sceneId ? { extraHTTPHeaders: { [SCENE_HEADER]: sceneId } } : {}),
   });
-  const page = await context.newPage();
-  await page.goto(host.origin);
-  await page.waitForFunction(() => photosPage.ready());
-  return { context, page };
+  try {
+    const page = await context.newPage();
+    await page.goto(host.origin);
+    await page.waitForFunction(() => photosPage.ready());
+    return { context, page };
+  } catch (error) {
+    await context.close().catch(() => {});
+    throw error;
+  }
 }
 
 async function withPhone(
   run: (scene: Scene) => Promise<void>,
   browser = host.browser,
 ): Promise<void> {
-  const own: typeof current = {
+  const sceneId = String(++nextSceneId);
+  const own: SceneState = {
     calls: [],
     downloads: [],
     held: null,
     waiting: [],
     signedOut: false,
+    closed: false,
   };
-  current = own;
-  const { context, page } = await openPhone(browser);
+  scenes.set(sceneId, own);
+  let context: BrowserContext | undefined;
+  const releaseWaiting = () => {
+    own.held = null;
+    for (const go of own.waiting.splice(0)) go();
+  };
   try {
+    const opened = await openPhone(browser, sceneId);
+    context = opened.context;
     await run({
       context,
-      page,
+      page: opened.page,
       calls: own.calls,
       downloads: own.downloads,
       hold: (call) => {
         own.held = call;
       },
       waiting: () => own.waiting.length,
-      release: () => {
-        own.held = null;
-        for (const go of own.waiting.splice(0)) go();
+      release: releaseWaiting,
+      signOut: () => {
+        own.signedOut = true;
       },
     });
   } finally {
-    own.held = null;
-    for (const go of own.waiting) go();
-    await context.close();
+    // Mark closed and release held requests with 503 before closing the context so
+    // teardown cannot deadlock with a pending route/request or trigger finished-set reads.
+    own.closed = true;
+    releaseWaiting();
+    try {
+      await context?.close();
+    } finally {
+      releaseWaiting();
+      scenes.delete(sceneId);
+    }
   }
 }
 
@@ -710,33 +742,34 @@ describe.skipIf(!executablePath)("taking photos", () => {
     });
   }, 120_000);
 
-  test.each<[string, (page: Page) => Promise<unknown>]>([
+  test.each<[string, (scene: Scene) => Promise<unknown>]>([
     [
       "removes the set",
-      async (page) => {
+      async ({ page }) => {
         await item(page).getByRole("button", { name: "Remove 5 photos" }).click();
         await item(page).getByRole("button", { name: "Remove", exact: true }).click();
       },
     ],
-    ["sends the message", (page) => send(page, "Which jar is this?")],
+    ["sends the message", ({ page }) => send(page, "Which jar is this?")],
     [
       "is signed out elsewhere",
-      (page) => {
-        current.signedOut = true;
+      ({ page, signOut }) => {
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
-    ["ends the app", (page) => page.evaluate(() => photosPage.dispose())],
+    ["ends the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
   ])(
     "no copy of a photo is held once the owner %s",
     async (_way, leave) => {
-      await withPhone(async ({ page }) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
         await openCamera(page);
         await take(page, 1, 5);
         await finish(page).click();
         await page.waitForFunction(() => photosPage.set()?.state === "finished");
         expect(await page.evaluate(() => photosPage.heldCopies())).toHaveLength(5);
-        await leave(page);
+        await leave(scene);
         let held = 5;
         for (const end = performance.now() + watchdogMs(5_000); held && performance.now() < end;)
           held = (await page.evaluate(() => photosPage.heldCopies())).length;
@@ -755,8 +788,8 @@ describe.skipIf(!executablePath)("taking photos", () => {
     ["ending the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
     [
       "signing out elsewhere",
-      ({ page }) => {
-        current.signedOut = true;
+      ({ page, signOut }) => {
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
@@ -852,7 +885,6 @@ describe.skipIf(!executablePath)("taking photos", () => {
           revocations: [1],
         });
         expect(readBack(scene)).toEqual([]);
-        scene.release();
       });
     },
     60_000,
@@ -1883,31 +1915,32 @@ describe.skipIf(!executablePath)("the camera", () => {
       },
       { how, atAsk },
     );
-  test.each<[string, (page: Page) => Promise<unknown>]>([
-    ["Finish", (page) => finish(page).click()],
-    ["the X", (page) => screen(page).getByRole("button", { name: "Close" }).click()],
-    ["Escape", (page) => page.keyboard.press("Escape")],
-    ["another tab in front", (page) => hide(page, "tab")],
-    ["the page being put away", (page) => hide(page, "page")],
-    ["another page of the app", (page) => page.evaluate(() => photosPage.leaveChat())],
-    ["another chat", (page) => page.evaluate(() => photosPage.show(null))],
-    ["the end of the app", (page) => page.evaluate(() => photosPage.dispose())],
+  test.each<[string, (scene: Scene) => Promise<unknown>]>([
+    ["Finish", ({ page }) => finish(page).click()],
+    ["the X", ({ page }) => screen(page).getByRole("button", { name: "Close" }).click()],
+    ["Escape", ({ page }) => page.keyboard.press("Escape")],
+    ["another tab in front", ({ page }) => hide(page, "tab")],
+    ["the page being put away", ({ page }) => hide(page, "page")],
+    ["another page of the app", ({ page }) => page.evaluate(() => photosPage.leaveChat())],
+    ["another chat", ({ page }) => page.evaluate(() => photosPage.show(null))],
+    ["the end of the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
     [
       "an ended sign-in",
-      (page) => {
+      ({ page, signOut }) => {
         // The next call of the app finds out, whichever that is.
-        current.signedOut = true;
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
   ])(
     "is off after %s",
     async (_way, leave) => {
-      await withPhone(async ({ page }) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
         await openCamera(page);
         await take(page, 1);
         expect(await cameras(page)).toEqual(["live"]);
-        await leave(page);
+        await leave(scene);
         await page.waitForFunction(() => photosPage.cameras().every((state) => state === "ended"));
         expect(await cameras(page)).toEqual(["ended"]);
       });
