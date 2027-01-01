@@ -691,7 +691,7 @@ function refusedTurn(
 }
 const offers = () => [...host!.querySelectorAll<HTMLElement>("[data-read-only-notice]")];
 const allowButton = () =>
-  [...(offers()[0]?.querySelectorAll<HTMLElement>('[role="button"]') ?? [])].find((el) =>
+  [...(offers()[0]?.querySelectorAll<HTMLElement>("button") ?? [])].find((el) =>
     el.textContent?.includes("Allow changes"),
   );
 

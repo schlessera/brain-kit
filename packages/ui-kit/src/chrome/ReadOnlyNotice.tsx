@@ -60,7 +60,9 @@ export function ReadOnlyNotice({ noticeRef, ...p }: ReadOnlyNoticeProps) {
               block={false}
               reach
               ariaDisabled={p.saving}
-              onClick={p.saving ? () => {} : p.onAllow}
+              onClick={() => {
+                if (!p.saving) p.onAllow?.();
+              }}
             />
           </span>
         ) : null}
