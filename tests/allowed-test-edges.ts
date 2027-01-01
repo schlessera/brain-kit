@@ -3170,6 +3170,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/inbox-budget.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/inbox-intake-holds.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/inbox-resolve.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/inbox-row-shapes.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/inbox-runtime.test.ts": [
         "tests/helpers/local-network-fixture.ts",
         "tests/helpers/until.ts",
@@ -3743,6 +3744,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
   "ui-server -> ui-react": {
     direction: "unrelated",
     imports: {
+      "packages/ui-server/tests/activity-damaged-readers.test.ts": [
+        "packages/ui-react/src/stores/activity-state.ts",
+      ],
       "packages/ui-server/tests/activity-snapshot-consistency.test.ts": [
         "packages/ui-react/src/stores/activity-state.ts",
       ],
