@@ -1,10 +1,16 @@
 import type { Database } from "bun:sqlite";
+import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
+import type { Logger } from "@opentelemetry/api-logs";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { inboxLifecycleWrites } from "./lifecycle-writes.js";
 import type { LocalOwnership } from "../local/ownership.js";
 import { removeStagedArrival } from "../share/staging-fs.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import { reapInboxThreadLifetimes } from "./lifetime.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const cleanupItemRow = rowShape("cleanup item", { id: text });
 
 interface CleanupItemOutcome {
   id: string;
@@ -32,6 +38,7 @@ export function createInboxCleanup(
   brainRoot: string,
   options: {
     now?: () => number;
+    log?: Pick<Logger, "emit">;
     /** What a local server made (#3138); an arrival it didn't make isn't cleaned, and says so. */
     own?: LocalOwnership;
     /** Internal crash fixture between removal and acknowledgement; never wired by createApp. */
@@ -40,6 +47,7 @@ export function createInboxCleanup(
 ) {
   const now = options.now ?? Date.now,
     store = createInboxStore(db, { now });
+  const skipped = skippedRows(options.log);
   const write = inboxLifecycleWrites(db);
   let active: Promise<CleanupReport> | null = null,
     closed = false;
@@ -55,11 +63,14 @@ export function createInboxCleanup(
     request?.signal?.throwIfAborted();
     request?.assertAuthorized?.();
     assertInboxRecoveryReady(db);
-    const rows = db
-      .query(
-        "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type = 'cleanup_pending' AND status IN ('ready','claimed') ORDER BY id LIMIT ?",
-      )
-      .all(request ? 200 : -1) as { id: string }[];
+    const rows = cleanupItemRow.readable(
+      db
+        .query(
+          "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND queue = 'queue' AND type = 'cleanup_pending' AND status IN ('ready','claimed') ORDER BY id LIMIT ?",
+        )
+        .all(request ? 200 : -1),
+      skipped,
+    );
     const report: CleanupReport = {
       cleaned: 0,
       failed: 0,
@@ -74,7 +85,13 @@ export function createInboxCleanup(
         break;
       }
       request?.assertAuthorized?.();
-      const item = await write("claimCleanup", id, now());
+      let item: InboxQueueItem | null = null;
+      try {
+        item = await write("claimCleanup", id, now());
+      } catch (error) {
+        // Unclaimed, so its staging stays; the other items' goes.
+        leaveOut(error, skipped, { "inbox.item.id": id });
+      }
       if (!item || item.type !== "cleanup_pending") {
         report.deferred++;
         continue;

@@ -2212,7 +2212,7 @@ for (const remove of [true, false]) {
     fireEvent.click(preview());
     const controls = () =>
       view.container.querySelectorAll(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       );
     await waitFor(() => expect(controls().length).toBe(2));
     expect(posts).toEqual([{ inverseId: "inv-1" }]);
@@ -2315,7 +2315,7 @@ test("Calendar submission is held across journal remounts until its outcome is c
   fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
   const allow = await waitFor(() => {
     const button = view.container.querySelector(
-      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
     );
     expect(button).not.toBeNull();
     return button!;
@@ -2692,7 +2692,7 @@ test("an uncertain Calendar submission stays visible when disconnect purges the 
   await settle();
   fireEvent.click(
     view.container.querySelector(
-      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
     )!,
   );
   await settle();
@@ -2732,7 +2732,7 @@ test.each([200, 400, 403])(
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();
@@ -2905,7 +2905,7 @@ const twoModifies = {
   ],
 };
 const pressUndo = async (scope: ParentNode) => {
-  const undo = [...scope.querySelectorAll<HTMLElement>("[role=button]")].find((el) =>
+  const undo = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
     el.getAttribute("aria-label")?.startsWith("Undo this"),
   )!;
   undo.focus();
@@ -3451,7 +3451,7 @@ test("a Calendar review open when its change is held back closes, and a submitte
   connected = true;
   await clock.pass(1000);
   await review();
-  fireEvent.click(card()!.querySelector("[data-kit-approval-actions] [role=button]")!);
+  fireEvent.click(card()!.querySelector<HTMLButtonElement>("[data-kit-approval-actions] button")!);
   await settle();
   await clock.pass(1000);
   expect(posts).toBe(3);
@@ -3608,7 +3608,7 @@ for (const evidence of [
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();
@@ -3669,7 +3669,7 @@ for (const outcome of ["busy", "success", "lost", "timeout"] as const) {
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();

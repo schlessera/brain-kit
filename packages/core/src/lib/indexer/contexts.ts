@@ -16,6 +16,10 @@ import { unaliasedEmbeddingSource } from "../embedding-policy.js";
 import { providerAllows } from "@schlessera/brain-common/internal/governance-policy";
 import { chunkContextKey, loadContextCache } from "./caches.js";
 import type { IndexRun } from "./types.js";
+import { number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const documentTypeRow = rowShape("document type", { path: text, type: text });
+const contextSourceRow = rowShape("context source", { content: text, n: number });
 
 /** How many context generations are in flight at once. */
 const CONTEXT_CONCURRENCY = 5;
@@ -75,7 +79,7 @@ export async function generateChunkContexts(
       batch.map((c) => {
         // Tier 2: single-chunk documents, and any run without enrichment,
         // fall back to the frontmatter summary. Never blocks, never billed.
-        const current = currentDocument.get(c.document_id) as { path: string; type: string } | null;
+        const current = documentTypeRow.maybe(currentDocument.get(c.document_id));
         // A vector recipient does not authorize a separate completion route.
         // Until that concrete route is proven, matching data uses local context.
         if (
@@ -89,7 +93,7 @@ export async function generateChunkContexts(
         }
         let doc = documents.get(c.document_id);
         if (!doc) {
-          const row = getDocument.get(c.document_id) as { content: string; n: number } | null;
+          const row = contextSourceRow.maybe(getDocument.get(c.document_id));
           if (!row) return Promise.reject(new Error("Document changed during context generation"));
           doc = row;
           documents.set(c.document_id, doc);

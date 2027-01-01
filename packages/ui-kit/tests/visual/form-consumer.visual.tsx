@@ -58,7 +58,7 @@ for (const theme of ["dark", "light"])
         event.initEvent("input", true, false);
         input.dispatchEvent(event);
       });
-      const submit = [...card.querySelectorAll<HTMLElement>('[role="button"]')].find(
+      const submit = [...card.querySelectorAll<HTMLElement>('button, [role="button"]')].find(
         (el) => el.textContent === "Submit",
       )!;
       flushSync(() => submit.click());

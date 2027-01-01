@@ -130,13 +130,13 @@ export function mergeReferencePoolReceipts(
   };
   requirePassed(coreReceipts, "core");
   requirePassed(extendedReceipts, "extended");
-  const coreBeforeFinal = coreReceipts.filter(
-    (row) => row.kind !== "final" && row.kind !== "passed",
-  );
-  const extendedBody = extendedReceipts.filter(
-    (row) => row.kind !== "qualified" && row.kind !== "final" && row.kind !== "passed",
-  );
-  const coreEnd = coreReceipts.filter((row) => row.kind === "final" || row.kind === "passed");
+  // The extended shard's last observation can sit next to the core shard's final charge.
+  const core = coreReceipts.map((row) => ({ ...row, shard: "core" }));
+  const coreBeforeFinal = core.filter((row) => row.kind !== "final" && row.kind !== "passed");
+  const extendedBody = extendedReceipts
+    .filter((row) => row.kind !== "qualified" && row.kind !== "final" && row.kind !== "passed")
+    .map((row) => ({ ...row, shard: "extended" }));
+  const coreEnd = core.filter((row) => row.kind === "final" || row.kind === "passed");
   return [...coreBeforeFinal, ...extendedBody, ...coreEnd];
 }
 

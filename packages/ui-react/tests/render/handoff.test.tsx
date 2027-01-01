@@ -430,7 +430,7 @@ describe("opening the review", () => {
     open(root);
     await flush();
     typeInto(textarea(), "x".repeat(4001));
-    expect(start().getAttribute("aria-disabled")).toBe("true");
+    expect(start().hasAttribute("disabled")).toBe(true);
     expect(screen.q.getByText(/shorten the handoff/)).toBeTruthy();
   });
 });
@@ -486,7 +486,7 @@ describe("a configured profile that cannot run (#1044)", () => {
       ["Ithaca proxy · claude — needs credentials", true],
     ]);
     typeInto(textarea(), "Odysseus is sailing home.");
-    expect(start().getAttribute("aria-disabled")).toBe("true");
+    expect(start().hasAttribute("disabled")).toBe(true);
     expect(
       screen.q.getByText(/Nothing is sent until you start it\. · needs credentials/),
     ).toBeTruthy();
@@ -922,7 +922,7 @@ describe("carrying the source's attachments (#5708)", () => {
     act(() => root.stores.handoff.getState().setAttachmentsSupported(null));
     open(root);
     await flush();
-    expect(start().getAttribute("aria-disabled"), "AWAIT_HELLO").toBe("true");
+    expect(start().hasAttribute("disabled"), "AWAIT_HELLO").toBe(true);
     expect(screen.q.getByText(/waiting for the host/)).toBeTruthy();
     fireEvent.click(start());
     expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
@@ -952,7 +952,7 @@ describe("carrying the source's attachments (#5708)", () => {
     act(() => root.stores.handoff.getState().open("src", "h-replaying-01", { awaitHistory: true }));
     await flush();
     typeInto(textarea(), "Odysseus is sailing home.");
-    expect(start().getAttribute("aria-disabled"), "AWAIT_SOURCE").toBe("true");
+    expect(start().hasAttribute("disabled"), "AWAIT_SOURCE").toBe(true);
     expect(screen.q.getByText(/loading this chat/)).toBeTruthy();
     fireEvent.click(start());
     expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
@@ -1202,7 +1202,7 @@ describe("carrying the source's attachments (#5708)", () => {
       await new Promise((r) => setTimeout(r, 5_100));
     });
     typeInto(textarea(), "Odysseus is sailing home.");
-    expect(start().getAttribute("aria-disabled"), "REPLAY_HOLDS_START").toBe("true");
+    expect(start().hasAttribute("disabled"), "REPLAY_HOLDS_START").toBe(true);
     fireEvent.click(start());
     expect(socket.frames().some((f) => f.type === "chat_message")).toBe(false);
   }, 15_000);
@@ -1631,7 +1631,7 @@ describe("retry on another profile (#5692)", () => {
   const actionLabels = () =>
     [
       ...document.querySelectorAll<HTMLElement>(
-        '[data-turn-failure] [data-kit-turn-error-actions] [role="button"]',
+        '[data-turn-failure] [data-kit-turn-error-actions] :is(button, [role="button"])',
       ),
     ]
       // A countdown moves between renders: only its shape is compared.
@@ -2096,7 +2096,7 @@ describe("retry on another profile (#5692)", () => {
     await flush();
     // A reconnect to a host that has not said it retries on another profile: nothing can be started until it does.
     act(() => root.stores.handoff.getState().setRetrySupported(null));
-    expect(start().getAttribute("aria-disabled"), "AWAIT_RETRY_HELLO").toBe("true");
+    expect(start().hasAttribute("disabled"), "AWAIT_RETRY_HELLO").toBe(true);
     expect(screen.q.getByText(/waiting for the host/)).toBeTruthy();
     act(() => root.stores.handoff.getState().setRetrySupported(true));
     fireEvent.click(start());

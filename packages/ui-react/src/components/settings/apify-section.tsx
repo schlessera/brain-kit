@@ -400,7 +400,7 @@ export function ApifySection({
             enabled ? "Apify is on" : "Apify is off",
             { enabled },
             focusIn(
-              '[data-apify-settings] section[aria-labelledby="apify-provider-heading"] [role="button"]',
+              '[data-apify-settings] section[aria-labelledby="apify-provider-heading"] :is(button, [role="button"])',
               () => headings.provider.current,
             ),
           )
@@ -445,7 +445,7 @@ export function ApifySection({
             },
             () => {
               const rows = container.current?.querySelectorAll<HTMLElement>(
-                '[data-apify-grant] [role="button"]',
+                '[data-apify-grant] :is(button, [role="button"])',
               );
               (rows?.[index] ?? rows?.[index - 1] ?? headings.grants.current)?.focus();
             },

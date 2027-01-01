@@ -19,7 +19,8 @@ const ui = createBrainUiRoot({
 // handlers are unchanged; only real trusted input counts as a confirmation.
 const trace: Array<{ event: string; approval: boolean; trusted?: boolean; target?: boolean }> = [];
 (window as unknown as { __dispatchTrace: typeof trace }).__dispatchTrace = trace;
-const approvalSelector = '[role="button"][aria-label="Approve: write_file notes/ithaca-loom.md"]';
+const approvalSelector =
+  ':is(button, [role="button"])[aria-label="Approve: write_file notes/ithaca-loom.md"]';
 const hasApproval = () => document.querySelector(approvalSelector) !== null;
 const record = (event: string, trusted?: boolean) =>
   trace.push({ event, approval: hasApproval(), ...(trusted === undefined ? {} : { trusted }) });

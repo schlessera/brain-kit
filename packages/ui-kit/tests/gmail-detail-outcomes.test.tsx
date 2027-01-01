@@ -30,7 +30,10 @@ const READ_LINE = "Brain read the first 32,768 of 49,152 characters.";
 const COULD_NOT = "Couldn't load the rest of this message.";
 
 const message = (detail: GmailBodyDetail) => (
-  <GmailMessage view="content" message={{ ...herdsMessage, detail }} />
+  <GmailMessage
+    view="content"
+    message={{ ...herdsMessage, detail: { onLoad: () => {}, onRetry: () => {}, ...detail } }}
+  />
 );
 
 /** What the section draws, in order (its live region apart), and what that region says. */

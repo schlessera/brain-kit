@@ -104,17 +104,18 @@ export function createClaudeBackendWithTimers(
     directory: () => retiredDirectory(options.brainPath),
     validSessionId: isSessionId,
   });
-  const history = createHistory({
-    brainPath: options.brainPath,
-    ...(options.dataOnly ? { dataOnly: true as const } : {}),
-    retirement,
-    listSessionsFn: options.listSessionsFn ?? sdkListSessions,
-    getSessionMessagesFn: options.getSessionMessagesFn ?? sdkGetSessionMessages,
-  });
   const log: BackendLogFn =
     options.log ??
     ((level, message, attrs) =>
       console[level === "debug" ? "log" : level](`[claude-backend] ${message}`, attrs ?? ""));
+  const history = createHistory({
+    brainPath: options.brainPath,
+    ...(options.dataOnly ? { dataOnly: true as const } : {}),
+    retirement,
+    log,
+    listSessionsFn: options.listSessionsFn ?? sdkListSessions,
+    getSessionMessagesFn: options.getSessionMessagesFn ?? sdkGetSessionMessages,
+  });
   const writeLock = options.writeLock ?? createKeyedLock();
   const { startTurn, followUp, forget } = createClaudeTurnRunner({
     timers,

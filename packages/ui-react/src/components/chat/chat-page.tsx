@@ -893,6 +893,13 @@ export function ChatPage() {
   // Browser Find sees mounted text only. Expose the full log on explicit
   // request and keep ordinary paging on the bounded rendering window.
   const [findSession, setFindSession] = useState<string | null>(null);
+  const earlierHistoryButton = useRef<HTMLButtonElement>(null);
+  const findHistoryButton = useRef<HTMLButtonElement>(null);
+  const receiptsHistoryButton = useRef<HTMLButtonElement>(null);
+  const pendingHistoryFocus = useRef<"earlier" | "find" | "receipts" | null>(null);
+  useEffect(() => {
+    pendingHistoryFocus.current = null;
+  }, [sessionId]);
   const finding = !!sessionId && findSession === sessionId;
   const needEarlier =
     finding ||
@@ -1344,6 +1351,40 @@ export function ChatPage() {
       unplacedNetworkTurns(chat.networkTurns, networkRows, false).some(Boolean)
     );
   });
+  const earlierHistoryDisabled =
+    hiddenCount === 0 && !!historyPage && (historyLoading || historySettling || !connected);
+  const findHistoryDisabled = !connected || historyLoading || historySettling;
+  const receiptsHistoryDisabled = !connected || historyLoading || historySettling;
+  useEffect(() => {
+    const key = pendingHistoryFocus.current;
+    if (!key) return;
+    const button =
+      key === "earlier"
+        ? earlierHistoryButton.current
+        : key === "find"
+          ? findHistoryButton.current
+          : receiptsHistoryButton.current;
+    if (!button) {
+      pendingHistoryFocus.current = null;
+      return;
+    }
+    if (button.disabled) return;
+    pendingHistoryFocus.current = null;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) {
+      button.focus({ preventScroll: true });
+    }
+  }, [
+    sessionId,
+    earlierHistoryDisabled,
+    findHistoryDisabled,
+    receiptsHistoryDisabled,
+    hiddenCount,
+    historyStart,
+    earlierCursor,
+    historyPage,
+    earlierReceipts,
+  ]);
   const rowsPending =
     historyPending ||
     (isStreaming &&
@@ -2038,6 +2079,7 @@ export function ChatPage() {
                               icon="expand"
                               block={false}
                               reach
+                              buttonRef={earlierHistoryButton}
                               label={
                                 hiddenCount > 0
                                   ? `Show ${Math.min(hiddenCount, WINDOW_STEP)} earlier message${
@@ -2049,12 +2091,13 @@ export function ChatPage() {
                                       ? "Retry earlier messages"
                                       : "Show earlier messages"
                               }
-                              disabled={
-                                hiddenCount === 0 &&
-                                !!historyPage &&
-                                (historyLoading || historySettling || !connected)
-                              }
-                              onClick={showEarlier}
+                              disabled={earlierHistoryDisabled}
+                              onClick={() => {
+                                if (document.activeElement === earlierHistoryButton.current) {
+                                  pendingHistoryFocus.current = "earlier";
+                                }
+                                showEarlier();
+                              }}
                             />
                             {historyPage && (
                               <Button
@@ -2062,13 +2105,17 @@ export function ChatPage() {
                                 size="sm"
                                 block={false}
                                 reach
+                                buttonRef={findHistoryButton}
                                 label={
                                   finding && historyPage.status !== "failed"
                                     ? "Loading all messages…"
                                     : "Show all for Find"
                                 }
-                                disabled={!connected || historyLoading || historySettling}
+                                disabled={findHistoryDisabled}
                                 onClick={() => {
+                                  if (document.activeElement === findHistoryButton.current) {
+                                    pendingHistoryFocus.current = "find";
+                                  }
                                   cancelRestore();
                                   if (scrollRef.current)
                                     scrollAnchorRef.current = readingAnchor(
@@ -2253,13 +2300,17 @@ export function ChatPage() {
                             tone="ghost"
                             size="sm"
                             reach
-                            disabled={!connected || historyLoading || historySettling}
+                            buttonRef={receiptsHistoryButton}
+                            disabled={receiptsHistoryDisabled}
                             label={
                               historyPage?.status === "failed"
                                 ? "Retry loading earlier receipts"
                                 : "Show all messages and receipts"
                             }
                             onClick={() => {
+                              if (document.activeElement === receiptsHistoryButton.current) {
+                                pendingHistoryFocus.current = "receipts";
+                              }
                               cancelRestore();
                               setFindSession(sessionId);
                               loadHistory();

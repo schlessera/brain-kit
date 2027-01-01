@@ -20,6 +20,20 @@ import { createInboxStore } from "./store.js";
 import { enqueueInboxCleanup, inboxIdentity } from "./actions.js";
 import { recordInboxProvenance } from "./provenance.js";
 import type { ProcedureCall } from "../db/write-worker.js";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const actionDataRow = rowShape("inbox item", { data_json: text });
+const blockedItemRow = rowShape("blocked item", { id: text });
+const actionContextRow = rowShape("Action context", {
+  options_json: text,
+  source_item_id: nullable(text),
+});
+const revisionRow = rowShape("Action revision", { options_json: text });
+const resolutionRow = rowShape("resolution", {
+  option_id: text,
+  effect_json: text,
+  reason: nullable(text),
+});
 
 const DAY = 86_400_000;
 /** Calendar rule uses one configured timezone; persisted times remain UTC. */
@@ -88,9 +102,9 @@ export function createInboxResolverCore(
     const principal = resolvePrincipal(db, principalId);
     if (!principal || !isUsablePrincipal(principal, now()))
       throw new Error("Action principal is no longer usable");
-    const row = db
-      .query("SELECT data_json FROM inbox_items WHERE id = ? AND deleted_at IS NULL")
-      .get(itemId) as { data_json: string } | null;
+    const row = actionDataRow.maybe(
+      db.query("SELECT data_json FROM inbox_items WHERE id = ? AND deleted_at IS NULL").get(itemId),
+    );
     const item = store.getItem(itemId),
       thread = item ? store.getThread(item.threadId) : null;
     if (
@@ -126,11 +140,13 @@ export function createInboxResolverCore(
         expiresAt: Math.max(action.expiresAt, waitUntil + DAY),
       },
     ]);
-    const blocks = db
-      .query(
-        "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ? AND expires_at < ?",
-      )
-      .all(action.id, waitUntil + DAY) as { id: string }[];
+    const blocks = blockedItemRow.all(
+      db
+        .query(
+          "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ? AND expires_at < ?",
+        )
+        .all(action.id, waitUntil + DAY),
+    );
     for (const { id } of blocks)
       store.commit([
         {
@@ -152,15 +168,19 @@ export function createInboxResolverCore(
       hygiene: !!action.hygiene && !!deps.applyHygiene,
     });
     if (!checked.ok) throw new Error(checked.error);
-    const context = db
-      .query("SELECT options_json, source_item_id FROM inbox_action_contexts WHERE item_id = ?")
-      .get(action.id) as { options_json: string; source_item_id: string | null } | null;
+    const context = actionContextRow.maybe(
+      db
+        .query("SELECT options_json, source_item_id FROM inbox_action_contexts WHERE item_id = ?")
+        .get(action.id),
+    );
     const revision = action.hygiene
-      ? (db
-          .query(
-            "SELECT options_json FROM hygiene_action_revisions WHERE item_id = ? ORDER BY version DESC LIMIT 1",
-          )
-          .get(action.id) as { options_json: string } | null)
+      ? revisionRow.maybe(
+          db
+            .query(
+              "SELECT options_json FROM hygiene_action_revisions WHERE item_id = ? ORDER BY version DESC LIMIT 1",
+            )
+            .get(action.id),
+        )
       : null;
     if (
       (action.hygiene && !context) ||
@@ -214,13 +234,13 @@ export function createInboxResolverCore(
           if (effect.kind === "hygiene")
             throw new Error("Hygiene requires asynchronous resolution");
           if (effect.kind === "snooze") return snooze(action, thread, expectedVersion);
-          const prior = db
-            .query("SELECT option_id, effect_json, reason FROM inbox_resolutions WHERE item_id = ?")
-            .get(action.id) as {
-            option_id: string;
-            effect_json: string;
-            reason: string | null;
-          } | null;
+          const prior = resolutionRow.maybe(
+            db
+              .query(
+                "SELECT option_id, effect_json, reason FROM inbox_resolutions WHERE item_id = ?",
+              )
+              .get(action.id),
+          );
           const reason = msg.reason ?? (effect.kind === "dismiss" ? effect.reason : undefined);
           const followUpId =
             effect.kind === "enqueue"
@@ -249,11 +269,13 @@ export function createInboxResolverCore(
               reason,
             },
           ]);
-          const blocks = db
-            .query(
-              "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ?",
-            )
-            .all(action.id) as { id: string }[];
+          const blocks = blockedItemRow.all(
+            db
+              .query(
+                "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ?",
+              )
+              .all(action.id),
+          );
           for (const { id } of blocks)
             store.commit([
               {

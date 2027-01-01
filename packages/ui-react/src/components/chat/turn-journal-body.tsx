@@ -479,7 +479,7 @@ export function TurnJournalBody({
                             onClick={() => {
                               trigger.current =
                                 wrapper.current?.querySelector<HTMLElement>(
-                                  `[data-journal-review="${change.sequence}"] [role="button"]`,
+                                  `[data-journal-review="${change.sequence}"] button`,
                                 ) ?? null;
                               setSelected(change);
                             }}

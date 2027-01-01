@@ -24,6 +24,7 @@ import { OneTimeAgentCredentialDialog } from "../../src/components/settings/one-
 import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
 import { SystemTab } from "../../src/components/settings/system-tab.js";
 import { ModulesTab } from "../../src/components/settings/modules-tab.js";
+import { PersonaSettings } from "../../src/components/settings/persona-settings.js";
 import { report } from "../fixtures/capability-reports.js";
 import { storageViewFixture, type StorageScene } from "../fixtures/storage-view.js";
 import { mount, reach } from "./hit-reach-scene.js";
@@ -198,4 +199,81 @@ for (const width of [320, 1280]) {
     await expect.poll(() => button("Back to modules").elements().length).toBe(1);
     reach(s.host, "module detail");
   });
+  for (const theme of ["dark", "light"] as const) {
+    test(`Settings persona editor and delete dialog (${theme}) at ${width}`, async (ctx) => {
+      const s = await mount(ctx, width, async (url, init) => {
+        if (url.endsWith("/voice/personas") && (!init?.method || init.method === "GET")) {
+          return Response.json({
+            personas: [
+              { id: "standard", name: "Standard", builtIn: true, voices: {}, instructionBytes: 0 },
+              {
+                id: "ithaca-steward",
+                name: "Ithaca steward",
+                revision: "rev-1",
+                voices: { "ithaca-live": "Calypso" },
+                instructionBytes: 28,
+              },
+            ],
+          });
+        }
+        if (url.endsWith("/settings/voice")) {
+          return Response.json({
+            persona: { value: "standard", revision: 1 },
+            livePersona: {
+              selected: "standard",
+              selectedMissing: false,
+              personaRef: { id: "standard", revision: "1" },
+            },
+          });
+        }
+        return Response.json({});
+      });
+      document.documentElement.dataset.theme = theme;
+      flushSync(() =>
+        s.ui.connection.conversation.state.setState({
+          conversationProfile: {
+            providerId: "ithaca-live",
+            capabilities: {
+              nonblockingWork: "supported",
+              manualEndpoint: "supported",
+              finalTranscript: "supported",
+              remoteOutputCancelAck: "supported",
+              exactPermissionSpeech: "supported",
+              echoIsolatedInput: "supported",
+              outputWordAlignment: "supported",
+            },
+            disclosure: {
+              voiceService: "Ithaca Live fixture",
+              destinations: ["Local fixture"],
+            },
+            voices: [
+              { id: "Calypso", label: "Calypso" },
+              { id: "Mentor", label: "Mentor" },
+            ],
+            defaultVoice: "Mentor",
+            personaInstructionBytes: 2000,
+          },
+        }),
+      );
+      s.draw(
+        <div style={{ padding: 16 }}>
+          <PersonaSettings active />
+        </div>,
+      );
+      await expect.poll(() => button("+ New persona").elements().length).toBe(1);
+      await button("+ New persona").click();
+      await expect.poll(() => button("Save").elements().length).toBe(1);
+      reach(s.host.querySelector("[data-persona-editor]")!, `persona editor (${theme})`);
+      await page.getByLabelText("Name").fill("Penelope");
+      await button("Cancel").click();
+      await expect.poll(() => button("Discard and leave").elements().length).toBe(1);
+      reach(page.getByRole("alertdialog").element(), `persona leave dialog (${theme})`);
+      await button("Discard and leave").click();
+      await expect.poll(() => button("More for Ithaca steward").elements().length).toBe(1);
+      await button("More for Ithaca steward").click();
+      await page.getByRole("menuitem", { name: "Delete" }).click();
+      await expect.poll(() => page.getByRole("alertdialog").elements().length).toBe(1);
+      reach(page.getByRole("alertdialog").element(), `persona delete dialog (${theme})`);
+    });
+  }
 }

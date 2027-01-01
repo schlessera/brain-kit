@@ -26,6 +26,7 @@ import {
   settingsTabCache,
   writeSettingsTabCache,
 } from "../../src/components/settings/settings-cache.js";
+import { preloadLazyChunks, registeredLazyChunks } from "../../src/lib/lazy-chunk.js";
 import {
   changeControlledInput,
   deferred,
@@ -81,6 +82,28 @@ function voyagesSnapshot(limit = 3, revision = '"rev-1"'): ModuleSettingsSnapsho
   };
 }
 
+const MODULES_TAB_CHUNK = /[/"'`]modules-tab\.[cm]?[jt]sx?\b/;
+const MODULE_SETTINGS_FIELDS_CHUNK = /[/"'`]module-settings-fields\.[cm]?[jt]sx?\b/;
+
+async function preloadRegisteredChunk(pattern: RegExp): Promise<void> {
+  const chunks = registeredLazyChunks().filter((chunk) => pattern.test(String(chunk.loader)));
+  expect(chunks.length).toBeGreaterThan(0);
+  await preloadLazyChunks((chunk) => !chunks.includes(chunk));
+  expect(chunks.every((chunk) => chunk.isLoaded())).toBe(true);
+}
+
+/**
+ * Resolve `SettingsPanel`'s `ModulesTab` chunk (and optionally `ModulesTab`'s
+ * `LazySettingsFields` chunk) before rendering, so immediate assertions test
+ * cached settings data rather than dynamic import timing (#6948).
+ */
+async function preloadModulesTab(options?: { fields?: boolean }): Promise<void> {
+  await preloadRegisteredChunk(MODULES_TAB_CHUNK);
+  if (options?.fields) {
+    await preloadRegisteredChunk(MODULE_SETTINGS_FIELDS_CHUNK);
+  }
+}
+
 describe("settings loading and modules optimization", () => {
   test("persists modules across panel close/reopen without a skeleton flash and revalidates in background", async () => {
     let listRequests = 0;
@@ -101,7 +124,7 @@ describe("settings loading and modules optimization", () => {
     });
     root.stores.ui.getState().setSettingsTab("modules");
     // Pre-resolve lazy chunk so render assertions stay synchronous.
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab();
 
     const view = render(
       <BrainUiProvider root={root}>
@@ -175,7 +198,7 @@ describe("settings loading and modules optimization", () => {
       },
     });
     root.stores.ui.getState().setSettingsTab("appearance");
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab();
 
     const view = render(
       <BrainUiProvider root={root}>
@@ -231,7 +254,7 @@ describe("settings loading and modules optimization", () => {
       },
     });
     root.stores.ui.getState().setSettingsTab("modules");
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab({ fields: true });
 
     const view = render(
       <BrainUiProvider root={root}>
@@ -472,7 +495,7 @@ describe("settings loading and modules optimization", () => {
     rootA.stores.connection.getState().setVpnStatus("connected", "odysseus");
     rootA.stores.ui.getState().setSettingsTab("modules");
     rootB.stores.ui.getState().setSettingsTab("modules");
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab();
 
     const view = render(
       <BrainUiProvider root={rootA}>
@@ -730,7 +753,7 @@ describe("settings loading and modules optimization", () => {
       },
     });
     root.stores.ui.getState().setSettingsTab("modules");
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab({ fields: true });
 
     const view = render(
       <BrainUiProvider root={root}>
@@ -1228,7 +1251,7 @@ describe("settings loading and modules optimization", () => {
       },
     });
     root.stores.ui.getState().setSettingsTab("modules");
-    await import("../../src/components/settings/modules-tab.js");
+    await preloadModulesTab();
 
     const view = render(
       <BrainUiProvider root={root}>

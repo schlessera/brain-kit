@@ -329,7 +329,7 @@ export function settingsButtonCases(pointer: () => "fine" | "coarse" | "mixed") 
           scrollForReach(el);
           const b = el.getBoundingClientRect();
           // A disabled Button has no target to own; it still keeps its kit paint.
-          const inert = el.getAttribute("aria-disabled") === "true";
+          const inert = el.hasAttribute("disabled") || el.getAttribute("aria-disabled") === "true";
           return (
             el.classList.contains("bk-hit") &&
             el.style.minHeight !== "44px" &&
