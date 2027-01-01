@@ -134,8 +134,8 @@ function contextServing(answer: StubAnswer | ((url: string) => StubAnswer)): {
  * test rather than a Chrome launch. What happy-dom does NOT have is layout, so
  * `innerText` is effectively `textContent` here: a field an extractor recovers
  * by scanning a card's visible LINES gets different lines than Chrome would,
- * and stays unasserted. Dice's salary and employment type are read that way;
- * its company is not, since #129.
+ * and stays unasserted. Dice's employment type is read that way; its company
+ * and its labelled salary are not.
  */
 function inFixtureDom<T>(html: string, run: () => T): T {
   const window = new Window({ url: "https://example.test/" });
@@ -444,6 +444,78 @@ describe("remotive's robots.txt", () => {
 // The three browser boards run their extractor inside Chrome, so what a
 // keyless test can pin is the SHAPE of the rendered markup — which is exactly
 // where each of the three diagnoses lives.
+
+describe("a salary range on the card reaches the job (#2494)", () => {
+  const rendered = [
+    ["builtin", BuiltInAdapter, "187K-278K Annually", 187_000, 278_000],
+    ["nodesk", NodeskAdapter, "$40K – $55K", 40_000, 55_000],
+    ["dice", DiceAdapter, "USD 80,000.00 - 190,000.00 per year", 80_000, 190_000],
+  ] as const;
+  test.each(rendered)("%s", async (board, Adapter, raw, min, max) => {
+    const { ctx } = browserContextServing(fixture(board, "rendered-card.html"));
+    const [job] = (await new Adapter().scrape(ctx, { incremental: false })).items;
+
+    expect(job).toMatchObject({
+      salary_raw: raw,
+      salary_min: min,
+      salary_max: max,
+      salary_currency: "USD",
+    });
+  });
+
+  test("an hourly range on a rendered card is annualized and marked", async () => {
+    const html = fixture("dice", "rendered-card.html").replace(
+      "USD 80,000.00 - 190,000.00 per year",
+      "USD 60.50 - 75.00 per hour",
+    );
+    const { ctx } = browserContextServing(html);
+    const [job] = (await new DiceAdapter().scrape(ctx, { incremental: false })).items;
+
+    expect(job).toMatchObject({
+      salary_raw: "USD 60.50 - 75.00 per hour [annualized from hourly]",
+      salary_min: 125_840,
+      salary_max: 156_000,
+    });
+  });
+
+  const LISTED = "$115,000 - $180,000 a year";
+  const listed = [
+    [LISTED, LISTED, 115_000, 180_000],
+    ["$60.50 - $75.00", "$60.50 - $75.00", 60.5, 75],
+    [
+      "$60.50 - $75.00 an hour",
+      "$60.50 - $75.00 an hour [annualized from hourly]",
+      125_840,
+      156_000,
+    ],
+    ["$5,000 - $7,000 a month", "$5,000 - $7,000 a month", undefined, undefined],
+  ] as const;
+  test.each(listed)("simplyhired: %s", async (chip, raw, min, max) => {
+    const html = fixture("simplyhired", "listing-card.html");
+    expect(html).toContain(LISTED);
+    const result = await scrapeAgainst(
+      new SimplyHiredAdapter(["platform engineer"]),
+      html.replace(LISTED, chip),
+    );
+
+    expect(result.items).toHaveLength(1);
+    const [job] = result.items;
+    expect([job.salary_raw, job.salary_min, job.salary_max]).toEqual([raw, min, max]);
+  });
+
+  test("simplyhired: a card with no salary does not take the next card's", async () => {
+    const html = fixture("simplyhired", "listing-card.html");
+    // Cut after its company, so the next card's salary is well within reach.
+    const named = ">Inviso</span>";
+    const first = html
+      .slice(0, html.indexOf(named) + named.length)
+      .replaceAll("qGaqgeXfvop0TYYdx", "aFirstCard");
+    expect(first.length + html.indexOf(LISTED)).toBeLessThan(4000);
+    const result = await scrapeAgainst(new SimplyHiredAdapter(["platform engineer"]), first + html);
+
+    expect(result.items.map((job) => job.salary_raw)).toEqual([undefined, LISTED]);
+  });
+});
 
 describe("builtin's rendered card", () => {
   test("the company comes from the card's company-title link (#320)", () => {

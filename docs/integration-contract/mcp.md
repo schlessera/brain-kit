@@ -3110,7 +3110,7 @@ preparation read declined, or its chosen answer withheld, only because a
 transient hold stops the write's turn has `reason` `held`; the write waits
 the hold out and asks again, and its engine's own reason for a hold never
 appears. Optional `confirmations` entries (#4213), at most
-26, record Google's confirmations of the call's writes, metadata only: `tool`,
+51 (26 before #6003), record Google's confirmations of the call's writes, metadata only: `tool`,
 the `choices` Google offered, `answeredBy` (`card` once Allow once was sent
 for the call's own card, `undo`, additively since #4217, once it was sent
 for the owner's undo's own request, either also for one chosen and withheld as
@@ -4057,10 +4057,12 @@ inverse recorded before the fence stays as it was, for the purge.
 
 `brain_google_gmail_send` and `brain_google_gmail_trash` run over Google's
 Gmail MCP write tools `send_message` and `trash_message` inside the #4211
-write engine. Both are irreversible: they always need the owner's exact,
-unedited card, which offers no standing choice, and `brain google` refuses
-both at the decision (`policy_denied/standalone_irreversible`) before any
-credential, ledger or request. Names and inputs are unchanged on Claude and
+write engine. A send is irreversible: it always needs the owner's exact,
+unedited card. A trash is reversible when its undo can restore every label its
+messages held, and irreversible otherwise (#6003, below). Neither card offers a
+standing choice, and `brain google` refuses both at the decision
+(`policy_denied/standalone_irreversible`) before any credential, ledger or
+request. Names and inputs are unchanged on Claude and
 pi. The live shapes of both tools are NOT-CHECKED until a disposable account
 exists; inputs and results follow Google's public reference.
 
@@ -4156,10 +4158,33 @@ exists; inputs and results follow Google's public reference.
   unproven, and draft deletion left the catalog. A failed call stops the rest: the refusal
   adds `partial: { changed_message_ids, unchanged_message_ids,
   unknown_message_ids }`, with the failed call's message unknown and the error
-  `outcome_unknown` when that call may have run; once a message has moved, a
-  refusal says no further changes were made. Trash records no inverse:
-  whether `untrash_message` plus the labels the pre-read saw restores a
-  message exactly is unproven (#4214 scope 3).
+  `outcome_unknown` when that call may have run; once a message has moved, a refusal says no further changes were made.
+- **A trash's class** (#6003, `trashEscalation`,
+  `packages/common/src/google/classify.ts`) comes from that pre-read. It is
+  `reversible` when every target was read and every label it held is one
+  `update_message_labels` can add back or `SENT`, which an untrash keeps, at
+  most as many as one call adds. A message in Spam, an unrecognised system
+  label or a missing read makes the whole call `irreversible`, with its card
+  and no inverse. So does a trash by `thread_ids` where a message's own read
+  names no thread or one not asked for, or a thread no message names. The same
+  class decides the card, the inverse and whether each move is recorded
+  (`prepareGmailTrash`): an approved irreversible trash still moves every
+  message. Being reversible makes undo possible and authorizes nothing:
+  `modes.irreversible` governs a trash of either class (`mode_class`,
+  `packages/common/src/google/catalog.ts`), never `modes.reversible`, and an
+  `ask` or `deny` override replaces it for either, so every policy accepted
+  before #6003 asks or denies as it did. `operations["gmail.trash"]: allow`,
+  accepted since #6003, is the only way to skip the card: it holds for a
+  reversible trash, in a session that has read no untrusted content and within
+  `limits`; an irreversible one uses `modes.irreversible`, its card or its
+  denial. A trash is never
+  remembered or allowed for a session. A reversible one records each message's labels as its
+  inverse before the first `trash_message`, and each moved message before the
+  next call, under the modify inverse's expiry and unknown-outcome rules. The
+  owner's undo is in [the HTTP component](http.md#gmail-undo-additive-4217).
+- **The tool description** says the host's policy decides each call. A session
+  opened before #6003 keeps the description it opened with, that the owner
+  approves each call, though the policy decides for it too.
 - **Google's confirmation** of a send or a trash is answered as for the
   reversible writes ([#4213](#reversible-gmail-writes-4213)): Allow once only
   for the call's own approved, unedited card, after the final live check.

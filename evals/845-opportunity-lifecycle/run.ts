@@ -1,3 +1,4 @@
+import { currentRun } from "../current";
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { createJevClient, type JevChoiceAnswer } from "../../packages/core/src/lib/jev";
@@ -6,6 +7,7 @@ import { update } from "./update";
 
 // Usage: load provider keys in the shell; set TMPDIR, EVAL_SCRATCH and a product-only
 // brain PATH shim outside the worktree, then bun run this file. No CI entry point.
+const batch = currentRun(845);
 const scratch = resolve(
   process.env.EVAL_SCRATCH ??
     (() => {
@@ -17,6 +19,7 @@ const repo = resolve(import.meta.dir, "../.."),
 if (scratch === repo || scratch.startsWith(repo + "/"))
   throw new Error("Brain copies must be outside the worktree");
 const cases: Case[] = input.cases;
+batch?.plan(cases);
 const countsFile = join(scratch, "call-counts.json");
 const counts = (await Bun.file(countsFile).exists())
   ? await Bun.file(countsFile).json()
@@ -60,6 +63,7 @@ const settings = JSON.stringify({
   },
 });
 function save(extra = {}) {
+  if (batch) return batch.save(rows);
   const head = {
     source: input.source,
     models: { current: model, candidate: "jev-1.13.0" },
@@ -176,7 +180,7 @@ async function current(c: Case, rep: number) {
     count("claude");
     const p = Bun.spawn(
       [
-        "claude",
+        ...(batch?.cli ?? ["claude"]),
         "-p",
         prompt,
         "--model",
@@ -560,29 +564,30 @@ try {
   // No confidence floor: all valid answers are applied, with deterministic refusal.
   // Tuning executes first; formative corrections are disclosed in the decision.
   for (const split of ["tuning", "held-out"])
-    for (let rep = 0; rep < 3; rep++) {
-      for (const c of cases.filter((c) => c.split === split))
-        for (const arm of ["baseline", "candidate"]) {
-          let result;
-          if (arm === "baseline") {
-            const root = prepare(c, arm, rep);
-            await pipeline(root);
-            result = {
-              after: snapshot(root),
-              mapping: { kind: "none", opportunity: "none" },
-              invalid: false,
-            };
-          } else result = await candidate(c, rep);
-          rows.push({
-            id: c.id,
-            split,
-            rep,
-            arm,
-            ...score(c, result.after, result.mapping),
-            ...Object.fromEntries(Object.entries(result).filter(([k]) => k !== "after")),
-          });
-          save();
-        }
+    for (const rep of batch ? [batch.rep] : [0, 1, 2]) {
+      if (!batch)
+        for (const c of cases.filter((c) => c.split === split))
+          for (const arm of ["baseline", "candidate"]) {
+            let result;
+            if (arm === "baseline") {
+              const root = prepare(c, arm, rep);
+              await pipeline(root);
+              result = {
+                after: snapshot(root),
+                mapping: { kind: "none", opportunity: "none" },
+                invalid: false,
+              };
+            } else result = await candidate(c, rep);
+            rows.push({
+              id: c.id,
+              split,
+              rep,
+              arm,
+              ...score(c, result.after, result.mapping),
+              ...Object.fromEntries(Object.entries(result).filter(([k]) => k !== "after")),
+            });
+            save();
+          }
       const selected = cases.filter((c) => c.split === split);
       // Two workers by default (EVAL_CLAUDE_WORKERS); subscription-limit detection prevents further dispatch.
       let index = 0,
@@ -617,7 +622,12 @@ try {
       if (failure?.status === "rejected") throw failure.reason;
     }
   const totals = summary();
-  save({ summary: totals, complete: true, ...(await report()) });
+  if (batch)
+    batch.save(
+      rows,
+      totals.find((t) => t.arm === "current"),
+    );
+  else save({ summary: totals, complete: true, ...(await report()) });
   console.table(totals);
 } catch (error) {
   save({ summary: summary(), complete: false, stopped: String(error) });

@@ -115,8 +115,12 @@ export function StorageFreeUp({
                     size="sm"
                     reach
                     block={false}
-                    disabled={view.busy}
-                    onClick={() => void view.checkMaintenance()}
+                    ariaDisabled={view.busy}
+                    style={view.busy ? { opacity: 0.45, cursor: "not-allowed" } : undefined}
+                    onClick={() => {
+                      if (view.busy) return;
+                      void view.checkMaintenance();
+                    }}
                   />
                 )}
                 {live && !running(live.state) && (

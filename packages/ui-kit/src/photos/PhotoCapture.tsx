@@ -187,8 +187,8 @@ export function PhotoCapture(p: PhotoCaptureProps) {
   const noticeId = useId();
   const textId = useId();
   const shutter = useRef<HTMLButtonElement>(null);
-  const finish = useRef<HTMLDivElement>(null);
-  const primary = useRef<HTMLDivElement>(null);
+  const finish = useRef<HTMLButtonElement>(null);
+  const primary = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const [flash, startFlash] = useFor<true>(FLASH_MS);
   /** The number of the photo that is ringed. */

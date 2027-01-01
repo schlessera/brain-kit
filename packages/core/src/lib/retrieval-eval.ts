@@ -12,7 +12,7 @@ import { z } from "zod";
 import { caseFold } from "./case-fold.js";
 import type { AssembleReport } from "./context-assembler.js";
 import { FTS_STOPWORDS } from "./search-engine.js";
-import type { SearchResult } from "./types.js";
+import type { IndexedResult } from "./types.js";
 
 /** Bumped when a field of the `brain eval --json` envelope changes meaning. */
 export const EVAL_SCHEMA_VERSION = 1;
@@ -257,7 +257,7 @@ export interface QueryOutcome {
 export function scoreQuery(
   mode: EvalMode,
   query: ResolvedQuery,
-  results: SearchResult[],
+  results: IndexedResult[],
   ks: number[],
 ): QueryOutcome {
   const expected = new Set(query.expected);

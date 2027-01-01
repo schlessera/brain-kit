@@ -325,21 +325,26 @@
 
 /* Button's default rest paint has stylesheet priority so native hover can
  * replace it. Caller-owned inline styles still win, including border:none
- * on the rank footer's expanded targets. Decorative Buttons need rest paint
- * too, but never receive the handler-gated interaction class. */
+ * on the rank footer's expanded targets. Resets native <button> UA chrome so
+ * Button matches its designed geometry in both themes (#1474). */
 [data-bk-button] {
+  appearance: none;
+  margin: 0;
+  text-align: inherit;
+  letter-spacing: inherit;
+  -webkit-tap-highlight-color: transparent;
   background: var(--hv-rest-bg);
   border: var(--hv-rest-border);
   color: var(--hv-rest-fg);
 }
 
-.bk-control:hover {
+.bk-control:hover:where(:not(:disabled)) {
   background: var(--hv-bg);
   border-color: var(--hv-bd);
   color: var(--hv-fg);
 }
 
-.bk-control:active {
+.bk-control:active:where(:not(:disabled)) {
   transform: translateY(1px);
   filter: brightness(0.94);
 }

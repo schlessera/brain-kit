@@ -238,7 +238,10 @@ function expectWhole(why: HTMLElement, within: Element, width: number, text: str
 
 /** Pressing the disabled entry opens no review and asks for no summary. */
 async function expectInert(entry: HTMLElement, socket: FixtureSocket) {
-  expect(entry.getAttribute("aria-disabled"), "the entry is disabled").toBe("true");
+  expect(
+    entry.hasAttribute("disabled") || entry.getAttribute("aria-disabled") === "true",
+    "the entry is disabled",
+  ).toBe(true);
   entry.click();
   await settle();
   expect(socket.frames("handoff_prepare"), "no handoff preparation summary").toEqual([]);

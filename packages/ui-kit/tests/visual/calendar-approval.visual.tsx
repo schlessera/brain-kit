@@ -32,7 +32,9 @@ for (const [name, story] of Object.entries(stories)) {
               el.clientWidth + 1,
             );
           }
-          const buttons = card.querySelectorAll("[data-kit-approval-actions] [role='button']");
+          const buttons = card.querySelectorAll(
+            "[data-kit-approval-actions] :is(button, [role='button'])",
+          );
           expect(buttons.length).toBe(2);
           for (const button of buttons) {
             const size = button.getBoundingClientRect();

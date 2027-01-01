@@ -57,7 +57,10 @@ import { createModelPricing, type PricingRates } from "../pricing/model-pricing.
 import {
   isPrincipalKind,
   rowToRunRollup,
+  runRollupRow,
   SPAN_OUTCOMES,
+  spanOrigin,
+  spanOutcome,
   sumEffectiveCost,
   type RunRollupDbRow,
   type RunRollupRow,
@@ -79,6 +82,130 @@ import {
   isGoogleToolSpan,
 } from "./google-spans.js";
 import { isHostMaintenanceReceipt } from "./host-receipt-spans.js";
+import {
+  nullable,
+  number,
+  oneOf,
+  rowShape,
+  text,
+  type RowShape,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
+
+const highWaterRow = rowShape("high-water mark", { hi: number });
+const spanColumns = {
+  span_id: text,
+  run_id: text,
+  parent_span_id: nullable(text),
+  name: text,
+  kind: oneOf("turn", "tool", "subagent", "cron"),
+  origin: spanOrigin,
+  session_id: nullable(text),
+  job_name: nullable(text),
+  attrs: nullable(text),
+  started_at: number,
+  wait_until: nullable(number),
+  ended_at: nullable(number),
+  outcome: spanOutcome,
+  outcome_reason: nullable(text),
+  input_tokens: nullable(number),
+  output_tokens: nullable(number),
+  cache_read_tokens: nullable(number),
+  cache_creation_tokens: nullable(number),
+  cost_usd: nullable(number),
+  model: nullable(text),
+  writer: text,
+  last_heartbeat_at: nullable(number),
+  principal_id: nullable(text),
+};
+const spanDbRow = rowShape<SpanDbRow>("span", spanColumns);
+const spanStateRow = rowShape("span", {
+  run_id: text,
+  outcome: nullable(text),
+  attrs: nullable(text),
+  session_id: nullable(text),
+});
+const runIdRow = rowShape("span", { run_id: text });
+const changeIdRow = rowShape("change", { change_id: number });
+const nextIndexRow = rowShape("next event index", { idx: number });
+const spanIdRow = rowShape("span", { span_id: text });
+const principalLabelRow = rowShape("principal", {
+  label: text,
+  kind: oneOf("owner", "agent", "ambient", "system"),
+});
+const principalKindRow = rowShape("principal", { kind: text });
+const spanChangeRow = rowShape<ChangeDbRow & SpanDbRow>("span change", {
+  change_id: number,
+  seq: number,
+  ...spanColumns,
+});
+/** A terminal root's newest change: the statement returns no `seq`. */
+const terminalRootRow = rowShape<Omit<ChangeDbRow, "seq"> & SpanDbRow>("root span change", {
+  change_id: number,
+  ...spanColumns,
+});
+const eventChangeRow = rowShape<ChangeDbRow & SpanEventDbRow>("event change", {
+  change_id: number,
+  run_id: text,
+  seq: number,
+  span_id: text,
+  event_index: number,
+  ts: number,
+  event_type: text,
+  payload: nullable(text),
+});
+/** A lifecycle beside its client receipt, as every lifecycle statement selects it. */
+interface JoinedRow {
+  record: string;
+  receipt: string | null;
+  receiptBytes: number | null;
+}
+const joinedRow = rowShape<JoinedRow>("turn lifecycle", {
+  record: text,
+  receipt: nullable(text),
+  receiptBytes: nullable(number),
+});
+const lifecycleChangeRow = rowShape<ChangeDbRow & JoinedRow>("lifecycle change", {
+  change_id: number,
+  run_id: text,
+  seq: number,
+  record: text,
+  receipt: nullable(text),
+  receiptBytes: nullable(number),
+});
+const rollupPrincipalRow = rowShape("rollup", {
+  principal_id: nullable(text),
+  principal_kind: nullable(text),
+});
+const acceptedPrincipalRow = rowShape("turn acceptance", { principal_id: text });
+const rootPrincipalRow = rowShape("root span", { principal_id: nullable(text) });
+const recordedPrincipalRow = rowShape("recorded principal", {
+  principal_id: text,
+  kind: nullable(text),
+});
+const runHighWaterRow = rowShape("run high-water mark", { run_id: text, hi: number });
+const storedLifecycleRow = rowShape("turn lifecycle", { ended_at: nullable(number), record: text });
+const openLifecycleRow = rowShape("open turn lifecycle", {
+  turn_id: text,
+  session_id: nullable(text),
+  accepted_at: number,
+  record: text,
+});
+const staleRootRow = rowShape("root span", { span_id: text, run_id: text });
+// The highest finds a damaged value that the lowest passes over (`ACTIVITY_SQL`).
+const changeFloorRow = rowShape("change floor", {
+  run_id: text,
+  min_seq: number,
+  max_seq: number,
+});
+const spanEventRow = rowShape<SpanEventDbRow>("span event", {
+  span_id: text,
+  event_index: number,
+  ts: number,
+  event_type: text,
+  payload: nullable(text),
+});
+const pruneCandidateRow = rowShape("rollup", { run_id: text, ended: number });
 
 export {
   rowToRunRollup,
@@ -357,14 +484,21 @@ export interface ActivityStore {
     limit?: number,
     visible?: VisiblePrincipals,
   ): ActivityTurnLifecycle[];
-  /** Joined lifecycle data and its sequence from one read transaction. */
-  snapshotLifecycles?(scope: {
-    turnId?: string;
-    sessionId?: string;
-    limit?: number;
-    /** Only the lifecycles of these principals (#5933). */
-    visible?: VisiblePrincipals;
-  }): {
+  /**
+   * Joined lifecycle data and its sequence from one read transaction. One with
+   * a damaged sequence fails the read, or with `damaged` is left out, reported
+   * and named there.
+   */
+  snapshotLifecycles?(
+    scope: {
+      turnId?: string;
+      sessionId?: string;
+      limit?: number;
+      /** Only the lifecycles of these principals (#5933). */
+      visible?: VisiblePrincipals;
+    },
+    damaged?: (lifecycleId: string) => void,
+  ): {
     lifecycles: ActivityTurnLifecycle[];
     highWaterSeq: Record<string, number>;
   };
@@ -380,9 +514,11 @@ export interface ActivityStore {
   runPrincipal?(runId: string): RunPrincipal;
   /**
    * Every principal the rollup or lifecycle rows name, with its kind: what
-   * an audience filter over those rows chooses from (#5933).
+   * an audience filter over those rows chooses from (#5933). A damaged one is
+   * left out and reported, so its rows match no reader. With `totalSince` only
+   * the rollups started since then are read, and a damaged one is refused.
    */
-  recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
+  recordedPrincipals?(rows: "rollups" | "lifecycles", totalSince?: number): RunPrincipal[];
 
   readonly writer: string;
   startSpan(input: StartSpanInput): SpanRow;
@@ -437,11 +573,14 @@ export interface ActivityStore {
   /**
    * @internal Keys-only minimum pending `seq` per run in `(afterCursor, throughCursor]`
    * for the listed `runIds`, without joining span or event payloads (#4377).
+   * A run with any damaged `seq` there fails the read, or with `damaged` is
+   * left out, reported and named there.
    */
   pendingChangeFloors?(
     afterCursor: number,
     throughCursor: number,
     runIds: readonly string[],
+    damaged?: (runId: string) => void,
   ): Record<string, number>;
   /**
    * Changes past the cursor whose span is a TERMINAL ROOT — the notifier's
@@ -461,7 +600,13 @@ export interface ActivityStore {
   getSpan(spanId: string): SpanRow | null;
   /** Immediately preceding retained conversation root, not an older convenient baseline. */
   previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
-  openRootSpans(): SpanRow[];
+  /**
+   * Every open root. One whose row is damaged is left out and reported, and
+   * named to `damaged` when its run can be read, so a reader that must not
+   * take it for a finished run can tell. Its session is undefined when
+   * unreadable.
+   */
+  openRootSpans(damaged?: (run: { runId: string; sessionId?: string | null }) => void): SpanRow[];
   /**
    * The run's rollup row, or null. Rollups are written at the terminal and
    * survive detail pruning, so this is the run's terminal proof (#964).
@@ -584,8 +729,45 @@ export function createActivityStore(
   // Read-only WAL snapshots bypass the app writer turn (#5130).
   const readSnapshot = <T>(read: () => T): T => sqliteReadSnapshot(db, read);
 
+  // A list of independent records leaves a damaged one out and says so.
+  const skipped = skippedRows(options.log);
+  /**
+   * Up to `limit` readable changes past `cursor`. A damaged one is stepped
+   * over, never counted, so a short page still means the end of the log.
+   */
+  function changePage<T extends { change_id: number }>(
+    shape: RowShape<T>,
+    cursor: number,
+    limit: number,
+    page: (cursor: number, limit: number) => unknown[],
+  ): T[] {
+    const kept: T[] = [];
+    let from = cursor;
+    for (;;) {
+      const want = limit - kept.length;
+      const rows = page(from, want);
+      kept.push(...shape.readable(rows, skipped));
+      if (kept.length >= limit || rows.length < want) return kept;
+      from = changeIdRow.one(rows.at(-1)).change_id;
+    }
+  }
+  /**
+   * Close one run of a sweep. A damaged row stops that run's closing, not the
+   * sweep's. The run closes whole or stays open whole, in its own savepoint:
+   * one with its spans ended and no rollup would never be swept again, so it
+   * would be missing from the totals after a repair too.
+   */
+  function sweepRunInTx(runId: string, outcome: SpanOutcome, reason: string): number {
+    try {
+      return db.transaction(() => closeRunInTx(runId, outcome, reason))();
+    } catch (error) {
+      leaveOut(error, skipped, { "run.id": runId });
+      return 0;
+    }
+  }
+
   function nextSeq(runId: string): number {
-    const row = db.query(ACTIVITY_SQL.nextSeq).get(runId) as { hi: number };
+    const row = highWaterRow.one(db.query(ACTIVITY_SQL.nextSeq).get(runId));
     return row.hi + 1;
   }
 
@@ -636,22 +818,34 @@ export function createActivityStore(
   }
 
   function getSpanRaw(spanId: string): SpanRow | null {
-    const r = db.query(ACTIVITY_SQL.spanById).get(spanId) as SpanDbRow | null;
+    const r = spanDbRow.maybe(db.query(ACTIVITY_SQL.spanById).get(spanId));
     return r ? rowToSpan(r) : null;
   }
 
   function runHighWaterSeqRaw(runId: string): number {
-    const row = db.query(ACTIVITY_SQL.nextSeq).get(runId) as { hi: number };
+    const row = highWaterRow.one(db.query(ACTIVITY_SQL.nextSeq).get(runId));
     return row.hi;
   }
 
+  /** One aggregate row per run. Without `damaged`, one unreadable run fails them all. */
+  function perRun<T extends { run_id: string }>(
+    shape: RowShape<T>,
+    rows: unknown[],
+    damaged?: (runId: string) => void,
+  ): T[] {
+    if (!damaged) return shape.all(rows);
+    return rows.flatMap((row) =>
+      shape.readable([row], (error) => {
+        // Readable: the statement matched it with the text the caller named.
+        const { run_id: runId } = row as { run_id: string };
+        skipped(error, { "run.id": runId });
+        damaged(runId);
+      }),
+    );
+  }
+
   function endSpanInTx(spanId: string, input: EndSpanInput): boolean {
-    const existing = db.query(ACTIVITY_SQL.spanStateById).get(spanId) as {
-      run_id: string;
-      outcome: string | null;
-      attrs: string | null;
-      session_id: string | null;
-    } | null;
+    const existing = spanStateRow.maybe(db.query(ACTIVITY_SQL.spanStateById).get(spanId));
     if (!existing || existing.outcome !== null) return false;
 
     const endedAt = input.endedAt ?? Date.now();
@@ -683,9 +877,9 @@ export function createActivityStore(
     ts?: number,
     cap?: number,
   ): SpanEventRow | null {
-    const span = db.query(ACTIVITY_SQL.spanRunById).get(spanId) as { run_id: string } | null;
+    const span = runIdRow.maybe(db.query(ACTIVITY_SQL.spanRunById).get(spanId));
     if (!span) return null;
-    const next = db.query(ACTIVITY_SQL.nextEventIndex).get(spanId) as { idx: number };
+    const next = nextIndexRow.one(db.query(ACTIVITY_SQL.nextEventIndex).get(spanId));
     const stored = capPayload(payload, cap);
     const at = ts ?? Date.now();
     db.query(ACTIVITY_SQL.insertEvent).run(spanId, next.idx, at, eventType, JSON.stringify(stored));
@@ -703,7 +897,7 @@ export function createActivityStore(
 
   /** Close every open span of the run (children first) and roll it up. */
   function closeRunInTx(runId: string, outcome: SpanOutcome, reason: string): number {
-    const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
+    const open = spanIdRow.all(db.query(ACTIVITY_SQL.openSpansByRun).all(runId));
     let closed = 0;
     for (const { span_id } of open) {
       if (endSpanInTx(span_id, { outcome, reason })) closed++;
@@ -713,7 +907,7 @@ export function createActivityStore(
   }
 
   function rollupRunInTx(runId: string) {
-    const rows = db.query(ACTIVITY_SQL.spansByRun).all(runId) as SpanDbRow[];
+    const rows = spanDbRow.all(db.query(ACTIVITY_SQL.spansByRun).all(runId));
     // A host maintenance receipt can precede its run's root, or belong to a
     // run that never gets one. It is never the run and lends it no reason (#4350).
     const spans = rows.map(rowToSpan).filter((span) => !isHostMaintenanceReceipt(span));
@@ -795,10 +989,9 @@ export function createActivityStore(
             : null;
     const costUsd = root.usage.costUsd ?? priced?.costUsd ?? null;
     const principal = root.principalId
-      ? (db.query("SELECT label, kind FROM principals WHERE id = ?").get(root.principalId) as {
-          label: string;
-          kind: PrincipalKind;
-        } | null)
+      ? principalLabelRow.maybe(
+          db.query("SELECT label, kind FROM principals WHERE id = ?").get(root.principalId),
+        )
       : null;
 
     db.query(
@@ -860,13 +1053,14 @@ export function createActivityStore(
     }
     return { ...host, clientTimingUnavailable: "invalid_receipt" };
   };
-  type JoinedRow = { record: string; receipt: string | null; receiptBytes: number | null };
   const lifecycle = (id: string): ActivityTurnLifecycle | null => {
     const read = () => {
-      const row = db
-        .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
+      const row = joinedRow.maybe(
+        db
+          .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
         WHERE l.turn_id = ?`)
-        .get(RECEIPT_CAP, id) as JoinedRow | null;
+          .get(RECEIPT_CAP, id),
+      );
       return row ? withClient(JSON.parse(row.record), row) : null;
     };
     return readSnapshot(read);
@@ -890,11 +1084,15 @@ export function createActivityStore(
         where.push(rows.sql);
         params.push(...rows.params);
       }
-      const rows = db
-        .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC LIMIT ?`)
-        .all(...params, limit);
-      return (rows as JoinedRow[]).map((row) => withClient(JSON.parse(row.record), row));
+      // Ties keep the order of the index that serves the list.
+      const tie = sessionId === undefined ? "l.turn_id" : "l.rowid";
+      const rows = readablePage(db, joinedRow, limit, skipped, (size, offset) =>
+        db
+          .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
+          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC, ${tie} LIMIT ? OFFSET ?`)
+          .all(...params, size, offset),
+      );
+      return rows.map((row) => withClient(JSON.parse(row.record), row));
     };
     return readSnapshot(read);
   };
@@ -903,20 +1101,20 @@ export function createActivityStore(
     principalId: string,
     kept: { principal_id: string | null; principal_kind: string | null } | null,
   ): PrincipalKind | null => {
-    const live = db.query("SELECT kind FROM principals WHERE id = ?").get(principalId) as {
-      kind: string;
-    } | null;
+    const live = principalKindRow.maybe(
+      db.query("SELECT kind FROM principals WHERE id = ?").get(principalId),
+    );
     // A pruned principal's kind survives only in the rollup it was copied into.
     const kind = live?.kind ?? (kept?.principal_id === principalId ? kept.principal_kind : null);
     return isPrincipalKind(kind) ? kind : null;
   };
   const readSpanAndEventChanges = (changeCursor: number, limit: number): ActivityChange[] => {
-    const spanRows = db.query(ACTIVITY_SQL.spanChanges).all(changeCursor, limit) as Array<
-      ChangeDbRow & SpanDbRow
-    >;
-    const eventRows = db.query(ACTIVITY_SQL.eventChanges).all(changeCursor, limit) as Array<
-      ChangeDbRow & SpanEventDbRow
-    >;
+    const spanRows = changePage(spanChangeRow, changeCursor, limit, (from, n) =>
+      db.query(ACTIVITY_SQL.spanChanges).all(from, n),
+    );
+    const eventRows = changePage(eventChangeRow, changeCursor, limit, (from, n) =>
+      db.query(ACTIVITY_SQL.eventChanges).all(from, n),
+    );
     const changes: ActivityChange[] = [
       ...spanRows.map((r): ActivityChange => ({
         changeId: r.change_id,
@@ -937,13 +1135,15 @@ export function createActivityStore(
     return changes.length > limit ? changes.slice(0, limit) : changes;
   };
   const readLifecycleChanges = (cursor: number, limit: number): ActivityLifecycleChange[] => {
-    const rows = db
-      .query(`SELECT c.change_id,c.run_id,c.seq,l.record,${CLIENT_RECEIPT} FROM activity_changes c
+    const rows = changePage(lifecycleChangeRow, cursor, limit, (from, n) =>
+      db
+        .query(`SELECT c.change_id,c.run_id,c.seq,l.record,${CLIENT_RECEIPT} FROM activity_changes c
           JOIN activity_turn_lifecycles l ON l.turn_id = substr(c.run_id, 11) AND c.span_id = c.run_id
           LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
           WHERE c.change_id > ? AND c.event_index IS NULL AND substr(c.run_id, 1, 10) = 'lifecycle:'
           ORDER BY c.change_id LIMIT ?`)
-      .all(RECEIPT_CAP, cursor, limit) as Array<ChangeDbRow & JoinedRow>;
+        .all(RECEIPT_CAP, from, n),
+    );
     return rows.map((r) => ({
       changeId: r.change_id,
       runId: r.run_id,
@@ -956,8 +1156,9 @@ export function createActivityStore(
     writer,
     previousSessionRoot(spanId, sessionId) {
       // The session is the root's column or, while that is NULL, its attribute: one indexed lookup each, newest wins.
-      const row = db
-        .query(`SELECT * FROM activity_spans WHERE rowid IN (
+      const row = spanDbRow.maybe(
+        db
+          .query(`SELECT * FROM activity_spans WHERE rowid IN (
           SELECT rowid FROM (SELECT rowid FROM activity_spans WHERE parent_span_id IS NULL AND session_id = ?
             AND origin = 'session' AND name = 'invoke_agent' AND rowid < (SELECT rowid FROM activity_spans WHERE span_id = ?)
             ORDER BY rowid DESC LIMIT 1)
@@ -966,7 +1167,8 @@ export function createActivityStore(
             AND origin = 'session' AND name = 'invoke_agent' AND rowid < (SELECT rowid FROM activity_spans WHERE span_id = ?)
             ORDER BY rowid DESC LIMIT 1))
         ORDER BY rowid DESC LIMIT 1`)
-        .get(sessionId, spanId, sessionId, spanId) as SpanDbRow | null;
+          .get(sessionId, spanId, sessionId, spanId),
+      );
       if (!row) return null;
       const prior = rowToSpan(row);
       // A pruned newer turn is a gap, never permission to compare an older
@@ -991,26 +1193,27 @@ export function createActivityStore(
     runPrincipal(runId) {
       return readSnapshot(() => {
         const turnId = runId.startsWith(LIFECYCLE_RUN) ? runId.slice(LIFECYCLE_RUN.length) : null;
-        const rollup = db
-          .query("SELECT principal_id, principal_kind FROM activity_run_rollups WHERE run_id = ?")
-          .get(turnId ?? runId) as {
-          principal_id: string | null;
-          principal_kind: string | null;
-        } | null;
+        const rollup = rollupPrincipalRow.maybe(
+          db
+            .query("SELECT principal_id, principal_kind FROM activity_run_rollups WHERE run_id = ?")
+            .get(turnId ?? runId),
+        );
         const accepted = () =>
-          (
+          acceptedPrincipalRow.maybe(
             db
               .query("SELECT principal_id FROM activity_turn_clients WHERE turn_id = ?")
-              .get(turnId ?? runId) as { principal_id: string } | null
+              .get(turnId ?? runId),
           )?.principal_id ?? null;
         let principalId: string | null;
         if (turnId !== null) principalId = accepted();
         else {
-          const root = db
-            .query(
-              "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
-            )
-            .get(runId) as { principal_id: string | null } | null;
+          const root = rootPrincipalRow.maybe(
+            db
+              .query(
+                "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+              )
+              .get(runId),
+          );
           // A root or rollup naming nobody leaves the run to its turn's acceptance.
           principalId = root?.principal_id ?? rollup?.principal_id ?? accepted();
         }
@@ -1019,27 +1222,36 @@ export function createActivityStore(
           : { principalId, kind: principalKind(principalId, rollup) };
       });
     },
-    recordedPrincipals(rows) {
-      return readSnapshot(() =>
-        (
-          db
-            .query(
-              // The expressions the list filters read, so each row is judged
-              // by the kind its own record gives its principal.
-              rows === "rollups"
-                ? `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
-                   FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`
-                : `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
+    recordedPrincipals(rows, totalSince) {
+      return readSnapshot(() => {
+        // The expressions the list filters read, so each row is judged
+        // by the kind its own record gives its principal.
+        const stored =
+          rows === "rollups"
+            ? db
+                .query(
+                  `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_run_rollups
+                   WHERE (?1 IS NULL OR started_at >= ?1) AND ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`,
+                )
+                .all(totalSince ?? null)
+            : db
+                .query(
+                  `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
                    FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
-            )
-            .all() as Array<{ principal_id: string; kind: string | null }>
-        ).map((row) => ({
+                )
+                .all();
+        const named =
+          totalSince === undefined
+            ? recordedPrincipalRow.readable(stored, skipped)
+            : recordedPrincipalRow.all(stored);
+        return named.map((row) => ({
           principalId: row.principal_id,
           kind: isPrincipalKind(row.kind) ? row.kind : null,
-        })),
-      );
+        }));
+      });
     },
-    snapshotLifecycles(scope) {
+    snapshotLifecycles(scope, damaged) {
       return readSnapshot(() => {
         const records = scope.turnId
           ? [lifecycle(scope.turnId)].filter(
@@ -1048,22 +1260,27 @@ export function createActivityStore(
           : lifecycles(scope.sessionId, scope.limit, scope.visible);
         // Every returned run's high water in one grouped read; a run with no change row stays 0, as `nextSeq` reads it.
         if (records.length === 0) return { lifecycles: records, highWaterSeq: {} };
+        const unread = new Set<string>();
         const highWater = new Map(
-          (
+          perRun(
+            runHighWaterRow,
             db
               .query(
                 "SELECT run_id, MAX(seq) AS hi FROM activity_changes WHERE run_id IN (SELECT value FROM json_each(?)) GROUP BY run_id",
               )
-              .all(JSON.stringify(records.map((record) => record.lifecycleId))) as Array<{
-              run_id: string;
-              hi: number;
-            }>
+              .all(JSON.stringify(records.map((record) => record.lifecycleId))),
+            damaged &&
+              ((id) => {
+                unread.add(id);
+                damaged(id);
+              }),
           ).map((row) => [row.run_id, row.hi]),
         );
+        const read = records.filter((record) => !unread.has(record.lifecycleId));
         return {
-          lifecycles: records,
+          lifecycles: read,
           highWaterSeq: Object.fromEntries(
-            records.map((record) => [record.lifecycleId, highWater.get(record.lifecycleId) ?? 0]),
+            read.map((record) => [record.lifecycleId, highWater.get(record.lifecycleId) ?? 0]),
           ),
         };
       });
@@ -1090,9 +1307,14 @@ export function createActivityStore(
     },
     writeLifecycle(record, principalId) {
       inWrite(() => {
-        const existing = db
-          .query("SELECT ended_at, record FROM activity_turn_lifecycles WHERE turn_id = ?")
-          .get(record.turnId) as { ended_at: number | null; record: string } | null;
+        const existing = storedLifecycleRow.maybe(
+          db
+            .query(
+              // As text: a record stored otherwise is judged below, with every unreadable one.
+              "SELECT ended_at, CAST(record AS TEXT) AS record FROM activity_turn_lifecycles WHERE turn_id = ?",
+            )
+            .get(record.turnId),
+        );
         const previous = (() => {
           if (!existing) return null;
           try {
@@ -1198,12 +1420,7 @@ export function createActivityStore(
 
     patchSpan(spanId, patch) {
       return inWrite(() => {
-        const existing = db.query(ACTIVITY_SQL.spanStateById).get(spanId) as {
-          run_id: string;
-          outcome: string | null;
-          attrs: string | null;
-          session_id: string | null;
-        } | null;
+        const existing = spanStateRow.maybe(db.query(ACTIVITY_SQL.spanStateById).get(spanId));
         if (!existing || existing.outcome !== null) return false;
         if (
           patch.sessionId !== undefined &&
@@ -1264,20 +1481,19 @@ export function createActivityStore(
       // finds nothing and must not take the exclusive lock for it. The close
       // loop re-checks open-ness inside the transaction (endSpanInTx is
       // write-once), so a race just skips.
-      const open = db.query(ACTIVITY_SQL.openSessionRuns).all() as Array<{ run_id: string }>;
+      const open = runIdRow.readable(db.query(ACTIVITY_SQL.openSessionRuns).all(), skipped);
       // Same single-server recovery ownership as session spans, including
       // admission-only records with no backend root to discover. Contain any
       // single malformed historical row so remaining orphans still sweep (#5132).
-      const envelopes = db
-        .query(
-          "SELECT turn_id, session_id, accepted_at, record FROM activity_turn_lifecycles WHERE ended_at IS NULL",
-        )
-        .all() as {
-        turn_id: string;
-        session_id: string | null;
-        accepted_at: number;
-        record: string;
-      }[];
+      const envelopes = openLifecycleRow.readable(
+        db
+          .query(
+            // As text, so a record stored otherwise is quarantined below like any unreadable one.
+            "SELECT turn_id, session_id, accepted_at, CAST(record AS TEXT) AS record FROM activity_turn_lifecycles WHERE ended_at IS NULL",
+          )
+          .all(),
+        skipped,
+      );
       const isRecord = (value: unknown): value is Record<string, unknown> =>
         typeof value === "object" && value !== null && !Array.isArray(value);
       const isObjectArray = (value: unknown): boolean =>
@@ -1365,7 +1581,7 @@ export function createActivityStore(
       return inWrite(() => {
         let closed = 0;
         for (const { run_id } of open) {
-          closed += closeRunInTx(run_id, "interrupted", "server restarted");
+          closed += sweepRunInTx(run_id, "interrupted", "server restarted");
         }
         return closed;
       });
@@ -1376,16 +1592,16 @@ export function createActivityStore(
       // Staleness is judged on ROOT heartbeat age — never span age — so a
       // legitimately long, quiet run with a live writer is never killed.
       // Candidate read outside the write transaction, same as sweepOwnOrphans.
-      const staleRoots = db.query(ACTIVITY_SQL.staleRoots).all(writer, cutoff) as Array<{
-        span_id: string;
-        run_id: string;
-      }>;
+      const staleRoots = staleRootRow.readable(
+        db.query(ACTIVITY_SQL.staleRoots).all(writer, cutoff),
+        skipped,
+      );
       if (staleRoots.length === 0) return 0;
       getPricing(); // construct outside the write lock; rollup reuses it
       return inWrite(() => {
         let closed = 0;
         for (const { run_id } of staleRoots) {
-          closed += closeRunInTx(run_id, "interrupted", "writer went silent");
+          closed += sweepRunInTx(run_id, "interrupted", "writer went silent");
         }
         return closed;
       });
@@ -1393,14 +1609,16 @@ export function createActivityStore(
 
     findStuck(thresholdMs, now) {
       const cutoff = (now ?? Date.now()) - thresholdMs;
-      return (db.query(ACTIVITY_SQL.stuckRoots).all(cutoff) as SpanDbRow[]).map(rowToSpan);
+      return spanDbRow
+        .readable(db.query(ACTIVITY_SQL.stuckRoots).all(cutoff), skipped)
+        .map(rowToSpan);
     },
 
     changesSince(changeCursor, limit = 500) {
       // Single WAL snapshot across span and event reads (#4354), with an
       // O(log N) max-rowid short-circuit when the cursor is already at head.
       return readSnapshot(() => {
-        const head = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+        const head = highWaterRow.one(db.query(ACTIVITY_SQL.latestChangeCursor).get());
         if (head.hi <= changeCursor) return [];
         return readSpanAndEventChanges(changeCursor, limit);
       });
@@ -1411,7 +1629,7 @@ export function createActivityStore(
       // so the pump never advances its cursor past a change committed between
       // queries on another connection.
       return readSnapshot(() => {
-        const head = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+        const head = highWaterRow.one(db.query(ACTIVITY_SQL.latestChangeCursor).get());
         if (head.hi <= changeCursor) return [];
         const changes: ActivityStreamChange[] = [
           ...readSpanAndEventChanges(changeCursor, limit),
@@ -1422,28 +1640,29 @@ export function createActivityStore(
       });
     },
 
-    pendingChangeFloors(afterCursor, throughCursor, runIds) {
+    pendingChangeFloors(afterCursor, throughCursor, runIds, damaged) {
       if (afterCursor >= throughCursor || runIds.length === 0) return Object.create(null);
-      const rows = db
-        .query(ACTIVITY_SQL.pendingChangeFloors)
-        .all(afterCursor, throughCursor, JSON.stringify(runIds)) as Array<{
-        run_id: string;
-        min_seq: number;
-      }>;
+      const rows = perRun(
+        changeFloorRow,
+        db
+          .query(ACTIVITY_SQL.pendingChangeFloors)
+          .all(afterCursor, throughCursor, JSON.stringify(runIds)),
+        damaged,
+      );
       const floors: Record<string, number> = Object.create(null);
       for (const row of rows) floors[row.run_id] = row.min_seq;
       return floors;
     },
 
     terminalRootChangesSince(changeCursor, limit = 500) {
-      const rows = db.query(ACTIVITY_SQL.terminalRootChanges).all(changeCursor, limit) as Array<
-        ChangeDbRow & SpanDbRow
-      >;
+      const rows = changePage(terminalRootRow, changeCursor, limit, (from, n) =>
+        db.query(ACTIVITY_SQL.terminalRootChanges).all(from, n),
+      );
       return rows.map((r) => ({ changeId: r.change_id, span: rowToSpan(r) }));
     },
 
     latestChangeCursor() {
-      const row = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+      const row = highWaterRow.one(db.query(ACTIVITY_SQL.latestChangeCursor).get());
       return row.hi;
     },
 
@@ -1452,21 +1671,23 @@ export function createActivityStore(
       // cursor are one consistent picture — the poller baseline is pinned to
       // exactly this moment (no gap between snapshot and first delta).
       return readSnapshot(() => {
-        const spans = (
-          db
-            .query(
-              rootOnly
-                ? "SELECT * FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL AND outcome IS NULL"
-                : ACTIVITY_SQL.spansByRun,
-            )
-            .all(runId) as SpanDbRow[]
-        ).map(rowToSpan);
+        const spans = spanDbRow
+          .all(
+            db
+              .query(
+                rootOnly
+                  ? "SELECT * FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL AND outcome IS NULL"
+                  : ACTIVITY_SQL.spansByRun,
+              )
+              .all(runId),
+          )
+          .map(rowToSpan);
         if (spans.length === 0) return null;
         const events =
           rootOnly || !includeEvents
             ? []
-            : (db.query(ACTIVITY_SQL.eventsByRun).all(runId) as SpanEventDbRow[]).map(rowToEvent);
-        const cursor = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+            : spanEventRow.all(db.query(ACTIVITY_SQL.eventsByRun).all(runId)).map(rowToEvent);
+        const cursor = highWaterRow.one(db.query(ACTIVITY_SQL.latestChangeCursor).get());
         return {
           runId,
           spans,
@@ -1481,14 +1702,26 @@ export function createActivityStore(
 
     getSpan: getSpanRaw,
 
-    openRootSpans() {
-      return (db.query(ACTIVITY_SQL.openRootSpans).all() as SpanDbRow[]).map(rowToSpan);
+    openRootSpans(damaged) {
+      return db
+        .query(ACTIVITY_SQL.openRootSpans)
+        .all()
+        .flatMap((row) =>
+          spanDbRow.readable([row], (error) => {
+            skipped(error);
+            const { run_id: runId, session_id: session } = row as Record<string, unknown>;
+            if (typeof runId !== "string") return;
+            const sessionId = typeof session === "string" || session === null ? session : undefined;
+            damaged?.({ runId, sessionId });
+          }),
+        )
+        .map(rowToSpan);
     },
 
     runRollup(runId) {
-      const row = db
-        .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-        .get(runId) as RunRollupDbRow | null;
+      const row = runRollupRow.maybe(
+        db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(runId),
+      );
       return row ? rowToRunRollup(row) : null;
     },
 
@@ -1516,9 +1749,9 @@ export function createActivityStore(
         // Candidates come from the rollups (they exist for every finished
         // run — that terminal write is what made the run prunable), guarded
         // against any run that still has an open span.
-        const candidates = db
-          .query(ACTIVITY_SQL.pruneCandidates)
-          .all(floor, retentionCutoff, ceiling, batch) as Array<{ run_id: string; ended: number }>;
+        const candidates = readablePage(db, pruneCandidateRow, batch, skipped, (size, offset) =>
+          db.query(ACTIVITY_SQL.pruneCandidates).all(floor, retentionCutoff, ceiling, size, offset),
+        );
         let spansDeleted = 0;
         for (const { run_id, ended } of candidates) {
           db.query(ACTIVITY_SQL.markDetailPruned).run(run_id);
@@ -1535,13 +1768,21 @@ export function createActivityStore(
         // A Google tool span and its events go once they are this old,
         // whatever the retention and the digest floor (#5125). The rest of
         // the run keeps its own retention.
-        const google = db
-          .query(ACTIVITY_SQL.googleSpansStartedBefore)
-          .all(
-            now - GOOGLE_SPAN_RETENTION_MS,
-            JSON.stringify(GOOGLE_TOOL_SPAN_NAMES),
-            GOOGLE_SPAN_PRUNE_BATCH,
-          ) as Array<{ span_id: string }>;
+        const google = readablePage(
+          db,
+          spanIdRow,
+          GOOGLE_SPAN_PRUNE_BATCH,
+          skipped,
+          (size, offset) =>
+            db
+              .query(ACTIVITY_SQL.googleSpansStartedBefore)
+              .all(
+                now - GOOGLE_SPAN_RETENTION_MS,
+                JSON.stringify(GOOGLE_TOOL_SPAN_NAMES),
+                size,
+                offset,
+              ),
+        );
         if (google.length > 0) {
           const ids = JSON.stringify(google.map((row) => row.span_id));
           db.query(ACTIVITY_SQL.deleteEventsBySpanIds).run(ids);
@@ -1566,7 +1807,7 @@ export function createActivityStore(
       getPricing(); // construct outside the write lock; rollup reuses it
       return inWrite(() => {
         const ended = endSpanInTx(rootSpanId, end);
-        const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
+        const open = spanIdRow.all(db.query(ACTIVITY_SQL.openSpansByRun).all(runId));
         let cascaded = 0;
         for (const { span_id } of open) {
           if (

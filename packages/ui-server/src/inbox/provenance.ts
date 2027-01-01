@@ -28,6 +28,34 @@ import { createHash } from "node:crypto";
 import { stagedArrival, stagedArrivalDigest, type StagedArrival } from "./arrival.js";
 import { governancePolicyReaderFor } from "../brain/governance-policy.js";
 import { ProviderThreadRefusedError } from "../brain/provider-mask-refusal.js";
+import {
+  nullable,
+  oneOf,
+  rowShape,
+  RowShapeError,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const itemTextRow = rowShape("inbox item", { thread_id: text, data_json: text });
+const checkpointTextRow = rowShape("checkpoint", {
+  thread_id: text,
+  state_md: text,
+  facts_json: text,
+});
+const admissionRow = rowShape("budget reservation", { provider_admission: text });
+const maskedLineageRow = rowShape("masked lineage", { masked: text });
+const provenanceRow = rowShape<ProvenanceRow>("provenance", {
+  subject: text,
+  digest: text,
+  origin: oneOf("person", "server", "autonomous", "conversation"),
+  hidden: nullable(text),
+  run_id: nullable(text),
+  turn_id: nullable(text),
+  derived_from: nullable(text),
+  evidence: nullable(text),
+});
+const subjectIdRow = rowShape("subject", { id: text });
+const qualifiedItemRow = rowShape("inbox item", { type: text, data_json: text });
 
 type InboxSubject = { item: string } | { checkpoint: string };
 export type InboxProvenance =
@@ -72,9 +100,9 @@ function subjectText(
   subject: InboxSubject,
 ): { threadId: string; digest: string } | null {
   if ("item" in subject) {
-    const row = db
-      .query("SELECT thread_id, data_json FROM inbox_items WHERE id = ?")
-      .get(subject.item) as { thread_id: string; data_json: string } | null;
+    const row = itemTextRow.maybe(
+      db.query("SELECT thread_id, data_json FROM inbox_items WHERE id = ?").get(subject.item),
+    );
     if (!row) return null;
     // Lifecycle fields (status, version, leases, expiry) change without changing text.
     const { queue, type, payload, options, hygiene } = JSON.parse(row.data_json) as Record<
@@ -86,9 +114,11 @@ function subjectText(
       digest: sha256(canonical({ queue, type, payload, options, hygiene })),
     };
   }
-  const row = db
-    .query("SELECT thread_id, state_md, facts_json FROM inbox_checkpoints WHERE id = ?")
-    .get(subject.checkpoint) as { thread_id: string; state_md: string; facts_json: string } | null;
+  const row = checkpointTextRow.maybe(
+    db
+      .query("SELECT thread_id, state_md, facts_json FROM inbox_checkpoints WHERE id = ?")
+      .get(subject.checkpoint),
+  );
   return row
     ? {
         threadId: row.thread_id,
@@ -97,13 +127,29 @@ function subjectText(
     : null;
 }
 
+/**
+ * What a subject's text is known to come from. A damaged record proves nothing,
+ * so it reads as none recorded: the subject stays unqualified and its thread refused.
+ */
+function storedProvenance(db: Database, subject: string): ProvenanceRow | null {
+  const row = db.query("SELECT * FROM inbox_provenance WHERE subject = ?").get(subject);
+  try {
+    return provenanceRow.maybe(row);
+  } catch (error) {
+    if (error instanceof RowShapeError) return null;
+    throw error;
+  }
+}
+
 /** The provider folders an autonomous run had masked, as admitted; undefined when none was recorded. */
 function runMasks(db: Database, runId: string): string[] | undefined {
-  const row = db
-    .query(
-      "SELECT provider_admission FROM inbox_budget_reservations WHERE run_id = ? AND provider_admission IS NOT NULL LIMIT 1",
-    )
-    .get(runId) as { provider_admission: string } | null;
+  const row = admissionRow.maybe(
+    db
+      .query(
+        "SELECT provider_admission FROM inbox_budget_reservations WHERE run_id = ? AND provider_admission IS NOT NULL LIMIT 1",
+      )
+      .get(runId),
+  );
   if (!row) return undefined;
   const masked = (JSON.parse(row.provider_admission) as { masked?: unknown }).masked;
   return Array.isArray(masked) && masked.every((folder) => typeof folder === "string")
@@ -117,11 +163,11 @@ function runMasks(db: Database, runId: string): string[] | undefined {
  * Undefined without one, or once a later turn of it was admitted.
  */
 function turnLineage(db: Database, turnId: string): string[] | undefined {
-  const row = db
-    .query("SELECT masked FROM session_masked_lineage WHERE turn_id = ?")
-    .get(turnId) as { masked: string } | null;
   let masked: unknown;
   try {
+    const row = maskedLineageRow.maybe(
+      db.query("SELECT masked FROM session_masked_lineage WHERE turn_id = ?").get(turnId),
+    );
     masked = row ? JSON.parse(row.masked) : undefined;
   } catch {
     return undefined;
@@ -152,9 +198,7 @@ export function recordInboxProvenance(
     derived: string | null = null,
     evidence: string | null = null;
   if ("derivedFrom" in provenance) {
-    const source = db
-      .query("SELECT * FROM inbox_provenance WHERE subject = ?")
-      .get(key(provenance.derivedFrom)) as ProvenanceRow | null;
+    const source = storedProvenance(db, key(provenance.derivedFrom));
     if (!source) return;
     ({ origin, hidden, run_id: runId, turn_id: turnId } = source);
     derived = source.subject;
@@ -197,26 +241,26 @@ function unqualified(
   masked: readonly string[],
 ): { subjects: string[]; qualified: ProvenanceRow[] } {
   const subjects = [
-    ...(
-      db
-        .query(
-          "SELECT id FROM inbox_items WHERE thread_id = ? AND deleted_at IS NULL ORDER BY rowid",
-        )
-        .all(threadId) as { id: string }[]
-    ).map((row) => ({ item: row.id })),
+    ...subjectIdRow
+      .all(
+        db
+          .query(
+            "SELECT id FROM inbox_items WHERE thread_id = ? AND deleted_at IS NULL ORDER BY rowid",
+          )
+          .all(threadId),
+      )
+      .map((row) => ({ item: row.id })),
     // The thread's state projection is built from every checkpoint's state.
-    ...(
-      db
-        .query("SELECT id FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq")
-        .all(threadId) as { id: string }[]
-    ).map((row) => ({ checkpoint: row.id })),
+    ...subjectIdRow
+      .all(
+        db.query("SELECT id FROM inbox_checkpoints WHERE thread_id = ? ORDER BY seq").all(threadId),
+      )
+      .map((row) => ({ checkpoint: row.id })),
   ];
   const refused: string[] = [],
     qualified: ProvenanceRow[] = [];
   for (const subject of subjects) {
-    const row = db
-      .query("SELECT * FROM inbox_provenance WHERE subject = ?")
-      .get(key(subject)) as ProvenanceRow | null;
+    const row = storedProvenance(db, key(subject));
     const current = subjectText(db, subject);
     const hidden = row?.hidden ? (JSON.parse(row.hidden) as string[]) : [];
     // Only a person or the server writes text from no brain content; a run's or
@@ -274,9 +318,9 @@ export async function admitOriginThread(
   // must be the bytes intake read when the person's arrival was committed.
   for (const row of qualified) {
     if (!row.subject.startsWith("item:")) continue;
-    const item = db
-      .query("SELECT type, data_json FROM inbox_items WHERE id = ?")
-      .get(row.subject.slice(5)) as { type: string; data_json: string };
+    const item = qualifiedItemRow.one(
+      db.query("SELECT type, data_json FROM inbox_items WHERE id = ?").get(row.subject.slice(5)),
+    );
     if (item.type !== "triage") continue;
     const stagingId = (JSON.parse(item.data_json) as { payload: { stagingId: string } }).payload
       .stagingId;

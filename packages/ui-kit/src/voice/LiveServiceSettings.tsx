@@ -107,7 +107,7 @@ export function LiveServiceSettings(p: LiveServiceSettingsProps) {
                     icon="retry"
                     tone="ghost"
                     size="sm"
-                    block={false}
+                    center
                     reach
                     onClick={p.onReload}
                   />
@@ -227,7 +227,7 @@ export function LiveServiceSettings(p: LiveServiceSettingsProps) {
                     icon="retry"
                     tone="ghost"
                     size="sm"
-                    block={false}
+                    center
                     reach
                     onClick={p.onRetry}
                   />

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { color, font } from "../var-tokens.js";
 
 /**
@@ -77,7 +77,7 @@ export function DispositionBar(p: DispositionBarProps) {
     <div data-disposition-bar="" aria-busy={busy ? true : undefined} style={{ width: "100%" }}>
       <div style={row}>
         {p.commit ? (
-          <Button
+          <OptionalActionButton
             label={label("commit", p.commit)}
             ariaLabel={name("commit", p.commit)}
             effect={p.commit.effect}
@@ -94,7 +94,7 @@ export function DispositionBar(p: DispositionBarProps) {
         {p.later || p.dismiss ? (
           <div style={SIDES}>
             {p.later ? (
-              <Button
+              <OptionalActionButton
                 label={label("later", p.later)}
                 ariaLabel={name("later", p.later)}
                 tone="ghost"
@@ -107,7 +107,7 @@ export function DispositionBar(p: DispositionBarProps) {
               />
             ) : null}
             {p.dismiss ? (
-              <Button
+              <OptionalActionButton
                 label={label("dismiss", p.dismiss)}
                 ariaLabel={name("dismiss", p.dismiss)}
                 tone="quiet"

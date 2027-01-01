@@ -109,21 +109,24 @@ separate from completion and permission. See the
 [guidance source mapping](../../docs/live-conversation-guidance.md) for what is
 inherited, omitted and fetched through the ordinary host.
 
-## Installing core for the graph and voice vocabulary
+## Installing the optional core peer
 
-The knowledge graph and the index-derived voice vocabulary read the brain
-index through core's supported query entry, `@schlessera/brain/queries`.
-`@schlessera/brain` is an **optional peer**: install it explicitly, at the
-same lockstep version as this package (any release `>=0.40.0 <1.0.0` ships
-the operations), when the host wants either feature:
+Install a matching core release for all host operations. The server checks
+the installed package and the functions each feature needs on first use.
+An older core can still serve the features it supports. It reports an index
+layout newer than its own as incompatible, so keep it at the server's version.
 
 ```sh
 bun add @schlessera/brain-ui-server @schlessera/brain
 ```
 
 A host upgrading from a release that read `brain.db` itself must add this
-dependency; nothing installs it automatically. Without it every other
-feature boots and works unchanged:
+dependency explicitly. The [compatibility table](../../docs/integration-contract/package-api.md#host-operations)
+covers graph and voice (`./queries` from 0.40), protected scratch pruning
+(`./module` from 0.42), storage (`./storage` and reference queries from 0.44)
+and capture, indexing, edits, review, compute and site permission (the new
+`./host` entry, absent from published 0.46.0). Each range excludes 1.x.
+Unrelated features boot without core. For graph and voice specifically,
 
 - all five `/api/graph/*` endpoints, meta included, answer
   `503 { "error": "graph_unavailable", "reason": "core_unavailable" }`;
@@ -133,11 +136,13 @@ feature boots and works unchanged:
   `identity_mismatch`, `version_unsupported`, `operation_missing` or
   `load_failed`) and the required range.
 
-The server resolves the peer lazily, once per app, and checks that it is the
-real package, in the supported range, with every operation it calls. It never
-falls back to a `brain` binary on `PATH`, SQL or a subprocess. Restart the
+Graph and voice share one resolution per app. Neither falls back to a `brain` binary on `PATH`, SQL or a subprocess. Restart the
 server after installing or upgrading core. Typechecking this package's
 declarations does not require core.
+
+Embedders who used `openBrainDb`, `withBrainDb`, `BrainDbUnavailableError`
+or `MIN_BRAIN_SCHEMA_VERSION` must [migrate to core queries](../../docs/content-index-queries.md#migrate-a-direct-reader).
+The server no longer exports these names.
 
 ## Host version minima
 

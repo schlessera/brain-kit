@@ -3,7 +3,7 @@
 // Why: every SQLite connection ui-server opens has rules that hold only if the
 // connection is made in one place: the UI database's migrations and write
 // worker (`createUiDb`, `openSqliteWriter`), the brain index's schema gate
-// (`openBrainDb`), and whatever the serving connection must refuse. A
+// (`canReadPublishedIndex`), and whatever the serving connection must refuse. A
 // connection opened anywhere else skips them without anyone noticing. So
 // packages/ui-server/src/db/ is the only directory that constructs a
 // `Database`; everything else opens one through a helper there (`openSqlite`
@@ -73,7 +73,7 @@ function sites(file: string, text: string): Finding[] {
       file,
       line: line + 1,
       column: character + 1,
-      message: `${what} outside packages/ui-server/src/db/ — open the file through a helper there (openSqlite, deserializeSqlite, createUiDb, openBrainDb)`,
+      message: `${what} outside packages/ui-server/src/db/ — open the file through a helper there (openSqlite, deserializeSqlite, createUiDb, canReadPublishedIndex)`,
     });
   };
   const visit = (node: ts.Node) => {

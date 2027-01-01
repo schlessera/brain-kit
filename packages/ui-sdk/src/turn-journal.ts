@@ -217,7 +217,10 @@ export interface GoogleUndoAnsweredRead {
  * word here, never `JournalGoogleAction.undoAvailable`.
  */
 export interface GoogleUndoEntry {
-  /** Calendar only. Opens a separate approval, never direct Undo. */
+  /**
+   * Calendar only. Opens a separate approval, never direct Undo. False beside the reason `separate_approval`: the
+   * change was confirmed, and its review is held back (`GoogleUndoListing.withheld`).
+   */
   compensation?: boolean;
   inverseId: string;
   callId: string;
@@ -268,6 +271,11 @@ export interface GoogleUndoListing {
   truncated: boolean;
   /** Every change of the chat whose outcome is unknown, expired ones included; `count` is the sum. */
   unknown: { count: number; changes: GoogleUndoUnknownChange[] };
+  /**
+   * Additively since #5974, present only while Google is disconnected on the host, or whether it is cannot be read,
+   * and a change's undo or Calendar review is held back for it: a later read can offer it again.
+   */
+  withheld?: true;
 }
 
 /**

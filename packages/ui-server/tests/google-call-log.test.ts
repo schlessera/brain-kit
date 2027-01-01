@@ -1329,7 +1329,7 @@ test("a failed undo logs the failure's class and the route's one fixed line per 
     }),
     "UNDO_CLASS_WRITE",
   ).toMatchObject({ ok: true });
-  const inverseId = f.host.undo!.list("ithaca").inverses[0]?.inverseId;
+  const inverseId = (await f.host.undo!.list("ithaca")).inverses[0]?.inverseId;
   expect(typeof inverseId, "UNDO_CLASS_INVERSE").toBe("string");
   f.lines();
   const app = new Hono<AppEnv>();
@@ -1387,7 +1387,7 @@ test("a failed undo logs the failure's class and the route's one fixed line per 
     }),
     "UNDO_CLASS_DRAFT_UPDATE",
   ).toMatchObject({ ok: true, effect: "reversible" });
-  const update = f.host.undo!.list("ithaca").inverses.at(-1)?.inverseId;
+  const update = (await f.host.undo!.list("ithaca")).inverses.at(-1)?.inverseId;
   f.lines();
   failing.reserve = text("reservation");
   const reserved = await run(update);
@@ -1499,7 +1499,7 @@ test.each([
       }),
       `UNDO_FACTS_${status}_WRITE`,
     ).toMatchObject({ ok: true });
-    const inverseId = f.host.undo!.list("ithaca").inverses[0]?.inverseId;
+    const inverseId = (await f.host.undo!.list("ithaca")).inverses[0]?.inverseId;
     expect(typeof inverseId, `UNDO_FACTS_${status}_INVERSE`).toBe("string");
     f.lines();
     const sink = createRecordingObservability();
@@ -1837,7 +1837,7 @@ function undoRoute(f: ReturnType<typeof fixture>) {
 test("an undo whose precondition read Google answered 503 logs that status on the route's line, which its answer does not name (#6118)", async () => {
   const f = fixture();
   expect(await f.call(MODIFY_HALL), "UNDO_PREREAD_WRITE").toMatchObject({ ok: true });
-  const inverseId = f.host.undo!.list("ithaca").inverses[0]?.inverseId;
+  const inverseId = (await f.host.undo!.list("ithaca")).inverses[0]?.inverseId;
   expect(typeof inverseId, "UNDO_PREREAD_INVERSE").toBe("string");
   f.lines();
   const run = undoRoute(f);
@@ -1886,7 +1886,7 @@ test("an undo whose draft read-back Google answered 503 logs that status on the 
     }),
     "UNDO_READBACK_UPDATE",
   ).toMatchObject({ ok: true, effect: "reversible" });
-  const inverseId = f.host.undo!.list("ithaca").inverses.at(-1)?.inverseId;
+  const inverseId = (await f.host.undo!.list("ithaca")).inverses.at(-1)?.inverseId;
   expect(typeof inverseId, "UNDO_READBACK_INVERSE").toBe("string");
   f.lines();
   const run = undoRoute(f);

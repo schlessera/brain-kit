@@ -5,6 +5,7 @@ import { createPrincipal, type Principal } from "../src/db/principals.js";
 import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { afterEach, expect, mock, setSystemTime, test, vi } from "bun:test";
@@ -1004,7 +1005,7 @@ test("google write records a changed message only into its own prepared modify i
   const held = f.call();
   await paused.promise;
   expect(early, "GOOGLE_CHANGE_BEFORE_DISPATCH_REFUSED").toEqual([
-    "No prepared modify inverse records this change",
+    "No prepared inverse records this change",
   ]);
   // The second call runs as another account, so the account lock does not wait for the first; both plan the same next message.
   f.identity("penelope@example.com");
@@ -1025,7 +1026,7 @@ test("google write records a changed message only into its own prepared modify i
   ]);
   await expectRejection(
     retained!(message),
-    "No prepared modify inverse records this change",
+    "No prepared inverse records this change",
     "GOOGLE_CHANGE_AFTER_SETTLE_REFUSED",
   );
 });
@@ -1861,6 +1862,36 @@ test("google engine: a write the fence took during its preparation records no re
     error: { code: "unavailable", reason: "disconnected" },
   });
   expect([decisions(f), inverseStates(f)], "FENCED_PREPARATION_RECORDS_NOTHING").toEqual([[], []]);
+});
+
+test("google engine: a decision still committing when the purge ran is refused by the store, so no receipt or inverse lands behind it and its write never leaves (#5974)", async () => {
+  const f = fixture("allow");
+  const committing = deferred<void>(),
+    resume = deferred<void>();
+  const commit = f.turn.write!.record;
+  f.turn.write!.record = async (...args) => {
+    committing.resolve();
+    await resume.promise;
+    return commit(...args);
+  };
+  const answer = f.call();
+  await committing.promise;
+  // The drain bound passed with the commit still on its way: the purge goes on.
+  const fenced = f.host.fence();
+  const { fence } = f.host.purge();
+  const store = createGoogleDisconnectStore(f.db);
+  expect(
+    await store.purge("google_write_receipts", ["ithaca"], null, fence),
+    "LATE_RECEIPT_STORE_EMPTIED",
+  ).toBe(0);
+  resume.resolve();
+  expect(await answer, "LATE_RECEIPT_CALL_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  await fenced;
+  expect([decisions(f), inverseStates(f)], "LATE_RECEIPT_NOT_KEPT").toEqual([[], []]);
+  expect(f.dispatched(), "LATE_RECEIPT_WRITE_NEVER_LEFT").toBe(0);
 });
 
 test("google engine: a card the fence withdrew records no declined decision (#5604 B item 19)", async () => {

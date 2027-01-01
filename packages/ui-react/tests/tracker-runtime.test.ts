@@ -1,3 +1,4 @@
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
 import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
@@ -38,16 +39,7 @@ beforeAll(async () => {
   backend = {
     id: "trackers-scripted",
     bridgeToolPrefix: "",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: fakeCapabilities(),
     listProfiles: () => [{ id: "trackers-scripted", label: "Local fixture" }],
     listSessions: async () =>
       [...transcripts.keys()].map((id) => ({

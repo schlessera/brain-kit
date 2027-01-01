@@ -779,6 +779,7 @@ export {
 } from "./google/GoogleDisconnectFlow.js";
 export {
   GOOGLE_SETTINGS_CLASS_MODES,
+  googleOperationModes,
   type GoogleAccountView,
   type GoogleDisconnectAnswer,
   type GoogleDisconnectChoice,

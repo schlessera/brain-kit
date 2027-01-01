@@ -17,13 +17,16 @@
 import { frontmatterBlock } from "@schlessera/brain-common/internal/frontmatter-block";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 import { readFileSync, existsSync } from "fs";
-import { resolve } from "path";
+import { relative, resolve } from "path";
 
 import { VALID_STATUSES, VALID_RELEVANCES } from "./types.js";
 import type { Taxonomy } from "./taxonomy.js";
 import { createUnresolvedLinkDescriber, createWikiLinkResolver } from "./indexer/links.js";
 import { supersedesTargets } from "./supersedes.js";
 import { getMarkdownFiles, resolveAlias, extractWikiLinks } from "./indexer.js";
+import { RowShapeError, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const pathRow = rowShape("path", { path: text });
 
 export interface ValidationIssue {
   file: string;
@@ -503,11 +506,9 @@ export async function checkIndexDrift(
 
     const db = openDatabase(dbPath, { readonly: true });
     const dbPaths = new Set(
-      (
-        db.prepare("SELECT path FROM documents WHERE asset_type = 'markdown'").all() as {
-          path: string;
-        }[]
-      ).map((r) => r.path),
+      pathRow
+        .all(db.prepare("SELECT path FROM documents WHERE asset_type = 'markdown'").all())
+        .map((r) => r.path),
     );
     db.close();
 
@@ -531,8 +532,16 @@ export async function checkIndexDrift(
         });
       }
     }
-  } catch {
-    // DB unreadable or locked — drift check is best-effort
+  } catch (error) {
+    // DB unreadable or locked — drift check is best-effort. A damaged row is
+    // reported: it would otherwise read as an index without drift.
+    if (error instanceof RowShapeError) {
+      issues.push({
+        file: relative(root, dbPath),
+        level: "warning",
+        message: `Index drift not checked: ${error.message} Run \`brain index --force\``,
+      });
+    }
   }
 
   return issues;

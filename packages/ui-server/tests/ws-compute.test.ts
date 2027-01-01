@@ -9,12 +9,14 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
  * Activity run. A normal turn end keeps the job for the next turn of the
  * conversation; a cancelled turn cancels it. Fake Boat transport, keyless.
  */
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
+import { lstatSync, renameSync } from "node:fs";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
+import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import type { ServerMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { ComputeToolResult } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -23,6 +25,8 @@ import { expectRanGoverned } from "./helpers/governed-turn.js";
 import { createBoatProvider } from "../../compute-boat/src/provider.js";
 import { fakeBoat } from "../../compute-boat/tests/helpers/fake-boat.js";
 import { createApp } from "../src/app.js";
+import * as attachmentSweep from "../src/attachments/sweep.js";
+import { createAppAttachmentRoot } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
@@ -88,6 +92,8 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[], mode: AuthM
   });
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  // Boot reconciliation must not create this directory while the first turn copies the brain (#6044, #6876).
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -177,7 +183,12 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[], mode: AuthM
     send,
     sent,
     until: (check: () => boolean, what: string) =>
-      until(check, () => `${what}: ${JSON.stringify(frames().map((f) => f.type))}`, 15_000),
+      until(
+        check,
+        () =>
+          `${what}: ${JSON.stringify(frames().map((f) => (f.type === "error" ? `error ${f.code}: ${f.message}` : f.type)))}`,
+        15_000,
+      ),
     async close() {
       await app.close();
       broker.close();
@@ -346,6 +357,25 @@ for (const backendId of ["claude", "pi"] as const) {
     }
   }, 60_000);
 }
+
+test("the compute brain already has its attachment root when boot reconciliation starts", async () => {
+  const reconcile = attachmentSweep.reconcileAttachments;
+  const roots: boolean[] = [];
+  const boot = spyOn(attachmentSweep, "reconcileAttachments").mockImplementation(
+    (brain, ...rest) => {
+      const root = lstatSync(resolve(brain, ATTACHMENT_DIR), { throwIfNoEntry: false });
+      roots.push(root?.isDirectory() ?? false);
+      return reconcile(brain, ...rest);
+    },
+  );
+  try {
+    const h = await hosted("pi", []);
+    await h.close();
+    expect(roots, "ATTACHMENT_ROOT_BEFORE_BOOT_RECONCILIATION").toEqual([true]);
+  } finally {
+    boot.mockRestore();
+  }
+}, 60_000);
 
 test("readiness reports hosted compute on /api/status runtime", async () => {
   const h = await hosted("claude", []);
@@ -533,7 +563,10 @@ test("only the owner can end a job whose record is permanently lost, by saying s
       }),
     );
     const host = h.app.wsHost.computeTools!;
-    await rename(h.record(id), h.record(id) + ".lost");
+    // Drain any in-flight driver pass before moving the record synchronously,
+    // so an active visit cannot publish job.json back over the simulated loss.
+    await host.drive();
+    renameSync(h.record(id), h.record(id) + ".lost");
     await h.until(() => host.recoveryStatus().unresolvedJobs === 1, "the reported loss");
     expect(host.recoveryStatus().firstCause).toMatchObject({
       jobId: id,

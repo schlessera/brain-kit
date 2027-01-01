@@ -26,12 +26,21 @@ import { hostContext, hostContextWindow } from "./host-context.js";
 import type { Database } from "bun:sqlite";
 import type { ActivityRuntimeStats } from "@schlessera/brain-ui-sdk/protocol";
 
-import {
-  ACTIVITY_DETAIL_RETENTION_DAYS,
-  rowToRunRollup,
-  summarizeRollups,
-  type RunRollupDbRow,
-} from "./store.js";
+import { ACTIVITY_DETAIL_RETENTION_DAYS, rowToRunRollup, summarizeRollups } from "./store.js";
+import { runRollupRow } from "./rollup-helpers.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const sessionTotalsRow = rowShape("session totals", {
+  sessions: number,
+  turns: number,
+  costUsd: number,
+  firstActivityAt: nullable(number),
+  lastActivityAt: nullable(number),
+});
+const rootAttrsRow = rowShape("root span", { attrs: nullable(text) });
+const recordedSinceRow = rowShape("oldest rollup", { recordedSince: nullable(number) });
+const pageCountRow = rowShape("page count", { page_count: number });
+const pageSizeRow = rowShape("page size", { page_size: number });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Mean Gregorian month: per-month is per-day projected, not calendar-bound. */
@@ -54,22 +63,18 @@ export function computeRuntimeStats(
 }
 
 function lifetimeFromSessions(db: Database, now: number): ActivityRuntimeStats["lifetime"] {
-  const row = db
-    .query(
-      `SELECT COUNT(*) AS sessions,
+  const row = sessionTotalsRow.one(
+    db
+      .query(
+        `SELECT COUNT(*) AS sessions,
               COALESCE(SUM(num_turns), 0) AS turns,
               COALESCE(SUM(total_cost_usd), 0) AS costUsd,
               MIN(created_at) AS firstActivityAt,
               MAX(last_active_at) AS lastActivityAt
        FROM sessions`,
-    )
-    .get() as {
-    sessions: number;
-    turns: number;
-    costUsd: number;
-    firstActivityAt: number | null;
-    lastActivityAt: number | null;
-  };
+      )
+      .get(),
+  );
   // Per-day is a burn rate over the catalog's whole life, idle days
   // included; a catalog younger than a day is averaged over one.
   //
@@ -116,19 +121,23 @@ function windowFromRollups(
   // turning a day's spend into the reported daily rate. Runs are summed
   // through the same fold the query_activity `rollups` scope uses, so a
   // window adds up the same way wherever it is asked for.
-  const rows = (
-    db
-      .query("SELECT * FROM activity_run_rollups WHERE started_at >= ? AND started_at <= ?")
-      .all(since, now) as RunRollupDbRow[]
-  ).map(rowToRunRollup);
+  const rows = runRollupRow
+    .all(
+      db
+        .query("SELECT * FROM activity_run_rollups WHERE started_at >= ? AND started_at <= ?")
+        .all(since, now),
+    )
+    .map(rowToRunRollup);
   const summary = summarizeRollups(rows);
-  const rootAttrs = (
-    db
-      .query(`SELECT s.attrs FROM activity_spans s
+  const rootAttrs = rootAttrsRow
+    .all(
+      db
+        .query(`SELECT s.attrs FROM activity_spans s
     JOIN activity_run_rollups r ON r.run_id = s.run_id
     WHERE s.parent_span_id IS NULL AND r.started_at >= ? AND r.started_at <= ?`)
-      .all(since, now) as { attrs: string | null }[]
-  ).map((row) => (row.attrs ? JSON.parse(row.attrs) : {}) as Record<string, unknown>);
+        .all(since, now),
+    )
+    .map((row) => (row.attrs ? JSON.parse(row.attrs) : {}) as Record<string, unknown>);
   const diagnostics = rootAttrs.map(cacheDiagnostics).filter((d) => d !== undefined);
   const hostContexts = rootAttrs.map(hostContext).filter((h) => h !== undefined);
   const known = diagnostics.filter(
@@ -141,11 +150,13 @@ function windowFromRollups(
 
   // Bounded by `now` for the same reason: the record starts where its oldest
   // run that has actually happened starts.
-  const oldest = db
-    .query(
-      "SELECT MIN(started_at) AS recordedSince FROM activity_run_rollups WHERE started_at <= ?",
-    )
-    .get(now) as { recordedSince: number | null };
+  const oldest = recordedSinceRow.one(
+    db
+      .query(
+        "SELECT MIN(started_at) AS recordedSince FROM activity_run_rollups WHERE started_at <= ?",
+      )
+      .get(now),
+  );
   const recordedSince = oldest.recordedSince;
   // A window reaching past the start of the record covers only the days the
   // record can vouch for; a record younger than a day is averaged over one.
@@ -212,7 +223,7 @@ function windowFromRollups(
 
 /** The database's logical size: every page it holds, the WAL sidecar aside. */
 function databaseSizeBytes(db: Database): number {
-  const pages = (db.query("PRAGMA page_count").get() as { page_count: number }).page_count;
-  const pageSize = (db.query("PRAGMA page_size").get() as { page_size: number }).page_size;
+  const pages = pageCountRow.one(db.query("PRAGMA page_count").get()).page_count;
+  const pageSize = pageSizeRow.one(db.query("PRAGMA page_size").get()).page_size;
   return pages * pageSize;
 }

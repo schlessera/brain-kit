@@ -94,7 +94,9 @@ export const ACTIVITY_SQL = {
            GROUP BY s.span_id
            ORDER BY change_id LIMIT ?`,
   latestChangeCursor: "SELECT COALESCE(MAX(change_id), 0) AS hi FROM activity_changes",
-  pendingChangeFloors: `SELECT run_id, MIN(seq) AS min_seq
+  // SQLite sorts a value that is not a number after every number, so MIN passes
+  // over a damaged one beside a readable one. MAX is read to find it.
+  pendingChangeFloors: `SELECT run_id, MIN(seq) AS min_seq, MAX(seq) AS max_seq
            FROM activity_changes
            WHERE change_id > ? AND change_id <= ?
              AND run_id IN (SELECT value FROM json_each(?))
@@ -111,7 +113,7 @@ export const ACTIVITY_SQL = {
                  SELECT 1 FROM activity_spans s
                  WHERE s.run_id = r.run_id AND s.outcome IS NULL
                )
-             LIMIT ?`,
+             ORDER BY ended_at, rowid LIMIT ? OFFSET ?`,
   markDetailPruned: "UPDATE activity_run_rollups SET detail_pruned = 1 WHERE run_id = ?",
   markDigestCoverageGap:
     "UPDATE activity_run_rollups SET failure_reason = COALESCE(failure_reason, 'digest coverage gap') WHERE run_id = ?",
@@ -122,7 +124,7 @@ export const ACTIVITY_SQL = {
   /** Spans named in the JSON array of span names that started before the cutoff, at most the limit. */
   googleSpansStartedBefore: `SELECT span_id FROM activity_spans
              WHERE started_at < ? AND name IN (SELECT value FROM json_each(?))
-             LIMIT ?`,
+             ORDER BY rowid LIMIT ? OFFSET ?`,
   deleteEventsBySpanIds:
     "DELETE FROM activity_events WHERE span_id IN (SELECT value FROM json_each(?))",
   deleteSpansBySpanIds:

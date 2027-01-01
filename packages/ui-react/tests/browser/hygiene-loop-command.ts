@@ -211,8 +211,8 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
   async function apply(page: Page) {
     const button = page.getByRole("button", { name: "Apply fix", exact: true });
     await observe(
-      () => button.getAttribute("aria-disabled"),
-      (v) => v !== "true",
+      () => button.isEnabled(),
+      (v) => v === true,
       "confirmed preview enables Apply",
     );
     await button.click();

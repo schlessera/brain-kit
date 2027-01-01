@@ -13,6 +13,9 @@ import {
   type BrainApplicationOperation,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_MCP_PREFIX, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const optionsRow = rowShape("Action context", { options_json: text });
 
 /** The prefixes the first-party runtimes declare. */
 const FIRST_PARTY_PREFIXES: readonly (string | null)[] = [BRIDGE_MCP_PREFIX, ""];
@@ -109,10 +112,12 @@ export function createInboxOperationEnvelope(
   declared: () => readonly (string | null)[] = () => [],
 ) {
   return (_principalId: string, thread: InboxThread): readonly InboxOperation[] => {
-    const rows = db
-      .query(`SELECT c.options_json FROM inbox_action_contexts c JOIN inbox_items i ON i.id = c.item_id
+    const rows = optionsRow.all(
+      db
+        .query(`SELECT c.options_json FROM inbox_action_contexts c JOIN inbox_items i ON i.id = c.item_id
       WHERE i.thread_id = ? AND i.deleted_at IS NULL AND i.queue = 'actions' AND i.status IN ('pending', 'snoozed', 'resolved')`)
-      .all(thread.id) as { options_json: string }[];
+        .all(thread.id),
+    );
     const operations: InboxOperation[] = [];
     for (const row of rows)
       for (const option of JSON.parse(row.options_json) as {

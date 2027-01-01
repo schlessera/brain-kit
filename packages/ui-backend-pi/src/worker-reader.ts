@@ -27,6 +27,7 @@ import {
   SessionTooLargeError,
   snapshotFrameBytes,
   type PiWorkerMessage,
+  type ServerToWorkerMessage,
 } from "./worker-protocol.js";
 import type { PiWorkerReceipts } from "./worker-receipts.js";
 import type { PiWorkerRpc } from "./worker-rpc.js";
@@ -79,7 +80,7 @@ export interface PiWorkerReader {
   };
   toolExecution: SessionEnv["toolExecution"];
   dispatch(msg: PiWorkerRpc): Promise<unknown>;
-  send(value: unknown): void;
+  send(message: ServerToWorkerMessage): void;
   fail(reason: unknown): void;
   reportLimitHits(): void;
   limitEnded(): Promise<WorkerResourceLimitError | undefined>;

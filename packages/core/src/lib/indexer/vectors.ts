@@ -29,6 +29,35 @@ import {
 } from "../embedding-policy.js";
 import type { EmbeddingProvider } from "../seams.js";
 import type { IndexRun } from "./types.js";
+import {
+  blob,
+  nullable,
+  number,
+  RowShapeError,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const carriedVectorRow = rowShape("carried vector", {
+  title: text,
+  heading: text,
+  content: text,
+  context: nullable(text),
+  embedding: blob,
+});
+const embeddingRow = rowShape("embedding", { embedding: blob });
+const staleFilterRow = rowShape("stale vector filter", {
+  chunk_id: number,
+  archived: number,
+  type: text,
+});
+const tableRow = rowShape("table definition", { sql: text });
+const embeddedChunkRow = rowShape("embedded chunk", {
+  content: text,
+  status: nullable(text),
+  type: text,
+  path: text,
+});
 
 /** Rows are deleted in batches of this many document ids per IN-list. */
 const ID_BATCH = 500;
@@ -98,13 +127,10 @@ export function carryMarkdownVectors(db: Database, provider: EmbeddingProvider):
       `INSERT OR REPLACE INTO ${CARRY_TABLE} (text_key, embedding) VALUES (?, ?)`,
     );
     db.transaction(() => {
-      for (const row of rows.iterate() as Iterable<{
-        title: string;
-        heading: string;
-        content: string;
-        context: string | null;
-        embedding: Uint8Array;
-      }>) {
+      for (const stored of rows.iterate()) {
+        // A damaged row is one more vector to pay for, not the loss of them all.
+        const [row] = carriedVectorRow.readable([stored], () => {});
+        if (!row) continue;
         if (row.embedding.byteLength !== provider.dimensions * Float32Array.BYTES_PER_ELEMENT)
           continue;
         insert.run(
@@ -122,9 +148,9 @@ export function carryMarkdownVectors(db: Database, provider: EmbeddingProvider):
 
 /** The carried vector for one embedding text key, or null when none was carried. */
 export function carriedVector(db: Database, key: string): Float32Array | null {
-  const row = db.query(`SELECT embedding FROM ${CARRY_TABLE} WHERE text_key = ?`).get(key) as {
-    embedding: Uint8Array;
-  } | null;
+  const row = embeddingRow.maybe(
+    db.query(`SELECT embedding FROM ${CARRY_TABLE} WHERE text_key = ?`).get(key),
+  );
   // Copied out: the blob's offset need not be 4-byte aligned.
   return row ? new Float32Array(new Uint8Array(row.embedding).buffer) : null;
 }
@@ -188,15 +214,17 @@ export async function dropIneligibleVectors(run: IndexRun): Promise<void> {
 export function syncVectorFilters(db: Database): number {
   if (!hasVecSupport(db) || !vecTableExists(db)) return 0;
   try {
-    const stale = db
-      .prepare(
-        `SELECT v.chunk_id, CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END AS archived, d.type
+    const stale = staleFilterRow.all(
+      db
+        .prepare(
+          `SELECT v.chunk_id, CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END AS archived, d.type
          FROM vec_chunks v JOIN chunks c ON c.id = v.chunk_id
          JOIN documents d ON d.id = c.document_id
          WHERE v.is_archived IS NOT (CASE WHEN d.status = 'archived' THEN 1 ELSE 0 END)
             OR v.doc_type IS NOT d.type`,
-      )
-      .all() as { chunk_id: number; archived: number; type: string }[];
+        )
+        .all(),
+    );
     if (stale.length === 0) return 0;
     const update = db.prepare(
       "UPDATE vec_chunks SET is_archived = ?, doc_type = ? WHERE chunk_id = ?",
@@ -205,7 +233,8 @@ export function syncVectorFilters(db: Database): number {
       for (const row of stale) update.run(row.archived, row.type, row.chunk_id);
     }).immediate();
     return stale.length;
-  } catch {
+  } catch (error) {
+    if (error instanceof RowShapeError) throw error;
     // a vector table without the filter columns (pre-v2): nothing to sync
     return 0;
   }
@@ -241,9 +270,9 @@ export async function prepareVectorStore(
   const storedDims = getMeta(run.db, "embedding_dimensions");
   // Metadata describes the last provider, not necessarily the physical table:
   // --force can empty a markdown-only store before this phase is reached.
-  const table = run.db.query("SELECT sql FROM sqlite_master WHERE name = 'vec_chunks'").get() as {
-    sql: string;
-  } | null;
+  const table = tableRow.maybe(
+    run.db.query("SELECT sql FROM sqlite_master WHERE name = 'vec_chunks'").get(),
+  );
   const tableDims = table?.sql.match(/\bembedding\s+float\[(\d+)\]/i)?.[1];
   if (table && !tableDims) throw new Error("Cannot determine vec_chunks dimensions");
   const dimensionsChanged = tableDims !== String(provider.dimensions);
@@ -300,12 +329,7 @@ export function createVectorWriter(run: IndexRun, provider: EmbeddingProvider) {
       }
       let written = 0;
       for (const row of rows) {
-        const chunk = current.get(row.chunkId) as {
-          content: string;
-          status: string;
-          type: string;
-          path: string;
-        } | null;
+        const chunk = embeddedChunkRow.maybe(current.get(row.chunkId));
         if (!chunk || chunk.content !== row.content || hasVector.get(row.chunkId)) continue;
         if (!embedsType(run.taxonomy, chunk.type)) continue;
         if (

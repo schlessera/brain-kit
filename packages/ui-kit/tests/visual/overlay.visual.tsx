@@ -323,7 +323,7 @@ for (const variant of scenes)
           "the surface is named by its own title",
         ).toBe("Odysseus reviews the mast and yard for the raft on Ogygia");
         if (kind === "fullscreen") {
-          const close = surface.querySelector<HTMLElement>('[role="button"]')!;
+          const close = surface.querySelector<HTMLElement>('button, [role="button"]')!;
           expect(close.textContent, "fullscreen has a visible close control").toContain(
             "Close raft plan",
           );

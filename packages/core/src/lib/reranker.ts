@@ -2,7 +2,7 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { resolveEnv } from "../config/env.js";
 import type { Ranked, RerankCandidate, Reranker, SearchMode } from "./seams.js";
 import { buildTaxonomy, type Taxonomy } from "./taxonomy.js";
-import type { SearchResult } from "./types.js";
+import type { IndexedResult } from "./types.js";
 
 /**
  * How a search reranks: `none` keeps the retrieval order untouched,
@@ -103,13 +103,13 @@ export function recencyFactor(
  * retrieval order; it does not replace it.
  */
 function heuristicRerank(
-  candidates: SearchResult[],
+  candidates: IndexedResult[],
   now: number,
   halfLives: Record<string, number>,
-): SearchResult[] {
+): IndexedResult[] {
   const scored = candidates.map((result) => {
     const factor =
-      (RELEVANCE_FACTOR[result.relevance] ?? 1) *
+      (result.relevance === null ? 1 : (RELEVANCE_FACTOR[result.relevance] ?? 1)) *
       recencyFactor(result.type, result.updated, now, halfLives) *
       (result.status === "draft" ? DRAFT_FACTOR : 1) *
       (result.generatedFrom ? GENERATED_FACTOR : 1);
@@ -129,9 +129,9 @@ function heuristicRerank(
  */
 export function rerank(
   _query: string,
-  candidates: SearchResult[],
+  candidates: IndexedResult[],
   config: RerankerConfig,
-): SearchResult[] {
+): IndexedResult[] {
   const now = config.now?.getTime() ?? Date.now();
   if (Number.isNaN(now)) throw new Error("rerank: now must be a valid Date");
   if (config.mode === "none" || candidates.length === 0) {

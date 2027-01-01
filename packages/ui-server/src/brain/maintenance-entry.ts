@@ -10,6 +10,7 @@
  * have written anything. The server re-validates every path, bound and base
  * it uses from here.
  */
+import { requireCore } from "../core-peer.js";
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 
 import { maintenanceDataRoot } from "../config/env.js";
@@ -65,55 +66,31 @@ async function main(): Promise<unknown> {
   // Only the trusted launch sets this separate, disposable output root.
   const root = maintenanceDataRoot() ?? request.root;
   if (request.op === "storage-facts") {
-    const { inspectStorageAttachmentFacts } = await import("@schlessera/brain/storage");
+    const { inspectStorageAttachmentFacts } = requireCore<
+      typeof import("@schlessera/brain/storage")
+    >("storage", ["inspectStorageAttachmentFacts"], root);
     return { ok: true, facts: inspectStorageAttachmentFacts(root, request.paths) };
   }
-  const core = await import("@schlessera/brain/internal");
-  const context = await core.initContext({ root });
-  const db = core.openDatabase(
-    context.dbPath,
-    request.op === "plan-add" && request.readonlyIndex === true ? { readonly: true } : undefined,
-  );
-  try {
-    if (request.op === "plan-add") {
-      const plan = core.prepareIngest(
-        request.input as unknown as Parameters<typeof core.prepareIngest>[0],
-        db,
-        // The turn's provider-masked documents are absent to planning (#2690).
-        {
-          root,
-          taxonomy: context.taxonomy,
-          readDocument: (path) =>
-            isProviderMasked(path, request.masked ?? []) ? null : readDocument(root, path),
-        },
-      );
-      return {
-        ok: true,
-        plan: {
-          path: plan.path,
-          content: plan.content,
-          baseContent: plan.baseContent,
-          outcome: plan.outcome,
-        },
-      };
-    }
-    // Named paths are untrusted data: core reads only markdown documents it
-    // would scan anyway, and a complete run replaces a targeted one it cannot trust.
-    const paths =
-      Array.isArray(request.paths) && request.paths.every((path) => typeof path === "string")
-        ? request.paths
-        : undefined;
-    await core.indexAll(db, {
+  type Host = typeof import("@schlessera/brain/host");
+  if (request.op === "plan-add") {
+    const { planCapture } = requireCore<Host>("host", ["planCapture"]);
+    const plan = await planCapture(
       root,
-      taxonomy: context.taxonomy,
-      quiet: true,
-      force: false,
-      ...(paths ? { paths } : {}),
-    });
-    return { ok: true };
-  } finally {
-    db.close();
+      request.input as unknown as Parameters<typeof planCapture>[1],
+      // A provider-masked document is absent to planning (#2690).
+      (path) => (isProviderMasked(path, request.masked ?? []) ? null : readDocument(root, path)),
+      request.readonlyIndex === true,
+    );
+    return { ok: true, plan };
   }
+  // Core limits targeted reads to the Markdown it would scan anyway.
+  const paths =
+    Array.isArray(request.paths) && request.paths.every((path) => typeof path === "string")
+      ? request.paths
+      : undefined;
+  const { indexBrain } = requireCore<Host>("host", ["indexBrain"]);
+  await indexBrain(root, paths);
+  return { ok: true };
 }
 
 try {

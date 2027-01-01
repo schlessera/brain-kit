@@ -41,7 +41,7 @@ import { ambientExecConfig } from "./config/env.js";
 import { readPiSession, readPiSessionWithBytes, piSessionDirectory } from "./session-storage.js";
 import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./worker-launch.js";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
-import { PI_WORKER_STATE } from "./worker-protocol.js";
+import { initLine, PI_WORKER_STATE } from "./worker-protocol.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
 import { createPiWorkerRpcDispatcher, type PiWorkerRpc } from "./worker-rpc.js";
 import { discoversPiExtensions } from "./extension-policy.js";
@@ -110,6 +110,12 @@ export async function piInferenceOrigin(
   }
 }
 
+/** Only the worker readiness deadline. Abort and stdio release keep their own clocks. */
+export interface InitializationTimers {
+  setTimeout(callback: () => void, ms: number): ReturnType<typeof setTimeout>;
+  clearTimeout(timer: ReturnType<typeof setTimeout>): void;
+}
+
 export async function openPiWorkerSession(
   backend: CreatePiBackendOptions,
   sessionDir: string,
@@ -117,6 +123,7 @@ export async function openPiWorkerSession(
   profileId?: string,
   resumeId?: string,
   nativeSessions = new Map<string, NativeFileVersions>(),
+  initTimers: InitializationTimers = globalThis,
 ) {
   const startupStarted = performance.now();
   env = { ...env, startupTiming: safeStartupTiming(env.startupTiming) };
@@ -503,18 +510,15 @@ export async function openPiWorkerSession(
   workerSignal?.addEventListener("abort", abortInitialization, { once: true });
   try {
     workerSignal?.throwIfAborted();
-    sendLine(
-      `${admission.initJson.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`,
-      "init",
-    );
-    const timeout = setTimeout(
+    sendLine(initLine(admission.initJson, sandboxNote), "init");
+    const timeout = initTimers.setTimeout(
       () => fail(new BackendRequestError("Pi worker initialization timed out")),
       30_000,
     );
     try {
       await ready.promise;
     } finally {
-      clearTimeout(timeout);
+      initTimers.clearTimeout(timeout);
     }
   } catch (error) {
     claimTurnTempClose();

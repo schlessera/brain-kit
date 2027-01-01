@@ -226,7 +226,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
         expect(status.querySelector("h4")!.getAttribute("tabindex")).toBe("-1");
         expect(status.textContent).toContain(expected.body);
         if (expected.meta) expect(status.textContent).toContain(expected.meta);
-        const buttons = [...status.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+        const buttons = [...status.querySelectorAll('button, [role="button"]')].map(
+          (b) => b.textContent,
+        );
         expect(buttons.filter((b) => ALL_ACTIONS.includes(b ?? ""))).toEqual(expected.actions);
         const live = status.querySelector('[aria-live="polite"]')!.textContent;
         expect(live).toBe(ANNOUNCED.has(state) ? `${expected.tag}. ${expected.body}` : "");
@@ -270,7 +272,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
         });
         const status = view.container.querySelector("[data-answer-delivery]");
         expect(status).not.toBeNull();
-        const buttons = [...status!.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+        const buttons = [...status!.querySelectorAll('button, [role="button"]')].map(
+          (b) => b.textContent,
+        );
         expect(buttons).not.toContain("Edit");
       }
     });
@@ -286,7 +290,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
       });
       const status = view.container.querySelector("[data-answer-delivery]");
       expect(status).not.toBeNull();
-      const buttons = [...status!.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+      const buttons = [...status!.querySelectorAll('button, [role="button"]')].map(
+        (b) => b.textContent,
+      );
       expect(buttons).not.toContain("Edit");
     });
 
@@ -302,7 +308,7 @@ for (const kind of Object.keys(CASES) as Kind[]) {
       });
       const status = view.container.querySelector('[data-answer-delivery="queued"]')!;
       expect(status.querySelector("h4")!.textContent).toBe(EXPECTED.queued.tag);
-      expect(status.querySelectorAll('[role="button"]')).toHaveLength(0);
+      expect(status.querySelectorAll('button, [role="button"]')).toHaveLength(0);
     });
   });
 }

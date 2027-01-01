@@ -48,6 +48,18 @@ export interface SearchResult {
   chunks?: ChunkMatch[];
 }
 
+/**
+ * A search result as the index holds it. The table lets `status` and
+ * `relevance` be NULL, the listing excludes a NULL status by default only, and
+ * the tools' output schemas and `ListedDocument` pass NULL on. `SearchResult`
+ * declares both as text; correcting that public type breaks its readers, so
+ * the engine works with this one.
+ */
+export interface IndexedResult extends Omit<SearchResult, "relevance" | "status"> {
+  relevance: string | null;
+  status: string | null;
+}
+
 export interface ChunkMatch {
   /** The document the chunk belongs to (the result's own path). */
   path: string;

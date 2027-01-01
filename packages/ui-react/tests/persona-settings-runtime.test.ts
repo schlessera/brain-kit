@@ -6,12 +6,13 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 // is checked at 320px and 1280px. Nothing leaves loopback.
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -24,20 +25,7 @@ import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { fakeLiveProvider } from "../../ui-server/tests/helpers/live-conversation.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Persona settings runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING persona settings runtime proof: no Chrome; Settings › Voice personas are unverified locally.",
-  );
+const executablePath = chromePath("persona-settings-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "persona-settings-runtime-secret-0123456789";
@@ -227,21 +215,82 @@ async function shot(page: Page, name: string) {
   await page.waitForTimeout(300);
   await page.screenshot({ path: resolve(SHOTS, `${name}.png`) });
 }
-/** No horizontal page scroll, and every target in the selector at least 44px tall. */
+/**
+ * No horizontal page scroll, and every visible target in the selector meets the
+ * 44px touch floor (#3252): either a >=44px box, or a reaching `.bk-hit` control
+ * that keeps its compact paint (<44px, not inflated) and owns `elementFromPoint`
+ * 1px inside all four edges of its real target (44px under coarse pointer, paint
+ * under fine pointer) without overlap from any neighbour.
+ */
 async function fits(page: Page, width: number, selector: string) {
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
     `no horizontal scroll at ${width}px`,
   ).toBeLessThanOrEqual(width);
-  const heights = await page
-    .locator(selector)
-    .evaluateAll((nodes) =>
-      nodes
-        .filter((n) => (n as HTMLElement).offsetParent !== null)
-        .map((node) => Math.round(node.getBoundingClientRect().height)),
-    );
-  for (const height of heights)
-    expect(height, `${selector} at ${width}px`).toBeGreaterThanOrEqual(44);
+  const targets = await page.locator(selector).evaluateAll((nodes) => {
+    const coarse = matchMedia("(any-pointer: coarse)").matches;
+    return nodes
+      .filter((n) => (n as HTMLElement).offsetParent !== null)
+      .map((node) => {
+        const el = node as HTMLElement;
+        const name = (el.getAttribute("aria-label") ?? el.textContent ?? el.tagName).trim();
+        const r = el.getBoundingClientRect();
+        if (!el.classList.contains("bk-hit")) {
+          const height = Math.round(r.height);
+          return {
+            name,
+            ok: height >= 44,
+            detail: `${Math.round(r.width)}x${height} without reach`,
+          };
+        }
+        if (el.style.minHeight === "44px" || r.height >= 44) {
+          return {
+            name,
+            ok: false,
+            detail: `inflated .bk-hit paint (${Math.round(r.height)}px)`,
+          };
+        }
+        if (el.matches(":disabled") || el.getAttribute("aria-disabled") === "true") {
+          return { name, ok: true, detail: "disabled" };
+        }
+        el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        const b = el.getBoundingClientRect();
+        const floor = coarse ? 44 : 0;
+        const tw = Math.max(b.width, floor);
+        const th = Math.max(b.height, floor);
+        const cx = b.left + b.width / 2;
+        const cy = b.top + b.height / 2;
+        const points: Array<[string, number, number]> = [
+          ["top", cx, cy - th / 2 + 1],
+          ["right", cx + tw / 2 - 1, cy],
+          ["bottom", cx, cy + th / 2 - 1],
+          ["left", cx - tw / 2 + 1, cy],
+        ];
+        const missed = points
+          .map(([edge, x, y]) => {
+            const hit = document.elementFromPoint(x, y);
+            if (hit && (hit === el || el.contains(hit))) return null;
+            const label = hit
+              ? (hit.getAttribute("aria-label") ??
+                hit.textContent?.trim().slice(0, 30) ??
+                hit.tagName)
+              : "null";
+            return `${edge}->${label}`;
+          })
+          .filter((entry): entry is string => entry !== null);
+        return {
+          name,
+          ok: missed.length === 0,
+          detail:
+            missed.length === 0
+              ? `${Math.round(b.width)}x${Math.round(b.height)} reach=${floor}`
+              : `missed ${missed.join(", ")}`,
+        };
+      });
+  });
+  expect(targets.length, `${selector} controls at ${width}px`).toBeGreaterThan(0);
+  const failed = targets.filter((t) => !t.ok).map((t) => `${t.name} (${t.detail})`);
+  expect(failed, `${selector} touch target floor at ${width}px`).toEqual([]);
 }
 const owner = { cookie: () => `brain_ui_session=${cookies.owner}` };
 async function api(method: string, path: string, body?: unknown) {
@@ -336,6 +385,7 @@ describe.skipIf(!executablePath)(
           "CONFLICT_KEEPS_USER_TEXT",
         ).toBe("Mine: brisk.");
         await shot(page, "persona-conflict-320");
+        await fits(page, 320, "[data-persona-editor] button");
         await pane.getByRole("button", { name: "Show the newer version" }).click();
         expect(await edit.locator("[data-persona-instructions]").inputValue()).toBe(
           "Slow and kind.",
@@ -383,6 +433,7 @@ describe.skipIf(!executablePath)(
           "It's the selected persona. New conversations will use Standard.",
         );
         await shot(page, "persona-delete-320");
+        await fits(page, 320, "[data-persona-delete] button");
         await dialog.getByRole("button", { name: "Delete" }).click();
         await pane.locator('[data-persona-row="ithaca-steward"]').waitFor({ state: "detached" });
         expect(existsSync(personaFile("ithaca-steward"))).toBe(false);

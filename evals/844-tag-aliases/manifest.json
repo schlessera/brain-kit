@@ -1,0 +1,35 @@
+{
+  "id": "844-tag-aliases",
+  "title": "Tag aliases",
+  "purpose": "Alias discovery and recognition through the complete pipeline.",
+  "decision": "docs/decisions/tag-aliases.md",
+  "adoption": "no-go for the tested retrieval-plus-Jev pipeline",
+  "limits": "Candidate generation can miss aliases the judge recognizes.",
+  "sets": [
+    {
+      "issue": 844,
+      "harness": "evals/844-tag-aliases/run.ts",
+      "cases": [
+        {
+          "path": "evals/cases/844-tag-aliases.json",
+          "sha256": "2be3d50f365c10ecde559de07e167b0026b8ff1cc8c443ddca044b4d91e58934"
+        }
+      ],
+      "tests": ["experiments/844-tag-aliases.test.ts"],
+      "records": [
+        {
+          "path": "evals/844-tag-aliases/results-2026-10-11.json",
+          "sha256": "4dd3809bd5a29bb5df55ee920a4085395a83714caf99aeef73a46081fc978dc2",
+          "commit": "898df4fb9daf44b24394f98595f1212a702ac229"
+        },
+        {
+          "path": "evals/844-tag-aliases/results-haiku-5-5-2026-10-11.json",
+          "sha256": "87f24c4bd249f61974300aa1c17bd7be6be94622b23dee826648086f271cb0cf",
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+        }
+      ],
+      "invocation": "bun evals/844-tag-aliases/run.ts run --scratch \"$EVAL_SCRATCH\"",
+      "requirements": "Live Jev calls require TYPESAFE_API_KEY and may incur API charges. Claude Code needs an authenticated subscription and consumes subscription usage. Prepare external scratch and the isolation setup in the scenario README."
+    }
+  ]
+}

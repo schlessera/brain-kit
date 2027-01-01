@@ -16,6 +16,27 @@ import { createInboxStore } from "./store.js";
 import { inboxPriority } from "./state.js";
 import { inboxThreadAwaitingSettlement } from "./lifetime.js";
 import { recordInboxProvenance, type InboxProvenance } from "./provenance.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const suppressionRow = rowShape("suppression", {
+  evidence_boundary: text,
+  expires_at: number,
+});
+const dataRow = rowShape("stored JSON", { data_json: text });
+const itemIdRow = rowShape("inbox item", { id: text });
+const actionContextRow = rowShape("Action context", {
+  source_item_id: nullable(text),
+  class_key: text,
+  evidence_boundary: text,
+  suppression_until: number,
+  reraise_condition: text,
+});
+const openDecisionRow = rowShape("open decision", {
+  data_json: text,
+  stakes: number,
+  deadline: nullable(number),
+});
 
 const DAY = 86_400_000;
 export const INBOX_ACTION_CAP = 60;
@@ -42,9 +63,11 @@ export function inboxActionSuppressed(
   context: InboxActionContext,
   now: number,
 ): boolean {
-  const row = db
-    .query("SELECT evidence_boundary, expires_at FROM inbox_suppressions WHERE class_key = ?")
-    .get(context.classKey) as { evidence_boundary: string; expires_at: number } | null;
+  const row = suppressionRow.maybe(
+    db
+      .query("SELECT evidence_boundary, expires_at FROM inbox_suppressions WHERE class_key = ?")
+      .get(context.classKey),
+  );
   return !!row && row.expires_at > now && row.evidence_boundary === context.evidenceBoundary;
 }
 
@@ -119,11 +142,13 @@ export function enqueueInboxCleanup(db: Database, threadId: string, now: number)
       .get(threadId)
   )
     return;
-  const rows = db
-    .query(
-      "SELECT data_json FROM inbox_items WHERE thread_id = ? AND queue = 'queue' AND type = 'triage'",
-    )
-    .all(threadId) as { data_json: string }[];
+  const rows = dataRow.all(
+    db
+      .query(
+        "SELECT data_json FROM inbox_items WHERE thread_id = ? AND queue = 'queue' AND type = 'triage'",
+      )
+      .all(threadId),
+  );
   const store = createInboxStore(db, { now: () => now });
   for (const row of rows) {
     const { stagingId } = (JSON.parse(row.data_json) as InboxQueueItem & { type: "triage" })
@@ -163,11 +188,13 @@ export function retireInboxAction(
   report = true,
 ): void {
   const store = createInboxStore(db, { now: () => now });
-  const blocks = db
-    .query(
-      "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ?",
-    )
-    .all(action.id) as { id: string }[];
+  const blocks = itemIdRow.all(
+    db
+      .query(
+        "SELECT id FROM inbox_items WHERE deleted_at IS NULL AND status = 'blocked' AND blocked_by_item_id = ?",
+      )
+      .all(action.id),
+  );
   for (const { id } of blocks)
     store.commit([
       {
@@ -177,15 +204,9 @@ export function retireInboxAction(
         to: "superseded",
       },
     ]);
-  const stored = db
-    .query("SELECT * FROM inbox_action_contexts WHERE item_id = ?")
-    .get(action.id) as {
-    source_item_id: string | null;
-    class_key: string;
-    evidence_boundary: string;
-    suppression_until: number;
-    reraise_condition: string;
-  } | null;
+  const stored = actionContextRow.maybe(
+    db.query("SELECT * FROM inbox_action_contexts WHERE item_id = ?").get(action.id),
+  );
   const source = stored?.source_item_id ? store.getItem(stored.source_item_id) : null;
   if (source?.queue === "queue" && source.status === "failed")
     store.commit([
@@ -232,9 +253,9 @@ export function retireInboxAction(
     recordInboxProvenance(db, { item: id }, { derivedFrom: { item: action.id } }, now);
   }
   if (status === "dropped" && report && action.hygiene) {
-    const row = db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get() as {
-      data_json: string;
-    } | null;
+    const row = dataRow.maybe(
+      db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get(),
+    );
     const review = row ? hygieneReviewStateSchema.parse(JSON.parse(row.data_json)) : null;
     if (review?.pendingActionId === action.id) {
       db.query("UPDATE hygiene_review SET data_json = ? WHERE singleton = 1").run(
@@ -256,22 +277,27 @@ export function retireInboxAction(
   enqueueInboxCleanup(db, action.threadId, now);
 }
 
-/** Incoming decisions participate. Even an all-blocking set keeps a hard cap
- * and no orphan: the loser, its blocks and compensation commit together. */
+/**
+ * Incoming decisions participate. Even an all-blocking set keeps a hard cap
+ * and no orphan: the loser, its blocks and compensation commit together. A
+ * decision that cannot be read still takes its place under the cap and is
+ * never the one dropped. The sweep passes `skipped`, so it is reported there.
+ */
 export function enforceInboxActionCap(
   db: Database,
   cap = INBOX_ACTION_CAP,
   now = Date.now(),
+  skipped: SkippedRow = () => {},
 ): void {
   if (!Number.isSafeInteger(cap) || cap < 1) throw new Error("Invalid Actions cap");
   // Only open decisions count, with their threads' priority, in `orderedItems()` order.
-  const open = () =>
-    (
-      db
-        .query(`SELECT i.data_json, t.stakes, t.deadline FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
+  const open = () => {
+    const rows = db
+      .query(`SELECT i.data_json, t.stakes, t.deadline FROM inbox_items i JOIN inbox_threads t ON t.id = i.thread_id
     WHERE i.deleted_at IS NULL AND i.queue = 'actions' AND i.type != 'fyi' AND i.status IN ('pending', 'snoozed')`)
-        .all() as { data_json: string; stakes: number; deadline: number | null }[]
-    )
+      .all();
+    const decisions = openDecisionRow
+      .readable(rows, skipped)
       .map((row) => {
         const item = inboxItemSchema.parse(JSON.parse(row.data_json)) as InboxActionItem;
         return {
@@ -285,17 +311,30 @@ export function enforceInboxActionCap(
           a.item.createdAt - b.item.createdAt ||
           (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
       );
-  for (const { item } of open()) {
-    if (item.expiresAt <= now) retireInboxAction(db, item, "expired", now);
-  }
-  const candidates = open().sort(
+    return { count: rows.length, decisions };
+  };
+  const retire = (item: InboxActionItem, status: "expired" | "dropped"): boolean => {
+    try {
+      db.transaction(() => retireInboxAction(db, item, status, now))();
+      return true;
+    } catch (error) {
+      leaveOut(error, skipped, { "inbox.item.id": item.id });
+      return false;
+    }
+  };
+  for (const { item } of open().decisions) if (item.expiresAt <= now) retire(item, "expired");
+  const { count, decisions } = open();
+  decisions.sort(
     (a, b) =>
       a.priority - b.priority ||
       a.item.createdAt - b.item.createdAt ||
       (a.item.id < b.item.id ? -1 : a.item.id > b.item.id ? 1 : 0),
   );
-  for (const { item } of candidates.slice(0, Math.max(0, candidates.length - cap)))
-    retireInboxAction(db, item as InboxActionItem, "dropped", now);
+  let excess = count - cap;
+  for (const { item } of decisions) {
+    if (excess <= 0) break;
+    if (retire(item, "dropped")) excess--;
+  }
 }
 
 export function createInboxAction(
@@ -413,13 +452,21 @@ const SWEEP_CANDIDATES = `SELECT id FROM inbox_items WHERE deleted_at IS NULL AN
     WHERE i.deleted_at IS NULL AND i.queue = 'queue' AND i.type != 'cleanup_pending' AND i.status IN ('done', 'superseded', 'expired', 'dropped')
   ORDER BY 1`;
 
-/** Deterministic maintenance, callable at boot/tick without any backend. */
-export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number): void {
+/**
+ * Deterministic maintenance, callable at boot/tick without any backend. Each
+ * item's step commits whole or not at all: one that meets a damaged row leaves
+ * its item as it is and is reported, and the other items go on.
+ */
+export function sweepInboxLifecycle(
+  db: Database,
+  now = Date.now(),
+  cap?: number,
+  skipped: SkippedRow = () => {},
+): void {
   db.transaction(() => {
     const store = createInboxStore(db, { now: () => now }),
       cleaned = new Set<string>();
-    // Taken once, like the snapshot it replaces: items this sweep creates are not visited.
-    for (const { id } of db.query(SWEEP_CANDIDATES).all(now) as { id: string }[]) {
+    const visit = (id: string): void => {
       const item = store.getItem(id)!;
       if (item.queue === "actions" && ["pending", "snoozed"].includes(item.status)) {
         if (item.expiresAt <= now) retireInboxAction(db, item, "expired", now);
@@ -446,7 +493,7 @@ export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number
             )
             .get(item.id)
         )
-          continue;
+          return;
         if (item.expiresAt <= now && item.status === "blocked" && item.blockedByItemId) {
           const blocker = store.getItem(item.blockedByItemId);
           if (blocker?.queue === "actions" && ["pending", "snoozed"].includes(blocker.status))
@@ -511,7 +558,15 @@ export function sweepInboxLifecycle(db: Database, now = Date.now(), cap?: number
           enqueueInboxCleanup(db, item.threadId, now);
         }
       }
+    };
+    // Taken once, like the snapshot it replaces: items this sweep creates are not visited.
+    for (const { id } of itemIdRow.readable(db.query(SWEEP_CANDIDATES).all(now), skipped)) {
+      try {
+        db.transaction(visit)(id);
+      } catch (error) {
+        leaveOut(error, skipped, { "inbox.item.id": id });
+      }
     }
-    enforceInboxActionCap(db, cap, now);
+    enforceInboxActionCap(db, cap, now, skipped);
   }).immediate();
 }

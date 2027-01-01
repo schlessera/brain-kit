@@ -42,7 +42,7 @@ export function LocalRecordingSheet({
     setSession({ open, root, recordings });
   }
   useEffect(() => {
-    if (confirm) keep.current?.querySelector<HTMLElement>("[role=button]")?.focus();
+    if (confirm) keep.current?.querySelector<HTMLElement>("button, [role=button]")?.focus();
   }, [confirm]);
   useEffect(() => {
     if (!open) return;

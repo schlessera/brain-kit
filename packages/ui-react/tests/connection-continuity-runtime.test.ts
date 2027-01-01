@@ -2,22 +2,21 @@ import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath, launchRuntimeBrowser } from "./fixtures/runtime-host";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import {
-  chromium,
-  type Browser,
-  type BrowserContext,
-  type Page,
-  type Request as BrowserRequest,
-  type Response as BrowserResponse,
-  type Route,
+import type {
+  Browser,
+  BrowserContext,
+  Page,
+  Request as BrowserRequest,
+  Response as BrowserResponse,
+  Route,
 } from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
 import {
   createRecordingObservability,
   createStaticBackendRegistry,
@@ -46,22 +45,7 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // and 1280px, each in one fixed theme, the test measures what the reader and
 // writer would notice, in the offline state and again after recovery. Theme
 // layout/interaction parity belongs to docs/process/theme-parity.md.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Connection-continuity runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING connection-continuity runtime proof: no Chrome; drop/reconnect continuity is unverified locally.",
-  );
+const executablePath = chromePath("connection-continuity-runtime.test.ts");
 
 // The DOM declaration omits Bun's native socket headers overload.
 const HeaderWebSocket = WebSocket as unknown as {
@@ -218,16 +202,7 @@ function scriptedBackend(): AgentBackend {
   return {
     id: "continuity-scripted",
     bridgeToolPrefix: "",
-    capabilities: {
-      resume: true,
-      permissions: false,
-      thinking: false,
-      attachments: true,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: fakeCapabilities({ attachments: true }),
     listProfiles: () => [{ id: "continuity-scripted", label: "Local fixture" }],
     listSessions: async () =>
       [...transcripts.keys()].map((id, i) => ({
@@ -440,12 +415,7 @@ beforeAll(async () => {
     return originalSend.call(this, principalId, frame);
   };
   listen();
-  browser = await launchTestBrowser(chromium, {
-    executablePath,
-    headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
-    timeout: 120_000,
-  });
+  browser = await launchRuntimeBrowser(executablePath);
 }, 240_000);
 
 afterEach(async () => {
@@ -462,6 +432,8 @@ afterEach(async () => {
   historyWaiters.clear();
   if (previousFinalization) await previousFinalization.entered;
   await joinOwnedTurns(owned);
+  // A failed assertion between drop and recover leaves the next page without a host.
+  if (app && !server) listen();
 });
 
 afterAll(async () => {
@@ -483,7 +455,7 @@ afterAll(async () => {
 type Probe = {
   backoff: ReturnType<typeof import("./fixtures/reconnect-clock").reconnectClock>;
   connectionAttempts(): number;
-  sinceHello(): number;
+  sinceReady(): number;
   lastCloseCode(): number | null;
   handshakeFailures(): number;
   connected(): boolean;
@@ -1167,12 +1139,13 @@ async function drop(
   // Each cycle here is an independent outage. The SDK clock suite also
   // covers replacement sockets that die immediately after their hello.
   if (await probe(s.page, (p) => p.backoff.snapshot().timers.length > 0))
-    await until(s.page, "p.sinceHello() >= 1000");
+    await until(s.page, "p.sinceReady() >= 1000");
   await probe(s.page, (p) => p.backoff.pause());
   // An abnormal close, which the client retries fast. `stop(true)` alone sends a
   // normal close (1001) from Bun 1.4.4 on.
   for (const socket of [...hostSockets]) socket.terminate();
   server!.stop(true);
+  server = undefined;
   const beforeOffline = await connectivity(s.page);
   await s.context.setOffline(true);
   const deadline = performance.now() + 20_000;

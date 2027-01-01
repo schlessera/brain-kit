@@ -13,6 +13,7 @@ import { TurnTextCollector } from "../../classification/classify-turn.js";
 import type { ClaudeUsageEvidence } from "../claude-usage-accounting.js";
 import { acceptDraft } from "../drafts.js";
 import { withTurnScope } from "../frames.js";
+import { SessionProfileError } from "../session-profile-writes.js";
 import { emitTurnError } from "./turn-error.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
 import { hostStopOf, stopTurnForHost } from "../host-stop.js";
@@ -83,6 +84,19 @@ function captureFrameFields(ctx: BridgeContext) {
     draftPrincipalId: turn.principalId,
     resumedSession: turn.sessionId !== null,
   };
+}
+
+/**
+ * A profile step that needs the turn's login. The login may have ended since
+ * the turn started; the step is then left out, and the turn goes on (#6813).
+ */
+function withLogin<T>(step: () => T): T | undefined {
+  try {
+    return step();
+  } catch (error) {
+    if (error instanceof SessionProfileError && error.status === 401) return undefined;
+    throw error;
+  }
 }
 
 /** Correlation and thinking-level stamps every frame gets before anything reads it. */
@@ -358,7 +372,8 @@ export function createEmission(
       stopTurnForHost(host, turn, turnId, controller, "inbox_share", error);
       if (turn.turnId === turnId) emitTurnError(host, turn, error);
     });
-    if (workerProfile && host.sessionProfiles && turn.turnId === turnId) {
+    const profiles = host.sessionProfiles;
+    if (workerProfile && profiles && turn.turnId === turnId) {
       // Both commit after the row above (#2850); the frame reads them as submitted.
       const named = msg.sessionId;
       const unrecorded = (error: unknown) =>
@@ -370,19 +385,16 @@ export function createEmission(
             error: error instanceof Error ? error.message : String(error),
           },
         });
-      if (!profileBound && workerProfile.draftId && workerProfile.preference) {
-        host.sessionProfiles
-          .bind(turn.principalId, workerProfile.draftId, msg.sessionId)
-          .catch(unrecorded);
+      const profileDraft = workerProfile.draftId;
+      if (!profileBound && profileDraft && workerProfile.preference) {
+        withLogin(() => profiles.bind(turn.principalId, profileDraft, named))?.catch(unrecorded);
         profileBound = true;
       }
-      host.sessionProfiles
+      profiles
         .record(msg.sessionId, workerProfile.origin, workerProfile.actualProfile)
         .catch(unrecorded);
-      msg = {
-        ...msg,
-        workerProfile: host.sessionProfiles.read(turn.principalId, "session", msg.sessionId),
-      };
+      const shown = withLogin(() => profiles.read(turn.principalId, "session", named));
+      if (shown) msg = { ...msg, workerProfile: shown };
     }
 
     host.policyProposals?.bind(turnId, msg.sessionId).catch(() => {

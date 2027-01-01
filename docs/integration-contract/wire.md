@@ -5128,7 +5128,8 @@ Mailboxes carry canonical `address`, `local`, `domain` and nullable
 unreadable fields before constructing a card; a send is bound to exactly its
 card's `send_message` input (#4214). Unknown fields and truncated content projections are rejected;
 `body_text` is complete, bounded by `GMAIL_LIMITS.draftBodyChars` (32,768 Unicode code points).
-Irreversible cards offer neither standing choice. Reversible untainted cards
+Irreversible cards offer neither standing choice, and nor does a `gmail.trash`
+card, whose `effect` may be `reversible` since #6003. Other reversible untainted cards
 may offer only `allow_always`; tainted cards may offer only `allow_for_session`.
 `rememberable` derives from those offers, independently of generic tool storage.
 The generic Always allow control is never shown for a Google card.
@@ -5768,7 +5769,8 @@ rules are those of the single-input operation
 
 The real host runs every Gmail write through these contracts over the MCP
 write tools (#4213, #4214); only modify and draft save can be remembered or
-allowed for a session, since send and trash are irreversible.
+allowed for a session. A send is irreversible, and a trash has no entity to
+remember even when it is reversible (#6003).
 
 An unedited screen allow with `always` remembers (principal, brain, resolved
 account identity, operation, entity) in a private common SQLite ledger. Memory
@@ -5868,8 +5870,11 @@ neither the model nor any frame.
 
 The real host runs `gmail.draft.send` through `send_message` and `gmail.trash`
 through `trash_message`, over the MCP write tools, inside the same engine.
-Both are irreversible: an exact, unedited card that offers no standing choice,
-recorded as an `outward_action` (`google_write`) with no inverse. Draft delete
+A send is irreversible: an exact, unedited card that offers no standing choice,
+recorded as an `outward_action` (`google_write`) with no inverse, and so is a
+trash whose labels an undo cannot restore. Any other trash is `reversible`
+(#6003): its result and card say so, it is recorded as a modify is, and it
+keeps an inverse. Draft delete
 left the v1 catalog: Google's Gmail MCP server has no draft-delete tool, so the
 draft tool's `action` takes `create`, `reply` and `update` only, and the
 operation id `gmail.draft.delete` is no longer a catalog or policy operation.
@@ -5952,9 +5957,10 @@ any call and after the hidden-label checks (`prepareGmailTrash`,
 `packages/common/src/google/mcp/writes.ts`), since whether trashing it deletes
 the draft is unproven. It stops at the first failed call
 with the `partial` envelope, its message unknown and the error
-`outcome_unknown` when that call may have run. It records no inverse and stays
-irreversible until the disposable-account proof that `untrash_message` plus
-the labels the pre-read saw restores a message is recorded (#4214 scope 3).
+`outcome_unknown` when that call may have run. A reversible trash (#6003,
+[its class](mcp.md#irreversible-gmail-writes-4214)) records its inverse before
+the first call and keeps it for exactly the messages that moved, `unknown`
+when one may have.
 
 <a id="stable-scoped-network-approvals-and-expiry-attribution-additive-0450-4966-1763-3595"></a>
 
