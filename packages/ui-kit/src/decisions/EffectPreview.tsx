@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { accent, color, font } from "../var-tokens.js";
 import { markupBytesLabel } from "../images/markup-bytes.js";
 
@@ -173,7 +173,7 @@ export function EffectPreview(p: EffectPreviewProps) {
                   {shown}
                 </pre>
                 {gated ? (
-                  <Button
+                  <OptionalActionButton
                     label={`Show all ${lines} lines · ${sizeLabel(p.input!)}`}
                     tone="ghost"
                     size="sm"

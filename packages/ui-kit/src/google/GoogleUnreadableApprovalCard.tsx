@@ -1,6 +1,6 @@
 import type { CSSProperties, ReactNode } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Callout } from "../primitives/Callout.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
@@ -91,7 +91,7 @@ export function GoogleUnreadableApprovalCard(p: GoogleUnreadableApprovalCardProp
         </div>
       ) : null}
       <div style={{ display: "flex" }} data-google-unreadable-actions="">
-        <Button
+        <OptionalActionButton
           label={`Don't allow${p.shortcuts ? ` ${p.shortcuts.deny}` : ""}`}
           ariaLabel="Don't allow"
           tone="danger"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { useRoving } from "../internal/roving.js";
 import { AskOtherField } from "../internal/AskOtherField.js";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { ChoiceOption } from "../rows/ChoiceOption.js";
@@ -122,7 +123,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
     const first =
       next < 0 ? p.questions.findIndex((q, i) => i !== index && !q.answer?.trim()) : next;
     if (first >= 0) focusSection(first);
-    else root.current?.querySelector<HTMLElement>("[data-group-primary] [role=button]")?.focus();
+    else root.current?.querySelector<HTMLElement>("[data-group-primary] button")?.focus();
   }
 
   function submit() {
@@ -213,7 +214,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
             />
           ))}
           <div data-group-actions style={actions}>
-            <Button
+            <OptionalActionButton
               label="Dismiss"
               tone="quiet"
               size="sm"
@@ -222,7 +223,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
               onClick={p.onDismiss}
             />
             <div data-group-primary>
-              <Button
+              <OptionalActionButton
                 label={complete ? "Submit" : "Go to unanswered"}
                 tone="affirm"
                 size="sm"

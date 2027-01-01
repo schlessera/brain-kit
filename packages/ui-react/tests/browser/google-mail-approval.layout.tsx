@@ -338,7 +338,9 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
     .find((t) => t.id === "invite")!;
   const changed = { ...invitation, payload: { ...invitation.payload, notification: "none" } };
   expect(reply({ ...drawn, input: changed }, true)).toBe(false);
-  const pressed = card().querySelector<HTMLElement>("[data-kit-approval-actions] [role=button]")!;
+  const pressed = card().querySelector<HTMLElement>(
+    "[data-kit-approval-actions] :is(button, [role=button])",
+  )!;
   await expect.element(pressed).toBeVisible();
   await expect.element(pressed).toBeEnabled();
   pressed.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));

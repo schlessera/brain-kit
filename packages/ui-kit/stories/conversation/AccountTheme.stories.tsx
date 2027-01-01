@@ -133,10 +133,10 @@ export const Phone320 = meta.story({
       await expect(choice).toHaveAttribute("aria-checked", "false");
     }
     const add = within(dialog).getByRole("button", { name: "Add selected to my account" });
-    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(add).toBeDisabled();
     await userEvent.click(choices[0]!);
     await expect(choices[0]).toHaveAttribute("aria-checked", "true");
-    await expect(add).not.toHaveAttribute("aria-disabled", "true");
+    await expect(add).toBeEnabled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(opener));

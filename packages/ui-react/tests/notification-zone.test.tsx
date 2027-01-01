@@ -286,8 +286,8 @@ if (process.env[CHILD_MARKER]) {
         await registration.reportNotificationZone(api);
       });
       expect(timers).toHaveLength(2);
-      const dismissButton = [...view.container.querySelectorAll("[role=button]")].find((b) =>
-        b.textContent?.includes("Dismiss"),
+      const dismissButton = [...view.container.querySelectorAll("button, [role=button]")].find(
+        (b) => b.textContent?.includes("Dismiss"),
       ) as HTMLElement;
       await act(async () => {
         dismissButton.click();
@@ -321,7 +321,7 @@ if (process.env[CHILD_MARKER]) {
       </BrainUiProvider>,
     );
     await flush();
-    const dismiss = [...view.container.querySelectorAll("[role=button]")].find((b) =>
+    const dismiss = [...view.container.querySelectorAll("button, [role=button]")].find((b) =>
       b.textContent?.includes("Dismiss"),
     ) as HTMLElement;
     await act(async () => {
@@ -381,7 +381,7 @@ if (process.env[CHILD_MARKER]) {
       </BrainUiProvider>,
     );
     await flush();
-    const dismiss = [...view.container.querySelectorAll("[role=button]")].find((b) =>
+    const dismiss = [...view.container.querySelectorAll("button, [role=button]")].find((b) =>
       b.textContent?.includes("Dismiss"),
     ) as HTMLElement;
     await act(async () => {

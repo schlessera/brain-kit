@@ -290,7 +290,8 @@ export const Ending = meta.story({
     const control = canvas.getByRole("button", {
       name: "End this chat's grant for reading threads",
     });
-    await expect(control).toHaveAttribute("aria-disabled", "true");
+    await expect(control).toBeDisabled();
+    await expect(control).not.toHaveAttribute("aria-disabled");
     control.click();
     await expect(args.onEndGrant, "an end on its way is not sent again").not.toHaveBeenCalled();
     await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });

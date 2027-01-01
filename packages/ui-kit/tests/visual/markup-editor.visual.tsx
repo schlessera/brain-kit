@@ -357,10 +357,10 @@ test("empty submit is refused; dismissal with marks asks first and a decline exp
   const send = [...document.querySelectorAll<HTMLElement>("[data-bk-button]")].find(
     (b) => b.textContent === "Send markup",
   )!;
-  expect(send.getAttribute("aria-disabled")).toBe("true");
+  expect(send.hasAttribute("disabled")).toBe(true);
   drag([screen(100, 100), screen(200, 200)]);
   await expect.poll(summary).toBe("1 mark: 1 stroke");
-  expect(send.getAttribute("aria-disabled")).toBeNull();
+  expect(send.hasAttribute("disabled")).toBe(false);
   await userEvent.click(document.querySelector<HTMLElement>("[data-bk-editor-close]")!);
   await expect.poll(() => document.querySelector('[role="alertdialog"]')).toBeTruthy();
   const ask = document.querySelector<HTMLElement>('[role="alertdialog"]')!;

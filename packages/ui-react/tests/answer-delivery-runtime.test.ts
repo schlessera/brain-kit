@@ -668,9 +668,11 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         await field.fill("Scheria — Σχερίη");
         expect(await submit.count(), "OTHER_CUSTOM_TEXT_HAS_EXPLICIT_SUBMIT").toBe(1);
         await field.fill("   ");
-        expect(await submit.getAttribute("aria-disabled"), "BLANK_OTHER_SUBMIT_DISABLED").toBe(
-          "true",
-        );
+        expect(
+          await submit.evaluate((el) => (el as HTMLButtonElement).disabled),
+          "BLANK_OTHER_SUBMIT_DISABLED",
+        ).toBe(true);
+        expect(await submit.getAttribute("aria-disabled")).toBeNull();
         await field.press("Enter");
         expect(
           net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response"),

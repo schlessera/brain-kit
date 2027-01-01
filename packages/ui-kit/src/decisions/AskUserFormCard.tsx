@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import { ChoiceOption } from "../rows/ChoiceOption.js";
 import { useRoving } from "../internal/roving.js";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { ScaleList, type AskUserListItem, type AskUserListOption } from "./AskUserListCard.js";
@@ -218,7 +219,7 @@ function FormRecord({ record }: { record: SummaryRecord }) {
           label={expanded ? "Show less" : record.more.label}
           tone="quiet"
           size="sm"
-          block={false}
+          center
           onClick={() => setExpanded(!expanded)}
         />
       ) : null}
@@ -400,7 +401,7 @@ export function AskUserFormCard(p: AskUserFormCardProps) {
               if (next) focusNode(next.id);
               else
                 root.current
-                  ?.querySelector<HTMLElement>("[data-form-submit] [role=button]")
+                  ?.querySelector<HTMLElement>("[data-form-submit] button")
                   ?.focus({ preventScroll: true });
             }}
           />
@@ -555,7 +556,13 @@ export function AskUserFormCard(p: AskUserFormCardProps) {
             <span className="bk-form-hint" aria-live="off">
               {missing.length ? `${missing.length} left` : "Ready"}
             </span>
-            <Button label="Dismiss" tone="quiet" size="sm" block={false} onClick={p.onDismiss} />
+            <OptionalActionButton
+              label="Dismiss"
+              tone="quiet"
+              size="sm"
+              block={false}
+              onClick={p.onDismiss}
+            />
             <span data-form-submit="" tabIndex={-1}>
               <Button
                 label={
@@ -586,7 +593,7 @@ export function AskUserFormCard(p: AskUserFormCardProps) {
               label={expanded ? "Show less" : `${records.length - 4} more answers`}
               tone="quiet"
               size="sm"
-              block={false}
+              center
               onClick={() => setExpanded(!expanded)}
             />
           ) : null}

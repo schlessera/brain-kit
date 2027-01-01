@@ -6,7 +6,7 @@
 import { registerDom, unregisterDom } from "./dom.js";
 
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { TurnRevertReceipt } from "@schlessera/brain-ui-sdk/protocol";
 
 import { useTurnRevert } from "../../src/components/chat/use-turn-revert.js";
@@ -120,4 +120,68 @@ test("a slow receipt read is never overtaken: one read is out at a time", async 
   });
   clock.tick();
   expect(reads, "the answered read releases the guard").toHaveLength(2);
+});
+
+test("closing the review dialog while the trigger is natively disabled falls back to returnFocus", async () => {
+  const root = createBrainUiRoot({ storage: null });
+  roots.push(root);
+  Object.assign(root.api, {
+    turnRevertPlan: async () => ({
+      turnId: "turn-raft",
+      action: "revert",
+      paths: [{ path: "notes/ithaca.md", state: "eligible" }],
+    }),
+    turnRevertLatest: async () => ({ receipt: null }),
+    turnRevertApply: async () => ({ receipt: WAITING }),
+    turnRevertReceipt: async () => WAITING,
+  });
+
+  let fallbackEl: HTMLButtonElement | null = null;
+  function DialogHarness() {
+    const revert = useTurnRevert("odysseus-ithaca", "turn-raft", true, true, () => fallbackEl);
+    return (
+      <div>
+        <button
+          type="button"
+          ref={(node) => {
+            fallbackEl = node;
+          }}
+        >
+          Fallback focus target
+        </button>
+        {revert.controls}
+        {revert.dialog}
+      </div>
+    );
+  }
+
+  const view = render(
+    <BrainUiProvider root={root}>
+      <DialogHarness />
+    </BrainUiProvider>,
+  );
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  const trigger = view.getByRole("button", { name: "Review whole-turn revert" });
+  expect(trigger.tagName).toBe("BUTTON");
+  await act(async () => {
+    fireEvent.click(trigger);
+    await Promise.resolve();
+  });
+
+  const revertBtn = view.getByRole("button", { name: "Revert 1 file" });
+  await act(async () => {
+    fireEvent.click(revertBtn);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(trigger.hasAttribute("disabled"), "trigger is natively disabled while waiting").toBe(true);
+  expect(
+    document.activeElement,
+    "returnFocus skips natively disabled trigger and focuses fallback",
+  ).toBe(fallbackEl);
 });

@@ -367,6 +367,10 @@ for (const theme of ["dark", "light"])
       expect(current().textContent, "removal post-check").toContain(REMOVAL_CHECK);
       noFileWording("fresh removal card");
       const id = current().dataset.hygieneId!;
+      const applyButton = page
+        .getByRole("button", { name: "Apply fix", exact: true })
+        .element() as HTMLButtonElement;
+      expect(applyButton.tagName, "worktree Apply fix is a native button").toBe("BUTTON");
       for (const [mode, expected] of [
         [
           "stale",
@@ -379,15 +383,22 @@ for (const theme of ["dark", "light"])
           "The removal couldn't be confirmed: The finding is still detected after removal.",
         ],
       ] as const) {
+        expect(applyButton.isConnected, `Apply fix stays mounted before ${mode}`).toBe(true);
+        expect(applyButton.disabled, `Apply fix is enabled before ${mode}`).toBe(false);
         await set({ mode });
         await apply();
-        const focused = document.activeElement;
         await expect
           .poll(() => stateText(), { message: `${mode} copy`, timeout: 5000 })
           .toBe(expected);
         await expect.poll(() => ui!.stores.inbox.getState().inFlight[id]).toBeUndefined();
+        await expect
+          .poll(() => applyButton.disabled, { message: `Apply fix re-enables after ${mode}` })
+          .toBe(false);
         expect(current().dataset.hygieneId, `same card after ${mode}`).toBe(id);
-        expect(document.activeElement, `focus stays put after ${mode}`).toBe(focused);
+        expect(applyButton.isConnected, `same Apply fix node after ${mode}`).toBe(true);
+        await expect
+          .poll(() => document.activeElement, { message: `Apply fix retains focus after ${mode}` })
+          .toBe(applyButton);
         noFileWording(mode);
         if (mode === "check_failed") {
           expect(
@@ -408,6 +419,7 @@ for (const theme of ["dark", "light"])
       await expect
         .poll(() => stateText(), { timeout: 5000 })
         .toBe("Removing… checking the worktree first");
+      expect(applyButton.disabled, "Apply fix disables while removal is held").toBe(true);
       expect(
         current().querySelector("[data-disposition-bar]")?.textContent,
         "busy label",

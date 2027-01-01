@@ -215,7 +215,7 @@ export function GoogleTrainingConfirmations(p: GoogleTrainingConfirmationsProps)
         : [...(root.current?.querySelectorAll<HTMLElement>(`[${TARGET_ATTR}]`) ?? [])].find(
             (el) => el.getAttribute(TARGET_ATTR) === row.id,
           );
-    (target?.querySelector<HTMLElement>("[role='button']") ?? heading.current)?.focus();
+    (target?.querySelector<HTMLElement>("button, [role='button']") ?? heading.current)?.focus();
   });
   const give = p.onGiveVoice
     ? (choice: { provider: string; account: string }) =>
@@ -450,7 +450,7 @@ function VoiceGive({
     const row = [
       ...(box.current?.querySelectorAll<HTMLElement>("[data-google-voice-provider]") ?? []),
     ].find((li) => li.getAttribute("data-google-voice-provider") === before);
-    row?.querySelector<HTMLElement>("[role='button']")?.focus();
+    row?.querySelector<HTMLElement>("button, [role='button']")?.focus();
   }, [open]);
 
   return (

@@ -134,7 +134,7 @@ async function mountInventory(theme: "dark" | "light", width: number) {
 
 /** Review inventory focus targets, in document order. */
 const INVENTORY = [
-  ["surface", '[data-focus-inventory] [role="button"]'],
+  ["surface", '[data-focus-inventory] button, [data-focus-inventory] [role="button"]'],
   ["rows-first", "[data-focus-rows] > :first-child"],
   ["rows-last", "[data-focus-rows] > :last-child"],
   ["composer", "textarea"],

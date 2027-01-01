@@ -433,12 +433,13 @@ const SPECS: Record<Start, Spec> = {
     index: 0,
     root: (s) => s.host.querySelector<HTMLElement>("[data-reading-column]")?.parentElement ?? null,
     ready: (s) =>
-      s.host.querySelector('[data-approval-card] [data-kit-approval-actions] [role="button"]') !==
-      null,
+      s.host.querySelector(
+        '[data-approval-card] [data-kit-approval-actions] :is(button, [role="button"])',
+      ) !== null,
     // A waiting card wins at every width, the phone included.
     target: (s) =>
       s.host.querySelector<HTMLElement>(
-        '[data-approval-card] [data-kit-approval-actions] [role="button"]',
+        '[data-approval-card] [data-kit-approval-actions] :is(button, [role="button"])',
       ),
   },
   sessions: {

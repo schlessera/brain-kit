@@ -346,8 +346,10 @@ for (const theme of ["dark", "light"])
           expect(moduleListRequests).toBe(1);
           // Pristine surfaces own their captures; the transaction starts from its own fresh editor.
           if (purpose === "presentation") {
-            expect(button(doc, "View Broken").getAttribute("aria-disabled")).not.toBe("true");
-            flushSync(() => button(doc, "View Broken").click());
+            const viewBroken = button(doc, "View Broken");
+            expect(viewBroken.hasAttribute("disabled")).toBe(false);
+            expect(viewBroken.getAttribute("aria-disabled")).not.toBe("true");
+            flushSync(() => viewBroken.click());
             await expect.poll(() => doc.body.textContent).toContain("This detail is read-only");
             expect(doc.body.textContent).toContain("Repair the module config");
             expect(doc.querySelector("[data-setting-path]")).toBeNull();
@@ -518,7 +520,8 @@ for (const theme of ["dark", "light"])
             await new Promise((resolve) => requestAnimationFrame(resolve));
             await fixture.capture(`${resized === 320 ? "mobile" : "desktop"}-${theme}-conflict`);
             const reviewed = button(doc, "Save reviewed settings");
-            expect(reviewed.getAttribute("aria-disabled")).toBe("true");
+            expect(reviewed.hasAttribute("disabled")).toBe(true);
+            expect(reviewed.getAttribute("aria-disabled")).toBeNull();
             const radios = [
               ...doc.querySelectorAll<HTMLInputElement>('input[type="radio"][name^="conflict-"]'),
             ].filter((input) => input.parentElement?.textContent?.includes("Use yours"));
@@ -650,6 +653,7 @@ test("jobs nested drafts preserve tiers through reorder, reject extra currency d
     ).toHaveLength(2);
     itemAction(doc, "Navigation", "Remove…");
     const removal = button(doc, "Remove");
+    expect(removal.hasAttribute("disabled")).toBe(false);
     expect(removal.getAttribute("aria-disabled")).not.toBe("true");
     flushSync(() => removal.click());
     expect(
@@ -912,8 +916,10 @@ test("modules show loading, retry and empty states, and separate migration, dorm
     ]);
     openItem(doc, "Navigation");
     enter(doc, "module-setting-scoring.groups.0.name", "Unsaved voyage");
-    expect(button(doc, "Make dormant").getAttribute("aria-disabled")).toBe("true");
-    expect(button(doc, "Rescore now").getAttribute("aria-disabled")).toBe("true");
+    expect(button(doc, "Make dormant").hasAttribute("disabled")).toBe(true);
+    expect(button(doc, "Make dormant").getAttribute("aria-disabled")).toBeNull();
+    expect(button(doc, "Rescore now").hasAttribute("disabled")).toBe(true);
+    expect(button(doc, "Rescore now").getAttribute("aria-disabled")).toBeNull();
     flushSync(() => button(doc, "Discard").click());
     flushSync(() => button(doc, "Make dormant").click());
     expect(host.textContent).toContain("Make Jobs dormant?");
@@ -922,7 +928,8 @@ test("modules show loading, retry and empty states, and separate migration, dorm
     await fixture.capture("mobile-dark-state-confirmation");
     flushSync(() => button(doc, "Confirm").click());
     await expect.poll(() => host.textContent).toContain("Jobs is dormant");
-    expect(button(doc, "Rescore now").getAttribute("aria-disabled")).toBe("true");
+    expect(button(doc, "Rescore now").hasAttribute("disabled")).toBe(true);
+    expect(button(doc, "Rescore now").getAttribute("aria-disabled")).toBeNull();
     openItem(doc, "Navigation");
     expect(
       (doc.getElementById("module-setting-scoring.groups.0.name") as HTMLInputElement).value,

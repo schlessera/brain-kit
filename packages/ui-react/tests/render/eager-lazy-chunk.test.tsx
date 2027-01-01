@@ -548,7 +548,7 @@ describe("eagerLazyChunk", () => {
       const reviewBtn = await waitFor(
         () => {
           const btn = view.container.querySelector<HTMLElement>(
-            "[data-revert-review] [role='button']",
+            "[data-revert-review] button, [data-revert-review] [role='button']",
           );
           expect(btn).not.toBeNull();
           return btn!;
@@ -560,9 +560,9 @@ describe("eagerLazyChunk", () => {
       fireEvent.click(reviewBtn);
       const confirmBtn = await waitFor(
         () => {
-          const btn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
-            (el) => el.textContent?.trim() === "Revert 1 file",
-          );
+          const btn = Array.from(
+            document.querySelectorAll<HTMLElement>("button, [role='button']"),
+          ).find((el) => el.textContent?.trim() === "Revert 1 file");
           expect(btn).toBeDefined();
           return btn!;
         },
@@ -586,11 +586,11 @@ describe("eagerLazyChunk", () => {
         () => {
           expect(view.container.querySelector("[data-revert-receipt='unknown']")).not.toBeNull();
           const reviewAfter = view.container.querySelector<HTMLElement>(
-            "[data-revert-review] [role='button']",
+            "[data-revert-review] button, [data-revert-review] [role='button']",
           )!;
-          expect(reviewAfter.getAttribute("aria-disabled")).toBe("true");
+          expect(reviewAfter.hasAttribute("disabled")).toBe(true);
           const btn = Array.from(
-            view.container.querySelectorAll<HTMLElement>("[role='button']"),
+            view.container.querySelectorAll<HTMLElement>("button, [role='button']"),
           ).find((el) => el.textContent?.trim() === "Check again");
           expect(btn).toBeDefined();
           return btn!;
@@ -903,7 +903,7 @@ describe("eagerLazyChunk", () => {
 
       // Manual Retry attempts again (2nd attempt still fails, keeping alert visible).
       const retryBtn = Array.from(
-        view.container.querySelectorAll<HTMLElement>("[role='button']"),
+        view.container.querySelectorAll<HTMLElement>("button, [role='button']"),
       ).find((el) => el.textContent?.trim() === "Retry")!;
       expect(retryBtn).toBeDefined();
       await act(async () => {
@@ -1035,9 +1035,9 @@ describe("eagerLazyChunk", () => {
       );
 
       // Clicking Retry on the inner Gmail boundary recovers the Gmail view while keeping Calendar.
-      const retryBtn = Array.from(gmailAlert.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Retry",
-      )!;
+      const retryBtn = Array.from(
+        gmailAlert.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ).find((el) => el.textContent?.trim() === "Retry")!;
       fireEvent.click(retryBtn);
       await waitFor(
         () => {
@@ -1191,9 +1191,9 @@ describe("eagerLazyChunk", () => {
       ).not.toBeNull();
       expect(dialog?.textContent).toContain("Couldn’t load recording association dialog.");
 
-      const retryBtn = Array.from(dialog!.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Retry",
-      )!;
+      const retryBtn = Array.from(
+        dialog!.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ).find((el) => el.textContent?.trim() === "Retry")!;
       expect(retryBtn).toBeDefined();
       await act(async () => {
         fireEvent.click(retryBtn);
@@ -1249,9 +1249,9 @@ describe("eagerLazyChunk", () => {
       expect(resets).toBe(0);
 
       // Clicking Close while host delivery returns false must keep the dialog open and show delivery notice.
-      const closeBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Close",
-      )!;
+      const closeBtn = Array.from(
+        document.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ).find((el) => el.textContent?.trim() === "Close")!;
       await act(async () => {
         fireEvent.click(closeBtn);
         await new Promise((r) => setTimeout(r, 10));
@@ -1264,9 +1264,9 @@ describe("eagerLazyChunk", () => {
       expect(document.querySelector("[role='dialog']")).not.toBeNull();
 
       // Clicking Retry resets the boundary (invoking onReset) and retries (attempt 2 fails).
-      const retryBtn = Array.from(document.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Retry",
-      )!;
+      const retryBtn = Array.from(
+        document.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ).find((el) => el.textContent?.trim() === "Retry")!;
       await act(async () => {
         fireEvent.click(retryBtn);
         await new Promise((r) => setTimeout(r, 15));
@@ -1446,9 +1446,9 @@ describe("eagerLazyChunk", () => {
       expect(apifyCalls).toHaveLength(1);
 
       // Clicking Check again on ApifyTurnNotice refreshes BOTH notice (disappears) and ApifyTurnCost!
-      const checkBtn = Array.from(notice.querySelectorAll<HTMLElement>("[role='button']")).find(
-        (el) => el.textContent?.trim() === "Check again",
-      )!;
+      const checkBtn = Array.from(
+        notice.querySelectorAll<HTMLElement>("button, [role='button']"),
+      ).find((el) => el.textContent?.trim() === "Check again")!;
       fireEvent.click(checkBtn);
       await waitFor(
         () => {
