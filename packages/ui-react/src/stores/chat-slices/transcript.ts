@@ -532,8 +532,7 @@ function withoutCallsOf(
  * drawn what came since on it. That belongs to a later turn: split it off.
  */
 function splitLater(reply: ChatMessage, saved: ChatMessage[]): [ChatMessage, ChatMessage?] {
-  // A clipped reply does not tell which calls it has.
-  const isSaved = (t: ToolCall) => saved.some((m) => holdsAnyCall(m, [t]) || isClipped(m));
+  const isSaved = (t: ToolCall) => saved.some((m) => holdsAnyCall(m, [t]));
   const own: MessagePart[] = [];
   const later: MessagePart[] = [];
   for (const part of reply.parts) {
@@ -794,6 +793,61 @@ const withNotices = <T extends Pick<SessionChat, "messages">>(drawn: T): T => ({
 });
 
 const hideNotices = (rows: ChatMessage[]): CutMessage[] => rows.map(hideNotice);
+
+/**
+ * Once a turn has ended, history holds all of it. What the page drew of it and
+ * no row of it holds was cut from a long row: put it back there. The host
+ * never sends an answered question again, so only the page still has it.
+ */
+function restoreCut(next: CutMessage[], drawn: CutMessage[]): CutMessage[] {
+  let rows = next;
+  if (!next.some((m) => m.cutCalls)) return rows;
+  for (const [end, { turnId }] of next.entries()) {
+    if (!turnId) continue;
+    const first = 1 + next.slice(0, end).findLastIndex((m) => m.role === "user" || !!m.turnId);
+    const saved = next.slice(first, end + 1);
+    if (!saved.some((m) => m.cutCalls)) continue;
+    const holder = (holds: (m: CutMessage) => boolean | undefined) => {
+      const at = rows.slice(first, end + 1).findIndex(holds);
+      return at < 0 ? undefined : first + at;
+    };
+    /** The long row that holds the call drawn last before this one. */
+    let long = first + saved.findLastIndex((m) => m.cutCalls);
+    for (const [i, own] of drawn.entries()) {
+      const turn = replyTurnAt(drawn, i);
+      const before = long;
+      // A saved step above a reply that runs on does not name its turn.
+      for (const t of (turn ?? turnId) === turnId ? own.toolCalls : []) {
+        const at = holder((m) => m.toolCalls.some((c) => c.id === t.id));
+        if (at !== undefined && next[at]!.cutCalls) long = at;
+        if (at !== undefined || !turn) continue;
+        const to = rows[long]!.cutCalls ? long : (holder((m) => !!m.cutCalls) ?? long);
+        const row = rows[to]!;
+        rows = rows.with(to, {
+          ...row,
+          cutCalls: Math.max(0, row.cutCalls! - 1),
+          toolCalls: [...row.toolCalls, t],
+          parts: row.parts.toSpliced(
+            1 + row.parts.findLastIndex((part) => part.kind === "tool"),
+            0,
+            { kind: "tool", toolIndex: row.toolCalls.length },
+          ),
+        });
+      }
+      for (const e of own.askUserExchanges ?? []) {
+        if ((e.turnId ?? turn) !== turnId || !isSettledExchange(e)) continue;
+        const shown = holder((m) => m.askUserExchanges?.some((c) => c.requestId === e.requestId));
+        if (shown !== undefined) continue;
+        // A page that joined has the card without its call. It was asked before
+        // the calls that ran since.
+        const at = own.cutCalls ? long : before;
+        const row = rows[at]!;
+        rows = rows.with(at, { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), e] });
+      }
+    }
+  }
+  return rows;
+}
 
 /** A reply's text above and below a call it holds. */
 function textsAround(m: ChatMessage, id: string): [string, string] {
@@ -1719,7 +1773,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const shown = replace ? hideNotices(existing.messages) : existing.messages;
         const next = replace
           ? reconcilePage(
-              hideNotices(messages),
+              restoreCut(hideNotices(messages), shown),
               { ...existing, messages: shown },
               base,
             ).map(showNotice)
@@ -1758,19 +1812,20 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const existing = state.buffers[key];
         const received = hideNotices(messages);
         const shown = existing && hideNotices(existing.messages);
-                const base = shown
+        const next = shown ? restoreCut(received, shown) : received;
+        const base = shown
           ? placeShells(
               {
                 messages: existing.historyPage
-                  ? [...received.slice(0, existing.historyPage.startIndex), ...shown]
+                  ? [...next.slice(0, existing.historyPage.startIndex), ...shown]
                   : shown,
                 isStreaming: existing.isStreaming,
               },
-              received,
+              next,
             )
           : null;
         const drawn = base
-          ? withNotices(keepDrawnMessages(received, base))
+          ? withNotices(keepDrawnMessages(next, base))
           : { messages, isStreaming: false };
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
@@ -1841,7 +1896,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             now && live && now.id === live.id
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
               : base;
-          const current = placeShells(before, all);
+          const next = restoreCut(all, before.messages);
+          const current = placeShells(before, next);
           // What earlier chunks reconciled stays as it is (#4747): only this
           // chunk's messages are reconciled, plus the earlier chunk's last
           // message when that chunk held it back as the live answer (it was
@@ -1853,11 +1909,14 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             boundary >= 0 &&
             base.isStreaming &&
             (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
+          const restored = next.findIndex((m, i) => m !== all[i]);
           const kept = keptRows(
-            shown.slice(0, held ? boundary : received.length),
+            shown
+              .slice(0, held ? boundary : received.length)
+              .slice(0, restored < 0 ? undefined : restored),
             current.messages,
           );
-          const drawn = withNotices(keepDrawnMessages(all, current, true, kept));
+          const drawn = withNotices(keepDrawnMessages(next, current, true, kept));
           releaseMisplacedAsks(drawn.messages, received);
           reconcileAsks(drawn.messages, current.messages);
           revokeAttachmentUrls(existing.messages, drawn.messages);

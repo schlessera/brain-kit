@@ -294,6 +294,8 @@ function voyage(backend: Backend, paged = false) {
     /** History reads only what is saved by now, or `less` of it: the file is behind. */
     lag: (less = 0) => void (readable = entries.length - less),
     catchUp: () => void (readable = undefined),
+    /** The host starts again, and no longer knows which turn a saved reply was. */
+    restart: () => ended.clear(),
     leave() {
       online = false;
       Socket.last.readyState = 3;
@@ -3294,6 +3296,7 @@ for (const backend of BACKENDS)
 const OARS = 80;
 /** So much that the host cuts the row of 80 calls that return it. */
 const STOWED = "oar ".repeat(2000);
+const NOTICE = "…[17 tool calls elided]";
 const PYLOS = { "Which harbour first?": "Pylos" };
 type Long = {
   backend: Backend;
@@ -3339,6 +3342,7 @@ async function longTurn({ backend, earlier, joins, saved, from, paged, reused, u
     h.say(earlier > 1 && !paged ? `Ithaca ${i}. ${"oar ".repeat(2000)}` : "Ithaca. ");
     await h.end();
   }
+  if (unnamed) h.restart();
   if (paged || unnamed) h.greet();
   if (earlier) await (paged ? h.page() : h.history());
   const away = joins !== "watched";
@@ -3417,6 +3421,250 @@ for (const earlier of [0, 1, 60])
           await read("reconnect after the end");
         });
 
+const noticesOf = (h: ReturnType<typeof voyage>) => h.drawn().join("").split(NOTICE).length - 1;
+
+for (const backend of BACKENDS)
+  for (const earlier of [0, 1])
+    for (const joins of ["watched", "joined", "joined late"] as const)
+      for (const from of ["this page", "another page"] as const)
+        test(`#6950 a question the host cut from a long row stays where it was drawn, ${joins}, ${earlier} earlier turns, answered on ${from}, ${backend}`, async () => {
+          const h = await longTurn({ backend, earlier, joins, saved: "in one row", from });
+          expect(h.drawn().join("")).toContain("{sail}");
+          // The page that watched has every call. One that joined lacks those the host cut.
+          const notices = joins === "watched" ? 0 : 1;
+          const read = async (when: string) => {
+            await h.history();
+            const sent = h.frames.flat().find((m) => m.toolCalls?.length === 64);
+            expect(sent?.content, "SHORTENED").toContain(NOTICE);
+            expect(
+              h.frames.flat().some((m) => m.toolCalls?.some((t) => t.id === "sail")),
+              "QUESTION_CUT",
+            ).toBe(false);
+            expectWhole(h, when);
+            expect(noticesOf(h), `NOTICE, ${when}`).toBe(notices);
+          };
+          if (joins !== "joined late") {
+            await read("read");
+            for (const again of ["first", "second"]) {
+              h.leave();
+              h.greet();
+              await read(`${again} reconnect`);
+            }
+          }
+          h.say("Oars out. ");
+          expectWhole(h, "text");
+          if (joins === "joined")
+            expect(h.drawn().join(""), "BELOW_THE_NOTICE").toContain(`${NOTICE}\n\nOars out. `);
+          await h.end();
+          expectWhole(h, "ended");
+          for (const when of ["ended, read", "read again"]) {
+            await read(when);
+            const turn = turnOne(h);
+            expect(turn.join("").split("Oars out."), `COMPLETE, ${when}`).toHaveLength(2);
+            const row = turn.find((drawn) => drawn.includes("{sail}"))!;
+            expect(row, `ON_ITS_STEP, ${when}`).toContain("[oar-63]");
+            h.leave();
+            h.greet();
+          }
+        });
+
+/** A chat of 300 rows or more opens on its newest 100. Older ones are read above
+ * them, and if those changed since, the host sends the whole chat again. */
+for (const backend of BACKENDS)
+  for (const saved of ["per step", "in one row"] as const)
+    for (const joins of ["watched", "joined", "joined late"] as const)
+      for (const grows of [false, true])
+        test(`#6950 an answered question stays single over a history read in pages, ${joins}, saved ${saved}, ${grows ? "changed" : "the same"} between two pages, ${backend}`, async () => {
+          const from = "this page";
+          const h = await longTurn({ backend, earlier: 160, joins, saved, from, paged: true });
+          const cut = backend === "claude" || saved === "in one row";
+          const first = () => h.buffer().historyPage?.startIndex ?? 0;
+          const check = (when: string) => {
+            expectWhole(h, when);
+            const drawn = h.drawn();
+            const turn = drawn.slice(Math.max(0, drawn.lastIndexOf("> Set sail"))).join("");
+            expect(turn.split(NOTICE).length - 1, `NOTICE, ${when}`).toBe(
+              cut && joins !== "watched" ? 1 : 0,
+            );
+            if (!cut) expect(turn.split("[sail]"), `COMPLETE, ${when}`).toHaveLength(2);
+          };
+          const end = async () => {
+            h.say("Oars out. ");
+            await h.end();
+          };
+          if (joins === "watched") expect(first(), "PAGED").toBe(220);
+          if (joins === "joined late" || !grows) await end();
+          if (joins !== "watched") await h.history();
+          if (joins === "joined" && grows) await end();
+          if (joins === "watched" && first()) await h.page(first());
+          check("read");
+          if (joins === "watched" && grows) await end();
+          while (first()) {
+            const was = first();
+            await h.page(was);
+            expect(first()).toBeLessThan(was);
+            check(`from row ${first()}`);
+          }
+          await h.history();
+          check("all read");
+          const drawn = h.drawn();
+          expect(drawn[0], "ALL_PAGES").toBe("> Where? 0");
+          // The host leaves out the text below the calls it cut, and a whole new
+          // copy of the turn stands for what a page that watched it has.
+          if (!(backend === "claude" && joins === "watched" && !grows))
+            expect(drawn.join("").split("Oars out."), "COMPLETE").toHaveLength(2);
+        });
+
+/** Each card, by the prompt it stands below. History can lack the last one. */
+function answersOf(h: ReturnType<typeof voyage>): unknown[][] {
+  let prompt = "";
+  return h.buffer().messages.flatMap((m) => {
+    if (m.role === "user") prompt = m.content;
+    return (m.askUserExchanges ?? []).map((e) => [
+      e.requestId,
+      m.streamTurnId === "two" ? "Row on" : prompt,
+      shownAnswer(e)?.["Which harbour first?" as never],
+    ]);
+  });
+}
+
+for (const backend of BACKENDS)
+  for (const joins of ["watched", "joined", "joined late"] as const)
+    for (const [saved, unnamed] of [
+      ["per step", false],
+      ["in one row", false],
+      ["in one row", true],
+    ] as const)
+      // With one result for an ID, and no turn, nothing tells Claude's two apart.
+      if (!(unnamed && backend === "claude" && joins === "joined late"))
+        test(`#6950 a question cut from a long row and the same ID in the turns around it stay apart, ${joins}, saved ${saved}, ${unnamed ? "after the host restarted, " : ""}${backend}`, async () => {
+          const from = "another page";
+          const h = await longTurn({
+            backend,
+            earlier: 1,
+            reused: true,
+            unnamed,
+            joins,
+            saved,
+            from,
+          });
+          // Claude's history has one result for an ID: the last one saved.
+          const before = (last: string) => [
+            "sail",
+            "Where? 0",
+            backend === "claude" ? last : "Ithaca",
+          ];
+          const own = ["sail", "Set sail", "Pylos"];
+          const check = (when: string, ...cards: unknown[][]) => {
+            const ids = h.buffer().messages.map((m) => m.id);
+            expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
+            expect(answersOf(h), `OWN_ANSWERS, ${when}`).toEqual(cards);
+            const turn = turnOne(h).join("");
+            expect(turn, `OWN_CALLS, ${when}`).not.toContain("[mast]");
+          };
+          if (joins !== "joined late") {
+            await h.history();
+            check("read", before("Pylos"), own);
+          }
+          h.say("Oars out. ");
+          await h.end();
+          await h.history();
+          check("ended", before("Pylos"), own);
+          h.leave();
+          h.lag();
+          h.prompt("two", "Row on", "elsewhere");
+          h.ask("sail");
+          h.greet();
+          h.request("sail");
+          h.finish("sail", JSON.stringify({ answers: { "Which harbour first?": "Scheria" } }));
+          const after = ["sail", "Row on", "Scheria"];
+          await h.history();
+          check("the next one is not saved", before("Pylos"), own, after);
+          h.catchUp();
+          await h.end();
+          await h.history();
+          check("all saved", before("Scheria"), own, after);
+        });
+
+for (const joins of ["watched", "joined"] as const)
+  for (const asks of [1, 2])
+    for (const frames of [1, 2])
+      test(`#6950 a question cut from long step ${asks} of two stays drawn once its turn has ended, ${joins}, ${frames} frames, pi`, async () => {
+        const h = voyage("pi");
+        if (joins === "joined") h.leave();
+        h.prompt("one", "Set sail", joins === "joined" ? "elsewhere" : "here");
+        if (joins === "watched") h.take();
+        const steps = [1, 2].map((n) => Array.from({ length: OARS }, (_, i) => `oar-${n}-${i}`));
+        // The host keeps the first 64 calls. Two rows that are long only below
+        // those fit in one frame.
+        const long = (k: number) => (frames === 2 ? STOWED : k < 64 ? "" : STOWED.repeat(2));
+        for (const [i, oars] of steps.entries()) {
+          h.step(() => {
+            for (const [k, id] of oars.entries())
+              h.call(id, "Write", { file_path: `${id}.md`, content: frames === 2 ? "" : long(k) });
+            if (asks === i + 1) h.ask("sail");
+          });
+          for (const [k, id] of oars.entries()) h.finish(id, long(k));
+          if (asks !== i + 1) continue;
+          if (joins === "joined") h.greet();
+          h.request("sail");
+          h.answer("sail");
+          await h.history();
+          expectWhole(h, "read");
+        }
+        await h.history();
+        expectWhole(h, "both steps saved");
+        h.say("Oars out. ");
+        await h.end();
+        for (const when of ["ended", "read again"]) {
+          await h.history();
+          expect(h.frames, `FRAMES, ${when}`).toHaveLength(frames);
+          expectWhole(h, when);
+          const rows = h.drawn().slice(1);
+          expect(rows, when).toHaveLength(3);
+          const shown = rows.map((row) => row.includes("{sail}"));
+          // A page that watched both steps kept no record of which of them holds
+          // the calls that were cut, so its card can stand on either.
+          if (joins === "joined")
+            expect(shown, `ON_ITS_STEP, ${when}`).toEqual([asks === 1, asks === 2, false]);
+          if (joins === "watched") {
+            expect(shown.slice(0, 2), `ON_A_LONG_STEP, ${when}`).toContain(true);
+            expect(rows[shown.indexOf(true)], `WITH_ITS_CALL, ${when}`).toContain("[sail]");
+            expect(rows.join(""), `NO_NOTICE, ${when}`).not.toContain("elided");
+            const calls = h.buffer().messages.flatMap((m) => m.toolCalls.map((t) => t.id));
+            expect(calls.toSorted(), `EVERY_CALL, ${when}`).toEqual(
+              [...steps.flat(), "sail"].toSorted(),
+            );
+          }
+        }
+      });
+
+test("#6950 an answered question waits below a long step for its own, pi", async () => {
+  const h = voyage("pi");
+  h.leave();
+  h.prompt("one", "Set sail", "elsewhere");
+  const oars = Array.from({ length: OARS }, (_, i) => `oar-${i}`);
+  h.step(() => oars.forEach((id) => void h.call(id)));
+  for (const id of oars) h.finish(id, STOWED);
+  h.lag();
+  h.ask("sail");
+  h.greet();
+  h.request("sail");
+  h.answer("sail");
+  await h.history();
+  expectWhole(h, "its step is not saved");
+  h.catchUp();
+  h.say("Oars out. ");
+  await h.end();
+  for (const when of ["ended", "read again"]) {
+    await h.history();
+    expectWhole(h, when);
+    const [, long, own, last] = h.drawn();
+    expect(long, `LONG_STEP, ${when}`).toMatch(/^(\[oar-\d+\]){64}\n…\[16 tool calls elided\]$/);
+    expect([own, last], `ITS_STEP, ${when}`).toEqual(["[sail]{sail}", "Oars out. "]);
+  }
+});
+
 for (const backend of BACKENDS) {
   test(`#6950 a page that missed some cut calls counts only those, ${backend}`, async () => {
     const h = voyage(backend);
@@ -3465,6 +3713,72 @@ for (const backend of BACKENDS) {
     await h.page(first);
     expect(h.frames.flat()[0]?.content, "SENT_ALL_AGAIN").toBe("Where? 0");
     expect(notices(), "NOTICE").toBe(1);
+  });
+
+  test(`#6950 a question among the first calls of a long row has one card, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.take();
+    const oars = Array.from({ length: OARS }, (_, i) => `oar-${i}`);
+    h.step(() => {
+      h.ask("sail");
+      for (const id of oars) h.call(id);
+    });
+    h.request("sail");
+    h.answer("sail");
+    for (const id of oars) h.finish(id, STOWED);
+    await h.end();
+    for (const when of ["ended", "read again"]) {
+      await h.history();
+      expectWhole(h, when);
+    }
+  });
+
+  for (const alone of [true, false])
+    test(`#6950 an open question cut from a long row does not wait once its turn has ended elsewhere, ${alone ? "" : "another chat runs, "}${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.take();
+      h.step(() => {
+        for (let i = 0; i < OARS; i++) h.call(`oar-${i}`);
+        h.ask("sail");
+      });
+      for (let i = 0; i < OARS; i++) h.finish(`oar-${i}`, STOWED);
+      h.request("sail");
+      h.leave();
+      h.finish("sail", "Stopped", true);
+      await h.end();
+      h.greet(alone);
+      for (const when of ["ended", "read again"]) {
+        await h.history();
+        expect(h.cards(), `ONE_CARD, ${when}`).toMatchObject([
+          { requestId: "sail", turnId: "one", cancelled: true, terminal: true },
+        ]);
+      }
+    });
+
+  test(`#6950 an approval cut from a long row is not asked for again once its turn has ended elsewhere, ${backend}`, async () => {
+    const h = voyage(backend);
+    h.prompt("one", "Set sail");
+    h.take();
+    const calls: Call[] = [];
+    h.step(() => {
+      for (let i = 0; i < OARS; i++) calls.push(h.call(`oar-${i}`));
+    });
+    for (let i = 0; i < OARS - 1; i++) h.finish(`oar-${i}`, STOWED);
+    h.approval(calls.at(-1)!);
+    h.leave();
+    h.finish(`oar-${OARS - 1}`, STOWED);
+    await h.end();
+    h.greet();
+    for (const when of ["ended", "read again"]) {
+      await h.history();
+      const last = h
+        .buffer()
+        .messages.flatMap((m) => m.toolCalls)
+        .at(-1);
+      expect(last, when).toMatchObject({ id: `oar-${OARS - 1}`, restored: true });
+    }
   });
 }
 

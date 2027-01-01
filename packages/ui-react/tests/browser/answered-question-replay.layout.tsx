@@ -367,3 +367,37 @@ for (const earlier of [
         expect(text.split("Oars out.").length - 1, `COMPLETE, ${when}`).toBe(1);
       }
     });
+
+test("an answered question the host cut from a long row stays, with the notice", async () => {
+  const { chat, status, one } = await answered([]);
+  const notice = "…[2 tool calls elided]";
+  const long = (content: string, more: object = {}) => [
+    row("user", PROMPT),
+    row("assistant", `${content}\n${notice}`, {
+      parts: [toolPart(0), toolPart(1), { kind: "text", text: `\n${notice}` }],
+      toolCalls: [call("mast"), call("oars")],
+      ...more,
+    }),
+  ];
+  const read = async (when: string) => {
+    const text = await one(when);
+    expect(text.split(notice).length - 1, `NOTICE, ${when}`).toBe(1);
+    return text;
+  };
+  await one("answered");
+  for (const when of ["read", "read again"]) {
+    chat.send({ type: "session_history", messages: long("") });
+    chat.send(status);
+    await read(when);
+  }
+  chat.send({ type: "text_delta", turnId: COURSE, text: "Oars out." });
+  await read("text");
+  for (const body of ended) chat.send(body);
+  for (const when of ["ended", "ended, read again"]) {
+    const messages = [...long(""), row("assistant", "Oars out.", { turnId: COURSE })];
+    chat.send({ type: "session_history", messages });
+    chat.send({ type: "status", status: "idle" });
+    const text = await read(when);
+    expect(text.split("Oars out.").length - 1, `COMPLETE, ${when}`).toBe(1);
+  }
+});
