@@ -692,6 +692,106 @@ for (const backendId of ["claude", "pi"] as const)
     }
   });
 
+// The contract bounds a schedule refusal's message at 1,024 characters. The
+// folder list gives way to that bound, never the reason or the command (#916).
+for (const backendId of ["claude", "pi"] as const)
+  test(`${backendId}: a masked schedule refusal keeps its command within the bound for any folder list`, async () => {
+    const f = fixture({ backendId });
+    try {
+      let reached = 0;
+      const read = async () => {
+        reached++;
+        return {} as never;
+      };
+      const prefix = backendId === "claude" ? "mcp__brain-ui__" : "";
+      const REASON =
+        " is unavailable to this turn, because the governance policy's provider rules hide ";
+      const end = (what: string, guidance: string) =>
+        ` from it. ${what} keeps text from earlier runs, which may quote those folders; nothing was read. ${guidance}`;
+      const TASKS_END = end(
+        "The schedule store",
+        "The user can still read the tasks with `brain schedule list`.",
+      );
+      const masked = (folders: string[]) => {
+        const bridge = { queryActivity: read, inboxList: read, inboxGet: read, schedules: read };
+        guardMaskedRecords(
+          { ...f.ctx, maskGuard: { folders, assert() {} } },
+          bridge as unknown as BackendBridge,
+        );
+        return (tool: string, input: unknown) =>
+          SCHEDULE_TOOL_CALLERS[backendId](bridge as unknown as BackendBridge, tool, input);
+      };
+      const quoted = (folders: string[]) => folders.map((folder) => `\`${folder}/\``).join(", ");
+      const voyages = Array.from({ length: 300 }, (_, i) => `voyage-${String(i).padStart(3, "0")}`);
+
+      const calls = [
+        ["list_scheduled_tasks", {}],
+        ["schedule_task", { key: "raft", definition: cronDefinition() }],
+        ["cancel_scheduled_task", { id: "task_ithaca", key: "raft-cancel" }],
+      ] as const;
+      const cut: string[] = [];
+      for (const [tool, input] of calls) {
+        const { message } = (await masked(voyages)(tool, input)).body.error;
+        if (!message.endsWith(TASKS_END)) cut.push(tool);
+      }
+      expect(cut, "TOOLS_THAT_LOSE_THE_COMMAND").toEqual([]);
+
+      for (const [tool, input] of calls) {
+        const start = `provider_masked: ${prefix}${tool}${REASON}`;
+        const listed = async (folders: string[]) => {
+          const answer = await masked(folders)(tool, input);
+          expect(answer.isError, tool).toBe(true);
+          expect(answer.body.error.code, tool).toBe("provider_masked");
+          const message: string = answer.body.error.message;
+          expect(message.length, `WITHIN_THE_BOUND ${tool}`).toBeLessThanOrEqual(1024);
+          expect(message, `KEEPS_THE_REASON ${tool}`).toStartWith(start);
+          expect(message, `KEEPS_THE_COMMAND ${tool}`).toEndWith(TASKS_END);
+          return { message, list: message.slice(start.length, -TASKS_END.length) };
+        };
+
+        // As many whole names as fit, then how many are left out.
+        const many = await listed(voyages);
+        const shown = many.list.split("`, `").length;
+        expect(many.list, `WHOLE_NAMES_THEN_A_COUNT ${tool}`).toBe(
+          `${quoted(voyages.slice(0, shown))} and ${300 - shown} more`,
+        );
+        expect(
+          many.message.length + ", `voyage-000/`".length,
+          `NO_ROOM_FOR_ANOTHER ${tool}`,
+        ).toBeGreaterThan(1024);
+
+        // A list that fits exactly is whole; one character more is not.
+        const room = 1024 - start.length - TASKS_END.length - quoted(["me", ""]).length;
+        const exact = await listed(["me", "a".repeat(room)]);
+        expect(exact.message.length, `EXACT_FIT ${tool}`).toBe(1024);
+        expect(exact.list, `EXACT_FIT_IS_WHOLE ${tool}`).toBe(quoted(["me", "a".repeat(room)]));
+        expect((await listed(["me", "a".repeat(room + 1)])).list, `ONE_OVER ${tool}`).toBe(
+          "`me/` and 1 more",
+        );
+
+        // No name fits.
+        expect((await listed(["a".repeat(2000)])).list, `NO_NAME_FITS ${tool}`).toBe("1 folder");
+        expect((await listed(["a".repeat(2000), "me"])).list, `NO_FIRST_NAME_FITS ${tool}`).toBe(
+          "2 folders",
+        );
+      }
+
+      // These messages have no bound, and keep the whole list.
+      for (const [tool, input, what] of [
+        ["query_activity", { scope: "recent" }, "The activity record"],
+        ["inbox_list", { view: "actions" }, "The inbox"],
+        ["inbox_get", { itemId: "ithaca" }, "The inbox"],
+      ] as const)
+        expect(await masked(voyages)(tool, input), `WHOLE_LIST ${tool}`).toEqual({
+          isError: true,
+          body: `provider_masked: ${prefix}${tool}${REASON}${quoted(voyages)}${end(what, "The user can still read it in the app.")}`,
+        });
+      expect(reached, "NO_RECORD_READ").toBe(0);
+    } finally {
+      f.cleanup();
+    }
+  });
+
 test("policy proposal: absent in voice; approval goes through the composed bridge's current requestPermission", async () => {
   const proposals = {
     propose: async (input: { approve(review: { message: string }): Promise<boolean> }) => ({

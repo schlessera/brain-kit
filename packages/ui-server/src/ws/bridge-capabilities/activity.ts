@@ -9,7 +9,7 @@ import {
   type BackendActivityEvent,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
-import { boundedScheduleMessage } from "../../schedules/tools.js";
+import { MAX_SCHEDULE_MESSAGE } from "../../schedules/tools.js";
 import { ProviderRecordsRefusedError } from "../../brain/provider-mask-refusal.js";
 import { withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
@@ -315,7 +315,8 @@ export function guardMaskedRecords(ctx: BridgeContext, bridge: BackendBridge): v
         "The schedule store",
         // The app has no view of scheduled tasks.
         "The user can still read the tasks with `brain schedule list`.",
+        MAX_SCHEDULE_MESSAGE,
       );
-      return { ok: false, error: { code, message: boundedScheduleMessage(message) } };
+      return { ok: false, error: { code, message } };
     };
 }

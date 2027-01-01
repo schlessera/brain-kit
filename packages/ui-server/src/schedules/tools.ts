@@ -23,8 +23,8 @@ import { ScheduleError } from "./errors.js";
 import type { createScheduleService } from "./service.js";
 import { canonicalTimeZone } from "./time.js";
 
-/** The contract's bound on a refusal's message. */
-const MAX_MESSAGE = 1024;
+/** The contract's bound on a refusal's message, in characters. */
+export const MAX_SCHEDULE_MESSAGE = 1024;
 /** A cancellation changes nothing in these states, so there is nothing to confirm. */
 const ENDED = new Set(["cancelled", "completed", "failed", "expired"]);
 
@@ -48,8 +48,10 @@ export interface ScheduleTools {
 }
 
 /** A refusal's message within the contract's bound. */
-export function boundedScheduleMessage(message: string): string {
-  return message.length <= MAX_MESSAGE ? message : `${message.slice(0, MAX_MESSAGE - 3)}...`;
+function boundedScheduleMessage(message: string): string {
+  return message.length <= MAX_SCHEDULE_MESSAGE
+    ? message
+    : `${message.slice(0, MAX_SCHEDULE_MESSAGE - 3)}...`;
 }
 
 function refusal(code: ScheduleToolErrorCode, message: string): ScheduleToolResult {

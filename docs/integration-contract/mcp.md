@@ -2069,7 +2069,9 @@ level and a billing identity. There is no approval tool.
   three with `provider_masked`, before the store is reached. Every result
   carries stored tasks, whose prompts and results may quote a masked document.
   The tools stay registered, and the message names `brain schedule list`, with
-  which the user still reads the tasks.
+  which the user still reads the tasks. The message is at most 1,024
+  characters: a longer folder list names the first folders that fit and counts
+  the rest, or gives only the number of folders when no name fits.
 - **Voice and unattended turns.** Voice turns refuse all three. A turn that
   can show no card refuses `schedule_task` and `cancel_scheduled_task` before
   the host is reached. Autonomous turns register none of them.
