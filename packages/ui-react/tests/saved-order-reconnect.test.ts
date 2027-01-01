@@ -3322,11 +3322,11 @@ for (const backend of BACKENDS)
 
 /** A turn of 80 large calls and then an answered question. Pi saves a row per
  * step, so its history takes several frames. A reply saved as one row is over
- * the host's limit: 64 calls are sent, and a notice stands for the rest. */
+ * the host's limit: 64 calls are sent with the question, and a notice stands for the rest. */
 const OARS = 80;
 /** So much that the host cuts the row of 80 calls that return it. */
 const STOWED = "oar ".repeat(2000);
-const NOTICE = "…[17 tool calls elided]";
+const NOTICE = "…[16 tool calls elided]";
 const PYLOS = { "Which harbour first?": "Pylos" };
 type Long = {
   backend: Backend;
@@ -3457,19 +3457,16 @@ for (const backend of BACKENDS)
   for (const earlier of [0, 1])
     for (const joins of ["watched", "joined", "joined late"] as const)
       for (const from of ["this page", "another page"] as const)
-        test(`#6950 a question the host cut from a long row stays where it was drawn, ${joins}, ${earlier} earlier turns, answered on ${from}, ${backend}`, async () => {
+        test(`#6950 a question below the calls the host cut from a long row stays where it was drawn, ${joins}, ${earlier} earlier turns, answered on ${from}, ${backend}`, async () => {
           const h = await longTurn({ backend, earlier, joins, saved: "in one row", from });
           expect(h.drawn().join("")).toContain("{sail}");
           // The page that watched has every call. One that joined lacks those the host cut.
           const notices = joins === "watched" ? 0 : 1;
           const read = async (when: string) => {
             await h.history();
-            const sent = h.frames.flat().find((m) => m.toolCalls?.length === 64);
+            const sent = h.frames.flat().find((m) => m.toolCalls?.length === 65);
             expect(sent?.content, "SHORTENED").toContain(NOTICE);
-            expect(
-              h.frames.flat().some((m) => m.toolCalls?.some((t) => t.id === "sail")),
-              "QUESTION_CUT",
-            ).toBe(false);
+            expect(sent?.toolCalls.at(-1)?.id, "QUESTION_SENT").toBe("sail");
             expectWhole(h, when);
             expect(noticesOf(h), `NOTICE, ${when}`).toBe(notices);
           };
@@ -4153,4 +4150,178 @@ for (const backend of BACKENDS) {
           expect(h.buffer().messages[1]!.toolCalls, `CALLS, ${when}`).toHaveLength(seen || 64);
         }
       });
+}
+
+/** What each kind of question returns. */
+const RESULTS: Record<Kind, object> = {
+  ask_user: { answers: PYLOS },
+  ask_user_list: { answers: { oars: "Aboard" }, skipped: ["wine"] },
+  ask_user_rank: { order: ["scheria", "aeolia"], unchanged: false },
+  ask_user_form: { answers: { course: { value: "Coast" } }, visibleNodes: ["course"] },
+};
+const shownResult = (kind: Kind) => {
+  const { answers, order } = RESULTS[kind] as { answers?: unknown; order?: unknown };
+  return answers ?? order;
+};
+
+for (const backend of BACKENDS) {
+  for (const kind of KINDS)
+    for (const seen of [0, 64, 70, OARS])
+      for (const earlier of [0, 1])
+        test(`#6960 an answered ${kind} below the cut calls of a long reply is shown with its answer, ${seen} calls seen, ${earlier} earlier turns, ${backend}`, async () => {
+          const h = voyage(backend);
+          const result = JSON.stringify(RESULTS[kind]);
+          if (earlier) {
+            h.prompt("zero", "Where?");
+            h.call("mast");
+            h.finish("mast");
+            h.say("Ithaca. ");
+            await h.end();
+          }
+          if (!seen) h.leave();
+          h.prompt("one", "Set sail", seen ? "here" : "elsewhere");
+          if (seen) h.take();
+          h.step(() => {
+            for (const [i, id] of oarIds(OARS).entries()) {
+              if (i === seen) h.leave();
+              h.call(id);
+            }
+            h.ask("sail", kind);
+          });
+          for (const id of oarIds(OARS)) h.finish(id, STOWED);
+          h.request("sail", kind);
+          h.finish("sail", result);
+          const check = (when: string) => {
+            const held = Math.max(64, seen);
+            const left = OARS - held;
+            const [row] = h.drawn().filter((drawn) => drawn.includes("[oar-0]"));
+            expect(row!.replaceAll("\n\n", ""), `IN_ORDER, ${when}`).toBe(
+              marks([...oarIds(held), "sail"]) +
+                (left ? `\n…[${left} tool calls elided]` : "") +
+                "{sail}",
+            );
+            const cards = h.cards().map((e) => [e.requestId, shownAnswer(e)]);
+            expect<unknown>(cards, `ITS_ANSWER, ${when}`).toEqual([["sail", shownResult(kind)]]);
+            expect(h.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+          };
+          const read = async (when: string) => {
+            for (const nth of ["first", "second"]) {
+              h.leave();
+              h.greet();
+              await h.history();
+              check(`${when}, ${nth}`);
+              await h.history();
+              check(`${when}, ${nth}, again`);
+            }
+          };
+          await read("running");
+          await h.end();
+          await read("ended");
+        });
+
+  for (const seen of [0, 82, 84])
+    test(`#6960 the questions a long reply has no room for are counted until the page has them, ${seen} calls seen, ${backend}`, async () => {
+      const h = voyage(backend);
+      if (!seen) h.leave();
+      h.prompt("one", "Set sail", seen ? "here" : "elsewhere");
+      if (seen) h.take();
+      const asks = ["one", "two", "three", "four"];
+      const calls = [...oarIds(OARS), ...asks];
+      h.step(() => {
+        for (const [i, id] of calls.entries()) {
+          if (i === seen) h.leave();
+          if (asks.includes(id)) h.ask(id);
+          else h.call(id);
+        }
+      });
+      for (const id of oarIds(OARS)) h.finish(id, STOWED);
+      // The second and the third do not fit beside the first.
+      const notes = (size: number) => ({ Harbour: { notes: "w".repeat(size) } });
+      for (const [i, id] of asks.entries())
+        h.finish(
+          id,
+          JSON.stringify({
+            answers: { asked: id },
+            annotations: notes([300, 200, 150, 1][i]! * 1000),
+          }),
+        );
+      await h.end();
+      h.greet();
+      for (const when of ["ended", "read again"]) {
+        await h.history();
+        const sent = h.frames.flat().find((m) => m.toolCalls.some((t) => t.id === "oar-0"))!;
+        const kept = sent.toolCalls.map((t) => t.id);
+        expect(
+          kept.filter((id) => asks.includes(id)),
+          `SENT, ${when}`,
+        ).toEqual(["one", "four"]);
+        const has = calls.filter((id, i) => i < seen || kept.includes(id));
+        const left = calls.length - has.length;
+        const questions = asks.filter((id) => !has.includes(id)).length;
+        const notice =
+          (left ? `\n…[${left} tool calls elided]` : "") +
+          (questions ? `\n…[${questions} questions among them]` : "");
+        const row = h.drawn().find((drawn) => drawn.includes("[oar-0]"))!;
+        expect(row.slice(0, row.indexOf("{")), `COUNTS, ${when}`).toBe(marks(has) + notice);
+        expect(
+          h.cards().flatMap((e) => (e.answers ? [[e.requestId, e.answers.asked]] : [])),
+          `OWN_ANSWERS, ${when}`,
+        ).toEqual([
+          ["one", "one"],
+          ["four", "four"],
+        ]);
+      }
+    });
+
+  for (const long of [false, true])
+    test(`#6960 an answered question on an older page is shown with its answer, ${long ? "below the cut calls of a long reply" : "in a reply the host did not cut"}, ${backend}`, async () => {
+      const h = voyage(backend, true);
+      h.leave();
+      h.prompt("one", "Set sail", "elsewhere");
+      const oars = long ? oarIds(OARS) : ["oar-0"];
+      h.step(() => {
+        for (const id of oars) h.call(id);
+        h.ask("sail");
+      });
+      for (const id of oars) h.finish(id, long ? STOWED : "Stowed");
+      h.request("sail");
+      h.answer("sail");
+      await h.end();
+      // The host sends pages of a chat with 300 rows or more.
+      for (let i = 0; i < 160; i++) {
+        h.prompt(`night-${i}`, `Night ${i}`, "elsewhere");
+        h.say("Row on. ");
+        await h.end();
+      }
+      h.greet();
+      await h.page();
+      expect(h.cards(), "ON_AN_OLDER_PAGE").toEqual([]);
+      const check = (when: string) => {
+        const replies = h.drawn().filter((drawn) => drawn.includes("[oar-0]"));
+        expect(
+          replies.map((drawn) => drawn.replaceAll("\n\n", "")),
+          `IN_ORDER, ${when}`,
+        ).toEqual([
+          long
+            ? `${marks([...oarIds(64), "sail"])}\n…[16 tool calls elided]{sail}`
+            : "[oar-0][sail]{sail}",
+        ]);
+        expect(
+          h.cards().map((e) => e.answers),
+          `ITS_ANSWER, ${when}`,
+        ).toEqual([{ "Which harbour first?": "Pylos" }]);
+        expect(h.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+      };
+      const above = () => h.buffer().historyPage?.startIndex ?? 0;
+      while (above()) {
+        const first = above();
+        await h.page(first);
+        expect(above(), "READS_ON").toBeLessThan(first);
+      }
+      check("read");
+      h.leave();
+      h.greet();
+      await h.history();
+      check("connected again");
+    });
 }

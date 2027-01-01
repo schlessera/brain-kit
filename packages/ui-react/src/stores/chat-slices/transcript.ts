@@ -755,18 +755,26 @@ function holdsAnyCall(saved: ChatMessage, calls: ToolCall[]): boolean {
 const isClipped = (saved: CutMessage) =>
   !!saved.cutCalls || /\n…\[\d+ chars elided\]/.test(drawnText(saved));
 
-/** A row while it is reconciled. The host sends a long row with its first calls
- * only, and a notice that counts the rest. That count is kept here meanwhile,
- * so the notice is not compared, moved or cut as text of the reply. */
-type CutMessage = ChatMessage & { cutCalls?: number };
+/** A row while it is reconciled. The host sends a long row with its answered
+ * questions and its first calls only, and a notice that counts the other calls,
+ * and the questions among them. Those counts are kept here meanwhile, so the
+ * notice is not compared, moved or cut as text of the reply. */
+type CutMessage = ChatMessage & { cutCalls?: number; cutAsks?: number };
 
-const NOTICE = /^\n…\[(\d+) tool calls elided\]$/;
+const NOTICE = /^\n…\[(\d+) tool calls elided\](?:\n…\[(\d+) questions among them\])?$/;
+
+/** The counts once the page has put back `calls`, which the host cut. */
+const withoutCut = ({ cutCalls, cutAsks }: CutMessage, calls: ToolCall[]) => ({
+  cutCalls: cutCalls && Math.max(0, cutCalls - calls.length),
+  cutAsks: cutAsks && Math.max(0, cutAsks - calls.filter(isAskExchangeTool).length),
+});
 
 function withoutNotice(m: ChatMessage, at: number): CutMessage {
   const part = m.parts[at];
   if (part?.kind !== "text") return m;
   const parts = m.parts.toSpliced(at, 1);
   const from = m.content.lastIndexOf(part.text);
+  const [, cutCalls, cutAsks = 0] = NOTICE.exec(part.text.trimEnd())!;
   return {
     ...m,
     parts,
@@ -776,7 +784,8 @@ function withoutNotice(m: ChatMessage, at: number): CutMessage {
         : from < 0
           ? m.content
           : m.content.slice(0, from) + m.content.slice(from + part.text.length),
-    cutCalls: Number(part.text.match(/\d+/)![0]),
+    cutCalls: Number(cutCalls),
+    cutAsks: Number(cutAsks),
   };
 }
 
@@ -809,11 +818,12 @@ function receiveNotices(rows: ChatMessage[], drew: CutMessage[] = []): CutMessag
  * goes below it, so there it stands below the last call. */
 function showNotice(m: CutMessage, next: ChatMessage[]): ChatMessage {
   if (!("cutCalls" in m)) return m;
-  const { cutCalls, ...row } = m;
+  const { cutCalls, cutAsks, ...row } = m;
   if (!cutCalls) return row;
   // A turn that history names has ended, also if the page has yet to hear of it.
   const runs = row.isStreaming && !next.some((saved) => saved.turnId && saved.turnId === m.turnId);
-  const text = `\n…[${cutCalls} tool calls elided]${runs ? "\n\n" : ""}`;
+  const asks = cutAsks ? `\n…[${Math.min(cutAsks, cutCalls)} questions among them]` : "";
+  const text = `\n…[${cutCalls} tool calls elided]${asks}${runs ? "\n\n" : ""}`;
   const at = runs ? 1 + row.parts.findLastIndex((part) => part.kind === "tool") : row.parts.length;
   const parts = row.parts.toSpliced(at, 0, cutNotice(text));
   const drawn = row.content === textIn(row.parts) ? textIn(parts) : row.content + text;
@@ -831,10 +841,39 @@ const withNotices = <T extends Pick<SessionChat, "messages">>(
   messages: showNotices(drawn.messages, next),
 });
 
+/** The row with a call the host cut from it, in its place among `drawn`: below the
+ * nearest call above it that the row has, else above the nearest one below it. */
+function placeCall(row: CutMessage, call: ToolCall, drawn: ToolCall[]): CutMessage {
+  const own = drawn.findIndex((t) => t.id === call.id);
+  const held = (t: ToolCall) => row.toolCalls.some((c) => c.id === t.id);
+  const above = drawn.slice(0, own).findLast(held);
+  const below = above ? undefined : drawn.slice(own + 1).find(held);
+  const at = row.toolCalls.findIndex((t) => t.id === (above ?? below)?.id);
+  const index = at < 0 ? row.toolCalls.length : above ? at + 1 : at;
+  const isAt = (part: MessagePart) => part.kind === "tool" && part.toolIndex === at;
+  const beside = at < 0 ? -1 : row.parts.findIndex(isAt);
+  const place =
+    beside < 0
+      ? 1 + row.parts.findLastIndex((part) => part.kind === "tool")
+      : above
+        ? beside + 1
+        : beside;
+  const parts = row.parts.map((part) =>
+    part.kind === "tool" && part.toolIndex >= index
+      ? { ...part, toolIndex: part.toolIndex + 1 }
+      : part,
+  );
+  return {
+    ...row,
+    toolCalls: row.toolCalls.toSpliced(index, 0, call),
+    parts: parts.toSpliced(place, 0, { kind: "tool", toolIndex: index }),
+  };
+}
+
 /**
  * Once a turn has ended, history holds all of it. What the page drew of it and
  * no row of it holds was cut from a long row: put it back there. The host
- * never sends an answered question again, so only the page still has it.
+ * never sends that again, so only the page still has it.
  */
 function restoreCut(next: CutMessage[], drawn: CutMessage[]): CutMessage[] {
   let rows = next;
@@ -862,16 +901,7 @@ function restoreCut(next: CutMessage[], drawn: CutMessage[]): CutMessage[] {
         if (at !== undefined || !turn) continue;
         const to = rows[long]!.cutCalls ? long : (holder((m) => !!m.cutCalls) ?? long);
         const row = rows[to]!;
-        rows = rows.with(to, {
-          ...row,
-          cutCalls: Math.max(0, row.cutCalls! - 1),
-          toolCalls: [...row.toolCalls, t],
-          parts: row.parts.toSpliced(
-            1 + row.parts.findLastIndex((part) => part.kind === "tool"),
-            0,
-            { kind: "tool", toolIndex: row.toolCalls.length },
-          ),
-        });
+        rows = rows.with(to, { ...placeCall(row, t, own.toolCalls), ...withoutCut(row, [t]) });
       }
       for (const e of own.askUserExchanges ?? []) {
         if ((e.turnId ?? turn) !== turnId || !isSettledExchange(e)) continue;
@@ -1020,14 +1050,18 @@ function keepDrawnMessages(
       // The host did not cut it from here.
       const turn = knownTurn ?? received.turnId;
       const cut = more.filter((t) => !turn || [undefined, turn].includes(laterTurnOf(t)));
-      const cutCalls = received.cutCalls && Math.max(0, received.cutCalls - cut.length);
+      const left = withoutCut(received, cut);
+      const filled = more.reduce(
+        (row, t) => placeCall(row, retainOmittedApproval(t), old.toolCalls),
+        received,
+      );
       const m: CutMessage = {
         ...received,
-        cutCalls,
+        ...left,
         content: unclippedContent,
         thinking: keepUnclippedText(received.thinking, old.thinking),
-        parts: restoreClippedParts(received.parts, old),
-        toolCalls: [...received.toolCalls, ...more.map(retainOmittedApproval)].map((tool) => ({
+        parts: restoreClippedParts(filled.parts, old),
+        toolCalls: filled.toolCalls.map((tool) => ({
           ...tool,
           output: keepUnclippedText(
             tool.output,
@@ -1102,7 +1136,7 @@ function keepDrawnMessages(
       if (!same || !sameTools) return m;
       if (live && i === tail) {
         streaming = true;
-        return { ...mergeLive(old, m), cutCalls };
+        return { ...mergeLive(old, m), ...left };
       }
       if (
         (continuing &&
@@ -1112,7 +1146,7 @@ function keepDrawnMessages(
           (boundedTools ||
             m.parts.some((p) => p.kind === "text" && /\n…\[\d+ chars elided\]$/.test(p.text))))
       ) {
-        return { ...mergeLive(old, m), isStreaming: false, cutCalls };
+        return { ...mergeLive(old, m), isStreaming: false, ...left };
       }
       return {
         ...m,

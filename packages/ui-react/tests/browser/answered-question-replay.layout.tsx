@@ -8,6 +8,7 @@ import { createBrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "../ask-request-fixtures.js";
 import { BLOCKS } from "../block-fixtures.js";
+import type { RecordedCall } from "../fixtures/history-frames.js";
 import { installFaultNetwork } from "./offline/fault-network.ts";
 
 /**
@@ -62,7 +63,7 @@ const row = (role: "user" | "assistant", content: string, more: object = {}) => 
   ...more,
 });
 
-async function openChat() {
+async function openChat(paged = false) {
   const before = { width: innerWidth, height: innerHeight };
   await page.viewport(390, 800);
   cleanups.push(() => page.viewport(before.width, before.height));
@@ -80,7 +81,7 @@ async function openChat() {
       socket.deliver({
         type: "server_hello",
         protocolRev: PROTOCOL_REV,
-        capabilities: { askReceipts: true },
+        capabilities: { askReceipts: true, ...(paged ? { historyPaging: true } : {}) },
         principalKey: "odysseus",
       }),
   });
@@ -125,6 +126,18 @@ async function openChat() {
       ui.connection.reconnectNow();
       await expect.poll(() => net.socket()?.readyState).toBe(1);
     },
+    /** A frame as the host encoded it. */
+    raw: (data: string) =>
+      flushSync(() => {
+        net.socket()!.deliver(JSON.parse(data));
+        ui.connection.flushChatDeltas();
+      }),
+    /** What the page last sent to read the history. */
+    resume: () =>
+      net
+        .socket()!
+        .frames("session_resume")
+        .findLast((sent) => sent.sessionId === SESSION),
     answers: () =>
       net.frames
         .map((sent) => JSON.parse(String(sent.data)))
@@ -552,3 +565,170 @@ test("the notice of a shortened reply does not count the next turn's call while 
     expect(calls, `EACH_CALL_ONCE, ${when}`).toEqual(["mast", "sheet", "sail", "crew"]);
   }
 });
+
+/** A long reply of 80 stowed oars and a question below them, as its backend saved it. */
+const STOWED = "x".repeat(30_000);
+const OARS = Array.from({ length: 80 }, (_, i) => `oar-${i}`);
+const sailed = (kind: Kind) => [
+  ...OARS.map((id) => call(id, STOWED)),
+  {
+    id: "sail",
+    name: TOOL[kind],
+    input: INPUT[kind],
+    output: JSON.stringify({
+      ...ANSWER[kind].result,
+      ...(kind === "ask_user_form" ? { visibleNodes: ["course"] } : {}),
+    }),
+    isError: false,
+  },
+];
+const voyage = (calls: RecordedCall[], text = "Oars out.") => ({
+  turnId: COURSE,
+  prompt: PROMPT,
+  calls,
+  text,
+});
+
+for (const backend of ["claude", "pi"] as const) {
+  for (const kind of KINDS)
+    for (const flow of ["full", "paged", "compact"])
+      test(`a fresh page shows an answered ${kind} below the cut calls of a long saved reply, ${flow} history, ${backend}`, async () => {
+        const { asks, shows, result } = ANSWER[kind];
+        const chat = await openChat(flow === "paged");
+        const turns = [
+          // A question of the same ID that no one answered.
+          {
+            turnId: "harbour",
+            prompt: "Where?",
+            calls: [{ ...call("sail", "Dismissed"), name: TOOL.ask_user, input: INPUT.ask_user }],
+            text: "Home.",
+          },
+          voyage(sailed(kind)),
+        ];
+        // Claude saves the text below the calls in their row, which ends at the cut.
+        const last = backend === "pi" ? ["Oars out."] : [];
+        const read = async (when: string) => {
+          if (flow === "paged" && when === "read")
+            expect(chat.resume()?.pageId, `PAGED, ${when}`).toBeTruthy();
+          const frames = await commands.historyFrames({
+            backend,
+            sessionId: SESSION,
+            turns,
+            resume: chat.resume(),
+            compact: flow === "compact",
+          });
+          for (const data of frames) chat.raw(data);
+          chat.send(idle);
+          // The first text of a fresh page waits for its renderer.
+          await expect
+            .poll(chat.text, { message: `TEXT, ${when}` })
+            .toContain(last[0] ?? notice(16));
+          for (const painted of [false, true]) {
+            if (painted) await frame();
+            const label = `${when}, painted ${painted}`;
+            const answers = chat.cards().filter(([, , answer]) => answer);
+            expect(
+              answers.map(([id, , answer]) => [id, answer]),
+              `ONE_ANSWER, ${label}`,
+            ).toEqual([["sail", Object.values(result)[0]]]);
+            const text = chat.text();
+            // The rows above this long one are behind "Show earlier messages".
+            inOrder(text, [asks, notice(16), ...last], label);
+            for (const shown of shows) expect(text, `ITS_ANSWER, ${label}`).toContain(shown);
+            const rows = chat.ui.stores.chat.getState().buffers[SESSION]!.messages;
+            const prompt = rows.findIndex((m) => m.content === PROMPT);
+            const holds = rows.findIndex((m) =>
+              m.askUserExchanges?.some((e) => e.answers ?? e.order ?? e.formAnswers),
+            );
+            expect(holds, `ON_ITS_OWN_TURN, ${label}`).toBe(prompt + 1);
+            expect(text, `NO_OMITTED_QUESTION, ${label}`).not.toContain("questions among them");
+          }
+          expect(chat.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+        };
+        await read("read");
+        await read("read again");
+        await chat.reconnect();
+        await read("connected again");
+      });
+
+  test(`a page that showed an answered question keeps one copy of it when it reads the long saved reply, ${backend}`, async () => {
+    const { chat, one } = await answered([], OARS);
+    chat.send({ type: "text_delta", turnId: COURSE, text: "Oars out." });
+    for (const body of ended) chat.send(body);
+    await one("ended");
+    for (const when of ["read", "read again"]) {
+      await chat.reconnect();
+      const turns = [voyage(sailed("ask_user"))];
+      const resume = chat.resume();
+      for (const data of await commands.historyFrames({
+        backend,
+        sessionId: SESSION,
+        turns,
+        resume,
+      }))
+        chat.raw(data);
+      chat.send(idle);
+      const text = await one(when);
+      inOrder(text, ["Which harbour first?", "Oars out."], when);
+      const rows = chat.ui.stores.chat.getState().buffers[SESSION]!.messages;
+      expect(
+        rows.flatMap((m) =>
+          m.parts.flatMap((p) => (p.kind === "tool" ? [m.toolCalls[p.toolIndex]!.id] : [])),
+        ),
+        `CALLS_IN_ORDER, ${when}`,
+      ).toEqual([...OARS, "sail"]);
+      expect(text, `NO_NOTICE, ${when}`).not.toContain("elided");
+      expect(chat.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+    }
+  });
+
+  test(`a fresh page shows the first answers a long saved reply has room for, and how many it has not, ${backend}`, async () => {
+    const chat = await openChat();
+    const ask = (id: string, size: number) => ({
+      ...call(
+        id,
+        JSON.stringify({
+          answers: { [id]: "By sea" },
+          annotations: { [id]: { notes: "w".repeat(size) } },
+        }),
+      ),
+      name: TOOL.ask_user,
+      input: {
+        questions: [
+          {
+            question: id,
+            header: "Course",
+            multiSelect: false,
+            options: [{ label: "By sea", description: "Two days" }],
+          },
+        ],
+      },
+    });
+    const turns = [
+      voyage([
+        ...OARS.map((id) => call(id, STOWED)),
+        ask("Pylos first?", 300_000),
+        ask("Ithaca next?", 200_000),
+        ask("Aeolia last?", 50_000),
+      ]),
+    ];
+    for (const when of ["read", "read again"]) {
+      for (const data of await commands.historyFrames({ backend, sessionId: SESSION, turns }))
+        chat.raw(data);
+      chat.send(idle);
+      await frame();
+      const text = chat.text();
+      inOrder(text, ["Pylos first?", "Aeolia last?", "…[1 questions among them]"], when);
+      expect(text, `NOT_HALF_A_QUESTION, ${when}`).not.toContain("Ithaca next?");
+      const [row] = chat.ui.stores.chat
+        .getState()
+        .buffers[SESSION]!.messages.filter((m) => m.toolCalls.length > 1);
+      expect(text, `OMITTED_CALLS, ${when}`).toContain(notice(83 - row!.toolCalls.length));
+      expect(
+        chat.cards().map(([, , answer]) => answer),
+        `WHOLE_ANSWERS, ${when}`,
+      ).toEqual([{ "Pylos first?": "By sea" }, { "Aeolia last?": "By sea" }]);
+      expect(chat.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+    }
+  });
+}
