@@ -15,9 +15,12 @@ export interface RecordedCall {
   name: string;
   input: Record<string, unknown>;
 }
-/** What a reply records, in order. The calls of one entry are of one step. */
+/**
+ * What a reply records, in order. The calls of one entry are of one step, and
+ * of the step they name when Claude saves one step in several places.
+ */
 export type RecordedStep =
-  | { calls: RecordedCall[] }
+  | { calls: RecordedCall[]; step?: string }
   | { result: string; output: string; isError?: boolean }
   | { text: string };
 export interface RecordedTurn {
@@ -49,7 +52,7 @@ function claudeLines(turns: RecordedTurn[], cwd: string): object[] {
       // Claude saves each block of a step on a line of its own.
       if ("calls" in step)
         for (const call of step.calls)
-          save("assistant", [{ type: "tool_use", ...call }], `${turnId}-${i}`);
+          save("assistant", [{ type: "tool_use", ...call }], `${turnId}-${step.step ?? i}`);
       else if ("text" in step)
         save("assistant", [{ type: "text", text: step.text }], `${turnId}-${i}`);
       else {

@@ -124,6 +124,66 @@ const CASES: [name: string, turns: RecordedTurn[], results: (string | null)[][]]
     turns([ask("sail", "sail"), got("sail", PYLOS), got("sail", ITHACA)]),
     [[PYLOS, ITHACA]],
   ],
+  // A result is of the latest step that made the call, in the order of its calls.
+  [
+    "an earlier step of the turn has no result",
+    turns([ask("sail"), ask("sail"), got("sail", PYLOS), { text: "Row on." }]),
+    [[null, PYLOS]],
+  ],
+  [
+    "the last step of the turn has no result",
+    turns([ask("sail"), got("sail", PYLOS), ask("sail")]),
+    [[PYLOS, null]],
+  ],
+  [
+    "the steps around an answered one have no result",
+    turns([ask("sail"), { text: "Row on." }, ask("sail"), got("sail", PYLOS), ask("sail")]),
+    [[null, PYLOS, null]],
+  ],
+  [
+    "a step that uses the ID twice follows one with no result",
+    turns([ask("sail"), ask("sail", "sail"), got("sail", PYLOS), got("sail", ITHACA)]),
+    [[null, PYLOS, ITHACA]],
+  ],
+  [
+    "two steps share one ID of several",
+    turns([
+      ask("mast", "sail"),
+      got("mast", "Dismissed"),
+      ask("sail", "oar"),
+      got("oar", ITHACA),
+      got("sail", PYLOS),
+    ]),
+    [["Dismissed", null, PYLOS, ITHACA]],
+  ],
+  [
+    "a step with no result comes before each kind of result",
+    turns(
+      [ask("sail"), ask("sail"), got("sail", "")],
+      [ask("sail"), ask("sail"), got("sail", "Dismissed")],
+      [ask("sail"), ask("sail"), got("sail", JSON.stringify(ASK_DEFERRED_PAYLOAD))],
+      [ask("sail"), ask("sail"), got("sail", "No wind", true)],
+    ),
+    [
+      [null, ""],
+      [null, "Dismissed"],
+      [null, JSON.stringify(ASK_DEFERRED_PAYLOAD)],
+      [null, "error: No wind"],
+    ],
+  ],
+  [
+    "two steps use the ID and the result is saved below the next prompt",
+    turns([ask("sail"), ask("sail")], [got("sail", PYLOS), { text: "Row on." }]),
+    [[null, PYLOS], []],
+  ],
+  [
+    "the later of two steps is answered and a result without a call follows the next prompt",
+    turns(
+      [ask("sail"), ask("sail"), got("sail", PYLOS)],
+      [got("sail", ITHACA), { text: "Row on." }],
+    ),
+    [[null, PYLOS], []],
+  ],
   // A result of a chat where no ID comes back is found as before.
   [
     "the results of one step come in another order",
@@ -146,15 +206,16 @@ const CASES: [name: string, turns: RecordedTurn[], results: (string | null)[][]]
 for (const backend of ["claude", "pi"] satisfies RecordedBackend[]) {
   for (const [name, chat, results] of CASES)
     test(`#6960 each turn keeps its own results when ${name}, ${backend}`, async () => {
-      const rows = await readRecorded(backend, chat);
-      expect(resultsOf(rows), "READ").toEqual(results);
-      for (const when of ["first", "again"])
+      for (const when of ["first", "again"]) {
+        const rows = await readRecorded(backend, chat);
+        expect(resultsOf(rows), `READ, ${when}`).toEqual(results);
         expect(resultsOf(sent(rows)), `SENT, ${when}`).toEqual(results);
-      for (const row of rows)
-        expect(
-          (row.parts ?? []).flatMap((part) => (part.kind === "tool" ? [part.toolIndex] : [])),
-          "PARTS",
-        ).toEqual(row.toolCalls.map((_, i) => i));
+        for (const row of rows)
+          expect(
+            (row.parts ?? []).flatMap((part) => (part.kind === "tool" ? [part.toolIndex] : [])),
+            "PARTS",
+          ).toEqual(row.toolCalls.map((_, i) => i));
+      }
     });
 
   test(`#6960 two chats with the same call ID keep their own results, ${backend}`, async () => {
@@ -193,3 +254,19 @@ for (const backend of ["claude", "pi"] satisfies RecordedBackend[]) {
     ).toEqual([ITHACA]);
   });
 }
+
+// Claude can save the result of one call between two others of the same step.
+test("#6960 one step keeps its results in order when a result is saved between its calls, claude", async () => {
+  const rows = await readRecorded(
+    "claude",
+    turns([
+      { ...ask("sail"), step: "set-out" },
+      { ...ask("mast", "sail"), step: "row" },
+      got("mast", "Dismissed"),
+      { ...ask("sail"), step: "row" },
+      got("sail", PYLOS),
+      got("sail", ITHACA),
+    ]),
+  );
+  expect(resultsOf(sent(rows))).toEqual([[null, "Dismissed", PYLOS, ITHACA]]);
+});

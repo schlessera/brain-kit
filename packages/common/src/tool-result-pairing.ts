@@ -1,8 +1,9 @@
 /**
  * Pairs the tool results of a recorded chat with its calls, in recorded order.
  *
- * A call ID can come back in a later turn. A result then belongs to the latest
- * turn that made the call, never to the saved reply of an earlier one (#6960).
+ * A call ID can come back in a later turn, or in a later step of one turn. A
+ * result then belongs to the latest step that made the call, never to an
+ * earlier one that has no result (#6960).
  *
  * Shared by the backends' history readers through
  * `@schlessera/brain-common/internal/tool-result-pairing`, with no
@@ -16,21 +17,25 @@ export interface ToolResult {
 export interface ToolResultPairing<Call extends Partial<ToolResult>> {
   /** A prompt starts the next turn. */
   prompt(): void;
-  call(id: unknown, call: Call): void;
+  /** `step` is the same value for all calls of one model response. */
+  call(id: unknown, call: Call, step: unknown): void;
   /** Writes `result` to the call it belongs to. One that belongs to none is left out. */
   result(id: unknown, result: ToolResult): void;
 }
 
 export function pairToolResults<Call extends Partial<ToolResult>>(): ToolResultPairing<Call> {
   let turn = 0;
-  /** The calls of each ID in the latest turn that made one. The first `answered` have a result. */
-  const latest = new Map<unknown, { turn: number; calls: Call[]; answered: number }>();
+  /** The calls of each ID in the latest step that made one. The first `answered` have a result. */
+  const latest = new Map<
+    unknown,
+    { turn: number; step: unknown; calls: Call[]; answered: number }
+  >();
   return {
     prompt: () => void turn++,
-    call(id, call) {
+    call(id, call, step) {
       const made = latest.get(id);
-      if (made?.turn === turn) made.calls.push(call);
-      else latest.set(id, { turn, calls: [call], answered: 0 });
+      if (made?.turn === turn && made.step === step) made.calls.push(call);
+      else latest.set(id, { turn, step, calls: [call], answered: 0 });
     },
     result(id, { output, isError }) {
       const made = latest.get(id);

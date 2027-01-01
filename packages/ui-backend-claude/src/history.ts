@@ -253,6 +253,8 @@ export async function buildSessionHistory(
       let text = "";
       let thinking = "";
       const toolCalls: SessionHistoryMessage["toolCalls"] = [];
+      // Claude saves the blocks of one step as entries that share the message's ID.
+      const step = (entry as { message?: { id?: unknown } }).message?.id ?? entry;
       // Chronological segments: blocks arrive in true order within each
       // assistant entry (thinking/text/tool_use interleaved).
       const parts: MessagePart[] = [];
@@ -288,7 +290,7 @@ export async function buildSessionHistory(
           };
           parts.push({ kind: "tool", toolIndex: toolCalls.length });
           toolCalls.push(call);
-          results.call(block.id, call);
+          results.call(block.id, call, step);
         }
       }
 

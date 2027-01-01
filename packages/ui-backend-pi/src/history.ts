@@ -337,7 +337,7 @@ function normalizeAssistant(
       };
       const toolIndex = toolCalls.length;
       toolCalls.push(entry);
-      results.call(call.id, entry);
+      results.call(call.id, entry, msg);
       parts.push({ kind: "tool", toolIndex });
     }
   }
