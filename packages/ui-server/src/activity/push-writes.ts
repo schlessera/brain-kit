@@ -2,6 +2,12 @@
 import { createECDH } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const vapidKeysRow = rowShape("VAPID key", {
+  publicKey: text,
+  privateKey: text,
+});
 
 /** Generates a P-256 VAPID keypair in web-push's base64url format without loading web-push in write workers. */
 function generateVapidKeys(): { publicKey: string; privateKey: string } {
@@ -24,11 +30,13 @@ type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } }
 
 export function setup(db: Database) {
   const readKeys = () =>
-    db
-      .query(
-        "SELECT public_key AS publicKey, private_key AS privateKey FROM vapid_keys WHERE id = 1",
-      )
-      .get() as { publicKey: string; privateKey: string } | null;
+    vapidKeysRow.maybe(
+      db
+        .query(
+          "SELECT public_key AS publicKey, private_key AS privateKey FROM vapid_keys WHERE id = 1",
+        )
+        .get(),
+    );
   return {
     vapid() {
       const row = readKeys();

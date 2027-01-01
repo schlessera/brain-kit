@@ -4,6 +4,26 @@
  * `silentEdits` (hygiene.ts), the one query hygiene shares.
  */
 import type { Database } from "bun:sqlite";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const focusLinkedDocumentRow = rowShape<FocusLinkedDocument>("focus linked document", {
+  path: text,
+  title: text,
+  type: text,
+  updated: text,
+  summary: nullable(text),
+});
+const deadlineRow = rowShape<DeadlineRow>("deadline", {
+  deadline: text,
+  path: text,
+  title: text,
+  summary: nullable(text),
+});
+const overdueReviewRow = rowShape<OverdueReviewRow>("overdue review", {
+  next_review: text,
+  path: text,
+  title: text,
+});
 
 /** A document the focus document links to. */
 interface FocusLinkedDocument {
@@ -16,15 +36,17 @@ interface FocusLinkedDocument {
 
 /** Every indexed document `path` wiki-links to, most recently updated first. */
 export function focusLinkedDocuments(db: Database, path: string): FocusLinkedDocument[] {
-  return db
-    .prepare(
-      `SELECT d.path, d.title, d.type, d.updated, d.summary
+  return focusLinkedDocumentRow.all(
+    db
+      .prepare(
+        `SELECT d.path, d.title, d.type, d.updated, d.summary
        FROM links l
        JOIN documents d ON d.id = l.target_id
        WHERE l.source_id = (SELECT id FROM documents WHERE path = ?)
        ORDER BY d.updated DESC`,
-    )
-    .all(path) as FocusLinkedDocument[];
+      )
+      .all(path),
+  );
 }
 
 /** A non-archived document with a deadline. */
@@ -37,13 +59,15 @@ interface DeadlineRow {
 
 /** Non-archived documents whose deadline falls in `from`..`to` (inclusive), soonest first. */
 export function upcomingDeadlines(db: Database, from: string, to: string): DeadlineRow[] {
-  return db
-    .prepare(
-      `SELECT deadline, path, title, summary FROM documents
+  return deadlineRow.all(
+    db
+      .prepare(
+        `SELECT deadline, path, title, summary FROM documents
        WHERE deadline >= ? AND deadline <= ? AND status != 'archived'
        ORDER BY deadline ASC`,
-    )
-    .all(from, to) as DeadlineRow[];
+      )
+      .all(from, to),
+  );
 }
 
 /** A non-archived document whose `next_review` has passed. */
@@ -55,11 +79,13 @@ interface OverdueReviewRow {
 
 /** Non-archived documents whose `next_review` is before `today`, longest overdue first. */
 export function overdueReviewRows(db: Database, today: string): OverdueReviewRow[] {
-  return db
-    .prepare(
-      `SELECT next_review, path, title FROM documents
+  return overdueReviewRow.all(
+    db
+      .prepare(
+        `SELECT next_review, path, title FROM documents
        WHERE next_review IS NOT NULL AND next_review < ? AND status != 'archived'
        ORDER BY next_review ASC`,
-    )
-    .all(today) as OverdueReviewRow[];
+      )
+      .all(today),
+  );
 }

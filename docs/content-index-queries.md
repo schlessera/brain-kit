@@ -286,7 +286,7 @@ outside this read API.
 | --- | --- | --- |
 | `missing_index` | `brain.db` does not exist. No file is created. | false |
 | `incompatible_index` | Missing/malformed version, unsupported old/new version, or requested derived feature predates graph support. | false |
-| `corrupt_index` | Non-SQLite/corrupt file, required structure absent, or structural SQL failure. | false |
+| `corrupt_index` | Non-SQLite/corrupt file, required structure absent, structural SQL failure, or an [invalid stored value](#invalid-stored-values) in a column the operation checks. | false |
 | `busy_index` | Native busy/locked wait exhausted. No automatic retry. | true |
 | `unavailable_index` | Other I/O/open/connection failure, including a directory at the index path. | false |
 | `not_computed` | Compatible derived graph feature has no computation provenance. | false |
@@ -304,6 +304,25 @@ failures become sanitized thrown tool errors, with rebuild/retry instructions
 where applicable. Its search, document parts and context briefing go through
 the `brain` CLI and `brain mcp`, and its writes through the server's
 application route; none of them opens a native handle.
+
+### Invalid stored values
+
+An operation checks the storage type of the columns it takes from the rows its
+queries return. It fails with `corrupt_index` when one holds a blob instead of
+text or a number, text instead of a number, or NULL in a column that must have
+a value. A failed operation returns no partial result.
+
+This is not a check of the whole index. It does not cover a column the
+operation does not read, a value used only to filter, join or sort, a value SQL
+computes from others (such as a count or the joined `tags`), or a wrong value
+of the right type. An operation can therefore succeed on an index where another
+fails. `brain index --force` rebuilds the index.
+
+NULL is not damage in a column that may be empty. For example, a listed
+document's `status` and `relevance` are returned as `null`.
+
+The version is checked before the other metadata. A missing or malformed
+`schema_version`, including one stored as a blob, is `incompatible_index`.
 
 ## Migrate a direct reader
 

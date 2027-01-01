@@ -21,6 +21,7 @@
  *   re-applies an effect.
  */
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
@@ -34,11 +35,30 @@ import { hygieneMediaPlanSchema } from "@schlessera/brain-ui-sdk/schemas";
 import { BRAIN_LOCK_KEY, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
 import { z } from "zod";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import type { TurnJournal } from "../brain/turn-journal.js";
 import { journalCheck, journalStatement, JournalStatementRefused } from "../brain/journal-store.js";
 import { processAlive, SELF } from "../brain/process-identity.js";
 import type { WriterGate } from "../brain/writer-gate.js";
 import { restoreJournalPath } from "../brain/revert-files.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const mediaEffectRow = rowShape<Row>("media effect", {
+  id: text,
+  principal_id: text,
+  finding_id: text,
+  fingerprint: text,
+  action: text,
+  source_id: nullable(text),
+  journal_turn_id: text,
+  state: text,
+  pid: number,
+  pid_start: text,
+  requested_at: number,
+  plan: text,
+  versions: text,
+  receipt: text,
+});
 
 type PlanFile = HygieneMediaPlan["files"][number];
 type Row = {
@@ -144,14 +164,18 @@ export function createMediaEffects(
     cli(args: string[]): Promise<unknown>;
     authorized(principalId: string): boolean;
     now?: () => number;
+    log?: Pick<Logger, "emit">;
   },
 ) {
   const { brainPath: brain, journal } = options;
+  const skipped = skippedRows(options.log);
   const now = options.now ?? Date.now;
   const runningHere = new Set<string>();
   // Reads use the UI connection the journal file is attached to; every write is an accounted journal write.
   const rowOf = (id: string) =>
-    db.query("SELECT * FROM turn_journal_media_operations WHERE id=?").get(id) as Row | null;
+    mediaEffectRow.maybe(
+      db.query("SELECT * FROM turn_journal_media_operations WHERE id=?").get(id),
+    );
   const save = async (
     row: Row,
     state: string,
@@ -692,58 +716,66 @@ export function createMediaEffects(
    * the same per-file rule. Each runs once, under the writer gate.
    */
   async function recover(): Promise<void> {
-    const rows = db
-      .query(
-        `SELECT * FROM turn_journal_media_operations WHERE state IN (${ACTIVE.map((s) => `'${s}'`).join(",")}) ORDER BY requested_at,rowid`,
-      )
-      .all() as Row[];
+    const rows = mediaEffectRow.readable(
+      db
+        .query(
+          `SELECT * FROM turn_journal_media_operations WHERE state IN (${ACTIVE.map((s) => `'${s}'`).join(",")}) ORDER BY requested_at,rowid`,
+        )
+        .all(),
+      skipped,
+    );
     for (const row of rows) {
-      if (
-        runningHere.has(row.id) ||
-        (processAlive(row.pid, row.pid_start) &&
-          !(row.pid === SELF.pid && row.pid_start === SELF.start))
-      )
-        continue;
-      const plan = hygieneMediaPlanSchema.parse(JSON.parse(row.plan));
-      let receipt: HygieneMediaReceipt;
-      if (row.state === "capturing") {
-        receipt = {
-          journalId: row.id,
-          action: plan.action,
-          outcome: "refused",
-          reason: "interrupted-before-effect",
-          files: plan.files.map((f) => ({ path: f.path, state: "unchanged" as const })),
-          undo: { available: false, reason: "no-confirmed-effect" },
-        };
-      } else {
-        const source = row.source_id ? rowOf(row.source_id) : null;
-        receipt = await exclusive(`media-recover:${row.id}`, async () => {
-          const files = await restore(
-            plan.files,
-            JSON.parse((source ?? row).versions),
-            (source ?? row).journal_turn_id,
-          );
-          const clean = files.every((f) => ["restored", "unchanged"].includes(f.state));
-          // A copy's kept entry goes with it, whether an Undo or an apply was interrupted.
-          const kept =
-            clean && plan.action === "keep-copy" ? await releaseKept(source ?? row) : null;
-          return {
+      try {
+        if (
+          runningHere.has(row.id) ||
+          (processAlive(row.pid, row.pid_start) &&
+            !(row.pid === SELF.pid && row.pid_start === SELF.start))
+        )
+          continue;
+        const plan = hygieneMediaPlanSchema.parse(JSON.parse(row.plan));
+        let receipt: HygieneMediaReceipt;
+        if (row.state === "capturing") {
+          receipt = {
             journalId: row.id,
             action: plan.action,
-            outcome: clean && !kept ? (row.source_id ? "undone" : "compensated") : "partial",
-            reason: kept ?? "interrupted",
-            files,
+            outcome: "refused",
+            reason: "interrupted-before-effect",
+            files: plan.files.map((f) => ({ path: f.path, state: "unchanged" as const })),
             undo: { available: false, reason: "no-confirmed-effect" },
           };
-        });
-        if (source && ["undone", "partial"].includes(receipt.outcome))
-          await save(
-            source,
-            receipt.outcome === "undone" ? "undone" : "undo-partial",
-            JSON.parse(source.receipt),
-          );
+        } else {
+          const source = row.source_id ? rowOf(row.source_id) : null;
+          receipt = await exclusive(`media-recover:${row.id}`, async () => {
+            const files = await restore(
+              plan.files,
+              JSON.parse((source ?? row).versions),
+              (source ?? row).journal_turn_id,
+            );
+            const clean = files.every((f) => ["restored", "unchanged"].includes(f.state));
+            // A copy's kept entry goes with it, whether an Undo or an apply was interrupted.
+            const kept =
+              clean && plan.action === "keep-copy" ? await releaseKept(source ?? row) : null;
+            return {
+              journalId: row.id,
+              action: plan.action,
+              outcome: clean && !kept ? (row.source_id ? "undone" : "compensated") : "partial",
+              reason: kept ?? "interrupted",
+              files,
+              undo: { available: false, reason: "no-confirmed-effect" },
+            };
+          });
+          if (source && ["undone", "partial"].includes(receipt.outcome))
+            await save(
+              source,
+              receipt.outcome === "undone" ? "undone" : "undo-partial",
+              JSON.parse(source.receipt),
+            );
+        }
+        await save(row, receipt.outcome, receipt);
+      } catch (error) {
+        // Still journaled as interrupted, so media changes stay refused; the next start's recovery reads it again.
+        leaveOut(error, skipped);
       }
-      await save(row, receipt.outcome, receipt);
     }
   }
   return {
