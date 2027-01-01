@@ -4,6 +4,9 @@ import type {
   ActivityTurnOpenSubPhase,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { lifecycleTiming } from "./turn-lifecycle.js";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const lifecycleRecordRow = rowShape("turn lifecycle", { record: text });
 
 interface Samples {
   values: number[];
@@ -164,8 +167,9 @@ export function turnTimingSummary(
   outcome?: string,
 ) {
   // Select a bounded indexed window before decoding records or resolving their origin.
-  const rows = db
-    .query(`WITH recent AS MATERIALIZED (
+  const rows = lifecycleRecordRow.all(
+    db
+      .query(`WITH recent AS MATERIALIZED (
       SELECT record FROM activity_turn_lifecycles WHERE accepted_at >= ? AND accepted_at < ?
       ORDER BY accepted_at DESC, turn_id LIMIT ?)
     SELECT record FROM recent WHERE (? IS NULL OR json_extract(record,'$.outcome') = ?)
@@ -173,15 +177,8 @@ export function turnTimingSummary(
       (SELECT origin FROM activity_run_rollups WHERE run_id=json_extract(record,'$.backendRunId')),
       (SELECT origin FROM activity_spans WHERE run_id=json_extract(record,'$.backendRunId') AND parent_span_id IS NULL LIMIT 1),
       'unknown'))`)
-    .all(
-      since,
-      before,
-      limit,
-      outcome ?? null,
-      outcome ?? null,
-      origin ?? null,
-      origin ?? null,
-    ) as { record: string }[];
+      .all(since, before, limit, outcome ?? null, outcome ?? null, origin ?? null, origin ?? null),
+  );
   const groups = new Map<string, Lifecycle[]>(),
     vocabulary = new Map<string, { phase: string; name: string }>();
   for (const row of rows) {

@@ -59,7 +59,10 @@ export const indexCommand: CoreCommand = {
       throw new UsageError("--compact runs alone; run the index separately");
     }
 
-    const db = openDatabase(cli.brain.dbPath, { embeddingDimensions: dims });
+    const db = openDatabase(cli.brain.dbPath, {
+      embeddingDimensions: dims,
+      rebuild: flags.force === true,
+    });
     try {
       if (typeof forget === "string") {
         const forgotten = await forgetCachedEnrichment(db, cli.brain.root, forget);

@@ -14,7 +14,7 @@ export interface GraphNodeRecord {
   path: string;
   title: string;
   type: string;
-  status: string;
+  status: string | null;
   updated: string;
 }
 

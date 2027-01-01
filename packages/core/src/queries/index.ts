@@ -29,6 +29,25 @@ import {
 } from "./graph.js";
 import { vocabulary, EXTRACTOR_VERSION } from "./vocabulary.js";
 import { linkWalk } from "./links.js";
+import {
+  nullable,
+  rowShape,
+  text as textColumn,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const listedDocumentRow = rowShape<ListedDocument>("listed document", {
+  path: textColumn,
+  title: textColumn,
+  type: textColumn,
+  relevance: nullable(textColumn),
+  status: nullable(textColumn),
+  tags: nullable(textColumn),
+});
+const documentCandidateRow = rowShape<DocumentCandidate>("document candidate", {
+  path: textColumn,
+  updated: nullable(textColumn),
+});
+const sourceRow = rowShape("link source", { path: textColumn, indexedAt: textColumn });
 export type * from "./types.js";
 export type { ContentIndexQueries } from "./bound.js";
 
@@ -211,14 +230,16 @@ export function listIndexDocuments(
         );
         params.push(opts.tag);
       }
-      return db
-        .query<
-          ListedDocument,
-          (string | number)[]
-        >(`SELECT d.path, d.title, d.type, d.relevance, d.status,
+      return listedDocumentRow.all(
+        db
+          .query<
+            unknown,
+            (string | number)[]
+          >(`SELECT d.path, d.title, d.type, d.relevance, d.status,
     (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tags
     FROM documents d WHERE ${filters.join(" AND ") || "1=1"} ORDER BY d.updated DESC LIMIT ?`)
-        .all(...params, Math.min(100, Math.max(1, opts.limit ?? 20)));
+          .all(...params, Math.min(100, Math.max(1, opts.limit ?? 20))),
+      );
     },
   );
 }
@@ -325,11 +346,13 @@ export function findIndexDocuments(
         filters.push("substr(path, -length(?)) = ?");
         params.push(opts.pathSuffix, opts.pathSuffix);
       }
-      return db
-        .query<DocumentCandidate, string[]>(
-          `SELECT path, updated FROM documents WHERE ${filters.join(" AND ") || "1=1"} ORDER BY path`,
-        )
-        .all(...params);
+      return documentCandidateRow.all(
+        db
+          .query<unknown, string[]>(
+            `SELECT path, updated FROM documents WHERE ${filters.join(" AND ") || "1=1"} ORDER BY path`,
+          )
+          .all(...params),
+      );
     },
   );
 }
@@ -349,12 +372,14 @@ export function readStorageReferences(
       path = relativePath(opts.path);
     },
     (db) => {
-      const rows = db
-        .query(`SELECT DISTINCT source.path AS path, source.indexed_at AS indexedAt
+      const rows = sourceRow.all(
+        db
+          .query(`SELECT DISTINCT source.path AS path, source.indexed_at AS indexedAt
       FROM links JOIN documents source ON source.id=links.source_id
       JOIN documents target ON target.id=links.target_id
       WHERE target.path=? ORDER BY source.path LIMIT 201`)
-        .all(path) as Array<{ path: string; indexedAt: string }>;
+          .all(path),
+      );
       return { sources: rows.slice(0, 200), truncated: rows.length > 200 };
     },
   );

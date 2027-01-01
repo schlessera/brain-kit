@@ -8,6 +8,9 @@
  * it stems nothing useful and can conflate unrelated words.
  */
 import type { Database } from "bun:sqlite";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const tableRow = rowShape("table definition", { sql: text });
 
 export type SearchLanguage = "english" | "none";
 
@@ -33,9 +36,9 @@ export function builtFtsTokenizer(
   db: Database,
   table: "documents_fts" | "chunks_fts" = "documents_fts",
 ): string | null {
-  const row = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?")
-    .get(table) as { sql: string } | null;
+  const row = tableRow.maybe(
+    db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
+  );
   if (!row) return null;
   return row.sql.match(/tokenize\s*=\s*'([^']*)'/i)?.[1] ?? "unicode61";
 }

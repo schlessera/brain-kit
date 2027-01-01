@@ -90,6 +90,81 @@ describe("getHistory normalization", () => {
     ).resolves.toBeDefined();
   });
 
+  describe("a transcript whose shape changed upstream (#1370)", () => {
+    const read = async (transcript: unknown[]) => {
+      const logged: string[] = [];
+      const history = createHistory({
+        brainPath: brain,
+        getSessionMessagesFn: messagesFn(transcript as SessionMessage[]),
+        log: (level, message, attrs) =>
+          logged.push(`${level} ${String(attrs?.["session.id"])}: ${message}`),
+      });
+      return { replayed: await history.getHistory("sess"), logged };
+    };
+    const kept = entry("assistant", [{ type: "text", text: "West." }]);
+    const keptMessage = {
+      role: "assistant" as const,
+      content: "West.",
+      toolCalls: [],
+      parts: [{ kind: "text" as const, text: "West." }],
+    };
+
+    test("a renamed field is logged once per read and the rest of the chat replays", async () => {
+      const { replayed, logged } = await read([
+        { ...entry("user", []), message: { body: "Which way to Ithaca?" } },
+        { ...entry("user", []), message: { body: "Past the Sirens?" } },
+        entry("assistant", [
+          { type: "text", words: "By the Sirens' rock." },
+          { type: "tool_use", id: "oar", tool: "Read", input: {} },
+        ]),
+        kept,
+      ]);
+      expect(logged, "RENAMED_FIELDS_ARE_REPORTED").toEqual([
+        "warn sess: chat history left out transcript content it cannot read: " +
+          'malformed "user" entry (2), malformed "text" block (1), malformed "tool_use" block (1)',
+      ]);
+      // Transcript text never reaches the log.
+      expect(logged.join()).not.toMatch(/Ithaca|Sirens/);
+      expect(replayed).toEqual([keptMessage]);
+    });
+
+    test("an unknown entry kind is skipped and logged, without repeating text found in its place", async () => {
+      const { replayed, logged } = await read([
+        entry("summary", "The voyage so far"),
+        entry("The voyage so far", []),
+        null,
+        kept,
+      ]);
+      expect(replayed).toEqual([keptMessage]);
+      expect(logged, "UNKNOWN_KINDS_ARE_REPORTED").toEqual([
+        "warn sess: chat history left out transcript content it cannot read: " +
+          'unknown "summary" entry (1), unknown unnamed entry (2)',
+      ]);
+    });
+
+    test("fields and block kinds history does not read are no reason to log", async () => {
+      const { replayed, logged } = await read([
+        entry("system", undefined),
+        {
+          ...entry("assistant", [
+            { type: "redacted_thinking", data: "opaque" },
+            { type: "text", text: "West.", citations: null },
+          ]),
+          added: true,
+        },
+      ]);
+      expect(replayed).toEqual([keptMessage]);
+      expect(logged).toEqual([]);
+    });
+
+    test("an entry without a uuid still shows its text", async () => {
+      const { uuid: _uuid, ...unnamed } = entry("user", "Which way home?");
+      const { replayed, logged } = await read([unnamed]);
+      expect(replayed).toEqual([{ role: "user", content: "Which way home?", toolCalls: [] }]);
+      expect(logged).toEqual([]);
+    });
+  });
+
   test("a tool result of several text blocks replays with the separator it had live", async () => {
     // Live and replay join the same blocks the same way (#4720).
     const blocks = [

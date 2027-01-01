@@ -1,4 +1,8 @@
 import type { Database } from "bun:sqlite";
+import { number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const titleRow = rowShape("document title", { id: number, title: text });
+const documentTagRow = rowShape("document tag", { documentId: number, name: text });
 
 /** Number of terms kept per community. */
 const TOP_TERMS = 5;
@@ -130,18 +134,20 @@ export function buildTermIndex(db: Database): TermIndex {
   const byDoc = new Map<number, string[]>();
   const documentFrequency = new Map<string, number>();
 
-  const docs = db
-    .prepare("SELECT id, title FROM documents WHERE asset_type = 'markdown' ORDER BY id")
-    .all() as { id: number; title: string }[];
+  const docs = titleRow.all(
+    db.prepare("SELECT id, title FROM documents WHERE asset_type = 'markdown' ORDER BY id").all(),
+  );
 
-  const tagRows = db
-    .prepare(
-      `SELECT dt.document_id AS documentId, t.name AS name
+  const tagRows = documentTagRow.all(
+    db
+      .prepare(
+        `SELECT dt.document_id AS documentId, t.name AS name
        FROM document_tags dt
        JOIN tags t ON t.id = dt.tag_id
        ORDER BY dt.document_id, t.name`,
-    )
-    .all() as { documentId: number; name: string }[];
+      )
+      .all(),
+  );
 
   const tagsByDoc = new Map<number, string[]>();
   for (const row of tagRows) {

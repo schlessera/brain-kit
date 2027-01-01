@@ -6,7 +6,8 @@ import { sameAccount } from "../middleware/account-partition.js";
 import type { Principal } from "../db/principals.js";
 import {
   activityViewer,
-  runPrincipalOf,
+  answeredTo,
+  listedTo,
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
@@ -17,6 +18,7 @@ import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
 import { hostContext } from "../activity/host-context.js";
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 import {
   ACTIVITY_COMPUTE_CAPABILITY,
   isFailureOutcome,
@@ -36,7 +38,9 @@ import { COMPUTE_RUN_PREFIX, toWireEvent, toWireRollup, toWireSpan } from "../ac
 import type { ActivityNotifier } from "../activity/notify.js";
 import { noticeClientId } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
+import { runRollupRow, spanOutcome } from "../activity/rollup-helpers.js";
 import type { AppEnv } from "../app-env.js";
+import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
 import { digestDismissedAt, latestActivityDigest } from "../activity/digest.js";
 import { createSettingsWrites, type SettingsWrites } from "../db/settings-writes.js";
 import { getSetting } from "../db/settings.js";
@@ -103,6 +107,7 @@ export function createActivityRoutes(deps: {
 }): Hono<AppEnv> {
   const { db, store, notifier, actionNotices, hostOwner } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
+  const skipped = skippedRows(deps.log);
   /** `requireOwner`'s answer, over the host's owner rule; one that cannot be read refuses too (#5972). */
   const ownerOnly = requireHostOwner(hostOwner, deps.log);
 
@@ -114,15 +119,15 @@ export function createActivityRoutes(deps: {
   ): ActivityRunDetail | undefined {
     // A run this reader does not see never existed for it (#5933). Its
     // rows are its root's principal's, its lifecycle its turn's.
-
-    const runShown = viewer.sees(runPrincipalOf(store, runId));
-    const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
+    const shown = (id: string) => answeredTo(viewer, store, id, skipped, deps.log);
+    const runShown = shown(runId);
+    const lifecycleShown = shown(`lifecycle:${runId}`);
     if (!runShown && !lifecycleShown) return undefined;
     const snapshot = runShown ? store.snapshotRun(runId) : null;
     const row = runShown
-      ? (db
-          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-          .get(runId) as RunRollupDbRow | null)
+      ? runRollupRow.maybe(
+          db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(runId),
+        )
       : null;
     const lifecycleSnapshot = lifecycleShown ? store.lifecycleSnapshot?.(runId) : undefined;
     const scoped =
@@ -331,10 +336,16 @@ export function createActivityRoutes(deps: {
         // A summary's lifecycle is its turn's, shown only to whom that turn's
         // own principal allows, as the run read decides it (#5933): a run this
         // reader sees may carry another account's lifecycle.
-        const lifecycleOf = (runId: string) =>
-          viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`))
-            ? (store.lifecycle(runId) ?? undefined)
-            : undefined;
+        // A damaged one is reported and takes only itself from its summary.
+        const lifecycleOf = (runId: string) => {
+          if (!listedTo(viewer, store, `lifecycle:${runId}`, skipped)) return undefined;
+          try {
+            return store.lifecycle(runId) ?? undefined;
+          } catch (error) {
+            leaveOut(error, skipped, { "run.id": runId });
+            return undefined;
+          }
+        };
 
         // Live first (open roots), then history from rollups. Rollups exist
         // for every finished run (terminal writes upsert them), so one table
@@ -342,7 +353,7 @@ export function createActivityRoutes(deps: {
         // the runs this reader sees, before its limit (#5933).
         const live: ActivityRunSummary[] = store
           .openRootSpans()
-          .filter((s) => viewer.sees(runPrincipalOf(store, s.runId)))
+          .filter((s) => listedTo(viewer, store, s.runId, skipped))
           .filter((s) => !origin || s.origin === origin)
           .filter((s) => compute || s.origin !== "compute")
           .filter((s) => !job || s.jobName === job)
@@ -393,13 +404,18 @@ export function createActivityRoutes(deps: {
           filters.push(`run_id NOT IN (${live.map(() => "?").join(", ")})`);
           params.push(...live.map((r) => r.runId));
         }
-        const history: ActivityRunSummary[] = (
-          db
-            .query(
-              `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
-               ORDER BY started_at DESC LIMIT ?`,
-            )
-            .all(...(params as never[]), limit) as RunRollupDbRow[]
+        const history: ActivityRunSummary[] = readablePage(
+          db,
+          runRollupRow,
+          limit,
+          skipped,
+          (size, offset) =>
+            db
+              .query(
+                `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
+               ORDER BY started_at DESC, rowid LIMIT ? OFFSET ?`,
+              )
+              .all(...(params as never[]), size, offset),
         )
           .map(rowToRunRollup)
           // The wire mapping (explicit-null vs omit) lives in toWireRollup;
@@ -416,7 +432,7 @@ export function createActivityRoutes(deps: {
         // Lifecycles are checked again, as a store that ignores `visible` returns them.
         const lifecycles = store
           .lifecycles(session, limit, visiblePrincipals(viewer, store, "lifecycles"))
-          .filter((record) => viewer.sees(runPrincipalOf(store, record.lifecycleId)));
+          .filter((record) => listedTo(viewer, store, record.lifecycleId, skipped));
         if (c.req.query("include") === "spans") {
           const ids = history.filter((run) => !run.detailPruned).map((run) => run.runId);
           const { values, omitted } = readBatch(ids, (runId) => {
@@ -475,18 +491,23 @@ export function createActivityRoutes(deps: {
         const viewer = viewerOf(db, c.get("principal"), hostOwner);
         const visible = visibleRows(
           ROLLUP_ROW_PRINCIPAL,
-          visiblePrincipals(viewer, store, "rollups"),
+          visiblePrincipals(viewer, store, "rollups", since),
         );
 
         // Job/session aggregates group SQL-side; the per-day fold stays in
         // JS because only Intl knows the configured timezone's day boundary.
-        const rows = db
-          .query(
-            `SELECT started_at, outcome, duration_ms, cost_usd, effective_cost_usd,
-                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
+        // These rows are the ones the groups below sum, so checking them here
+        // refuses a damaged figure for every aggregate.
+        const rows = rollupDayRow.all(
+          db
+            .query(
+              `SELECT started_at, outcome, duration_ms, cost_usd, effective_cost_usd,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    job_name, session_id
              FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`,
-          )
-          .all(since, ...visible.params) as RollupDayRow[];
+            )
+            .all(since, ...visible.params),
+        );
         const byDay = new Map<string, ActivityAggregate>();
         for (const r of rows) {
           add(byDay, dayOf(r.started_at), r);
@@ -583,7 +604,22 @@ type RollupDayRow = Pick<
   | "output_tokens"
   | "cache_read_tokens"
   | "cache_creation_tokens"
+  | "job_name"
+  | "session_id"
 >;
+const rollupDayRow = rowShape<RollupDayRow>("run rollup", {
+  started_at: number,
+  outcome: spanOutcome,
+  duration_ms: nullable(number),
+  cost_usd: nullable(number),
+  effective_cost_usd: nullable(number),
+  input_tokens: nullable(number),
+  output_tokens: nullable(number),
+  cache_read_tokens: nullable(number),
+  cache_creation_tokens: nullable(number),
+  job_name: nullable(text),
+  session_id: nullable(text),
+});
 
 function add(map: Map<string, ActivityAggregate>, key: string, r: RollupDayRow): void {
   const a =
