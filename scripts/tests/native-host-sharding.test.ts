@@ -344,6 +344,30 @@ describe("reference pool sharding and receipt merging", () => {
     ).toThrow(/Invalid reference pool loop minors/);
   });
 
+  test("merged pool observations identify their shard even when only core remeasures", () => {
+    const receipts = (attempts: number) => [
+      { kind: "qualified" },
+      { kind: "baseline" },
+      ...Array.from({ length: attempts }, (_, i) => ({
+        kind: "final-observation",
+        attempt: i + 1,
+      })),
+      { kind: "final", attempts },
+      { kind: "passed" },
+    ];
+    const merged = mergeReferencePoolReceipts(receipts(2), receipts(1));
+    expect(merged, "REFERENCE_POOL_SHARD_EVIDENCE").toEqual([
+      { kind: "qualified", shard: "core" },
+      { kind: "baseline", shard: "core" },
+      { kind: "final-observation", attempt: 1, shard: "core" },
+      { kind: "final-observation", attempt: 2, shard: "core" },
+      { kind: "baseline", shard: "extended" },
+      { kind: "final-observation", attempt: 1, shard: "extended" },
+      { kind: "final", attempts: 2, shard: "core" },
+      { kind: "passed", shard: "core" },
+    ]);
+  });
+
   test("merges shard receipts preserving every section receipt without duplicating bookends and fails closed when a shard omits them", () => {
     const merged = mergeReferencePoolReceipts(
       [
