@@ -162,17 +162,27 @@ for (const theme of ["dark", "light"])
       );
       await chooseText();
       const id = current().dataset.hygieneId;
+      const applyButton = page
+        .getByRole("button", { name: "Apply fix", exact: true })
+        .element() as HTMLButtonElement;
+      expect(applyButton.tagName, "Apply fix is a native button").toBe("BUTTON");
       for (const mode of ["stale", "refused", "check_failed"]) {
+        expect(applyButton.isConnected, `Apply fix stays mounted before ${mode}`).toBe(true);
+        expect(applyButton.disabled, `Apply fix is enabled before ${mode}`).toBe(false);
         await set({ mode });
         await apply();
-        const focused = document.activeElement;
         await expect.poll(() => ui!.stores.inbox.getState().inFlight[id!]).toBeUndefined();
-        await settle();
+        await expect
+          .poll(() => applyButton.disabled, { message: `Apply fix re-enables after ${mode}` })
+          .toBe(false);
+        await expect
+          .poll(() => document.activeElement, { message: `Apply fix retains focus after ${mode}` })
+          .toBe(applyButton);
         expect(current()?.dataset.hygieneId, `same pending card after ${mode}`).toBe(id);
+        expect(applyButton.isConnected, `same Apply fix node after ${mode}`).toBe(true);
         expect(host!.textContent, `no next finding after ${mode}`).not.toContain(
           "Another link points",
         );
-        expect(document.activeElement, `focus stays put after ${mode}`).toBe(focused);
         expect(current().textContent).toContain(
           mode === "stale"
             ? "This file changed"
@@ -188,12 +198,77 @@ for (const theme of ["dark", "light"])
         name: `c5-${theme}-${width}-failure.png`,
       });
     });
+    test(`${theme} ${width}: slow held refusal restores Apply focus, and an explicit user focus move is never stolen`, async () => {
+      await scene({}, width, theme);
+      await chooseText();
+      const id = current().dataset.hygieneId!;
+      const applyButton = page
+        .getByRole("button", { name: "Apply fix", exact: true })
+        .element() as HTMLButtonElement;
+      expect(applyButton.tagName, "Apply fix is a native button").toBe("BUTTON");
+
+      // Held refusal: native disabled drops focus while in-flight, and Button
+      // restores focus to the exact same Apply control once the refusal settles.
+      await set({ mode: "hold" });
+      await apply();
+      await expect
+        .poll(() => applyButton.disabled, { message: "Apply fix disables while refusal is held" })
+        .toBe(true);
+      await expect
+        .poll(() => document.activeElement, {
+          message: "native disabled drops focus while held",
+        })
+        .toBe(document.body);
+      await set({ mode: "refused", release: true });
+      await expect.poll(() => ui!.stores.inbox.getState().inFlight[id]).toBeUndefined();
+      await expect
+        .poll(() => applyButton.disabled, { message: "Apply fix re-enables after held refusal" })
+        .toBe(false);
+      await expect
+        .poll(() => document.activeElement, {
+          message: "Apply fix restores focus after held refusal",
+        })
+        .toBe(applyButton);
+      expect(applyButton.isConnected, "same Apply fix node after held refusal").toBe(true);
+      expect(current()?.dataset.hygieneId, "same pending card after held refusal").toBe(id);
+
+      // Explicit user focus move during a held refusal must never be stolen back.
+      const whyButton = page
+        .getByRole("button", { name: "why this one ›", exact: true })
+        .element() as HTMLButtonElement;
+      await set({ mode: "hold" });
+      await apply();
+      await expect
+        .poll(() => applyButton.disabled, {
+          message: "Apply fix disables before user moves focus",
+        })
+        .toBe(true);
+      whyButton.focus();
+      expect(document.activeElement, "user moved focus to why-this-one").toBe(whyButton);
+      await set({ mode: "refused", release: true });
+      await expect.poll(() => ui!.stores.inbox.getState().inFlight[id]).toBeUndefined();
+      await expect
+        .poll(() => applyButton.disabled, {
+          message: "Apply fix re-enables after user-moved held refusal",
+        })
+        .toBe(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(
+        document.activeElement,
+        "Apply fix never steals explicitly moved focus after held refusal",
+      ).toBe(whyButton);
+    });
     test(`${theme} ${width}: confirmed disposition focuses the next title, then Review complete`, async () => {
       await scene({}, width, theme);
       await chooseText();
+      const firstApply = page
+        .getByRole("button", { name: "Apply fix", exact: true })
+        .element() as HTMLButtonElement;
       await apply();
       await expect.poll(() => current()?.textContent).toContain("Another link points");
       await expect.poll(() => document.activeElement).toBe(title());
+      expect(firstApply.isConnected, "prior Apply button is removed on card advance").toBe(false);
       await chooseText();
       await apply();
       await expect.poll(() => host!.textContent).toContain("Review complete");
@@ -412,7 +487,9 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
     await set({ mode: "hold" });
     await apply();
     await expect.poll(() => current().textContent).toContain("Applying… checking the file first");
-    expect(current().querySelector('[data-disposition-bar] [aria-disabled="true"]')).not.toBeNull();
+    expect(
+      current().querySelector('[data-disposition-bar] :is(:disabled, [aria-disabled="true"])'),
+    ).not.toBeNull();
     await set({ mode: "unknown", release: true });
     await expect.poll(() => current().textContent).toContain("Didn't hear back.");
     await page.getByRole("button", { name: "Check again", exact: true }).click();
@@ -465,13 +542,12 @@ test("a multiline change must be fully revealed before Apply can submit", async 
   await chooseText();
   const applyButton = page.getByRole("button", { name: "Apply fix", exact: true });
   await expect.element(page.getByRole("button", { name: /^Show all 21 lines/ })).toBeVisible();
-  expect(
-    applyButton.element().getAttribute("aria-disabled"),
-    "hidden preview lines disable Apply",
-  ).toBe("true");
+  expect(applyButton.element().hasAttribute("disabled"), "hidden preview lines disable Apply").toBe(
+    true,
+  );
   expect(frames.filter((f) => f.type === "inbox_resolve")).toHaveLength(0);
   await page.getByRole("button", { name: /^Show all 21 lines/ }).click();
-  expect(applyButton.element().getAttribute("aria-disabled")).not.toBe("true");
+  expect(applyButton.element().hasAttribute("disabled")).toBe(false);
 });
 
 test("Later confirms the stored hygiene option and prints the server's waitUntil receipt", async () => {
@@ -657,17 +733,17 @@ for (const width of [320, 1280])
       if (width === 320) {
         const later = page.getByRole("button", { name: "Later ▾", exact: true });
         expect(
-          later.element().getAttribute("aria-disabled"),
+          later.element().hasAttribute("disabled"),
           "REST-only decision controls must be unavailable",
-        ).toBe("true");
+        ).toBe(true);
         (later.element() as HTMLElement).click();
         expect(host!.querySelector("[data-hygiene-later-confirm]")).toBeNull();
         expect(
           page
             .getByRole("button", { name: "Apply fix", exact: true })
             .element()
-            .getAttribute("aria-disabled"),
-        ).toBe("true");
+            .hasAttribute("disabled"),
+        ).toBe(true);
         expect(
           page.getByRole("radio", { name: "Keep the text, remove the link" }).element(),
         ).toBeDisabled();
@@ -761,9 +837,7 @@ for (const width of [320, 1280])
         if (width === 320) {
           for (const name of ["Done, check again", "Later ▾", "Dismiss"]) {
             const button = page.getByRole("button", { name, exact: true }).element() as HTMLElement;
-            expect(button.getAttribute("aria-disabled"), `${name} waits for replication`).toBe(
-              "true",
-            );
+            expect(button.hasAttribute("disabled"), `${name} waits for replication`).toBe(true);
             button.click();
           }
           title().focus();

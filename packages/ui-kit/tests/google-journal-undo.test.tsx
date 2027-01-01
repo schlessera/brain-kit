@@ -75,12 +75,12 @@ describe("GoogleOutwardReceipt", () => {
   test("without onUndo nothing about undo is drawn, whatever the receipt carries", () => {
     const doc = draw(receipt({ undo: live("inv-escalated") }));
     expect(doc.querySelector("[data-google-undo]"), "RECEIPT_UNDO_NEEDS_HOST").toBeNull();
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(0);
+    expect(doc.querySelectorAll("button, [role='button']")).toHaveLength(0);
   });
 
   test("a live undo offers Undo, named for its operation, with the kit's reach; the stories measure it", () => {
     const doc = draw(receipt({ undo: live("inv-escalated"), onUndo: noop }));
-    const buttons = [...doc.querySelectorAll("[role='button']")];
+    const buttons = [...doc.querySelectorAll("button")];
     expect(
       buttons.map((el) => [el.textContent, el.getAttribute("aria-label")]),
       "RECEIPT_UNDO_BUTTON",
@@ -101,7 +101,7 @@ describe("GoogleOutwardReceipt", () => {
         doc.querySelector("[data-google-undo-state]")!.textContent,
         "RECEIPT_UNDO_REASON",
       ).toBe(words);
-      expect(doc.querySelectorAll("[role='button']")).toHaveLength(0);
+      expect(doc.querySelectorAll("button, [role='button']")).toHaveLength(0);
     },
   );
 
@@ -112,7 +112,7 @@ describe("GoogleOutwardReceipt", () => {
       doc.querySelector("[data-google-undo-refusal]")!.textContent,
       "RECEIPT_UNDO_REFUSAL",
     ).toBe(words);
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(1);
+    expect(doc.querySelectorAll("button")).toHaveLength(1);
   });
 
   test("a row whose word cannot be read again keeps its outcome and refusal, and withholds only Undo (#5599)", () => {
@@ -133,7 +133,10 @@ describe("GoogleOutwardReceipt", () => {
         })}
       </>,
     );
-    expect(doc.querySelectorAll("[role='button']"), "UNDO_UNVERIFIED_WITHHELD").toHaveLength(0);
+    expect(
+      doc.querySelectorAll("button, [role='button']"),
+      "UNDO_UNVERIFIED_WITHHELD",
+    ).toHaveLength(0);
     expect(
       [...doc.querySelectorAll("[data-google-undo]")].map((el) => [
         el.getAttribute("data-google-undo"),
@@ -220,7 +223,7 @@ async function render(element: ReactElement) {
   await act(async () => root!.render(element));
 }
 function control(name: string): HTMLElement {
-  const found = [...document.querySelectorAll<HTMLElement>("[role='button']")].find(
+  const found = [...document.querySelectorAll<HTMLElement>("button, [role='button']")].find(
     (el) => el.getAttribute("aria-label") === name,
   );
   if (!found) throw new Error(`no control named ${name}`);

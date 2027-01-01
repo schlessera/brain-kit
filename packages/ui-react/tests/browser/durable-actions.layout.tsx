@@ -180,9 +180,12 @@ describe("durable Actions", () => {
     await click(button(card(d, "a-one"), "Approve: Edit finances/ithaca-port.md"));
     const applying = card(d, "a-one");
     expect(applying.textContent).toContain("Recording…");
-    const applyingControls = applying.querySelectorAll("[data-disposition-bar] [role='button']");
+    const applyingControls = applying.querySelectorAll(
+      "[data-disposition-bar] :is(button, [role='button'])",
+    );
     expect(applyingControls.length, "applying keeps answer controls on screen").toBeGreaterThan(0);
-    for (const b of applyingControls) expect(b.getAttribute("aria-disabled")).toBe("true");
+    for (const b of applyingControls)
+      expect(b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true").toBe(true);
     expect(badges(d)).toEqual(["2", "2", "2", "2"]);
     expect(d.frames().filter((f) => f.type === "inbox_resolve")).toHaveLength(1);
     server.release("laptop");
@@ -255,7 +258,7 @@ describe("durable Actions", () => {
       "This decision changed while you were reading it. Changed: title",
     );
     const approve = button(c, "Approve: Edit finances/ithaca-port.md");
-    expect(approve.getAttribute("aria-disabled")).toBe("true");
+    expect(approve.hasAttribute("disabled")).toBe(true);
     await click(approve);
     expect(d.frames().filter((f) => f.type === "inbox_resolve")).toHaveLength(0);
     await click(button(c, "Review changes"));
@@ -263,10 +266,8 @@ describe("durable Actions", () => {
       "File the corrected harbour fee? (a-one)",
     );
     expect(
-      button(card(d, "a-one"), "Approve: Edit finances/ithaca-port.md").getAttribute(
-        "aria-disabled",
-      ),
-    ).toBeNull();
+      button(card(d, "a-one"), "Approve: Edit finances/ithaca-port.md").hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   test("9 · 24: a refusal is announced, the card stays, nothing is retried", async () => {
@@ -336,9 +337,7 @@ describe("durable Actions", () => {
     await settle(6);
     const c = card(d, "a-one");
     expect(c.textContent).toContain("Your Approve was not received. Nothing was applied.");
-    expect(
-      button(c, "Approve: Edit finances/ithaca-port.md").getAttribute("aria-disabled"),
-    ).toBeNull();
+    expect(button(c, "Approve: Edit finances/ithaca-port.md").hasAttribute("disabled")).toBe(false);
     expect(server.resolutions.size).toBe(0);
   });
 
@@ -559,7 +558,7 @@ describe("durable Actions", () => {
     expect(c.querySelector("[data-effect-raw]")!.textContent).toContain(
       '"capability": "everything"',
     );
-    expect(button(c, /^Approve \(unavailable/).getAttribute("aria-disabled")).toBe("true");
+    expect(button(c, /^Approve \(unavailable/).hasAttribute("disabled")).toBe(true);
     expect(c.textContent).toContain("Can't approve what can't be shown.");
     expect(c.querySelector("img")).toBeNull();
     expect(c.textContent).toContain('<img src=x onerror="window.__pwned=1"> **bold**');
@@ -573,7 +572,7 @@ describe("durable Actions", () => {
     const p = card(d, "a-policy");
     expect(p.textContent).toContain("Not available in this version.");
     const always = button(p, /^Always allow/);
-    expect(always.getAttribute("aria-disabled")).toBe("true");
+    expect(always.hasAttribute("disabled")).toBe(true);
     await click(always);
     expect(
       d.frames().filter((f) => f.type === "inbox_resolve" && f.optionId === "always"),

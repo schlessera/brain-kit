@@ -89,7 +89,7 @@ async function mount(
           (site === "local" ? (
             <LocalWorkDialog title={names.local} onCancel={close} focusAction={focusAction}>
               <p>These recordings stay on this device.</p>
-              <Button label="Add selected to my account" disabled />
+              <Button label="Add selected to my account" disabled onClick={close} />
               <span data-initial-focus>
                 <Button label="Keep working" onClick={close} />
               </span>

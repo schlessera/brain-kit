@@ -481,20 +481,16 @@ test("a definitive upload rejection restores playback and discard with unchanged
     .poll(() => c.host.textContent)
     .toContain("The recording exceeds the upload byte budget.");
   await expect
-    .poll(() => button(c.host, "Play recording")?.getAttribute("aria-disabled"), {
+    .poll(() => button(c.host, "Play recording")?.hasAttribute("disabled"), {
       message: "definitive rejection restores playback",
     })
-    .not.toBe("true");
+    .toBe(false);
   const play = button(c.host, "Play recording"),
     discard = button(c.host, "Discard recording");
   expect(play, "playback is present after rejection").toBeTruthy();
-  expect(play.getAttribute("aria-disabled"), "playback is enabled after rejection").not.toBe(
-    "true",
-  );
+  expect(play.hasAttribute("disabled"), "playback is enabled after rejection").toBe(false);
   expect(discard, "discard is present after rejection").toBeTruthy();
-  expect(discard.getAttribute("aria-disabled"), "discard is enabled after rejection").not.toBe(
-    "true",
-  );
+  expect(discard.hasAttribute("disabled"), "discard is enabled after rejection").toBe(false);
   await tap(play);
   await expect.poll(() => c.host.querySelector("audio")).toBeTruthy();
   await tap(discard);

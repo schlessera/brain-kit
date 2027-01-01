@@ -33,7 +33,7 @@ const meta = preview.meta({
 const fits = async (canvasElement: HTMLElement) => {
   const notice = canvasElement.querySelector<HTMLElement>("[data-long-chat-notice]")!;
   await expect(overflowing(notice)).toEqual([]);
-  const controls = [...notice.querySelectorAll<HTMLElement>('[role="button"]')];
+  const controls = [...notice.querySelectorAll<HTMLElement>('button, [role="button"]')];
   await expect(controls).toHaveLength(2);
   for (const control of controls) await target(control, control.textContent ?? "");
   // A reaching md Button keeps 9px to its neighbour (#3252).
@@ -85,7 +85,7 @@ export const Blocked = meta.story({
   play: async ({ canvas, args }) => {
     await expect(canvas.getByText("needs the host")).toBeInTheDocument();
     const action = canvas.getByRole("button", { name: "Continue in a new conversation" });
-    await expect(action).toHaveAttribute("aria-disabled", "true");
+    await expect(action).toBeDisabled();
     await userEvent.click(action, { pointerEventsCheck: 0 });
     await expect(args.onContinue).not.toHaveBeenCalled();
   },

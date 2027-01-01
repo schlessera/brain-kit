@@ -493,7 +493,9 @@ for (const status of [403, 503])
       .poll(() =>
         button("Save rule")
           .elements()
-          .every((node) => node.getAttribute("aria-disabled") === "true"),
+          .every(
+            (node) => node.matches(":disabled") || node.getAttribute("aria-disabled") === "true",
+          ),
       )
       .toBe(true);
     expect(s.host.querySelector("pre")).toBeNull();

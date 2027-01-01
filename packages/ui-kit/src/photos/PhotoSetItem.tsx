@@ -79,7 +79,7 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
   const noteId = useId();
   const questionId = useId();
   const [asking, setAsking] = useState(false);
-  const keep = useRef<HTMLDivElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
   const remove = useRef<HTMLButtonElement>(null);
   const asked = useRef(false);
   const photos = photoCount(p.count);
@@ -196,18 +196,25 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
               </span>
             </span>
           </button>
-          {failure?.retry || (lost && p.onTakeMore) ? (
-            <span className="bk-photo-set-action">
-              <Button
-                label={failure?.retry ? "Retry" : "Take more"}
-                tone="quiet"
-                size="sm"
-                block={false}
-                reach
-                onClick={failure?.retry ? p.onRetry : p.onTakeMore}
-              />
-            </span>
-          ) : null}
+          {(() => {
+            const action = failure?.retry
+              ? { label: "Retry", onClick: p.onRetry }
+              : lost && p.onTakeMore
+                ? { label: "Take more", onClick: p.onTakeMore }
+                : null;
+            return action ? (
+              <span className="bk-photo-set-action">
+                <Button
+                  label={action.label}
+                  tone="quiet"
+                  size="sm"
+                  block={false}
+                  reach
+                  onClick={action.onClick}
+                />
+              </span>
+            ) : null;
+          })()}
           <IconButton ref={remove} name={`Remove ${photos}`} icon="dismiss" onClick={ask} />
           {lost ? (
             <p id={noteId} className="bk-photo-set-note">
