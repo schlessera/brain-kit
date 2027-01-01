@@ -937,6 +937,9 @@ for (const kind of ["claude", "pi"] as const)
           expect(call.message, `RECORD_READ_NAMED_REFUSAL ${call.tool}`).toStartWith(
             `provider_masked: ${name(call.tool.split(" ")[0]!)} is unavailable to this turn`,
           );
+          expect(call.message, `RECORD_READ_NAMES_THE_APP ${call.tool}`).toEndWith(
+            "The user can still read it in the app.",
+          );
         }
         for (const result of direct) {
           expect(result, "DIRECT_BRIDGE_CALL_REFUSED").toBeInstanceOf(Error);
@@ -1079,7 +1082,7 @@ for (const kind of ["claude", "pi"] as const)
         expect(body.error, `SCHEDULE_NAMED_REFUSAL ${call}`).toMatchObject({
           code: "provider_masked",
           message: expect.stringMatching(
-            /^provider_masked: \S+ is unavailable to this turn[^]*`me\/`[^]*in the app\.$/,
+            /^provider_masked: \S+ is unavailable to this turn[^]*`me\/`[^]*with `brain schedule list`\.$/,
           ),
         });
       }

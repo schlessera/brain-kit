@@ -2068,8 +2068,8 @@ level and a billing identity. There is no approval tool.
 - **Masked folders.** A turn whose provider rules mask a folder is refused all
   three with `provider_masked`, before the store is reached. Every result
   carries stored tasks, whose prompts and results may quote a masked document.
-  The tools stay registered, and the user still reads the tasks in the app or
-  with `brain schedule`.
+  The tools stay registered, and the message names `brain schedule list`, with
+  which the user still reads the tasks.
 - **Voice and unattended turns.** Voice turns refuse all three. A turn that
   can show no card refuses `schedule_task` and `cancel_scheduled_task` before
   the host is reached. Autonomous turns register none of them.

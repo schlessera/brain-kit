@@ -57,6 +57,8 @@ import { createApplication } from "../src/ws/bridge-capabilities/application.js"
 import { createScratch } from "../src/ws/bridge-capabilities/scratch.js";
 import { createAttachmentRead } from "../src/ws/bridge-capabilities/attachments.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { cronDefinition } from "./helpers/schedule-fixture.js";
+import { SCHEDULE_TOOL_CALLERS } from "./helpers/schedule-tool-callers.js";
 
 interface Fixture {
   host: WsHost;
@@ -633,6 +635,62 @@ test("activity/inbox: the inbox opens with the turn's membership; masked records
     f.cleanup();
   }
 });
+
+// The app shows activity and the inbox. It has no view of scheduled tasks, so
+// those refusals name the command that lists them (#916).
+for (const backendId of ["claude", "pi"] as const)
+  test(`${backendId}: a masked refusal says where the user can read that kind of record`, async () => {
+    const f = fixture({ backendId });
+    try {
+      let reached = 0;
+      const read = async () => {
+        reached++;
+        return {} as never;
+      };
+      const bridge = {
+        queryActivity: read,
+        inboxList: read,
+        inboxGet: read,
+        schedules: read,
+      } as unknown as BackendBridge;
+      guardMaskedRecords({ ...f.ctx, maskGuard: { folders: ["me"], assert() {} } }, bridge);
+      const IN_APP = "The user can still read it in the app.";
+      const BY_COMMAND = "The user can still read the tasks with `brain schedule list`.";
+      const prefix = backendId === "claude" ? "mcp__brain-ui__" : "";
+      const refusal = (tool: string, what: string, guidance: string) =>
+        `provider_masked: ${prefix}${tool} is unavailable to this turn, because the governance policy's provider rules hide \`me/\` from it. ` +
+        `${what} keeps text from earlier runs, which may quote those folders; nothing was read. ${guidance}`;
+      const call = (tool: string, input: unknown) =>
+        SCHEDULE_TOOL_CALLERS[backendId](bridge, tool, input);
+      for (const [tool, input, what] of [
+        ["query_activity", { scope: "recent" }, "The activity record"],
+        ["inbox_list", { view: "actions" }, "The inbox"],
+        ["inbox_get", { itemId: "ithaca" }, "The inbox"],
+      ] as const)
+        expect(await call(tool, input), `APP_GUIDANCE ${tool}`).toEqual({
+          isError: true,
+          body: refusal(tool, what, IN_APP),
+        });
+      for (const [tool, input] of [
+        ["list_scheduled_tasks", {}],
+        ["schedule_task", { key: "raft", definition: cronDefinition() }],
+        ["cancel_scheduled_task", { id: "task_ithaca", key: "raft-cancel" }],
+      ] as const)
+        expect(await call(tool, input), `COMMAND_GUIDANCE ${tool}`).toEqual({
+          isError: true,
+          body: {
+            ok: false,
+            error: {
+              code: "provider_masked",
+              message: refusal(tool, "The schedule store", BY_COMMAND),
+            },
+          },
+        });
+      expect(reached, "NO_RECORD_READ").toBe(0);
+    } finally {
+      f.cleanup();
+    }
+  });
 
 test("policy proposal: absent in voice; approval goes through the composed bridge's current requestPermission", async () => {
   const proposals = {

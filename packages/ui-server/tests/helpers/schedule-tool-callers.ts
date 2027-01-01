@@ -2,7 +2,8 @@
  * The two backends' own schedule tool registrations, called the way their
  * runtimes call them: Claude's through an MCP client on its in-process server,
  * pi's through the registered tool's executor. Both answer as
- * `{ isError, body }`.
+ * `{ isError, body }`. The activity and inbox tools a bridge carries can be
+ * called the same way.
  */
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -23,7 +24,12 @@ export type ScheduleToolCaller = (
 
 export const SCHEDULE_TOOL_CALLERS: Readonly<Record<"claude" | "pi", ScheduleToolCaller>> = {
   async claude(bridge, name, input) {
-    const server = createBrainUiMcpServer({ schedules: bridge, capabilities: ["schedules"] });
+    const server = createBrainUiMcpServer({
+      schedules: bridge,
+      inbox: bridge,
+      queryActivity: bridge.queryActivity,
+      capabilities: ["schedules"],
+    });
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "schedule-tools", version: "1" });
     await (
@@ -44,7 +50,7 @@ export const SCHEDULE_TOOL_CALLERS: Readonly<Record<"claude" | "pi", ScheduleToo
     const tool = createPiBridgeTools({
       brainPath: "/tmp/odysseus",
       turn: { bridge } as never,
-      capabilities: { schedules: true },
+      capabilities: { schedules: true, activity: true, inbox: true },
     }).find((candidate) => candidate.name === name)!;
     try {
       const result = await tool.execute(

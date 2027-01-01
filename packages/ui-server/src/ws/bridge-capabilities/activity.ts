@@ -313,6 +313,8 @@ export function guardMaskedRecords(ctx: BridgeContext, bridge: BackendBridge): v
         toolName(tool),
         maskGuard.folders,
         "The schedule store",
+        // The app has no view of scheduled tasks.
+        "The user can still read the tasks with `brain schedule list`.",
       );
       return { ok: false, error: { code, message: boundedScheduleMessage(message) } };
     };

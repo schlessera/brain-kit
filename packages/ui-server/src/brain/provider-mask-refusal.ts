@@ -34,7 +34,8 @@ export class ProviderMaskRefusedError extends Error {
  * A host read of the server's own records, refused whole while the turn has
  * masked folders (#2698, option A). The activity record, inbox items and
  * scheduled tasks keep free text from earlier runs, which may quote a masked document; no field
- * says which, so nothing is filtered and nothing is read.
+ * says which, so nothing is filtered and nothing is read. `guidance` says where
+ * the user can still read that kind of record.
  */
 export class ProviderRecordsRefusedError extends Error {
   readonly code = PROVIDER_MASKED;
@@ -42,11 +43,12 @@ export class ProviderRecordsRefusedError extends Error {
     readonly tool: string,
     folders: readonly string[],
     what: string,
+    guidance = "The user can still read it in the app.",
   ) {
     super(
       `${PROVIDER_MASKED}: ${tool} is unavailable to this turn, because the governance policy's provider rules hide ` +
         `${folders.map((folder) => `\`${folder}/\``).join(", ")} from it. ${what} keeps text from earlier runs, which may quote those folders; nothing was read. ` +
-        "The user can still read it in the app.",
+        guidance,
     );
     this.name = "ProviderRecordsRefusedError";
   }
