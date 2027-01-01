@@ -537,10 +537,31 @@ export function createTranscriptTimeline(
       let previousTurn: number | undefined;
       const messages = buffer?.messages ?? [];
       const keys = messages.map((message) => messageKey(message.id));
+      // A row that kept its key but now stands below later arrivals takes a new
+      // slot there, with the runs of its answer (#6950).
+      const moved = new Map<string, number | undefined>();
+      let reached = -1;
+      for (const key of keys) {
+        const at = positions.get(key);
+        if (!at) continue;
+        if (at.arrival < reached) {
+          moved.set(key, at.afterHostSequence);
+          positions.delete(key);
+        } else reached = at.arrival;
+      }
       const successors: Array<string | undefined> = [];
       let successor: string | undefined;
       for (let index = messages.length - 1; index >= 0; index--) {
         successors[index] = successor;
+        const key = keys[index]!;
+        if (moved.has(key)) {
+          position(key, successor, moved.get(key));
+          for (const run of runs.get(JSON.stringify(["answer", messages[index]!.id])) ?? []) {
+            const after = positions.get(run.key)?.afterHostSequence;
+            positions.delete(run.key);
+            position(run.key, successor, after);
+          }
+        }
         if (positions.has(keys[index]!)) successor = keys[index];
       }
       messages.forEach((message, index) => {

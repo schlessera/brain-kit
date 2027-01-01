@@ -22,6 +22,7 @@ import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
+import { transcriptTimelineFor } from "../src/lib/transcript-timeline.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 
@@ -81,6 +82,7 @@ function voyage(backend: Backend) {
   const empty = mkdtempSync(join(tmpdir(), "voyage-"));
   dirs.push(empty);
   const chat = root.stores.chat.getState;
+  const timeline = transcriptTimelineFor(root.stores.chat).state;
 
   // What the backend has saved, and the turn each ended reply belongs to.
   const entries: unknown[] = [];
@@ -131,6 +133,13 @@ function voyage(backend: Backend) {
     if (!online) return;
     Socket.last.raw(JSON.stringify({ sessionId: SESSION, ...frame }));
     root.connection.flushChatDeltas();
+    inOrder();
+  };
+  /** The page shows the chat's rows in the order it has them. */
+  const inOrder = () => {
+    const entries = timeline.getState().sessions.get(SESSION) ?? [];
+    const shown = entries.flatMap((e) => (e.kind === "message" ? [e.index] : []));
+    expect(shown, "SHOWN_IN_ORDER").toEqual(shown.toSorted((a, b) => a - b));
   };
   const status = () =>
     send({ type: "status", status: turn ? "thinking" : "idle", ...(turn ? { turnId: turn } : {}) });
@@ -309,7 +318,10 @@ function voyage(backend: Backend) {
         null,
         { resume } as never,
       );
-      for (const data of raw) Socket.last.raw(data);
+      for (const data of raw) {
+        Socket.last.raw(data);
+        inOrder();
+      }
       requests();
       status();
       return saved;
