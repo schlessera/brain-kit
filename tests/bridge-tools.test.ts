@@ -10,8 +10,7 @@ import { join } from "path";
 import { pathToFileURL } from "url";
 import { z } from "zod";
 
-// The server barrel carries both halves: the handlers from
-// `server/bridge-tools/` and the contracts from `tool-contracts/`.
+// Exercise the SDK handlers from `/server` and contracts from `/tool-contracts`.
 import * as shared from "../packages/ui-sdk/src/server";
 import * as toolContracts from "../packages/ui-sdk/src/tool-contracts/index";
 import { BRIDGE_TOOL_POSTURE } from "../packages/ui-sdk/src/tool-contracts/bridge";

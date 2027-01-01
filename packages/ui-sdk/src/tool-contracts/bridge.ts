@@ -5,10 +5,9 @@ import { lazySchema } from "../lazy-schema.js";
  *
  * This file holds only the DECLARATIVE half — name, description, input schema,
  * payload schema, prompt brief — so the browser can import it without pulling
- * in the handlers, which touch the filesystem and the host bridge. The
- * handlers live next door in `server/bridge-tools/` and import their schemas
- * from here; `@schlessera/brain-ui-sdk/server` re-exports everything below, so
- * a backend's import sites are unchanged.
+ * in the handlers, which touch the filesystem and the host bridge.
+ * Backends import the contracts from `@schlessera/brain-ui-sdk/tool-contracts`
+ * and the handlers from `@schlessera/brain-ui-sdk/server`.
  */
 
 import { z } from "zod";
