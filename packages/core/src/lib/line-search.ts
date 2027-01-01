@@ -27,6 +27,21 @@ import {
   type SearchDeps,
 } from "./search-engine.js";
 import type { SearchOptions } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const pathRow = rowShape("path", { path: text });
+const chunkRow = rowShape<ChunkRow>("chunk", {
+  chunk_id: number,
+  path: text,
+  heading: text,
+  content: text,
+  start_line: nullable(number),
+  end_line: nullable(number),
+  chunker_version: nullable(number),
+});
+/** The cosine distance to a zero vector is NULL: such a chunk is never near. */
+const neighbourRow = rowShape("vector match", { chunk_id: number, distance: nullable(number) });
+const bodyRow = rowShape("document body", { path: text, content: text });
 
 /** The modes that answer with lines or passages instead of documents. */
 export const LINE_SEARCH_MODES = ["grep", "semantic-grep"] as const;
@@ -283,13 +298,15 @@ function filterOptions(opts: LineSearchOptions): SearchOptions {
 /** The indexed markdown documents matching the filters, in path order. */
 function indexedDocuments(db: Database, opts: LineSearchOptions): string[] {
   const filters = buildFilters(filterOptions(opts));
-  return (
-    db
-      .prepare(
-        `SELECT d.path AS path FROM documents d WHERE d.asset_type = 'markdown' ${filters.where} ORDER BY d.path`,
-      )
-      .all(...filters.params) as { path: string }[]
-  ).map((row) => row.path);
+  return pathRow
+    .all(
+      db
+        .prepare(
+          `SELECT d.path AS path FROM documents d WHERE d.asset_type = 'markdown' ${filters.where} ORDER BY d.path`,
+        )
+        .all(...filters.params),
+    )
+    .map((row) => row.path);
 }
 
 /**
@@ -434,13 +451,15 @@ function chunkRows(db: Database, ids: number[], opts: LineSearchOptions): ChunkR
          FROM chunks c JOIN documents d ON d.id = c.document_id
          WHERE c.id IN (${placeholders}) AND d.asset_type = 'markdown' ${filters.where}`,
       )
-      .all(...ids, ...filters.params) as ChunkRow[];
+      .all(...ids, ...filters.params);
+  let rows: unknown[];
   try {
-    return query(lined);
+    rows = query(lined);
   } catch {
     // An index from before the chunk lines (#3683): the same rows, without lines.
-    return query("NULL AS start_line, NULL AS end_line, NULL AS chunker_version");
+    rows = query("NULL AS start_line, NULL AS end_line, NULL AS chunker_version");
   }
+  return chunkRow.all(rows);
 }
 
 /** The lines in a file before its indexed body, when the file still ends with that body. */
@@ -503,19 +522,20 @@ async function passages(
   // A failed vector query degrades as the vector lane's does: no passages, `vector search failed: …`.
   try {
     for (;;) {
-      let knn: { chunk_id: number; distance: number }[];
+      let matches: unknown[];
       try {
-        knn = db
+        matches = db
           .prepare(
             `SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?${knnWhere}`,
           )
-          .all(bytes, k, ...(knnParams as string[])) as typeof knn;
+          .all(bytes, k, ...(knnParams as string[]));
       } catch {
         // A vec table without the metadata columns, as the vector lane reads it.
-        knn = db
+        matches = db
           .prepare(`SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?`)
-          .all(bytes, k) as typeof knn;
+          .all(bytes, k);
       }
+      const knn = neighbourRow.all(matches);
       const distance = new Map(knn.map((r) => [r.chunk_id, r.distance]));
       rows =
         knn.length === 0
@@ -541,11 +561,13 @@ async function passages(
   const uniquePaths = [...new Set(rows.map((r) => r.path))];
   const contentByPath = new Map<string, string>();
   if (uniquePaths.length > 0) {
-    const docRows = db
-      .prepare(
-        `SELECT path, content FROM documents WHERE path IN (${uniquePaths.map(() => "?").join(",")})`,
-      )
-      .all(...uniquePaths) as Array<{ path: string; content: string }>;
+    const docRows = bodyRow.all(
+      db
+        .prepare(
+          `SELECT path, content FROM documents WHERE path IN (${uniquePaths.map(() => "?").join(",")})`,
+        )
+        .all(...uniquePaths),
+    );
     for (const docRow of docRows) contentByPath.set(docRow.path, docRow.content);
   }
   const bodies = new Map<string, { body: string; offset: number | null }>();

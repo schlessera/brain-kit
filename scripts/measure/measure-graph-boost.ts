@@ -48,7 +48,7 @@ import {
   type ResolvedQuery,
 } from "../../packages/core/src/lib/retrieval-eval.js";
 import { hybridSearch } from "../../packages/core/src/lib/search-engine.js";
-import type { SearchResult } from "../../packages/core/src/lib/types.js";
+import type { IndexedResult } from "../../packages/core/src/lib/types.js";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CORPUS = join(ROOT, "packages/core/fixtures/corpus");
@@ -58,10 +58,10 @@ const KS = [1, 3, 10];
 
 /** Re-rank `results` with `factor` applied to the scores of `boosted` paths. Stable for ties. */
 export function boost(
-  results: SearchResult[],
+  results: IndexedResult[],
   boosted: Set<string>,
   factor: number,
-): SearchResult[] {
+): IndexedResult[] {
   return results
     .map((r, i) => ({ r: { ...r, score: boosted.has(r.path) ? r.score * factor : r.score }, i }))
     .sort((a, b) => b.r.score - a.r.score || a.i - b.i)

@@ -5,6 +5,7 @@ import type { InboxQueueItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createJevClient, type FetchLike, type JevResult } from "../classification/jev-client.js";
 import { createActivityStore } from "../activity/store.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import { createInboxStore } from "./store.js";
 import { createInboxBudget, acquireInboxBudgetRun } from "./budget.js";
 import { acquireInboxRunLifetime } from "./lifetime.js";
@@ -12,6 +13,21 @@ import { insertInboxAction, enforceInboxActionCap, inboxActionContext } from "./
 import { TRIAGE_RUBRIC } from "./triage-rubric.js";
 import { stagedArrival, TRIAGE_ITEM_BYTES, type StagedArrival } from "./arrival.js";
 import { recordInboxProvenance } from "./provenance.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const triageFactsRow = rowShape("triage checkpoint", { facts_json: text });
+const arrivalReceiptRow = rowShape("intake receipt", {
+  rowid: number,
+  content_hash: text,
+  source: text,
+  principal_id: text,
+});
+const triageSpanRow = rowShape("triage span", { attrs: text });
+const triageCostRow = rowShape("rollup", {
+  effective_cost_usd: nullable(number),
+  input_tokens: nullable(number),
+  output_tokens: nullable(number),
+});
 
 const TRIAGE_MODEL = "jev-1.13.0";
 const TRIAGE_FLOOR = 0.4;
@@ -163,6 +179,8 @@ export function createInboxTriage(
     classification: { apiKey: string | null };
     budget: Omit<Parameters<typeof createInboxBudget>[1], "now">;
     fetch?: FetchLike;
+    /** Where an arrival with a damaged row is reported while the others route; without it, the pass refuses. */
+    skipped?: SkippedRow;
     now?: () => number;
     /** Test clock only; production uses abortable bounded backoff. */
     sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -193,9 +211,9 @@ export function createInboxTriage(
       throw Error("Triage principal is no longer usable");
   }
   function read(itemId: string): TriageDecision | null {
-    const row = db
-      .query("SELECT facts_json FROM inbox_checkpoints WHERE id = ?")
-      .get(resultId(itemId)) as { facts_json: string } | null;
+    const row = triageFactsRow.maybe(
+      db.query("SELECT facts_json FROM inbox_checkpoints WHERE id = ?").get(resultId(itemId)),
+    );
     return row ? (JSON.parse(JSON.parse(row.facts_json).decisions[0]) as TriageDecision) : null;
   }
   function save(item: TriageItem, result: TriageDecision): void {
@@ -417,73 +435,75 @@ export function createInboxTriage(
     const results: TriageDecision[] = [],
       pending: { item: TriageItem; evidence: InboxEvidence }[] = [];
     for (const id of ids) {
-      const prior = read(id);
-      if (prior) {
-        results.push(prior);
-        continue;
-      }
-      const item = store.getItem(id);
-      if (
-        !item ||
-        item.queue !== "queue" ||
-        item.type !== "triage" ||
-        item.status !== "ready" ||
-        item.expiresAt <= now() ||
-        (item.waitUntil ?? 0) > now() ||
-        item.attempts >= item.maxAttempts
-      )
-        continue;
-      if (db.query("SELECT 1 FROM inbox_interactive_shares WHERE item_id = ?").get(item.id))
-        continue;
-      let value: InboxEvidence;
       try {
-        value = await inboxEvidence(db, deps.brainRoot, item as TriageItem);
-      } catch {
-        const result: TriageDecision = {
-          itemId: id,
-          tier: "T0",
-          route: "needs_user",
-          reason: "incomplete",
-          proposedRoute: null,
-          runIds: [],
-        };
-        save(item as TriageItem, result);
-        results.push(result);
-        continue;
-      }
-      // Intake owns actual content hashing and byte-identical replay. Explicit
-      // CLI keys cannot be treated as hashes; compare committed hash receipts.
-      const receipt = db
-        .query(
-          "SELECT rowid, content_hash, source, principal_id FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
+        const prior = read(id);
+        if (prior) {
+          results.push(prior);
+          continue;
+        }
+        const item = store.getItem(id);
+        if (
+          !item ||
+          item.queue !== "queue" ||
+          item.type !== "triage" ||
+          item.status !== "ready" ||
+          item.expiresAt <= now() ||
+          (item.waitUntil ?? 0) > now() ||
+          item.attempts >= item.maxAttempts
         )
-        .get(id) as {
-        rowid: number;
-        content_hash: string;
-        source: string;
-        principal_id: string;
-      } | null;
-      const duplicate =
-        receipt &&
-        db
-          .query(`SELECT 1 FROM inbox_intake_receipts WHERE state = 'committed' AND content_hash = ? AND item_id != ?
-        AND source = ? AND principal_id = ? AND rowid < ?`)
-          .get(receipt.content_hash, id, receipt.source, receipt.principal_id, receipt.rowid);
-      if (
-        duplicate ||
-        (!value.title.trim() && !value.body.trim() && !value.binary && !value.incomplete)
-      ) {
-        const result: TriageDecision = {
-          itemId: id,
-          tier: "T0",
-          route: "drop",
-          reason: duplicate ? "duplicate" : "empty",
-          proposedRoute: null,
-          runIds: [],
-        };
-        save(item as TriageItem, result);
-        results.push(result);
-      } else pending.push({ item: item as TriageItem, evidence: value });
+          continue;
+        if (db.query("SELECT 1 FROM inbox_interactive_shares WHERE item_id = ?").get(item.id))
+          continue;
+        let value: InboxEvidence;
+        try {
+          value = await inboxEvidence(db, deps.brainRoot, item as TriageItem);
+        } catch {
+          const result: TriageDecision = {
+            itemId: id,
+            tier: "T0",
+            route: "needs_user",
+            reason: "incomplete",
+            proposedRoute: null,
+            runIds: [],
+          };
+          save(item as TriageItem, result);
+          results.push(result);
+          continue;
+        }
+        // Intake owns actual content hashing and byte-identical replay. Explicit
+        // CLI keys cannot be treated as hashes; compare committed hash receipts.
+        const receipt = arrivalReceiptRow.maybe(
+          db
+            .query(
+              "SELECT rowid, content_hash, source, principal_id FROM inbox_intake_receipts WHERE item_id = ? AND state = 'committed'",
+            )
+            .get(id),
+        );
+        const duplicate =
+          receipt &&
+          db
+            .query(`SELECT 1 FROM inbox_intake_receipts WHERE state = 'committed' AND content_hash = ? AND item_id != ?
+          AND source = ? AND principal_id = ? AND rowid < ?`)
+            .get(receipt.content_hash, id, receipt.source, receipt.principal_id, receipt.rowid);
+        if (
+          duplicate ||
+          (!value.title.trim() && !value.body.trim() && !value.binary && !value.incomplete)
+        ) {
+          const result: TriageDecision = {
+            itemId: id,
+            tier: "T0",
+            route: "drop",
+            reason: duplicate ? "duplicate" : "empty",
+            proposedRoute: null,
+            runIds: [],
+          };
+          save(item as TriageItem, result);
+          results.push(result);
+        } else pending.push({ item: item as TriageItem, evidence: value });
+      } catch (error) {
+        if (!deps.skipped) throw error;
+        leaveOut(error, deps.skipped, { "inbox.item.id": id });
+      }
     }
     while (pending.length && !signal.aborted) {
       const batch = [pending.shift()!];
@@ -530,9 +550,9 @@ export function createInboxTriage(
         else if (row.evidence.binary && ["drop", "rule"].includes(route.route))
           route = { ...route, route: "needs_agent", reason: "binary" };
         const itemRuns = runIds.filter((id) => {
-          const span = db.query("SELECT attrs FROM activity_spans WHERE span_id = ?").get(id) as {
-            attrs: string;
-          };
+          const span = triageSpanRow.one(
+            db.query("SELECT attrs FROM activity_spans WHERE span_id = ?").get(id),
+          );
           return (JSON.parse(span.attrs)["triage.items"] as string[]).includes(item.id);
         });
         const result: TriageDecision = { itemId: item.id, tier: "T1", ...route, runIds: itemRuns };
@@ -577,32 +597,31 @@ export function createInboxTriage(
       }).immediate();
     },
     summary() {
-      const rows = db
-        .query("SELECT facts_json FROM inbox_checkpoints WHERE id LIKE 'triage-result:%'")
-        .all() as { facts_json: string }[];
+      const rows = triageFactsRow.all(
+        db.query("SELECT facts_json FROM inbox_checkpoints WHERE id LIKE 'triage-result:%'").all(),
+      );
       const decisions = rows.map(
         (row) => JSON.parse(JSON.parse(row.facts_json).decisions[0]) as TriageDecision,
       );
       const t2 = decisions.filter((row) => row.route === "needs_agent").length;
       const runIds = [...new Set(decisions.flatMap((row) => row.runIds))];
-      const costs = runIds.map(
-        (id) =>
+      const costs = runIds.map((id) =>
+        triageCostRow.maybe(
           db
             .query(
               "SELECT effective_cost_usd, input_tokens, output_tokens FROM activity_run_rollups WHERE run_id = ?",
             )
-            .get(id) as {
-            effective_cost_usd: number | null;
-            input_tokens: number | null;
-            output_tokens: number | null;
-          } | null,
+            .get(id),
+        ),
       );
       const effectiveCostUsd = costs.every((row) => row?.effective_cost_usd != null)
         ? costs.reduce((sum, row) => sum + row!.effective_cost_usd!, 0)
         : null;
-      const observed = db
-        .query("SELECT facts_json FROM inbox_checkpoints WHERE id LIKE 'triage-contradiction:%'")
-        .all() as { facts_json: string }[];
+      const observed = triageFactsRow.all(
+        db
+          .query("SELECT facts_json FROM inbox_checkpoints WHERE id LIKE 'triage-contradiction:%'")
+          .all(),
+      );
       const contradictions = observed.map(
         (row) =>
           JSON.parse(JSON.parse(row.facts_json).decisions[0]) as { proposedRoute: Route | null },

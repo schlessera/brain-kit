@@ -20,6 +20,29 @@ import type {
   GraphPrecomputeOptions,
   GraphPrecomputeResult,
 } from "./types.js";
+import {
+  nullable,
+  number,
+  rowShape,
+  text,
+  type RowShape,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const hashedDocumentRow = rowShape("document", { id: number, path: text, title: text });
+const hashedLinkRow = rowShape("link", {
+  source_id: number,
+  target: text,
+  target_id: nullable(number),
+});
+const hashedTagRow = rowShape("document tag", { document_id: number, name: text });
+const positionRow = rowShape("layout position", { id: number, x: number, y: number });
+const outputCountsRow = rowShape("graph output counts", {
+  m: number,
+  c: number,
+  d: number,
+  l: number,
+});
+const newestRow = rowShape("newest", { newest: nullable(text) });
 
 /** The only layout mode written in v1. */
 const CLUSTER_LAYOUT_MODE = "clusters";
@@ -46,32 +69,36 @@ const METADATA_KEYS = [
 /** Last run's cluster positions — must be read before the tables are rebuilt. */
 function readPreviousLayout(db: Database): Map<number, Position> {
   const positions = new Map<number, Position>();
-  const rows = db
-    .prepare("SELECT document_id AS id, x, y FROM graph_layouts WHERE mode = ?")
-    .all(CLUSTER_LAYOUT_MODE) as { id: number; x: number; y: number }[];
+  const rows = positionRow.all(
+    db
+      .prepare("SELECT document_id AS id, x, y FROM graph_layouts WHERE mode = ?")
+      .all(CLUSTER_LAYOUT_MODE),
+  );
   for (const row of rows) positions.set(row.id, { x: row.x, y: row.y });
   return positions;
 }
 
 function outputCounts(db: Database): string {
-  const counts = db
-    .prepare(
-      `SELECT
+  const counts = outputCountsRow.one(
+    db
+      .prepare(
+        `SELECT
          (SELECT COUNT(*) FROM graph_metrics) AS m,
          (SELECT COUNT(*) FROM graph_communities) AS c,
          (SELECT COUNT(*) FROM graph_root_distances) AS d,
          (SELECT COUNT(*) FROM graph_layouts) AS l`,
-    )
-    .get() as { m: number; c: number; d: number; l: number };
+      )
+      .get(),
+  );
   return `[${counts.m},${counts.c},${counts.d},${counts.l}]`;
 }
 
 /** A document was indexed after the tables were computed. */
 function provenanceBehind(db: Database): boolean {
   const computedAt = getMeta(db, "graph_computed_at");
-  const { newest } = db.prepare("SELECT MAX(indexed_at) AS newest FROM documents").get() as {
-    newest: string | null;
-  };
+  const { newest } = newestRow.one(
+    db.prepare("SELECT MAX(indexed_at) AS newest FROM documents").get(),
+  );
   return !!computedAt && !!newest && Date.parse(computedAt) < Date.parse(newest);
 }
 
@@ -165,10 +192,10 @@ function graphInputHash(
       cap: LAYOUT_NODE_CAP,
     }),
   );
-  const hashRows = <T>(sql: string, format: (row: T) => string): void => {
+  const hashRows = <T>(shape: RowShape<T>, sql: string, format: (row: T) => string): void => {
     let chunk = "";
     let count = 0;
-    for (const row of db.prepare(sql).iterate() as IterableIterator<T>) {
+    for (const row of shape.each(db.prepare(sql).iterate())) {
       chunk += format(row);
       if (++count === 64) {
         hash.update(chunk);
@@ -178,16 +205,19 @@ function graphInputHash(
     }
     if (chunk) hash.update(chunk);
   };
-  hashRows<{ id: number; path: string; title: string }>(
+  hashRows(
+    hashedDocumentRow,
     "SELECT id, path, title FROM documents WHERE asset_type = 'markdown' ORDER BY id",
     (r) => `{"id":${r.id},"path":${JSON.stringify(r.path)},"title":${JSON.stringify(r.title)}}\n`,
   );
-  hashRows<{ source_id: number; target: string; target_id: number | null }>(
+  hashRows(
+    hashedLinkRow,
     "SELECT source_id, target, target_id FROM links ORDER BY source_id, target",
     (r) =>
       `{"source_id":${r.source_id},"target":${JSON.stringify(r.target)},"target_id":${r.target_id}}\n`,
   );
-  hashRows<{ document_id: number; name: string }>(
+  hashRows(
+    hashedTagRow,
     "SELECT dt.document_id, t.name FROM document_tags dt JOIN tags t ON t.id = dt.tag_id ORDER BY dt.document_id, t.name",
     (r) => `{"document_id":${r.document_id},"name":${JSON.stringify(r.name)}}\n`,
   );
