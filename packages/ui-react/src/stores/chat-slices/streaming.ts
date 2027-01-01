@@ -4,6 +4,7 @@
  * and promoted-link rewrites.
  */
 import { rewriteLinkDestinations } from "@schlessera/brain-ui-sdk/internal/client";
+import { isCutNotice } from "../../lib/cut-notice.js";
 import { rebaseBlocks, rewriteTexts } from "../../lib/promoted-links.js";
 import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
@@ -212,7 +213,9 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           changed = true;
           let k = 0;
           const parts = m.parts.map((part) =>
-            part.kind === "text" ? { ...part, text: results[k++]!.text } : part,
+            part.kind === "text" && !isCutNotice(part)
+              ? { ...part, text: results[k++]!.text }
+              : part,
           );
           const texts = results.map((result) => result.text);
           const map = new Map(Object.entries(merged));

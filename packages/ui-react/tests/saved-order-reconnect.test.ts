@@ -4,6 +4,7 @@
  * reads them back with that backend's own history builder and replies through
  * the real `sendSessionHistory`. Only the socket and the clock are doubles.
  */
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,13 +19,19 @@ import {
 import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { buildSessionHistory } from "../../ui-backend-claude/src/history.js";
 import { normalizeMessages } from "../../ui-backend-pi/src/history.js";
+import {
+  attachMessageBlocks,
+  saveMessageBlocks,
+} from "../../ui-server/src/classification/blocks-store.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { shareSegments } from "../src/components/chat/share-document.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed.js";
 import { transcriptTimelineFor } from "../src/lib/transcript-timeline.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
+import { BLOCKS } from "./block-fixtures.js";
 
 type Backend = "claude" | "pi";
 const BACKENDS: Backend[] = ["claude", "pi"];
@@ -95,6 +102,7 @@ function voyage(backend: Backend, paged = false) {
   let online = true;
   let pending: object | undefined;
   let awaiting: object[] = [];
+  let classified: Database | undefined;
 
   const save = (content: object[], role = "assistant") =>
     entries.push(
@@ -124,10 +132,11 @@ function voyage(backend: Backend, paged = false) {
             CLAUDE_CONFIG_DIR: empty,
           });
     let replies = 0;
-    return built.map((row) => {
+    const owned = built.map((row) => {
       const owner = row.role === "assistant" ? ended.get(replies++) : undefined;
       return owner ? { ...row, turnId: owner } : row;
     });
+    return classified ? attachMessageBlocks(classified, SESSION, owned) : owned;
   };
   const send = (frame: object) => {
     if (!online) return;
@@ -262,6 +271,24 @@ function voyage(backend: Backend, paged = false) {
           isError,
           timestamp: 0,
         });
+    },
+    /** The host has found a table in `text`, and keeps it for each text that equals it. */
+    classify(text: string) {
+      if (!classified) {
+        classified = new Database(":memory:");
+        classified.run(
+          "CREATE TABLE message_blocks (session_id, part_hash, blocks, created_at, UNIQUE (session_id, part_hash))",
+        );
+      }
+      const block = {
+        partIndex: 0,
+        start: 0,
+        end: text.length,
+        block: BLOCKS.table,
+        confidence: 0.9,
+      };
+      saveMessageBlocks(classified, SESSION, text, [block]);
+      return block;
     },
     receipt: (receipt: object) => send({ type: "ask_answer_receipt", ...receipt }),
     answer: (id: string) =>
@@ -3840,7 +3867,85 @@ for (const backend of BACKENDS)
 const oarIds = (n: number, name = "oar") => Array.from({ length: n }, (_, i) => `${name}-${i}`);
 const marks = (ids: string[]) => ids.map((id) => `[${id}]`).join("");
 
+/** A turn of 80 large calls in one step. The page sees the first `seen` of them. */
+function longStep(h: ReturnType<typeof voyage>, seen: number, name = "oar", opening = "") {
+  const oars = oarIds(OARS, name);
+  h.step(() => {
+    if (opening) h.say(opening);
+    for (const [i, id] of oars.entries()) {
+      if (i === seen) h.leave();
+      h.call(id);
+    }
+  });
+  for (const id of oars) h.finish(id, STOWED);
+}
+
+const TABLE = "| Island | Nights |\n| - | - |\n| Aeaea | 365 |";
+/** The reply's calls as a count, its text, and its tables where they are drawn. */
+const segmentsOf = (m: ReturnType<ReturnType<typeof voyage>["buffer"]>["messages"][number]) =>
+  shareSegments(m).map((s) => (s.kind === "block" ? `<${s.block.kind}>` : s.text));
+
 for (const backend of BACKENDS) {
+  for (const seen of [0, 70])
+    test(`#6950 the table in the text below the last call of a shortened row stays a table, ${seen} calls seen, ${backend}`, async () => {
+      const h = voyage(backend);
+      if (!seen) h.leave();
+      h.prompt("one", "Set sail", seen ? "here" : "elsewhere");
+      if (seen) h.take();
+      h.classify(TABLE);
+      h.step(() => {
+        h.say("Oars out. ");
+        for (const [i, id] of oarIds(OARS).entries()) {
+          if (seen && i === seen) h.leave();
+          // The host keeps 64 parts: the text, 62 calls and the table.
+          if (i === 62) h.say(TABLE);
+          h.call(id);
+        }
+      });
+      for (const id of oarIds(OARS)) h.finish(id, STOWED);
+      await h.end();
+      h.greet();
+      for (const when of ["ended", "read again"]) {
+        await h.history();
+        const reply = h.buffer().messages.at(-1)!;
+        const sent = h.frames.flat().at(-1)!;
+        expect(sent.parts!.slice(-2), "SHORTENED").toMatchObject([
+          { text: TABLE },
+          { text: "\n…[16 tool calls elided]" },
+        ]);
+        expect(segmentsOf(reply), `ITS_TABLE, ${when}`).toEqual([
+          "Oars out. ",
+          "<table>",
+          `\n…[${seen ? 10 : 16} tool calls elided]`,
+        ]);
+        if (!seen) expect(reply.parts, `AS_SENT, ${when}`).toMatchObject(sent.parts!);
+      }
+    });
+
+  for (const steps of [false, true])
+    test(`#6950 a table written below the notice of a running reply stays a table, ${steps ? "below another call" : "right below it"}, ${backend}`, async () => {
+      const h = voyage(backend);
+      h.prompt("one", "Set sail");
+      h.take();
+      longStep(h, 10);
+      h.greet();
+      const notice = "\n…[16 tool calls elided]";
+      for (const _ of ["read", "read again"]) await h.history();
+      if (steps) h.finish(h.call("rope").id);
+      h.say(`${TABLE}\n\nSee [the log](draft.md).`);
+      await h.end();
+      const links = [{ from: "draft.md", to: "log/day-one.md" }];
+      h.frame({ type: "message_links", turnId: "one", links });
+      const block = { ...h.classify(TABLE), partIndex: 0 };
+      h.frame({ type: "message_blocks", turnId: "one", blocks: [block] });
+      const drawn = segmentsOf(h.buffer().messages.at(-1)!);
+      expect(drawn, "ITS_TABLE").toEqual([
+        `${notice}\n\n`,
+        "<table>",
+        "\n\nSee [the log](log/day-one.md).",
+      ]);
+    });
+
   const LITERAL = "\n…[2 tool calls elided]";
   for (const joins of ["watched", "joined"] as const)
     for (const [name, text, below] of [

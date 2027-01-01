@@ -7,6 +7,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "../ask-request-fixtures.js";
+import { BLOCKS } from "../block-fixtures.js";
 import { installFaultNetwork } from "./offline/fault-network.ts";
 
 /**
@@ -411,6 +412,71 @@ const inOrder = (shown: string, texts: string[], when: string) => {
   const places = texts.map((text) => shown.indexOf(text));
   expect(places, `IN_ORDER, ${when}`).toEqual(places.toSorted((a, b) => a - b));
 };
+
+// A row with a question is shown in sections. Another is shown whole.
+for (const asked of [true, false])
+  test(`a table below the last call of a shortened row is drawn, above the notice, ${asked ? "in sections" : "whole"}`, async () => {
+    const { chat } = asked ? await answered([]) : { chat: await openChat() };
+    const source = "Nights on each island.";
+    const block = {
+      partIndex: 1,
+      start: 0,
+      end: source.length,
+      block: BLOCKS.table,
+      confidence: 1,
+    };
+    const texts = ["Oars out.", source, `\n${notice(2)}`];
+    const reply = row("assistant", texts.join(""), {
+      parts: [textPart(texts[0]!), toolPart(0), ...texts.slice(1).map(textPart)],
+      toolCalls: [call("mast")],
+      blocks: [block],
+      turnId: COURSE,
+    });
+    if (asked) for (const body of ended) chat.send(body);
+    for (const when of ["read", "read again"]) {
+      chat.send({ type: "session_history", messages: [row("user", PROMPT), reply] });
+      chat.send(idle);
+      await expect.poll(chat.text, { message: `ITS_TABLE, ${when}` }).toContain("Ogygia");
+      await frame();
+      const shown = chat.text();
+      expect(shown, `NOT_ITS_SOURCE, ${when}`).not.toContain(source);
+      inOrder(shown, [PROMPT, "Oars out.", "Ogygia", notice(2)], when);
+    }
+  });
+
+for (const asked of [true, false])
+  test(`a table written below the notice of a running reply is drawn, ${asked ? "in sections" : "whole"}`, async () => {
+    const { chat } = asked ? await answered([]) : { chat: await openChat() };
+    if (!asked) {
+      const store = chat.ui.stores.chat.getState();
+      store.addUserMessage(SESSION, PROMPT, "typed", undefined, { requestId: "send" });
+      store.startAssistantMessage(SESSION, undefined, "send");
+      chat.send({ type: "session_info", isNew: false, turnId: COURSE, requestId: "send" });
+      chat.send({ type: "text_delta", turnId: COURSE, text: "Oars out." });
+    }
+    const long = row("assistant", `Oars out.\n${notice(2)}`, {
+      parts: [textPart("Oars out."), toolPart(0), textPart(`\n${notice(2)}`)],
+      toolCalls: [call("mast")],
+    });
+    for (const _ of ["read", "read again"]) {
+      chat.send({ type: "session_history", messages: [row("user", PROMPT), long] });
+      chat.send({ type: "status", turnId: COURSE, status: "thinking" });
+    }
+    const source = "Nights on each island.";
+    chat.send({ type: "text_delta", turnId: COURSE, text: source });
+    for (const body of ended) chat.send(body);
+    const block = {
+      partIndex: 1,
+      start: 0,
+      end: source.length,
+      block: BLOCKS.table,
+      confidence: 1,
+    };
+    chat.send({ type: "message_blocks", turnId: COURSE, blocks: [block] });
+    await expect.poll(chat.text, { message: "ITS_TABLE" }).toContain("Ogygia");
+    expect(chat.text(), "NOT_ITS_SOURCE").not.toContain(source);
+    inOrder(chat.text(), [PROMPT, "Oars out.", notice(2), "Ogygia"], "ended");
+  });
 
 test("reply text that looks like the notice stays in its place above the real one", async () => {
   const chat = await openChat();

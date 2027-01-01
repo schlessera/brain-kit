@@ -1,4 +1,5 @@
 import { isAskExchangeTool } from "./tool-names.js";
+import { isCutNotice } from "./cut-notice.js";
 import { matchAskExchanges } from "./ask-exchanges.js";
 import { recognitionIdentity, isRestoredConversationOutput } from "../voice/conversation-client.js";
 import { rewriteTexts } from "./promoted-links.js";
@@ -1408,7 +1409,7 @@ function projectTranscriptMessage(
     const offsets: number[] = [];
     let offset = 0;
     for (const part of parts) {
-      offsets.push(offset);
+      if (!isCutNotice(part)) offsets.push(offset);
       offset += part.text.length;
     }
     // Keep full source syntax and original block coordinates. Rendering selects

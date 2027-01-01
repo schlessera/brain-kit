@@ -329,7 +329,7 @@ const textIn = (parts: MessagePart[]): string =>
 
 /** A message's text parts, in order. */
 export function textsOf(m: ChatMessage): string[] {
-  return m.parts.flatMap((part) => (part.kind === "text" ? [part.text] : []));
+  return m.parts.flatMap((part) => (part.kind === "text" && !isCutNotice(part) ? [part.text] : []));
 }
 
 /**
@@ -804,8 +804,8 @@ function receiveNotices(rows: ChatMessage[], drew: CutMessage[] = []): CutMessag
   });
 }
 
-/** The notice stands where the calls were cut, below the last one drawn. What a
- * running reply still writes goes below it. */
+/** The notice goes last, where the host has it. What a running reply still writes
+ * goes below it, so there it stands below the last call. */
 function showNotice(m: CutMessage, next: ChatMessage[]): ChatMessage {
   if (!("cutCalls" in m)) return m;
   const { cutCalls, ...row } = m;
@@ -813,7 +813,7 @@ function showNotice(m: CutMessage, next: ChatMessage[]): ChatMessage {
   // A turn that history names has ended, also if the page has yet to hear of it.
   const runs = row.isStreaming && !next.some((saved) => saved.turnId && saved.turnId === m.turnId);
   const text = `\n…[${cutCalls} tool calls elided]${runs ? "\n\n" : ""}`;
-  const at = 1 + row.parts.findLastIndex((part) => part.kind === "tool");
+  const at = runs ? 1 + row.parts.findLastIndex((part) => part.kind === "tool") : row.parts.length;
   const parts = row.parts.toSpliced(at, 0, cutNotice(text));
   const drawn = row.content === textIn(row.parts) ? textIn(parts) : row.content + text;
   return { ...row, parts, content: drawn };
