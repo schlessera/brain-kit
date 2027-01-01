@@ -15,6 +15,12 @@ import { cleanup, fireEvent, isInaccessible, render, within } from "@testing-lib
 import { ApprovalCard } from "../../src/components/activity/approval-card.js";
 import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
+import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import { createScheduleTools } from "../../../ui-server/src/schedules/tools.js";
+import {
+  cronDefinition,
+  scheduleFixture,
+} from "../../../ui-server/tests/helpers/schedule-fixture.js";
 
 afterEach(cleanup);
 afterAll(async () => {
@@ -131,5 +137,157 @@ describe("a tainted session's destination card", () => {
     expect(view.container.textContent?.toLowerCase(), "TAINTED_CARD_NOT_REMEMBERED").not.toContain(
       "always",
     );
+  });
+});
+
+// Allowing a schedule approves a stored task (#916), so the card shows the whole request the host asks about,
+// on every surface that can allow it. The requests come from the host's own schedule tools, over its real store.
+describe("a schedule approval shows the exact request", () => {
+  /** The card the host raises for `operation`, as the frame carries it. Nothing is approved. */
+  async function hostRequest(
+    backend: "claude" | "pi",
+    operation: "schedule_task" | "cancel_scheduled_task",
+  ): Promise<ToolCall> {
+    const f = scheduleFixture();
+    try {
+      const service = f.service();
+      // Longer than one capped value, with text that other views would read as a link or markup.
+      const prompt =
+        "Read notes/ithaca.md and <b>report</b> [the raft](https://raft.example).\n" +
+        "Count the oars again. ".repeat(600) +
+        "\nLAST LINE OF THE PROMPT";
+      const targets = Array.from({ length: 20 }, (_, i) => `notes/${"harbour-".repeat(25)}${i}.md`);
+      const definition = {
+        ...cronDefinition("0 7 * * 1-5", { endAt: "2026-09-01T00:00:00.000Z" }),
+        prompt,
+        scope: {
+          operation: "Report outstanding Ithaca checks",
+          tools: [{ name: "brain_read", inputs: { path: targets.at(-1)! } }],
+          targets,
+          egress: [],
+          variableInputs: [],
+        },
+        limits: { attemptTimeoutMs: 120_000, maxOperations: 2 },
+        notifyOnSuccess: true,
+      };
+      let input: unknown = { key: "ithaca-01", definition };
+      if (operation === "cancel_scheduled_task") {
+        const { proposal } = await service.propose(f.owner, { key: "ithaca-01", definition });
+        await service.approve(f.owner, proposal.id, {
+          fingerprint: proposal.fingerprint,
+          decision: "approve",
+        });
+        const { task } = await service.publish(f.owner, { proposalId: proposal.id });
+        input = { id: task.id, key: "cancel-01" };
+      }
+      let asked: PermissionRequest | undefined;
+      await createScheduleTools(f.db, service).call(
+        {
+          principalId: f.owner.id,
+          voice: false,
+          clientTimeZone: undefined,
+          toolName: (name) => (backend === "claude" ? `mcp__brain-ui__${name}` : name),
+          requestPermission: async (request) => {
+            asked = request;
+            return { behavior: "deny", message: "Not now" };
+          },
+          answered: () => undefined,
+          confirmAuthority: async () => {},
+        },
+        { tool: operation, input } as never,
+      );
+      const frame = JSON.parse(JSON.stringify(asked)) as PermissionRequest;
+      return pending({
+        id: frame.toolUseId,
+        name: frame.toolName,
+        input: frame.input,
+        inputJson: JSON.stringify(frame.input, null, 2),
+        approvalDescription: frame.description,
+        approvalRememberable: false,
+      });
+    } finally {
+      await f.close();
+    }
+  }
+
+  /** The request as the card's fields spell it: text as it is, anything else as JSON. */
+  function drawnInput(card: HTMLElement): Record<string, unknown> {
+    const fields = [...card.querySelectorAll("[data-plain-input-field]")];
+    return Object.fromEntries(
+      fields.map((field) => {
+        const key = field.firstElementChild!.textContent!.slice(0, -1);
+        const value = field.lastElementChild!.textContent!;
+        return [key, key === "prompt" || key === "zoneSource" ? value : JSON.parse(value)];
+      }),
+    );
+  }
+
+  for (const backend of ["claude", "pi"] as const)
+    for (const operation of ["schedule_task", "cancel_scheduled_task"] as const)
+      test(`${backend} ${operation}: the Actions-pane card and the transcript's card show all of it`, async () => {
+        const tool = await hostRequest(backend, operation);
+        // The identity, timing, scope and limits the operator decides on are in the host's request.
+        const task = (tool.input.task ?? tool.input) as Record<string, unknown>;
+        expect(Object.keys(tool.input), "HOST_REQUEST").toEqual(
+          operation === "schedule_task"
+            ? [
+                "prompt",
+                "when",
+                "zoneSource",
+                "scope",
+                "limits",
+                "notifyOnSuccess",
+                "executionPolicy",
+                "proposal",
+              ]
+            : ["task"],
+        );
+        expect(task.prompt).toEndWith("LAST LINE OF THE PROMPT");
+        expect(task).toMatchObject({
+          when: { cron: "0 7 * * 1-5", timeZone: "Europe/Athens" },
+          limits: { attemptTimeoutMs: 120_000, maxOperations: 2 },
+          notifyOnSuccess: true,
+        });
+
+        const decisions: boolean[] = [];
+        const view = render(
+          <ApprovalCard
+            tool={tool}
+            origin="this conversation"
+            keys={false}
+            onDecide={(approved) => void decisions.push(approved)}
+          />,
+        );
+        const card = view.getByRole("group", { name: `Approval: ${operation}` });
+        expect(drawnInput(card), "ACTIVITY_CARD_SHOWS_THE_WHOLE_REQUEST").toEqual(tool.input);
+        expect(card.querySelector("[data-plain-input-cut], [data-plain-input-more]")).toBeNull();
+        expect(card.querySelector("a, b"), "REQUEST_IS_PLAIN_TEXT").toBeNull();
+        expect(card.textContent, "EFFECT_STAYS").toContain(tool.approvalDescription!);
+        expect(within(card).queryByRole("button", { name: /^Always allow/ })).toBeNull();
+        fireEvent.click(within(card).getByRole("button", { name: "Allow" }));
+        expect(decisions, "ALLOW_STILL_ALLOWS").toEqual([true]);
+        cleanup();
+
+        const transcript = render(<ToolMessage toolCalls={[tool]} onApproval={() => {}} />);
+        const chat = transcript.getByRole("group", { name: `Approval: ${operation}` });
+        expect(
+          isInaccessible(within(chat).getByText(JSON.stringify(tool.input))),
+          "TRANSCRIPT_CARD_SHOWS_THE_WHOLE_REQUEST",
+        ).toBe(false);
+      });
+
+  test("another tool's Actions-pane card draws no input", () => {
+    for (const name of ["Bash", "list_scheduled_tasks", "mcp__external__schedule_task"]) {
+      const view = render(
+        <ApprovalCard
+          tool={pending({ name })}
+          origin="this conversation"
+          keys={false}
+          onDecide={() => {}}
+        />,
+      );
+      expect(view.container.querySelector("[data-plain-input]"), name).toBeNull();
+      cleanup();
+    }
   });
 });
