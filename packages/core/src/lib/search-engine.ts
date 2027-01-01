@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 
-import { SEARCH_SORTS, type ChunkMatch, type SearchResult, type SearchOptions } from "./types.js";
+import { SEARCH_SORTS, type ChunkMatch, type IndexedResult, type SearchOptions } from "./types.js";
 import type { EmbeddingProvider, RerankCandidate, Reranker } from "./seams.js";
 import type { Taxonomy } from "./taxonomy.js";
 import { providerUnavailableNotice } from "@schlessera/brain-common/internal/provider-unavailable";
@@ -25,9 +25,54 @@ import {
 } from "./reranker.js";
 import { ftsIsEnglish } from "./search-language.js";
 import { SUPERSEDED_FACTOR } from "./supersedes.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+/** What `ftsDocColumns` selects. */
+const documentColumns = {
+  path: text,
+  title: text,
+  type: text,
+  // The table allows NULL for both, and a listing answers it as null.
+  relevance: nullable(text),
+  status: nullable(text),
+  summary: nullable(text),
+  tags: nullable(text),
+  updated: text,
+  deadline: nullable(text),
+  generatedFrom: nullable(text),
+};
+const resultRow = rowShape("search result", { ...documentColumns, score: number, snippet: text });
+const chunkHitRow = rowShape("chunk hit", {
+  ...documentColumns,
+  score: number,
+  snippet: text,
+  chunkId: number,
+});
+const namedDocumentRow = rowShape("named document", { ...documentColumns, content: text });
+const pathRow = rowShape("path", { path: text });
+const chunkPathRow = rowShape("chunk path", { chunk_id: number, path: text });
+const chunkRankRow = rowShape("chunk rank", { chunk_id: number, rank: number });
+const snippetRow = rowShape("chunk snippet", { id: number, snippet: text });
+/** The cosine distance to a zero vector is NULL: such a chunk is never near. */
+const neighbourRow = rowShape("vector match", { chunk_id: number, distance: nullable(number) });
+const vectorHitRow = rowShape("vector hit", {
+  ...documentColumns,
+  chunk_id: number,
+  chunk_content: text,
+});
+const chunkMatchRow = rowShape<ChunkMatch>("chunk match", {
+  path: text,
+  chunk_index: number,
+  heading: text,
+  content: text,
+  score: number,
+});
+const highlightRow = rowShape("chunk highlight", { id: number, marked: text });
+const successorRow = rowShape("superseding document", { path: text, by: text });
+const sortDayRow = rowShape("sort day", { path: text, day: nullable(number) });
 
 export interface SearchResponse {
-  results: SearchResult[];
+  results: IndexedResult[];
   /** Degraded-mode notices: requested search modes that were unavailable and why. */
   warnings: string[];
 }
@@ -227,7 +272,7 @@ const DATE_SORT_KEY = {
  * `sort: "deadline"`, by the normalised date, newest update or earliest
  * deadline first, with a missing or malformed date last.
  */
-export function filterSearch(db: Database, opts: SearchOptions): SearchResult[] {
+export function filterSearch(db: Database, opts: SearchOptions): IndexedResult[] {
   assertSearchOptions(opts);
   const limit = opts.limit ?? 20;
   const filters = buildFilters(opts);
@@ -250,7 +295,7 @@ export function filterSearch(db: Database, opts: SearchOptions): SearchResult[] 
   `;
 
   const params = [...filters.params, limit];
-  return db.prepare(sql).all(...params) as SearchResult[];
+  return resultRow.all(db.prepare(sql).all(...params));
 }
 
 /**
@@ -390,7 +435,7 @@ function sanitizeFtsQuery(query: string, stopwords: boolean): string {
   return [...new Set(content.map(quoteFtsTerm))].join(" OR ");
 }
 
-type FtsRow = Omit<SearchResult, "chunks">;
+type FtsRow = Omit<IndexedResult, "chunks">;
 
 /**
  * A query that is, case-folded with its spacing collapsed, a document's exact
@@ -407,23 +452,25 @@ type FtsRow = Omit<SearchResult, "chunks">;
 function promoteExactNames(
   db: Database,
   query: string,
-  candidates: SearchResult[],
+  candidates: IndexedResult[],
   opts: SearchOptions,
-): SearchResult[] {
+): IndexedResult[] {
   const key = nameKey(query);
   if (!key) return candidates;
   let named: Set<string>;
   if (indexShape(db).nameKeys) {
     const filters = buildFilters(opts);
     named = new Set(
-      (
-        db
-          .prepare(
-            `SELECT d.path AS path FROM name_keys k JOIN documents d ON d.id = k.document_id
+      pathRow
+        .all(
+          db
+            .prepare(
+              `SELECT d.path AS path FROM name_keys k JOIN documents d ON d.id = k.document_id
              WHERE k.key = ? ${filters.where}`,
-          )
-          .all(key, ...filters.params) as { path: string }[]
-      ).map((row) => row.path),
+            )
+            .all(key, ...filters.params),
+        )
+        .map((row) => row.path),
     );
   } else {
     const titles = new Map(candidates.map((r) => [r.path, r.title]));
@@ -439,14 +486,15 @@ function promoteExactNames(
       ? []
       : markSuperseded(
           db,
-          (
-            db
-              .prepare(
-                `SELECT ${ftsDocColumns(db)}, d.content AS content
+          namedDocumentRow
+            .all(
+              db
+                .prepare(
+                  `SELECT ${ftsDocColumns(db)}, d.content AS content
                  FROM documents d WHERE d.path IN (${missing.map(() => "?").join(",")})`,
-              )
-              .all(...missing) as Array<SearchResult & { content: string }>
-          )
+                )
+                .all(...missing),
+            )
             .sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
             .map(({ content, ...row }) => ({ ...row, score: 0, snippet: makeSnippet(content) })),
         );
@@ -488,7 +536,7 @@ function ftsSearch(
   query: string,
   opts: SearchOptions,
   candidates = (opts.limit ?? 20) * 2,
-): SearchResult[] {
+): IndexedResult[] {
   // Stopwords follow the index: English ones only for an English (Porter)
   // index, so a query and the text it searches are read the same way. The
   // tokenizer is read and every query run in one read transaction, so a
@@ -502,7 +550,7 @@ function ftsSearchInSnapshot(
   query: string,
   opts: SearchOptions,
   candidates: number,
-): SearchResult[] {
+): IndexedResult[] {
   const filters = buildFilters(opts);
   const match = sanitizeFtsQuery(query, ftsIsEnglish(indexShape(db).ftsTokenizer));
   const columns = ftsDocColumns(db);
@@ -512,9 +560,10 @@ function ftsSearchInSnapshot(
   // Column weights: title, summary, content, tags, aliases. An index from
   // before schema 14 has no aliases column; the extra weight is ignored there.
   const wholeDocument = (expression: string, limit: number) =>
-    db
-      .prepare(
-        `SELECT ${columns},
+    resultRow.all(
+      db
+        .prepare(
+          `SELECT ${columns},
            -bm25(documents_fts, 5.0, 3.0, 1.0, 2.0, 5.0) as score,
            snippet(documents_fts, 2, '>>>', '<<<', '...', 40) as snippet
          FROM documents_fts fts
@@ -522,13 +571,15 @@ function ftsSearchInSnapshot(
          WHERE documents_fts MATCH ? ${filters.where}
          ORDER BY bm25(documents_fts, 5.0, 3.0, 1.0, 2.0, 5.0)
          LIMIT ?`,
-      )
-      .all(expression, ...filters.params, limit) as SearchResult[];
+        )
+        .all(expression, ...filters.params, limit),
+    );
   if (!indexShape(db).chunksFts) return wholeDocument(match, candidates);
 
-  const byDocument = db
-    .prepare(
-      `SELECT ${columns},
+  const byDocument = resultRow.all(
+    db
+      .prepare(
+        `SELECT ${columns},
          -bm25(documents_fts, 5.0, 3.0, 0.0, 2.0, 5.0) as score,
          snippet(documents_fts, 2, '>>>', '<<<', '...', 40) as snippet
        FROM documents_fts fts
@@ -536,24 +587,26 @@ function ftsSearchInSnapshot(
        WHERE documents_fts MATCH ? ${filters.where}
        ORDER BY bm25(documents_fts, 5.0, 3.0, 0.0, 2.0, 5.0)
        LIMIT ?`,
-    )
-    .all(
-      `{${indexShape(db).ftsAliases ? "title summary tags aliases" : "title summary tags"}} : (${match})`,
-      ...filters.params,
-      candidates,
-    ) as FtsRow[];
+      )
+      .all(
+        `{${indexShape(db).ftsAliases ? "title summary tags aliases" : "title summary tags"}} : (${match})`,
+        ...filters.params,
+        candidates,
+      ),
+  );
 
   // Each document's best chunk, chosen over every matching chunk before the
   // document limit applies: a document whose best section is strong is not
   // pushed out by another document owning many good ones. bm25() cannot run
   // under a window function, so it is scored in a materialized CTE first.
-  const byChunk = db
-    .prepare(
-      `WITH hits AS MATERIALIZED (
+  const byChunk = chunkHitRow.all(
+    db
+      .prepare(
+        `WITH hits AS MATERIALIZED (
          SELECT cf.rowid AS chunk_id, bm25(chunks_fts, 2.0, 1.0) AS rank
          FROM chunks_fts cf WHERE chunks_fts MATCH ?
        )
-       SELECT ${columns}, best.chunk_id AS chunkId, -best.rank AS score
+       SELECT ${columns}, best.chunk_id AS chunkId, -best.rank AS score, '' AS snippet
        FROM (
          SELECT c.document_id AS doc_id, hits.chunk_id, hits.rank,
                 ROW_NUMBER() OVER (PARTITION BY c.document_id ORDER BY hits.rank, hits.chunk_id) AS nth
@@ -563,8 +616,9 @@ function ftsSearchInSnapshot(
        WHERE best.nth = 1 ${filters.where}
        ORDER BY best.rank, d.path
        LIMIT ?`,
-    )
-    .all(match, ...filters.params, candidates) as Array<FtsRow & { chunkId: number }>;
+      )
+      .all(match, ...filters.params, candidates),
+  );
 
   const best = new Map<string, FtsRow & { chunkId?: number }>();
   for (const row of byChunk) best.set(row.path, row);
@@ -585,11 +639,9 @@ function ftsSearchInSnapshot(
   // found in one place, in that row's order: its scores are scaled under the
   // lowest score above it, and it is marked, so the rerank keeps it there
   // whatever the lifecycle factors say (see hybridSearch).
-  if (ranked.length >= candidates) return ranked as SearchResult[];
+  if (ranked.length >= candidates) return ranked;
   const found = new Set(ranked.map((row) => row.path));
-  const acrossSections = (wholeDocument(match, candidates) as FtsRow[]).filter(
-    (row) => !found.has(row.path),
-  );
+  const acrossSections = wholeDocument(match, candidates).filter((row) => !found.has(row.path));
   const floor = ranked.at(-1)?.score;
   const top = acrossSections[0]?.score ?? 0;
   const below = acrossSections.map((row) => ({
@@ -597,7 +649,7 @@ function ftsSearchInSnapshot(
     score: floor === undefined || top <= 0 ? row.score : (row.score / top) * floor * 0.5,
     [ACROSS_SECTIONS]: true,
   }));
-  return [...ranked, ...below].slice(0, candidates) as SearchResult[];
+  return [...ranked, ...below].slice(0, candidates);
 }
 
 /**
@@ -626,25 +678,29 @@ function chunkSnippets(
     : [];
   if (needBest.length > 0) {
     const placeholders = needBest.map(() => "?").join(",");
-    const candidateChunks = db
-      .prepare(
-        `SELECT c.id AS chunk_id, d.path AS path
+    const candidateChunks = chunkPathRow.all(
+      db
+        .prepare(
+          `SELECT c.id AS chunk_id, d.path AS path
          FROM chunks c JOIN documents d ON d.id = c.document_id
          WHERE d.path IN (${placeholders})`,
-      )
-      .all(...needBest) as { chunk_id: number; path: string }[];
+        )
+        .all(...needBest),
+    );
     if (candidateChunks.length > 0) {
       const pathByChunk = new Map(candidateChunks.map((r) => [r.chunk_id, r.path]));
       const bestByPath = new Map<string, { chunkId: number; rank: number }>();
       for (let i = 0; i < candidateChunks.length; i += 500) {
         const ids = candidateChunks.slice(i, i + 500).map((r) => r.chunk_id);
-        const hits = db
-          .prepare(
-            `SELECT rowid AS chunk_id, bm25(chunks_fts, 2.0, 1.0) AS rank
+        const hits = chunkRankRow.all(
+          db
+            .prepare(
+              `SELECT rowid AS chunk_id, bm25(chunks_fts, 2.0, 1.0) AS rank
              FROM chunks_fts
              WHERE chunks_fts MATCH ? AND rowid IN (${ids.map(() => "?").join(",")})`,
-          )
-          .all(match, ...ids) as { chunk_id: number; rank: number }[];
+            )
+            .all(match, ...ids),
+        );
         for (const hit of hits) {
           const path = pathByChunk.get(hit.chunk_id);
           if (!path) continue;
@@ -669,14 +725,16 @@ function chunkSnippets(
   const ids = ranked.map((row) => row.chunkId).filter((id): id is number => id !== undefined);
   if (ids.length === 0) return;
   const snippets = new Map(
-    (
-      db
-        .prepare(
-          `SELECT rowid AS id, snippet(chunks_fts, 1, '>>>', '<<<', '...', 40) AS snippet
+    snippetRow
+      .all(
+        db
+          .prepare(
+            `SELECT rowid AS id, snippet(chunks_fts, 1, '>>>', '<<<', '...', 40) AS snippet
            FROM chunks_fts WHERE chunks_fts MATCH ? AND rowid IN (${ids.map(() => "?").join(",")})`,
-        )
-        .all(match, ...ids) as { id: number; snippet: string }[]
-    ).map((r) => [r.id, r.snippet]),
+          )
+          .all(match, ...ids),
+      )
+      .map((r) => [r.id, r.snippet]),
   );
   for (const row of ranked) {
     const snippet = row.chunkId === undefined ? undefined : snippets.get(row.chunkId);
@@ -741,7 +799,7 @@ async function vectorSearch(
   opts: SearchOptions,
   embeddings: EmbeddingProvider,
   queryTimeoutMs: number,
-): Promise<SearchResult[]> {
+): Promise<IndexedResult[]> {
   const limit = opts.limit ?? 20;
   const filters = buildFilters(opts);
 
@@ -782,20 +840,21 @@ async function vectorSearch(
   // filters and deduplicating, reusing the same query embedding. Geometric
   // growth bounds repeated work; 500 remains the hard candidate ceiling.
   for (;;) {
-    let knnResults: { chunk_id: number; distance: number }[];
+    let matches: unknown[];
     try {
-      knnResults = db
+      matches = db
         .prepare(
           `SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?${knnWhere}`,
         )
-        .all(queryBytes, k, ...knnParams) as typeof knnResults;
+        .all(queryBytes, k, ...knnParams);
     } catch {
       // Pre-v2 vec schema without metadata columns (read-only session before
       // the next writable migration) — fall back to unfiltered KNN
-      knnResults = db
+      matches = db
         .prepare(`SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?`)
-        .all(queryBytes, k) as typeof knnResults;
+        .all(queryBytes, k);
     }
+    const knnResults = neighbourRow.all(matches);
 
     if (knnResults.length === 0) return [];
 
@@ -814,23 +873,10 @@ async function vectorSearch(
       WHERE c.id IN (${placeholders}) ${filters.where}
     `;
 
-    const rows = db.prepare(sql).all(...chunkIds, ...filters.params) as {
-      path: string;
-      title: string;
-      type: string;
-      relevance: string;
-      status: string;
-      summary: string | null;
-      tags: string | null;
-      updated: string;
-      deadline: string | null;
-      generatedFrom: string | null;
-      chunk_id: number;
-      chunk_content: string;
-    }[];
+    const rows = vectorHitRow.all(db.prepare(sql).all(...chunkIds, ...filters.params));
 
     // Deduplicate by document path, keeping the best-scoring chunk per doc
-    const docMap = new Map<string, SearchResult>();
+    const docMap = new Map<string, IndexedResult>();
     for (const row of rows) {
       const distance = distanceMap.get(row.chunk_id) ?? Infinity;
       // Convert distance to a score (lower distance = higher score)
@@ -900,9 +946,9 @@ export function ftsLaneWeight(ftsCount: number, limit: number): number {
  * sums the lanes' weighted terms.
  */
 export function weightedRankFusion(
-  lanes: { results: SearchResult[]; weight: number }[],
-): SearchResult[] {
-  const scoreMap = new Map<string, { score: number; result: SearchResult }>();
+  lanes: { results: IndexedResult[]; weight: number }[],
+): IndexedResult[] {
+  const scoreMap = new Map<string, { score: number; result: IndexedResult }>();
 
   for (const { results, weight } of lanes) {
     for (let i = 0; i < results.length; i++) {
@@ -1005,8 +1051,8 @@ export async function hybridSearch(
   }
 
   const query = opts.query;
-  let ftsResults: SearchResult[] | null = null;
-  let vecResults: SearchResult[] | null = null;
+  let ftsResults: IndexedResult[] | null = null;
+  let vecResults: IndexedResult[] | null = null;
 
   // A date sort picks the `limit` results by date, not by score, so each lane
   // retrieves a wider pool first. The full-text lane takes its best
@@ -1055,7 +1101,7 @@ export async function hybridSearch(
 
   // Merge or use single source. FTS goes first, so a document both lanes
   // found keeps its FTS snippet.
-  let candidates: SearchResult[];
+  let candidates: IndexedResult[];
   if (ftsResults !== null && vecResults !== null) {
     candidates = weightedRankFusion([
       { results: ftsResults, weight: ftsLaneWeight(ftsResults.length, limit) },
@@ -1149,10 +1195,10 @@ export async function hybridSearch(
  */
 function withChunks(
   db: Database,
-  results: SearchResult[],
+  results: IndexedResult[],
   query: string,
   warnings: string[],
-): SearchResult[] {
+): IndexedResult[] {
   if (results.length === 0) return results;
   const none = () => results.map((r) => ({ ...r, chunks: [] as ChunkMatch[] }));
   if (!hasLexicalTerm(query) || !indexShape(db).chunksFts) return none();
@@ -1161,16 +1207,18 @@ function withChunks(
     // The tokenizer is read and the query run in one read transaction, as ftsSearch does.
     rows = db.transaction(() => {
       const match = sanitizeFtsQuery(query, ftsIsEnglish(indexShape(db).ftsTokenizer));
-      return db
-        .prepare(
-          `SELECT d.path, c.chunk_index, c.heading, c.content, -bm25(chunks_fts, 2.0, 1.0) AS score
+      return chunkMatchRow.all(
+        db
+          .prepare(
+            `SELECT d.path, c.chunk_index, c.heading, c.content, -bm25(chunks_fts, 2.0, 1.0) AS score
            FROM chunks_fts
            JOIN chunks c ON c.id = chunks_fts.rowid
            JOIN documents d ON d.id = c.document_id
            WHERE chunks_fts MATCH ? AND d.path IN (${results.map(() => "?").join(",")})
            ORDER BY d.path, score DESC, c.chunk_index`,
-        )
-        .all(match, ...results.map((r) => r.path)) as ChunkMatch[];
+          )
+          .all(match, ...results.map((r) => r.path)),
+      );
     })();
   } catch (e) {
     warnings.push(`chunk matching failed: ${(e as Error).message}`);
@@ -1219,13 +1267,15 @@ export function chunkMatchLinesByIds(
       const match = sanitizeFtsQuery(query, ftsIsEnglish(indexShape(db).ftsTokenizer));
       for (let i = 0; i < chunkIds.length; i += 500) {
         const batch = chunkIds.slice(i, i + 500);
-        const rows = db
-          .prepare(
-            `SELECT rowid AS id, highlight(chunks_fts, 1, char(1), char(2)) AS marked
+        const rows = highlightRow.all(
+          db
+            .prepare(
+              `SELECT rowid AS id, highlight(chunks_fts, 1, char(1), char(2)) AS marked
              FROM chunks_fts
              WHERE chunks_fts MATCH ? AND rowid IN (${batch.map(() => "?").join(",")})`,
-          )
-          .all(match, ...batch) as Array<{ id: number; marked: string }>;
+            )
+            .all(match, ...batch),
+        );
         for (const row of rows) {
           const line = extractFirstHighlightedLine(row.marked);
           if (line) result.set(row.id, line);
@@ -1246,7 +1296,7 @@ export function chunkMatchLinesByIds(
  * no mode ranks a replaced document on equal terms with its replacement. An
  * index from before schema 12 has no `supersedes` table and is left as it is.
  */
-function demoteSuperseded(db: Database, candidates: SearchResult[]): SearchResult[] {
+function demoteSuperseded(db: Database, candidates: IndexedResult[]): IndexedResult[] {
   const supersededBy = supersededByOf(db, candidates);
   if (supersededBy.size === 0) return candidates;
   return candidates
@@ -1261,7 +1311,7 @@ function demoteSuperseded(db: Database, candidates: SearchResult[]): SearchResul
  * A filter-only search's results with `supersededBy` set on each superseded
  * one. Nothing is demoted: a filter has no ranking, and its date order stays.
  */
-function markSuperseded(db: Database, results: SearchResult[]): SearchResult[] {
+function markSuperseded(db: Database, results: IndexedResult[]): IndexedResult[] {
   const supersededBy = supersededByOf(db, results);
   if (supersededBy.size === 0) return results;
   return results.map((result) => {
@@ -1275,20 +1325,22 @@ function markSuperseded(db: Database, results: SearchResult[]): SearchResult[] {
  * first by path when several do). Empty on an index from before schema 12,
  * which has no `supersedes` table.
  */
-function supersededByOf(db: Database, results: SearchResult[]): Map<string, string> {
+function supersededByOf(db: Database, results: IndexedResult[]): Map<string, string> {
   if (results.length === 0) return new Map();
   if (!indexShape(db).supersedes) return new Map();
   const placeholders = results.map(() => "?").join(",");
-  const rows = db
-    .prepare(
-      `SELECT old.path AS path, MIN(new.path) AS by
+  const rows = successorRow.all(
+    db
+      .prepare(
+        `SELECT old.path AS path, MIN(new.path) AS by
        FROM supersedes s
        JOIN documents old ON old.id = s.target_id
        JOIN documents new ON new.id = s.source_id
        WHERE old.path IN (${placeholders})
        GROUP BY old.path`,
-    )
-    .all(...results.map((r) => r.path)) as { path: string; by: string }[];
+      )
+      .all(...results.map((r) => r.path)),
+  );
   return new Map(rows.map((row) => [row.path, row.by]));
 }
 
@@ -1305,16 +1357,18 @@ function dateSortPool(limit: number): number {
  */
 function sortByDate(
   db: Database,
-  candidates: SearchResult[],
+  candidates: IndexedResult[],
   sort: "updated" | "deadline",
-): SearchResult[] {
+): IndexedResult[] {
   if (candidates.length === 0) return candidates;
   const placeholders = candidates.map(() => "?").join(",");
-  const rows = db
-    .prepare(
-      `SELECT d.path AS path, ${DATE_SORT_KEY[sort]} AS day FROM documents d WHERE d.path IN (${placeholders})`,
-    )
-    .all(...candidates.map((r) => r.path)) as { path: string; day: number | null }[];
+  const rows = sortDayRow.all(
+    db
+      .prepare(
+        `SELECT d.path AS path, ${DATE_SORT_KEY[sort]} AS day FROM documents d WHERE d.path IN (${placeholders})`,
+      )
+      .all(...candidates.map((r) => r.path)),
+  );
   const keys = new Map(rows.map((r) => [r.path, r.day]));
   const direction = sort === "updated" ? -1 : 1;
   return [...candidates].sort((a, b) => {
@@ -1331,7 +1385,7 @@ const DEFAULT_RERANK_TIMEOUT_MS = 3_000;
 const DEFAULT_RERANK_DEPTH = 50;
 
 /** The view of a search result a reranker judges. */
-function toRerankCandidate(r: SearchResult): RerankCandidate {
+function toRerankCandidate(r: IndexedResult): RerankCandidate {
   return {
     id: r.path,
     source: "brain",
@@ -1346,7 +1400,7 @@ function toRerankCandidate(r: SearchResult): RerankCandidate {
 }
 
 /** The lifecycle fields a judgment reranker weighs, where the document has them. */
-function lifecycleAttributes(r: SearchResult): Record<string, string> {
+function lifecycleAttributes(r: IndexedResult): Record<string, string> {
   const out: Record<string, string> = {};
   if (r.status) out.status = r.status;
   if (r.relevance) out.relevance = r.relevance;
@@ -1363,12 +1417,12 @@ function lifecycleAttributes(r: SearchResult): Record<string, string> {
  */
 async function applyReranker(
   query: string,
-  candidates: SearchResult[],
+  candidates: IndexedResult[],
   mode: NonNullable<SearchOptions["mode"]>,
-  vecResults: SearchResult[] | null,
+  vecResults: IndexedResult[] | null,
   deps: SearchDeps,
   warnings: string[],
-): Promise<SearchResult[] | null> {
+): Promise<IndexedResult[] | null> {
   const reranker = deps.reranker!;
   if (!supportsMode(reranker, mode)) return null;
 

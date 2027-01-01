@@ -122,6 +122,10 @@ export class HygieneAuthorityError extends Error {}
 
 import { procedureCaller, registerWireError } from "../db/write-worker.js";
 import { inboxWriter } from "./write-runtime.js";
+import { rowShape, text as textColumn } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const reviewRow = rowShape("hygiene review", { data_json: textColumn });
+const priorAttemptRow = rowShape("hygiene attempt", { request_json: textColumn });
 
 export const url = import.meta.url;
 registerWireError("HygieneAuthorityError", (error) => new HygieneAuthorityError(error.message));
@@ -146,9 +150,9 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
       throw new HygieneAuthorityError("Human review authority is required");
   }
   function state(): HygieneReviewState {
-    const row = db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get() as {
-      data_json: string;
-    } | null;
+    const row = reviewRow.maybe(
+      db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get(),
+    );
     return row ? hygieneReviewStateSchema.parse(JSON.parse(row.data_json)) : IDLE_REVIEW;
   }
   function save(review: HygieneReviewState) {
@@ -304,6 +308,7 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
       next: z.infer<typeof nextSchema>,
       finding: z.infer<typeof findingSchema> | null,
       options: InboxOption[],
+      held: boolean,
     ) {
       at = time;
       if (principalId) authority(principalId);
@@ -329,6 +334,11 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
           }
           // Every remaining finding left pending is a complete pass too: the counts stay truthful.
           if (!finding) {
+            // A finding whose card cannot be read is still open, so this pass is not over.
+            if (held) {
+              save({ ...review, counts: next.counts, media: mediaOf(next) });
+              return;
+            }
             save({
               ...review,
               status: "complete",
@@ -342,33 +352,19 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
             paused &&
             action(paused.retiredActionId).hygiene!.findingId === finding.id &&
             action(paused.retiredActionId).hygiene!.fingerprint === finding.fingerprint;
-          let itemId = readmitting
+          const firstId = readmitting
             ? inboxIdentity("hygiene-readmission", paused.retiredActionId)
             : inboxIdentity("hygiene", finding.id, finding.fingerprint);
           // A media effect undone from review (#2781) leaves its card resolved and the finding
           // pending at the same fingerprint: the finding gets a successor card, never the old one back.
-          let afterUndo = false;
-          for (
-            let prior = store.getItem(itemId);
-            prior?.queue === "actions" &&
+          const { id: itemId, card: existing } = store.hygieneCard(finding, firstId, (prior) =>
+            prior.queue === "actions" &&
             prior.status === "resolved" &&
-            prior.hygiene?.outcome?.status === "undone";
-            prior = store.getItem(itemId)
-          ) {
-            itemId = inboxIdentity("hygiene-after-undo", prior.id);
-            afterUndo = true;
-          }
-          const existing =
-            store
-              .orderedItems()
-              .map((v) => v.item)
-              .find(
-                (i) =>
-                  i.queue === "actions" &&
-                  i.hygiene?.findingId === finding.id &&
-                  i.hygiene.fingerprint === finding.fingerprint &&
-                  ["pending", "snoozed"].includes(i.status),
-              ) ?? store.getItem(itemId);
+            prior.hygiene?.outcome?.status === "undone"
+              ? inboxIdentity("hygiene-after-undo", prior.id)
+              : null,
+          );
+          const afterUndo = itemId !== firstId;
           if (existing) {
             if (existing.queue === "actions" && ["pending", "snoozed"].includes(existing.status)) {
               if (existing.status === "snoozed")
@@ -733,11 +729,13 @@ export function setup(db: Database, { timeZone }: { timeZone?: string }) {
             e.fingerprint !== item.hygiene.fingerprint
           )
             throw new Error("Effect does not name this finding");
-          const prior = db
-            .query(
-              "SELECT request_json FROM hygiene_effect_attempts WHERE item_id = ? ORDER BY rowid DESC LIMIT 1",
-            )
-            .get(item.id) as { request_json: string } | null;
+          const prior = priorAttemptRow.maybe(
+            db
+              .query(
+                "SELECT request_json FROM hygiene_effect_attempts WHERE item_id = ? ORDER BY rowid DESC LIMIT 1",
+              )
+              .get(item.id),
+          );
           if (["resolved", "dismissed", "snoozed"].includes(item.status)) {
             if (prior?.request_json !== JSON.stringify(request))
               throw new Error("Action was already resolved differently");

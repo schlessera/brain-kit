@@ -8,6 +8,9 @@ import type { Taxonomy } from "./taxonomy.js";
 import { stringifyDocument } from "./frontmatter.js";
 import { updateDocument } from "./frontmatter-edit.js";
 import { safeResolve, WriteRefusedError, writeFileSafely } from "./safe-path.js";
+import { RowShapeError, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const titleRow = rowShape("document title", { path: text, title: text });
 
 export interface IngestOutcome {
   action: "created" | "appended";
@@ -153,17 +156,17 @@ export function classifyContent(content: string, db: Database, taxonomy: Taxonom
   // substring mention routes updates into the wrong file.
   for (const type of taxonomy.appendMatchTypes()) {
     try {
-      const docs = db.prepare("SELECT path, title FROM documents WHERE type = ?").all(type) as {
-        path: string;
-        title: string;
-      }[];
+      const docs = titleRow.all(
+        db.prepare("SELECT path, title FROM documents WHERE type = ?").all(type),
+      );
 
       for (const doc of docs) {
         if (derivedTitle === doc.title.toLowerCase()) {
           return { type, path: doc.path, title: doc.title, tags };
         }
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof RowShapeError) throw error;
       // DB may not have data yet; continue
     }
   }

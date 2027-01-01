@@ -26,6 +26,20 @@ import type { ActivityNotifier } from "./notify.js";
 import type { ActionAttempt, ActionAttemptOutcome } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
 import type { StorageNotifier, StorageNoticeOutcome } from "../storage/notify.js";
+import { skippedRows } from "../db/skipped-rows.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const pushSubscriptionRow = rowShape<PushSubscriptionDbRow>("push subscription", {
+  endpoint: text,
+  p256dh: text,
+  auth: text,
+  label: nullable(text),
+  created_at: number,
+  last_used_at: nullable(number),
+  principal_id: nullable(text),
+  time_zone: nullable(text),
+  time_zone_reported_at: nullable(number),
+});
 
 /**
  * Where an intent's push leads, and the tag its notifications coalesce
@@ -227,8 +241,10 @@ export function createPushSender(
   // between delivery passes and the public-key route.
   const admin = options.writer ? createPushWrites(db, options.writer) : inlinePushWrites(db);
 
-  function mapRows(dbRows: PushSubscriptionDbRow[]): PushSubscriptionRow[] {
-    return dbRows.map((r) => ({
+  const skipped = skippedRows(options.log);
+  function mapRows(dbRows: unknown[]): PushSubscriptionRow[] {
+    // One damaged subscription never keeps the other devices from their notice.
+    return pushSubscriptionRow.readable(dbRows, skipped).map((r) => ({
       endpoint: r.endpoint,
       p256dh: r.p256dh,
       auth: r.auth,
@@ -250,7 +266,7 @@ export function createPushSender(
              WHERE principal_id = ? ORDER BY created_at`,
             )
             .all(principalId);
-    return mapRows(dbRows as PushSubscriptionDbRow[]);
+    return mapRows(dbRows);
   }
 
   function deliverableRows(now: number): PushSubscriptionRow[] {
@@ -264,7 +280,7 @@ export function createPushSender(
              AND p.expires_at > ?
            ORDER BY s.created_at`,
         )
-        .all(now) as PushSubscriptionDbRow[],
+        .all(now),
     );
   }
 

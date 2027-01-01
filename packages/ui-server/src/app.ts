@@ -1297,6 +1297,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
+      log: observability.logger("inbox"),
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
@@ -2246,7 +2247,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       catalog,
       // Exact-operation approvals remain fail-closed until the full-v1 engine
       // wires current server authority. Dismiss/cancel/snooze need no grant.
-      inboxTools: createInboxBridgeTools(db, intake, hygieneReview.resolver, config.brainPath),
+      inboxTools: createInboxBridgeTools(
+        db,
+        intake,
+        hygieneReview.resolver,
+        config.brainPath,
+        observability.logger("inbox"),
+      ),
       inbox: createInboxStream(
         createInboxStore(db),
         db,
@@ -2711,11 +2718,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // The recorder and its recovery are the host's owner's, by the Google tools' rule (#5945).
         hostOwner: googleOwner,
         log: authLog,
-        getGoogle: async (principalId) => {
-          if (
-            googlePrincipalKind(resolvePrincipal(db, principalId), authMode, Date.now()) !== "owner"
-          )
-            return undefined;
+        getGoogle: async () => {
           const status = await google.status();
           return {
             state: status.state,
@@ -3237,6 +3240,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           gate: mediaGate,
           lock: host.workerLock,
           cli: (args) => hygieneCli(args),
+          log: observability.logger("inbox"),
           authorized(id) {
             const principal = resolvePrincipal(db, id);
             return (

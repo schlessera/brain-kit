@@ -24,6 +24,17 @@ import { gitIgnoredMatcher, isAssetPath } from "./git-ignore.js";
 import { readVectorSlots, type VectorSlots } from "./indexer/compact.js";
 import type { Taxonomy } from "./taxonomy.js";
 import type { StatsTrends } from "./stats-trends.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const countRow = rowShape("count", { count: number });
+const tableRow = rowShape("table definition", { name: text, sql: nullable(text) });
+const typeCountRow = rowShape("type count", { type: text, count: number });
+const statusCountRow = rowShape("status count", { status: nullable(text), count: number });
+const relevanceCountRow = rowShape("relevance count", {
+  relevance: nullable(text),
+  count: number,
+});
+const idRow = rowShape("id", { id: number });
 
 export interface StatsThresholds {
   coverageFloor: number;
@@ -116,7 +127,7 @@ function isVanished(error: unknown): boolean {
 }
 
 function count(db: Database, sql: string): number {
-  return (db.prepare(sql).get() as { count: number }).count;
+  return countRow.one(db.prepare(sql).get()).count;
 }
 
 /**
@@ -127,11 +138,13 @@ function count(db: Database, sql: string): number {
  * rather than reported as 0.
  */
 function tableCounts(db: Database): Record<string, number> {
-  const rows = db
-    .prepare(
-      "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
-    )
-    .all() as { name: string; sql: string | null }[];
+  const rows = tableRow.all(
+    db
+      .prepare(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      )
+      .all(),
+  );
   const virtual = rows.filter((r) => /^CREATE VIRTUAL TABLE/i.test(r.sql ?? "")).map((r) => r.name);
   const tables: Record<string, number> = {};
   for (const { name } of rows) {
@@ -260,17 +273,25 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
   const now = (opts.now ?? new Date()).getTime();
 
   const docCount = count(db, "SELECT COUNT(*) as count FROM documents");
-  const typeBreakdown = db
-    .prepare("SELECT type, COUNT(*) as count FROM documents GROUP BY type ORDER BY count DESC")
-    .all() as { type: string; count: number }[];
-  const statusBreakdown = db
-    .prepare("SELECT status, COUNT(*) as count FROM documents GROUP BY status ORDER BY count DESC")
-    .all() as { status: string; count: number }[];
-  const relevanceBreakdown = db
-    .prepare(
-      "SELECT relevance, COUNT(*) as count FROM documents GROUP BY relevance ORDER BY count DESC",
-    )
-    .all() as { relevance: string; count: number }[];
+  const typeBreakdown = typeCountRow.all(
+    db
+      .prepare("SELECT type, COUNT(*) as count FROM documents GROUP BY type ORDER BY count DESC")
+      .all(),
+  );
+  const statusBreakdown = statusCountRow.all(
+    db
+      .prepare(
+        "SELECT status, COUNT(*) as count FROM documents GROUP BY status ORDER BY count DESC",
+      )
+      .all(),
+  );
+  const relevanceBreakdown = relevanceCountRow.all(
+    db
+      .prepare(
+        "SELECT relevance, COUNT(*) as count FROM documents GROUP BY relevance ORDER BY count DESC",
+      )
+      .all(),
+  );
   const tagCount = count(db, "SELECT COUNT(*) as count FROM tags");
   const linkCount = count(db, "SELECT COUNT(*) as count FROM links");
   const brokenLinks = count(db, "SELECT COUNT(*) as count FROM links WHERE target_id IS NULL");
@@ -279,9 +300,7 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
   const rules = checkedPolicy.effective.providers;
   let excluded: number[] = [];
   if (!checkedPolicy.ok)
-    excluded = (db.query("SELECT id FROM documents").all() as Array<{ id: number }>).map(
-      (doc) => doc.id,
-    );
+    excluded = idRow.all(db.query("SELECT id FROM documents").all()).map((doc) => doc.id);
   else if (rules.length) {
     let recipient: string | undefined;
     try {
@@ -292,11 +311,11 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
     excluded = providerExcludedDocuments(db, root, rules, recipient);
   }
   const eligible = embeddingEligibilitySql(taxonomy, excluded);
-  const eligibleChunkCount = (
+  const eligibleChunkCount = countRow.one(
     db
       .prepare(`SELECT COUNT(*) AS count FROM chunks c
     JOIN documents d ON d.id = c.document_id WHERE ${eligible.sql}`)
-      .get(...eligible.params) as { count: number }
+      .get(...eligible.params),
   ).count;
 
   // vec_chunks is a vec0 virtual table: counting it needs the extension on
@@ -322,12 +341,12 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
     if (vec.ok) {
       try {
         embeddingCount = count(db, "SELECT COUNT(*) as count FROM vec_chunks");
-        eligibleEmbeddingCount = (
+        eligibleEmbeddingCount = countRow.one(
           db
             .prepare(`SELECT COUNT(*) AS count FROM vec_chunks v
           JOIN chunks c ON c.id = v.chunk_id JOIN documents d ON d.id = c.document_id
           WHERE ${eligible.sql}`)
-            .get(...eligible.params) as { count: number }
+            .get(...eligible.params),
         ).count;
       } catch {
         // a table the extension cannot read — still unknown, still not 0
@@ -379,8 +398,8 @@ export async function collectStats(db: Database, opts: CollectStatsOptions): Pro
   return {
     documents: docCount,
     byType: Object.fromEntries(typeBreakdown.map((r) => [r.type, r.count])),
-    byStatus: Object.fromEntries(statusBreakdown.map((r) => [r.status, r.count])),
-    byRelevance: Object.fromEntries(relevanceBreakdown.map((r) => [r.relevance, r.count])),
+    byStatus: Object.fromEntries(statusBreakdown.map((r) => [String(r.status), r.count])),
+    byRelevance: Object.fromEntries(relevanceBreakdown.map((r) => [String(r.relevance), r.count])),
     tags: tagCount,
     links: linkCount,
     brokenLinks,

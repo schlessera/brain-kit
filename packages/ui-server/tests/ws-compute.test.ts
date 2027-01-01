@@ -11,7 +11,7 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
  */
 import { expect, spyOn, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
-import { lstatSync } from "node:fs";
+import { lstatSync, renameSync } from "node:fs";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -563,7 +563,10 @@ test("only the owner can end a job whose record is permanently lost, by saying s
       }),
     );
     const host = h.app.wsHost.computeTools!;
-    await rename(h.record(id), h.record(id) + ".lost");
+    // Drain any in-flight driver pass before moving the record synchronously,
+    // so an active visit cannot publish job.json back over the simulated loss.
+    await host.drive();
+    renameSync(h.record(id), h.record(id) + ".lost");
     await h.until(() => host.recoveryStatus().unresolvedJobs === 1, "the reported loss");
     expect(host.recoveryStatus().firstCause).toMatchObject({
       jobId: id,

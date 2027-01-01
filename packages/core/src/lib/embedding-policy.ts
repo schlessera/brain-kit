@@ -7,6 +7,9 @@ import {
   type EffectiveGovernancePolicy,
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { Taxonomy } from "./taxonomy.js";
+import { number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const policyDocumentRow = rowShape("document", { id: number, path: text, type: text });
 
 /** Keyword indexing and asset descriptions are independent of this policy. */
 export function embedsType(taxonomy: Taxonomy, type: string): boolean {
@@ -38,13 +41,8 @@ export function providerExcludedDocuments(
   rules: EffectiveGovernancePolicy["providers"],
   recipient: string | undefined,
 ): number[] {
-  return (
-    db.query("SELECT id,path,type FROM documents").all() as Array<{
-      id: number;
-      path: string;
-      type: string;
-    }>
-  )
+  return policyDocumentRow
+    .all(db.query("SELECT id,path,type FROM documents").all())
     .filter(
       (doc) =>
         !unaliasedEmbeddingSource(root, doc.path) ||

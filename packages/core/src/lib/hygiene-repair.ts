@@ -36,6 +36,13 @@ import { mediaPolicy } from "./media.js";
 import { safeResolve, writeFileSafely } from "./safe-path.js";
 import type { Taxonomy } from "./taxonomy.js";
 import { validateDetailed } from "./validate.js";
+import { nullable, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const baselineRow = rowShape<Projection["baselines"][number]>("accepted baseline", {
+  path: text,
+  content_hash: nullable(text),
+  accepted_mtime: text,
+});
 
 export const CONFIG_BLOCKER_ID = "configuration-blocker";
 type HandlerName =
@@ -165,11 +172,13 @@ function acceptedBaselines(brain: BrainContext, db: Database): Projection["basel
   try {
     copyOperations(previous, db);
     return hasDocumentsColumn(previous, "accepted_mtime")
-      ? (previous
-          .query(
-            "SELECT path, content_hash, accepted_mtime FROM documents WHERE accepted_mtime IS NOT NULL",
-          )
-          .all() as Projection["baselines"])
+      ? baselineRow.all(
+          previous
+            .query(
+              "SELECT path, content_hash, accepted_mtime FROM documents WHERE accepted_mtime IS NOT NULL",
+            )
+            .all(),
+        )
       : [];
   } finally {
     previous.close();

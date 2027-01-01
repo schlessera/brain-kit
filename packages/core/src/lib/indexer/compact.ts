@@ -17,6 +17,12 @@ import type { Database } from "bun:sqlite";
 
 import { hasVecSupport, vecTableExists } from "../db.js";
 import { acquireEmbeddingLock } from "./embedding-lock.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const columnRow = rowShape("column", { name: text });
+const countRow = rowShape("count", { n: number });
+const slotCountRow = rowShape("slot count", { n: nullable(number) });
+const tableRow = rowShape("table definition", { sql: text });
 
 /** Live vectors, and the slots sqlite-vec has allocated to hold them. */
 export interface VectorSlots {
@@ -36,9 +42,7 @@ const CHUNK_SHADOW_TABLE = "vec_chunks_chunks";
  */
 function chunkShadowReadable(db: Database): boolean {
   try {
-    const columns = db.prepare(`PRAGMA table_info(${CHUNK_SHADOW_TABLE})`).all() as {
-      name: string;
-    }[];
+    const columns = columnRow.all(db.prepare(`PRAGMA table_info(${CHUNK_SHADOW_TABLE})`).all());
     const names = new Set(columns.map((c) => c.name));
     return names.has("chunk_id") && names.has("size") && names.has("validity");
   } catch {
@@ -56,17 +60,15 @@ export function readVectorSlots(db: Database): VectorSlots {
   if (!hasVecSupport(db)) return { live: null, allocated: null };
   let live: number | null = null;
   try {
-    live = (db.prepare("SELECT COUNT(*) AS n FROM vec_chunks").get() as { n: number }).n;
+    live = countRow.one(db.prepare("SELECT COUNT(*) AS n FROM vec_chunks").get()).n;
   } catch {
     // a table the extension cannot read
   }
   let allocated: number | null = null;
   if (chunkShadowReadable(db)) {
     try {
-      allocated = (
-        db.prepare(`SELECT COALESCE(SUM(size), 0) AS n FROM ${CHUNK_SHADOW_TABLE}`).get() as {
-          n: number;
-        }
+      allocated = countRow.one(
+        db.prepare(`SELECT COALESCE(SUM(size), 0) AS n FROM ${CHUNK_SHADOW_TABLE}`).get(),
       ).n;
     } catch {
       // unreadable after all: unknown, never 0
@@ -78,9 +80,9 @@ export function readVectorSlots(db: Database): VectorSlots {
 /** Slots per internal chunk, read from the chunks the table already has. */
 function chunkSize(db: Database): number | null {
   if (!chunkShadowReadable(db)) return null;
-  const row = db.prepare(`SELECT MAX(size) AS n FROM ${CHUNK_SHADOW_TABLE}`).get() as {
-    n: number | null;
-  };
+  const row = slotCountRow.one(
+    db.prepare(`SELECT MAX(size) AS n FROM ${CHUNK_SHADOW_TABLE}`).get(),
+  );
   return row.n && row.n > 0 ? row.n : null;
 }
 
@@ -113,13 +115,16 @@ export function compactVectors(db: Database): boolean {
     throw new Error("sqlite-vec is not loaded: the vector table cannot be rebuilt");
   const release = acquireEmbeddingLock(db);
   try {
-    const { sql } = db
-      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'")
-      .get() as { sql: string };
+    const { sql } = tableRow.one(
+      db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'")
+        .get(),
+    );
     // The columns this table actually has. A pre-v2 table has no metadata
     // columns and is still read and searched as it is; compacting it must not
     // turn into the schema migration, which is `migrateVecSchema`'s job.
-    const columns = (db.prepare("PRAGMA table_info(vec_chunks)").all() as { name: string }[])
+    const columns = columnRow
+      .all(db.prepare("PRAGMA table_info(vec_chunks)").all())
       .map((c) => `"${c.name.replace(/"/g, '""')}"`)
       .join(", ");
     // Staged through a plain temp table, in SQL, so a brain with many large
