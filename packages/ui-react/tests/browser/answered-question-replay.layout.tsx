@@ -8,7 +8,7 @@ import { createBrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "../ask-request-fixtures.js";
 import { BLOCKS } from "../block-fixtures.js";
-import type { RecordedCall } from "../fixtures/history-frames.js";
+import type { RecordedStep } from "../../../../tests/helpers/recorded-history.js";
 import { installFaultNetwork } from "./offline/fault-network.ts";
 
 /**
@@ -582,11 +582,20 @@ const sailed = (kind: Kind) => [
     isError: false,
   },
 ];
-const voyage = (calls: RecordedCall[], text = "Oars out.") => ({
+/** The steps of a reply that makes `calls` in one step and ends with `text`. */
+const reply = (
+  calls: (Omit<ReturnType<typeof call>, "input"> & { input: object })[],
+  text: string,
+) =>
+  [
+    { calls: calls.map(({ id, name, input }) => ({ id, name, input })) },
+    ...calls.map(({ id, output, isError }) => ({ result: id, output, isError })),
+    { text },
+  ] as RecordedStep[];
+const voyage = (calls: Parameters<typeof reply>[0]) => ({
   turnId: COURSE,
   prompt: PROMPT,
-  calls,
-  text,
+  steps: reply(calls, "Oars out."),
 });
 
 for (const backend of ["claude", "pi"] as const) {
@@ -600,8 +609,10 @@ for (const backend of ["claude", "pi"] as const) {
           {
             turnId: "harbour",
             prompt: "Where?",
-            calls: [{ ...call("sail", "Dismissed"), name: TOOL.ask_user, input: INPUT.ask_user }],
-            text: "Home.",
+            steps: reply(
+              [{ ...call("sail", "Dismissed"), name: TOOL.ask_user, input: INPUT.ask_user }],
+              "Home.",
+            ),
           },
           voyage(sailed(kind)),
         ];
@@ -731,4 +742,79 @@ for (const backend of ["claude", "pi"] as const) {
       expect(chat.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
     }
   });
+
+  for (const kind of KINDS)
+    for (const flow of ["full", "paged", "compact"])
+      test(`each turn shows its own answer when three ask an ${kind} with one ID, ${flow} history, ${backend}`, async () => {
+        const { asks, shows, result } = ANSWER[kind];
+        const other = {
+          ask_user: { answers: { "Which harbour first?": "Ithaca Ἰθάκη" } },
+          ask_user_list: { answers: { oars: "Missing", wine: "Missing" } },
+          ask_user_rank: { order: ["scheria", "aeolia"], unchanged: false },
+          ask_user_form: { answers: { course: { value: "Open sea" } } },
+        }[kind];
+        const visible = kind === "ask_user_form" ? { visibleNodes: ["course"] } : {};
+        const [step] = reply([{ ...call("sail"), name: TOOL[kind], input: INPUT[kind] }], "");
+        const turn = (turnId: string, prompt: string, answer: object | undefined) => ({
+          turnId,
+          prompt,
+          steps: [
+            step!,
+            ...(answer
+              ? [{ result: "sail", output: JSON.stringify({ ...answer, ...visible }) }]
+              : []),
+            { text: `${prompt} is done.` },
+          ],
+        });
+        const chat = await openChat(flow === "paged");
+        const turns = [
+          turn("first", "Night one", result),
+          turn("second", "Night two", undefined),
+          turn("third", "Night three", other),
+        ];
+        for (const when of ["read", "read again", "connected again"]) {
+          if (when === "connected again") await chat.reconnect();
+          const frames = await commands.historyFrames({
+            backend,
+            sessionId: SESSION,
+            turns,
+            resume: chat.resume(),
+            compact: flow === "compact",
+          });
+          for (const data of frames) chat.raw(data);
+          chat.send(idle);
+          await expect
+            .poll(chat.text, { message: `TEXT, ${when}` })
+            .toContain("Night three is done.");
+          await frame();
+          const rows = chat.ui.stores.chat.getState().buffers[SESSION]!.messages;
+          const held: unknown[][] = [];
+          for (const m of rows) {
+            if (m.role === "user") held.push([]);
+            for (const e of m.askUserExchanges ?? [])
+              held.at(-1)!.push(e.answers ?? e.order ?? e.formAnswers ?? null);
+          }
+          expect(held, `OWN_ANSWERS, ${when}`).toEqual([
+            [Object.values(result)[0]],
+            [null],
+            [Object.values(other)[0]],
+          ]);
+          const above = page.getByRole("button", { name: /earlier messages/ });
+          if (above.elements().length) await userEvent.click(above);
+          await expect
+            .poll(chat.text, { message: `ALL_TURNS, ${when}` })
+            .toContain("Night one is done.");
+          const text = chat.text();
+          inOrder(text, ["Night one is done.", "Night two is done.", "Night three is done."], when);
+          const [first, second, third] = text.split(/Night \w+ is done\./);
+          for (const shown of [first, second, third])
+            expect(shown!.split(asks).length - 1, `ONE_QUESTION, ${when}`).toBe(1);
+          for (const shown of shows) expect(first, `FIRST_ANSWER, ${when}`).toContain(shown);
+          expect(
+            [first, second, third].map((shown) => /unanswered/i.test(shown!)),
+            `ONLY_THE_SECOND_IS_OPEN, ${when}`,
+          ).toEqual([false, true, false]);
+          expect(chat.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
+        }
+      });
 }

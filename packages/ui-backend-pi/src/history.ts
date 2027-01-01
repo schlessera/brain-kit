@@ -1,4 +1,8 @@
 import { sessionPromptContext, sessionReplay } from "@schlessera/brain-ui-sdk/server";
+import {
+  pairToolResults,
+  type ToolResultPairing,
+} from "@schlessera/brain-common/internal/tool-result-pairing";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 /**
@@ -264,17 +268,17 @@ export function normalizeMessages(
   identities: ReadonlyArray<string | undefined> = [],
 ): SessionHistoryMessage[] {
   const out: SessionHistoryMessage[] = [];
-  // toolCallId → the toolCalls entry to backfill when its result arrives.
-  const toolLoc = new Map<string, SessionHistoryMessage["toolCalls"][number]>();
+  const results = pairToolResults<SessionHistoryMessage["toolCalls"][number]>();
 
   for (const [index, msg] of messages.entries()) {
     switch (msg.role) {
       case "user": {
+        results.prompt();
         out.push(normalizeUser(msg as UserMessage));
         break;
       }
       case "assistant": {
-        const answer = normalizeAssistant(msg as AssistantMessage, toolLoc);
+        const answer = normalizeAssistant(msg as AssistantMessage, results);
         const identity = identities[index];
         if (answer.failure && identity) setNativeMessageIdentity(answer, identity);
         out.push(answer);
@@ -282,11 +286,7 @@ export function normalizeMessages(
       }
       case "toolResult": {
         const r = msg as ToolResultMessage;
-        const call = toolLoc.get(r.toolCallId);
-        if (call) {
-          call.output = textOf(r.content);
-          call.isError = r.isError;
-        }
+        results.result(r.toolCallId, { output: textOf(r.content), isError: r.isError });
         break;
       }
       default:
@@ -314,7 +314,7 @@ function normalizeUser(msg: UserMessage): SessionHistoryMessage {
 
 function normalizeAssistant(
   msg: AssistantMessage,
-  toolLoc: Map<string, SessionHistoryMessage["toolCalls"][number]>,
+  results: ToolResultPairing<SessionHistoryMessage["toolCalls"][number]>,
 ): SessionHistoryMessage {
   const toolCalls: SessionHistoryMessage["toolCalls"] = [];
   const parts: MessagePart[] = [];
@@ -337,7 +337,7 @@ function normalizeAssistant(
       };
       const toolIndex = toolCalls.length;
       toolCalls.push(entry);
-      toolLoc.set(call.id, entry);
+      results.call(call.id, entry);
       parts.push({ kind: "tool", toolIndex });
     }
   }

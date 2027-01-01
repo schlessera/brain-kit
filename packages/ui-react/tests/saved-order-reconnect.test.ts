@@ -3562,56 +3562,49 @@ for (const backend of BACKENDS)
       ["in one row", false],
       ["in one row", true],
     ] as const)
-      // With one result for an ID, and no turn, nothing tells Claude's two apart.
-      if (!(unnamed && backend === "claude" && joins === "joined late"))
-        test(`#6950 a question cut from a long row and the same ID in the turns around it stay apart, ${joins}, saved ${saved}, ${unnamed ? "after the host restarted, " : ""}${backend}`, async () => {
-          const from = "another page";
-          const h = await longTurn({
-            backend,
-            earlier: 1,
-            reused: true,
-            unnamed,
-            joins,
-            saved,
-            from,
-          });
-          // Claude's history has one result for an ID: the last one saved.
-          const before = (last: string) => [
-            "sail",
-            "Where? 0",
-            backend === "claude" ? last : "Ithaca",
-          ];
-          const own = ["sail", "Set sail", "Pylos"];
-          const check = (when: string, ...cards: unknown[][]) => {
-            const ids = h.buffer().messages.map((m) => m.id);
-            expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
-            expect(answersOf(h), `OWN_ANSWERS, ${when}`).toEqual(cards);
-            const turn = turnOne(h).join("");
-            expect(turn, `OWN_CALLS, ${when}`).not.toContain("[mast]");
-          };
-          if (joins !== "joined late") {
-            await h.history();
-            check("read", before("Pylos"), own);
-          }
-          h.say("Oars out. ");
-          await h.end();
-          await h.history();
-          check("ended", before("Pylos"), own);
-          h.leave();
-          h.lag();
-          h.prompt("two", "Row on", "elsewhere");
-          h.ask("sail");
-          h.greet();
-          h.request("sail");
-          h.finish("sail", JSON.stringify({ answers: { "Which harbour first?": "Scheria" } }));
-          const after = ["sail", "Row on", "Scheria"];
-          await h.history();
-          check("the next one is not saved", before("Pylos"), own, after);
-          h.catchUp();
-          await h.end();
-          await h.history();
-          check("all saved", before("Scheria"), own, after);
+      test(`#6950 a question cut from a long row and the same ID in the turns around it stay apart, ${joins}, saved ${saved}, ${unnamed ? "after the host restarted, " : ""}${backend}`, async () => {
+        const from = "another page";
+        const h = await longTurn({
+          backend,
+          earlier: 1,
+          reused: true,
+          unnamed,
+          joins,
+          saved,
+          from,
         });
+        const before = ["sail", "Where? 0", "Ithaca"];
+        const own = ["sail", "Set sail", "Pylos"];
+        const check = (when: string, ...cards: unknown[][]) => {
+          const ids = h.buffer().messages.map((m) => m.id);
+          expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
+          expect(answersOf(h), `OWN_ANSWERS, ${when}`).toEqual(cards);
+          const turn = turnOne(h).join("");
+          expect(turn, `OWN_CALLS, ${when}`).not.toContain("[mast]");
+        };
+        if (joins !== "joined late") {
+          await h.history();
+          check("read", before, own);
+        }
+        h.say("Oars out. ");
+        await h.end();
+        await h.history();
+        check("ended", before, own);
+        h.leave();
+        h.lag();
+        h.prompt("two", "Row on", "elsewhere");
+        h.ask("sail");
+        h.greet();
+        h.request("sail");
+        h.finish("sail", JSON.stringify({ answers: { "Which harbour first?": "Scheria" } }));
+        const after = ["sail", "Row on", "Scheria"];
+        await h.history();
+        check("the next one is not saved", before, own, after);
+        h.catchUp();
+        await h.end();
+        await h.history();
+        check("all saved", before, own, after);
+      });
 
 for (const joins of ["watched", "joined"] as const)
   for (const asks of [1, 2])
@@ -4173,8 +4166,8 @@ for (const backend of BACKENDS) {
           const result = JSON.stringify(RESULTS[kind]);
           if (earlier) {
             h.prompt("zero", "Where?");
-            h.call("mast");
-            h.finish("mast");
+            // This turn asked with the same ID, and has no answer.
+            h.ask("sail", kind);
             h.say("Ithaca. ");
             await h.end();
           }
@@ -4201,7 +4194,10 @@ for (const backend of BACKENDS) {
                 "{sail}",
             );
             const cards = h.cards().map((e) => [e.requestId, shownAnswer(e)]);
-            expect<unknown>(cards, `ITS_ANSWER, ${when}`).toEqual([["sail", shownResult(kind)]]);
+            expect<unknown>(cards, `ITS_ANSWER, ${when}`).toEqual([
+              ...(earlier ? [["sail", undefined]] : []),
+              ["sail", shownResult(kind)],
+            ]);
             expect(h.answers(), `NOTHING_SENT, ${when}`).toEqual([]);
           };
           const read = async (when: string) => {

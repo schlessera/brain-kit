@@ -126,6 +126,11 @@
       "types": "./dist/google/ledger.d.ts",
       "default": "./dist/google/ledger.js"
     },
+    "./internal/tool-result-pairing": {
+      "bun": "./src/tool-result-pairing.ts",
+      "types": "./dist/tool-result-pairing.d.ts",
+      "default": "./dist/tool-result-pairing.js"
+    },
     "./internal/module-settings-fields": {
       "bun": "./src/module-settings-fields.ts",
       "types": "./dist/module-settings-fields.d.ts",
