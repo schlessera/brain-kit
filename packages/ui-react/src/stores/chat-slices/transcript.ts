@@ -1016,7 +1016,11 @@ function keepDrawnMessages(
       const more = boundedTools
         ? old.toolCalls.filter((t) => !received.toolCalls.some((n) => n.id === t.id))
         : [];
-      const cutCalls = received.cutCalls && Math.max(0, received.cutCalls - more.length);
+      // A later turn's call can be drawn on this reply until its prompt is saved.
+      // The host did not cut it from here.
+      const turn = knownTurn ?? received.turnId;
+      const cut = more.filter((t) => !turn || [undefined, turn].includes(laterTurnOf(t)));
+      const cutCalls = received.cutCalls && Math.max(0, received.cutCalls - cut.length);
       const m: CutMessage = {
         ...received,
         cutCalls,

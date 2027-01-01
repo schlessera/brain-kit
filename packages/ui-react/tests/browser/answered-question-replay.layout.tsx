@@ -521,3 +521,34 @@ test("the next turn's call stands only below its own prompt when the reply above
     inOrder(shown, [PROMPT, notice(1), "Row on"], when);
   }
 });
+
+test("the notice of a shortened reply does not count the next turn's call while its prompt is not saved", async () => {
+  const { chat } = await answered([], ["mast", "sheet"]);
+  const next = { turnId: "landing", toolUseId: "crew" };
+  chat.send({ type: "tool_use_start", ...next, toolName: "Write" });
+  chat.send({ type: "tool_use_complete", ...next, toolName: "Write", input: call("crew").input });
+  // The host cut three calls. This page has two of them.
+  const reply = row("assistant", `\n${notice(3)}`, {
+    parts: [toolPart(0), textPart(`\n${notice(3)}`)],
+    toolCalls: [call("mast")],
+    turnId: COURSE,
+  });
+  const saved = [row("user", PROMPT), reply];
+  for (const [when, messages] of [
+    ["prompt not saved", saved],
+    ["prompt not saved, read again", saved],
+    ["caught up", [...saved, row("user", "Row on")]],
+    ["caught up, read again", [...saved, row("user", "Row on")]],
+  ] as const) {
+    chat.send({ type: "session_history", messages });
+    chat.send({ type: "status", turnId: "landing", status: "thinking" });
+    await frame();
+    const shown = chat.text();
+    expect(shown.match(/…\[\d+ tool calls elided\]/g), `COUNT, ${when}`).toEqual([notice(1)]);
+    expect(chat.cards(), `ONE_CARD, ${when}`).toHaveLength(1);
+    expect(shown.split("Which harbour first?").length - 1, `ONE_QUESTION, ${when}`).toBe(1);
+    const rows = chat.ui.stores.chat.getState().buffers[SESSION]!.messages;
+    const calls = rows.flatMap((m) => m.toolCalls.map((t) => t.id));
+    expect(calls, `EACH_CALL_ONCE, ${when}`).toEqual(["mast", "sheet", "sail", "crew"]);
+  }
+});

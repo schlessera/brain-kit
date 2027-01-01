@@ -3927,6 +3927,71 @@ for (const backend of BACKENDS) {
         }
       });
 
+  for (const seen of [70, 79, 80])
+    for (const again of ["read", "reconnect"])
+      for (const asks of [false, true])
+        test(`#6832 the next turn's ${asks ? "call and question do" : "call does"} not count as cut from a long reply while its prompt is not saved, ${seen} calls seen, ${again} again, ${backend}`, async () => {
+          const h = voyage(backend);
+          h.prompt("one", "Set sail");
+          h.take();
+          longStep(h, seen);
+          h.leave();
+          await h.end();
+          h.greet();
+          h.lag();
+          h.prompt("two", "Row", "elsewhere");
+          h.call("crew");
+          h.finish("crew");
+          let asked = false;
+          const left = OARS - seen;
+          const notice = left ? `\n…[${left} tool calls elided]` : "";
+          const check = (when: string) => {
+            const drawn = h.drawn().join("");
+            expect(drawn.match(/\d+ tool calls elided/g) ?? [], `COUNT, ${when}`).toEqual(
+              left ? [`${left} tool calls elided`] : [],
+            );
+            for (const id of [...oarIds(seen), "crew", ...(asked ? ["sail"] : [])])
+              expect(drawn.split(`[${id}]`), `SHOWN_ONCE, ${id}, ${when}`).toHaveLength(2);
+            const ids = h.buffer().messages.map((m) => m.id);
+            expect(new Set(ids).size, `UNIQUE_ROWS, ${when}`).toBe(ids.length);
+            expect(h.cards(), `ONE_CARD, ${when}`).toHaveLength(asked ? 1 : 0);
+          };
+          const read = async (when: string) => {
+            for (const nth of ["first", "second"]) {
+              await h.history();
+              check(`${when}, ${nth}`);
+              if (again === "read") continue;
+              h.leave();
+              h.greet();
+              check(`${when}, ${nth}, greeted`);
+            }
+          };
+          await read("prompt not saved");
+          if (asks) {
+            h.ask("sail");
+            h.request("sail");
+            h.answer("sail");
+            asked = true;
+            await read("question not saved");
+          }
+          h.say("Past the rocks. ");
+          await read("text not saved");
+          expect(h.drawn().join("").split("Past the rocks. "), "TEXT_ONCE").toHaveLength(2);
+          h.catchUp();
+          const whole = async (when: string) => {
+            await read(when);
+            const [, one, prompt, ...two] = h.drawn();
+            expect(one, `PREVIOUS_TURN, ${when}`).toBe(marks(oarIds(seen)) + notice);
+            expect(prompt, when).toBe("> Row");
+            expect(two.join("").replace("{sail}", ""), `NEXT_TURN, ${when}`).toBe(
+              `[crew]${asks ? "[sail]" : ""}Past the rocks. `,
+            );
+          };
+          await whole("caught up");
+          await h.end();
+          await whole("ended");
+        });
+
   test(`#6832 a long next turn drawn on a long reply gets back only its own calls, ${backend}`, async () => {
     const h = voyage(backend);
     h.prompt("one", "Set sail");
