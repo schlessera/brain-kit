@@ -21,6 +21,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { until } from "../../../tests/helpers/until";
 import {
@@ -443,7 +444,7 @@ beforeAll(async () => {
       executablePath,
       headless: true,
       args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      timeout: 120_000,
+      timeout: watchdogMs(120_000),
     }),
   );
 }, 180_000);
@@ -1178,7 +1179,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
             asks: 0,
             failed: false,
           });
-          await retry.waitFor({ timeout: 10_000 });
+          await retry.waitFor({ timeout: watchdogMs(10_000) });
         }
         await retry.press("Enter");
         await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
@@ -1694,7 +1695,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
 
         // The window passes, the question defers, and its turn completes.
         const awaiting = page.locator("[data-ask-awaiting]");
-        await awaiting.waitFor({ timeout: 30_000 });
+        await awaiting.waitFor({ timeout: watchdogMs(30_000) });
         await page.waitForFunction(() =>
           document.body.textContent?.includes("I will wait for your answer."),
         );
@@ -1969,7 +1970,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       };
       await send("Ask me where to sail");
       const awaiting = page.locator("[data-ask-awaiting]");
-      await awaiting.waitFor({ timeout: 30_000 });
+      await awaiting.waitFor({ timeout: watchdogMs(30_000) });
       await page.waitForFunction(() =>
         document.body.textContent?.includes("I will wait for your answer."),
       );
@@ -1999,7 +2000,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
 
       // The owner stops that turn; the queued answer is dropped with it.
       await page.locator('[role="button"][aria-label="Stop generating"]').click();
-      await awaiting.waitFor({ timeout: 30_000 });
+      await awaiting.waitFor({ timeout: watchdogMs(30_000) });
       expect(await awaiting.textContent(), "CARD_SAYS_IT_AWAITS").toContain(
         "Waiting for your answer",
       );
