@@ -189,7 +189,10 @@ describe("a body slice that does not start at the body's start (#6040 D2)", () =
 
   test("the rest offered after a later slice counts from where the slice ends", () => {
     const doc = draw(
-      <GmailMessage view="content" message={{ ...herdsLaterSlice, detail: { state: "idle" } }} />,
+      <GmailMessage
+        view="content"
+        message={{ ...herdsLaterSlice, detail: { state: "idle", onLoad: () => {} } }}
+      />,
     );
     expect(
       doc.querySelector("[data-gmail-detail='idle'] [data-bk-button]")?.textContent,

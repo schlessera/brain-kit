@@ -294,7 +294,8 @@ export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoCo
     };
   }, []);
   const onFocus = (event: FocusEvent<HTMLElement>) => {
-    focused.current = (event.target as Element).getAttribute("role") === "button";
+    const target = event.target as Element;
+    focused.current = target.tagName === "BUTTON" || target.getAttribute("role") === "button";
   };
   const onBlur = (event: FocusEvent<HTMLElement>) => {
     const left = event.target;

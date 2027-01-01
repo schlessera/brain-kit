@@ -7,10 +7,14 @@ import { procedureCaller, registerWireErrors } from "../db/write-worker.js";
 import { inboxWriter } from "./write-runtime.js";
 import { createInboxStore } from "./store.js";
 import { recordInboxProvenance } from "./provenance.js";
+import { nullable, oneOf, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const shareSessionRow = rowShape("interactive share", { session_id: nullable(text) });
+const receiptStateRow = rowShape("intake receipt", { state: text });
 
 export class IntakeAuthorizationError extends Error {}
 export class IntakeKeyConflictError extends Error {}
-interface Receipt {
+export interface Receipt {
   staging_id: string;
   source: "share" | "cli";
   principal_id: string;
@@ -19,6 +23,15 @@ interface Receipt {
   state: "preparing" | "committed" | "cleanup";
   result_json: string | null;
 }
+export const receiptRow = rowShape<Receipt>("intake receipt", {
+  staging_id: text,
+  source: oneOf("share", "cli"),
+  principal_id: text,
+  dedup_key: text,
+  content_hash: text,
+  state: oneOf("preparing", "committed", "cleanup"),
+  result_json: nullable(text),
+});
 
 export const url = import.meta.url;
 export function setup(db: Database) {
@@ -31,9 +44,11 @@ export function setup(db: Database) {
       throw new IntakeAuthorizationError("Intake credential is no longer usable");
   }
   function committed(key: string): Receipt | null {
-    return db
-      .query("SELECT * FROM inbox_intake_receipts WHERE dedup_key = ? AND state = 'committed'")
-      .get(key) as Receipt | null;
+    return receiptRow.maybe(
+      db
+        .query("SELECT * FROM inbox_intake_receipts WHERE dedup_key = ? AND state = 'committed'")
+        .get(key),
+    );
   }
   function replay(row: Receipt, hash: string, principal: Principal) {
     return db
@@ -45,11 +60,13 @@ export function setup(db: Database) {
         // Only the intake owner may recover its durable interactive session.
         // Re-upload after a lost admission reply is a read, never another turn.
         if (row.source === "share" && row.principal_id === principal.id) {
-          const binding = db
-            .query(
-              "SELECT session_id FROM inbox_interactive_shares WHERE staging_id = ? AND principal_id = ?",
-            )
-            .get(row.staging_id, principal.id) as { session_id: string | null } | null;
+          const binding = shareSessionRow.maybe(
+            db
+              .query(
+                "SELECT session_id FROM inbox_interactive_shares WHERE staging_id = ? AND principal_id = ?",
+              )
+              .get(row.staging_id, principal.id),
+          );
           if (binding?.session_id) result.filingSessionId = binding.session_id;
         }
         const work = store.ingest({
@@ -89,9 +106,9 @@ export function setup(db: Database) {
       return db
         .transaction(() => {
           authorize(principal); // revocation may occur during decoding or staging
-          const owned = db
-            .query("SELECT state FROM inbox_intake_receipts WHERE staging_id = ?")
-            .get(id) as { state: string } | null;
+          const owned = receiptStateRow.maybe(
+            db.query("SELECT state FROM inbox_intake_receipts WHERE staging_id = ?").get(id),
+          );
           if (owned?.state !== "preparing") throw new Error("Intake preparation was reconciled");
           const winner = committed(key);
           if (winner) {

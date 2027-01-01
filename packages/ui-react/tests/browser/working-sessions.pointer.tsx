@@ -695,7 +695,7 @@ for (const width of [320, 480, 1279, 1440] as const) {
     });
     const control = () =>
       s.host.querySelector<HTMLElement>(
-        '[data-approval-card] [data-kit-approval-actions] [role="button"]',
+        '[data-approval-card] [data-kit-approval-actions] :is(button, [role="button"])',
       );
     if (cold) {
       expect(

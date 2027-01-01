@@ -316,7 +316,7 @@ export async function failedRead(
     `${claims.failed}${claims.detail}`,
   );
   await expect(
-    region.querySelector("[role='button']"),
+    region.querySelector("button, [role='button']"),
     "Try again sits outside the region",
   ).toBeNull();
   await expect(
@@ -413,7 +413,7 @@ export async function unshownNotice(
 function ownerAt(x: number, y: number): HTMLElement | null {
   window.scrollTo({ left: x - innerWidth / 2, top: y - innerHeight / 2, behavior: "instant" });
   const hit = document.elementFromPoint(x - scrollX, y - scrollY);
-  return hit?.closest<HTMLElement>('[role="button"]') ?? null;
+  return hit?.closest<HTMLElement>('button, [role="button"]') ?? null;
 }
 
 /**
@@ -469,7 +469,7 @@ const FLOAT_SLACK = 0.01;
 async function targets(list: List) {
   const coarse = matchMedia("(any-pointer: coarse)").matches;
   const scroll = { left: scrollX, top: scrollY };
-  const controls = [...list.querySelectorAll<HTMLElement>('[role="button"]')];
+  const controls = [...list.querySelectorAll<HTMLElement>('button, [role="button"]')];
   for (const control of controls) {
     const label = control.getAttribute("aria-label") ?? control.textContent ?? "";
     const { paint, pseudo, reach } = geometry(control);

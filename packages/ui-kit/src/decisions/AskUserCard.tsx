@@ -3,6 +3,7 @@ import { useState, type CSSProperties } from "react";
 import { AskOtherField } from "../internal/AskOtherField.js";
 import { useRoving } from "../internal/roving.js";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { ChoiceOption } from "../rows/ChoiceOption.js";
@@ -398,7 +399,7 @@ export function AskUserCard(p: AskUserCardProps) {
       ) : null}
       {showActions ? (
         <div style={actions}>
-          <Button
+          <OptionalActionButton
             label={p.secondaryLabel || "Dismiss"}
             tone="quiet"
             size="sm"
@@ -406,7 +407,7 @@ export function AskUserCard(p: AskUserCardProps) {
             onClick={p.onSecondary}
             style={otherOpen ? { minHeight: 44 } : undefined}
           />
-          <Button
+          <OptionalActionButton
             label={p.primaryLabel || "Submit"}
             tone="affirm"
             size="sm"

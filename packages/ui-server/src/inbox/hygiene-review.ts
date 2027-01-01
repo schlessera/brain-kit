@@ -2,6 +2,7 @@
  * SQLite journals dispatch before CLI I/O; interrupted repairs are checked,
  * never reapplied. All Action projections use the shared store/change stream. */
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import { readSnapshot } from "../db/write-worker.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
@@ -36,7 +37,8 @@ import type { BrainClient } from "../brain/client.js";
 import type { ReferenceWorktreeHygiene } from "../brain/reference-worktree-hygiene.js";
 import { isHumanOwner, isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { createInboxResolver } from "./resolve.js";
-import { createInboxStore } from "./store.js";
+import { leaveOut, skippedRows, type SkippedRow } from "../db/skipped-rows.js";
+import { createInboxStore, type HeldCard } from "./store.js";
 import { MAX_WS_MESSAGE_BYTES } from "../ws/shrink.js";
 
 import {
@@ -49,6 +51,33 @@ import {
   type Result,
   type Attempt,
 } from "./hygiene-writes.js";
+import {
+  nullable,
+  number,
+  rowShape,
+  text as textColumn,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const reviewRow = rowShape("hygiene review", { data_json: textColumn });
+const attemptRow = rowShape<Attempt>("hygiene attempt", {
+  id: textColumn,
+  item_id: textColumn,
+  principal_id: textColumn,
+  request_json: textColumn,
+  effect_json: textColumn,
+  wait_until: nullable(number),
+});
+/** One selection's findings with a damaged card, and the counts read before the first was passed over. */
+interface SelectionPass {
+  held: Array<{ id: string; fingerprint: string }>;
+  chosen?: { id: string; fingerprint: string };
+  first?: Exclude<z.infer<typeof nextSchema>, { blocker: unknown }>;
+}
+/** The log attribute naming the damaged item that holds a finding, where its id can be read. */
+const heldItem = (error: unknown): Record<string, string> => {
+  const id = (error as Partial<HeldCard> | null)?.heldItemId;
+  return id ? { "inbox.item.id": id } : {};
+};
 export { HygieneAuthorityError } from "./hygiene-writes.js";
 
 const id = z.string().min(1).max(256),
@@ -59,6 +88,7 @@ export function createHygieneReview(
   deps: {
     brain: BrainClient;
     now?: () => number;
+    log?: Pick<Logger, "emit">;
     timeZone?: string;
     /** Host-only managed worktree findings (#2431), joined into the same review queue. */
     worktrees?: ReferenceWorktreeHygiene;
@@ -82,6 +112,7 @@ export function createHygieneReview(
   let media = deps.media;
   let preparing: Promise<void> | null = null;
   let pauseGeneration = 0;
+  const skipped = skippedRows(deps.log);
   const inFlight = new Set<string>();
   const previewLimit = Math.min(
     deps.previewResponseBytes ?? PREVIEW_RESPONSE_LIMIT_BYTES,
@@ -130,12 +161,21 @@ export function createHygieneReview(
         ],
       };
     if (listed && typeof listed === "object" && "blocker" in listed) return listed;
-    return host.merge(listed as never, (await own) as never);
+    const backlog = (await own) as { finding?: { id: string; fingerprint: string } | null };
+    // The host answers its first finding whatever this selection passes over.
+    const passed = args[args.indexOf("--defer") + 1]?.split(",") ?? [];
+    const { finding } = backlog;
+    return host.merge(
+      listed as never,
+      (finding && passed.includes(`${finding.id}=${finding.fingerprint}`)
+        ? { ...backlog, finding: null }
+        : backlog) as never,
+    );
   }
   function state(): HygieneReviewState {
-    const row = db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get() as {
-      data_json: string;
-    } | null;
+    const row = reviewRow.maybe(
+      db.query("SELECT data_json FROM hygiene_review WHERE singleton = 1").get(),
+    );
     return row ? hygieneReviewStateSchema.parse(JSON.parse(row.data_json)) : IDLE_REVIEW;
   }
   function action(itemId: string): InboxActionItem {
@@ -426,14 +466,50 @@ export function createHygieneReview(
     authority(principalId);
     return await write("refresh", now(), principalId, old, next, finding, options, verified);
   }
+  /**
+   * Select the next finding. One whose own card is damaged keeps it: this pass
+   * goes on to the next finding and tries that one again at every selection.
+   * Throws the damage when nothing else can be selected, leaving the review
+   * active with no card, never complete.
+   */
   async function select(principalId?: string, resumeRetired = false) {
+    const pass: SelectionPass = { held: [] };
+    let damage: unknown;
+    for (;;)
+      try {
+        if ((await selectPast(pass, principalId, resumeRetired)) && damage) throw damage;
+        return;
+      } catch (error) {
+        const { chosen } = pass;
+        if (
+          error === damage ||
+          !(error as Partial<HeldCard>).heldOneFinding ||
+          !chosen ||
+          pass.held.some((h) => h.id === chosen.id)
+        )
+          throw error;
+        leaveOut(error, skipped, heldItem(error));
+        damage ??= error;
+        pass.held.push(chosen);
+      }
+  }
+  /** One selection past `pass.held`. True when no finding is left to select. */
+  async function selectPast(
+    pass: SelectionPass,
+    principalId: string | undefined,
+    resumeRetired: boolean,
+  ): Promise<boolean> {
+    pass.chosen = undefined;
     const generation = pauseGeneration;
     const paused = state().pauseReason;
     // Recovery/next-item selection cannot authorize re-admission after retirement.
-    if (paused && (!principalId || !resumeRetired)) return;
+    if (paused && (!principalId || !resumeRetired)) return false;
     // CLI selection/reconciliation and previews are outside write transactions.
     // Findings left pending this pass are skipped while their fingerprint holds.
-    const deferred = state().deferred ?? [];
+    const deferred = [
+      ...(state().deferred ?? []),
+      ...pass.held.map((h) => ({ findingId: h.id, fingerprint: h.fingerprint })),
+    ];
     const nextArgs =
       deferred.length > 0
         ? ["next", "--defer", deferred.map((d) => `${d.findingId}=${d.fingerprint}`).join(",")]
@@ -488,8 +564,26 @@ export function createHygieneReview(
       options = await prepareOptions(finding);
     }
     if (principalId) authority(principalId);
-    if (generation !== pauseGeneration) return;
-    await write("select", now(), principalId, resumeRetired, paused, next, finding, options);
+    if (generation !== pauseGeneration) return false;
+    if (!("blocker" in next)) {
+      // A held finding is still open: the counts are those read before it was passed over.
+      pass.first ??= next;
+      next = { ...next, counts: pass.first.counts, media: pass.first.media };
+    }
+    // A retired finding still owed its readmission is chosen again above, which ends the pass.
+    if (finding) pass.chosen = { id: finding.id, fingerprint: finding.fingerprint };
+    await write(
+      "select",
+      now(),
+      principalId,
+      resumeRetired,
+      paused,
+      next,
+      finding,
+      options,
+      pass.held.length > 0,
+    );
+    return !finding && !("blocker" in next);
   }
   /** The counts the pass's next selection would store, read with its deferrals, without selecting. */
   async function recount(principalId: string) {
@@ -510,6 +604,18 @@ export function createHygieneReview(
         preparing = null;
       });
     await preparing;
+  }
+  /**
+   * Select after work that is already recorded, or at a start. Damage that
+   * stops the selection is reported and undoes nothing. The review stays active
+   * with no card, and the next selection or start tries again.
+   */
+  async function selectAfter(principalId?: string) {
+    try {
+      if (state().status === "active" && !state().pendingActionId) await ensureNext(principalId);
+    } catch (error) {
+      leaveOut(error, skipped, heldItem(error));
+    }
   }
   async function command(principalId: string, operation: "start" | "pause" | "resume" | "refresh") {
     authority(principalId);
@@ -532,11 +638,14 @@ export function createHygieneReview(
   ): Promise<HygieneReviewRead & { mediaUndo: HygieneMediaReceipt }> {
     authority(principalId);
     if (!media) throw new Error("Media effects are unavailable");
-    const attempts = db
-      .query(
-        "SELECT * FROM hygiene_effect_attempts WHERE status = 'finished' AND principal_id = ? ORDER BY rowid DESC",
-      )
-      .all(principalId) as Attempt[];
+    const attempts = attemptRow.readable(
+      db
+        .query(
+          "SELECT * FROM hygiene_effect_attempts WHERE status = 'finished' AND principal_id = ? ORDER BY rowid DESC",
+        )
+        .all(principalId),
+      skipped,
+    );
     const attempt = attempts.find((a) => mediaOperationId(a.id) === journalId);
     if (!attempt) throw new Error("Media receipt unavailable");
     const item = action(attempt.item_id),
@@ -556,7 +665,7 @@ export function createHygieneReview(
     );
     // The finding is pending again; an active review with no card selects it in order.
     if (receipt.outcome === "undone" && state().status === "active" && !state().pendingActionId)
-      await ensureNext(principalId);
+      await selectAfter(principalId);
     // Otherwise nothing selects now, and the stored count must not keep the effect's (#2783).
     else if (receipt.outcome === "undone") await recount(principalId);
     return { ...read(), mediaUndo: receipt };
@@ -761,8 +870,7 @@ export function createHygieneReview(
         ];
     }
     await write("finish", now(), attempt, result, options);
-    if (state().status === "active" && !state().pendingActionId)
-      await ensureNext(recovering ? undefined : attempt.principal_id);
+    await selectAfter(recovering ? undefined : attempt.principal_id);
   }
   async function apply(principalId: string, request: ClientInboxResolve) {
     authority(principalId);
@@ -803,62 +911,41 @@ export function createHygieneReview(
     return { replay: false, followUpId: undefined };
   }
   async function recover(itemId?: string) {
-    const attempts = db
-      .query("SELECT * FROM hygiene_effect_attempts WHERE status = 'started' ORDER BY rowid")
-      .all() as Attempt[];
+    // A person's check of one card is told of its damage; a pass over all goes on without it.
+    const left: SkippedRow = (error, attributes) => {
+      if (itemId) throw error;
+      skipped(error, attributes);
+    };
+    const attempts = attemptRow.readable(
+      db
+        .query(
+          "SELECT * FROM hygiene_effect_attempts WHERE status = 'started' AND (?1 IS NULL OR item_id = ?1) ORDER BY rowid",
+        )
+        .all(itemId ?? null),
+      left,
+    );
     for (const attempt of attempts) {
-      if ((itemId && attempt.item_id !== itemId) || inFlight.has(attempt.item_id)) continue;
-      const e = hygieneEffectSchema.parse(JSON.parse(attempt.effect_json));
-      let result: Result;
-      if (e.operation === "resolve" || e.operation === "check") {
-        const listed = z
-          .object({ entries: z.array(z.looseObject({ id, fingerprint: text.nullable() })) })
-          .parse(await cli(["list"]));
-        const entry = listed.entries.find((v) => v.id === e.findingId);
-        if (!entry || entry.fingerprint !== e.fingerprint) {
-          await finish(
-            attempt,
-            { id: e.findingId, status: "stale", reason: "recovery-fingerprint-changed" },
-            true,
-          );
-          continue;
-        }
-        result = resultSchema.parse(await cli(["check", "--", e.findingId]));
-        if (e.operation === "resolve" && result.status === "not_detected")
-          result = { ...result, status: "fixed" };
-      } else if (e.operation === "dismiss" || e.operation === "snooze") {
-        const listed = z
-          .object({
-            entries: z.array(
-              z.looseObject({
-                id,
-                state: text,
-                fingerprint: text.nullable(),
-                dueAt: text.nullable(),
-              }),
-            ),
-          })
-          .parse(await cli(["list"]));
-        const entry = listed.entries.find((v) => v.id === e.findingId);
-        const matches =
-          entry?.fingerprint === e.fingerprint &&
-          entry.state === (e.operation === "dismiss" ? "dismissed" : "snoozed") &&
-          (e.operation !== "snooze" || Date.parse(entry.dueAt ?? "") === attempt.wait_until);
-        result = {
-          id: e.findingId,
-          status: matches ? (e.operation === "dismiss" ? "dismissed" : "snoozed") : "check_failed",
-          code: matches ? undefined : "receipt-unknown",
-        };
-      } else if (isMediaOperation(e.operation)) {
-        // Until the journal-backed effects attach, an interrupted media effect stays started.
-        if (!media) continue;
-        // Recovery compensates an interrupted effect from its journal row; it never re-applies one.
-        await media.recover();
-        const receipt = media.receipt(mediaOperationId(attempt.id), attempt.principal_id);
-        if (!receipt || receipt.outcome === "pending")
-          result = { id: e.findingId, status: "check_failed", code: "receipt-unknown" };
-        else if (e.operation === "media-keep-copy" && receipt.outcome === "kept") {
-          // A copy is kept only when its entry, fingerprint and copy SHA-256 all match (rev 6 §1).
+      try {
+        if (inFlight.has(attempt.item_id)) continue;
+        const e = hygieneEffectSchema.parse(JSON.parse(attempt.effect_json));
+        let result: Result;
+        if (e.operation === "resolve" || e.operation === "check") {
+          const listed = z
+            .object({ entries: z.array(z.looseObject({ id, fingerprint: text.nullable() })) })
+            .parse(await cli(["list"]));
+          const entry = listed.entries.find((v) => v.id === e.findingId);
+          if (!entry || entry.fingerprint !== e.fingerprint) {
+            await finish(
+              attempt,
+              { id: e.findingId, status: "stale", reason: "recovery-fingerprint-changed" },
+              true,
+            );
+            continue;
+          }
+          result = resultSchema.parse(await cli(["check", "--", e.findingId]));
+          if (e.operation === "resolve" && result.status === "not_detected")
+            result = { ...result, status: "fixed" };
+        } else if (e.operation === "dismiss" || e.operation === "snooze") {
           const listed = z
             .object({
               entries: z.array(
@@ -866,31 +953,71 @@ export function createHygieneReview(
                   id,
                   state: text,
                   fingerprint: text.nullable(),
-                  copySha256: text.nullable().optional(),
+                  dueAt: text.nullable(),
                 }),
               ),
             })
             .parse(await cli(["list"]));
           const entry = listed.entries.find((v) => v.id === e.findingId);
-          result =
-            entry?.state === "kept" &&
-            entry.fingerprint === e.fingerprint &&
-            entry.copySha256 === receipt.copySha256
-              ? mediaResult(e.findingId, receipt)
-              : {
-                  id: e.findingId,
-                  status: "check_failed",
-                  code: "receipt-unknown",
-                  media: receipt,
-                };
-        } else result = mediaResult(e.findingId, receipt);
-      } else if (e.operation === "defer") {
-        // Host-only and idempotent: the deferral is recorded when this attempt finishes.
-        result = { id: e.findingId, status: "deferred" };
-      } else result = { id: e.findingId, status: "check_failed", code: "undo-receipt-unknown" };
-      await finish(attempt, result, true);
+          const matches =
+            entry?.fingerprint === e.fingerprint &&
+            entry.state === (e.operation === "dismiss" ? "dismissed" : "snoozed") &&
+            (e.operation !== "snooze" || Date.parse(entry.dueAt ?? "") === attempt.wait_until);
+          result = {
+            id: e.findingId,
+            status: matches
+              ? e.operation === "dismiss"
+                ? "dismissed"
+                : "snoozed"
+              : "check_failed",
+            code: matches ? undefined : "receipt-unknown",
+          };
+        } else if (isMediaOperation(e.operation)) {
+          // Until the journal-backed effects attach, an interrupted media effect stays started.
+          if (!media) continue;
+          // Recovery compensates an interrupted effect from its journal row; it never re-applies one.
+          await media.recover();
+          const receipt = media.receipt(mediaOperationId(attempt.id), attempt.principal_id);
+          if (!receipt || receipt.outcome === "pending")
+            result = { id: e.findingId, status: "check_failed", code: "receipt-unknown" };
+          else if (e.operation === "media-keep-copy" && receipt.outcome === "kept") {
+            // A copy is kept only when its entry, fingerprint and copy SHA-256 all match (rev 6 §1).
+            const listed = z
+              .object({
+                entries: z.array(
+                  z.looseObject({
+                    id,
+                    state: text,
+                    fingerprint: text.nullable(),
+                    copySha256: text.nullable().optional(),
+                  }),
+                ),
+              })
+              .parse(await cli(["list"]));
+            const entry = listed.entries.find((v) => v.id === e.findingId);
+            result =
+              entry?.state === "kept" &&
+              entry.fingerprint === e.fingerprint &&
+              entry.copySha256 === receipt.copySha256
+                ? mediaResult(e.findingId, receipt)
+                : {
+                    id: e.findingId,
+                    status: "check_failed",
+                    code: "receipt-unknown",
+                    media: receipt,
+                  };
+          } else result = mediaResult(e.findingId, receipt);
+        } else if (e.operation === "defer") {
+          // Host-only and idempotent: the deferral is recorded when this attempt finishes.
+          result = { id: e.findingId, status: "deferred" };
+        } else result = { id: e.findingId, status: "check_failed", code: "undo-receipt-unknown" };
+        await finish(attempt, result, true);
+      } catch (error) {
+        // Still started, so its card stays busy and nothing runs again.
+        leaveOut(error, left, { "inbox.item.id": attempt.item_id });
+      }
     }
-    if (state().status === "active" && !state().pendingActionId) await ensureNext();
+    await selectAfter();
   }
   return {
     read,

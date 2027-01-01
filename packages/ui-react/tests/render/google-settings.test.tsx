@@ -396,7 +396,7 @@ describe("the section's read", () => {
       "Google refused to renew Brain's access: it was revoked at Google.",
     );
     const controls = [
-      ...s.view.container.querySelectorAll("[data-google-settings] [role='button']"),
+      ...s.view.container.querySelectorAll("[data-google-settings] :is(button, [role='button'])"),
     ].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim());
     expect(controls, "GOOGLE_SECTION_RESTRICTED_ONLY_PURGE").toEqual([
       "Purge and disconnect…",
@@ -501,7 +501,7 @@ describe("the section's read", () => {
     const s = mount();
     await flush();
     const revoke = s.view.container.querySelector<HTMLElement>(
-      "[data-google-settings] [data-google-approvals-section] [role='button'][aria-label^='Revoke ']",
+      "[data-google-settings] [data-google-approvals-section] :is(button, [role='button'])[aria-label^='Revoke ']",
     );
     expect(revoke, "GOOGLE_SECTION_RESTRICTED_APPROVALS_LISTED").toBeTruthy();
     expect(

@@ -8,6 +8,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LogRecord } from "@opentelemetry/api-logs";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
@@ -504,3 +505,37 @@ for (const kind of ["claude", "pi"] as const) {
     }
   });
 }
+
+test("one damaged item leaves an agent's list, is logged, and still fails when asked for by its id (#1369)", async () => {
+  const f = setup();
+  const logged: LogRecord[] = [];
+  const tools = createInboxBridgeTools(f.db, f.intake, f.resolver, undefined, {
+    emit: (record: LogRecord) => void logged.push(record),
+  }).forTurn(f.base);
+  const list = async (view: "queue" | "actions") => {
+    const { items, threads } = await tools.inboxList!({ view, limit: 50 });
+    return { items: items.map((i) => i.id).sort(), threads: threads.map((t) => t.id) };
+  };
+  const whole = { items: ["work-cli", "work-share"], threads: ["cli", "share"] };
+  expect(await list("queue")).toEqual(whole);
+  f.db.exec("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF");
+  const key = (value: string | Uint8Array) =>
+    f.db.query("UPDATE inbox_items SET dedup_key = ? WHERE id = 'work-share'").run(value);
+  key(Buffer.from("unreadable"));
+  await list("queue").then(
+    (listed) => expect(listed).toEqual({ items: ["work-cli"], threads: ["cli"] }),
+    (error) => expect(String(error), "PAGE_KEPT_PAST_DAMAGE").toBe("the other items"),
+  );
+  expect(await list("actions")).toEqual({ items: ["decision"], threads: ["cli"] });
+  expect(
+    logged.map((record) => String(record.attributes?.error)),
+    "DAMAGE_LOGGED",
+  ).toEqual([expect.stringContaining('column "dedup_key"')]);
+  await expect(tools.inboxGet!({ itemId: "work-share" }), "ASKED_FOR_BY_ID").rejects.toMatchObject({
+    code: "ROW_SHAPE",
+  });
+  // Replicas still get the whole inbox or none.
+  expect(() => f.store.snapshot(), "SNAPSHOT_STAYS_WHOLE").toThrow("dedup_key");
+  key("share");
+  expect(await list("queue")).toEqual(whole);
+});

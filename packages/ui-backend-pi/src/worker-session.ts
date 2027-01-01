@@ -42,7 +42,7 @@ import { ambientExecConfig } from "./config/env.js";
 import { readPiSession, readPiSessionWithBytes, piSessionDirectory } from "./session-storage.js";
 import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./worker-launch.js";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
-import { PI_WORKER_STATE } from "./worker-protocol.js";
+import { initLine, PI_WORKER_STATE } from "./worker-protocol.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
 import { createPiWorkerRpcDispatcher, type PiWorkerRpc } from "./worker-rpc.js";
 import { discoversPiExtensions } from "./extension-policy.js";
@@ -513,10 +513,7 @@ export async function openPiWorkerSession(
   workerSignal?.addEventListener("abort", abortInitialization, { once: true });
   try {
     workerSignal?.throwIfAborted();
-    sendLine(
-      `${admission.initJson.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`,
-      "init",
-    );
+    sendLine(initLine(admission.initJson, sandboxNote), "init");
     const timeout = initTimers.setTimeout(
       () => fail(new BackendRequestError("Pi worker initialization timed out")),
       30_000,

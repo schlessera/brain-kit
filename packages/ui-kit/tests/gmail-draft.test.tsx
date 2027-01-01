@@ -182,7 +182,7 @@ describe("a draft in the content view", () => {
       quoted.querySelector("[data-gmail-quoted-toggle]"),
       "GMAIL_DRAFT_QUOTED_FOLDS",
     ).not.toBeNull();
-    const cut = draw(draftOf({ ...cutDraft, detail: { state: "idle" } }));
+    const cut = draw(draftOf({ ...cutDraft, detail: { state: "idle", onLoad: () => {} } }));
     expect(cut.querySelector("[data-brain-read]")!.textContent, "GMAIL_DRAFT_READ_LINE").toBe(
       "Brain read the first 32,768 of 49,152 characters.",
     );

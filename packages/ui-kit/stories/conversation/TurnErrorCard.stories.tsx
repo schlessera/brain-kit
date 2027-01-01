@@ -41,10 +41,10 @@ const play = async ({
     0,
   );
   await expect(
-    card.querySelectorAll('.bk-turn-error-actions [role="button"]'),
+    card.querySelectorAll('.bk-turn-error-actions :is(button, [role="button"])'),
     "every action is an operable control",
   ).toHaveLength(args.actions?.length ?? 0);
-  for (const control of card.querySelectorAll<HTMLElement>('[role="button"]')) {
+  for (const control of card.querySelectorAll<HTMLElement>('button, [role="button"]')) {
     await expect(control.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
   }
 };
@@ -151,10 +151,10 @@ export const RateLimitFarReset = RateLimit.extend({
     await play(context);
     const retry = [
       ...context.canvasElement.querySelectorAll<HTMLElement>(
-        '.bk-turn-error-actions [role="button"]',
+        '.bk-turn-error-actions :is(button, [role="button"])',
       ),
     ].find((control) => control.textContent?.startsWith("Retry"))!;
-    await expect(retry.getAttribute("aria-disabled")).toBe("true");
+    await expect(retry).toBeDisabled();
     await expect(retry.scrollWidth, "the reset label is not clipped").toBeLessThanOrEqual(
       retry.clientWidth,
     );
