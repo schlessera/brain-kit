@@ -989,6 +989,23 @@ function missesCalls(
   return (samePrompt || known) && includesDrawnText(drawnText(saved), drawnText(live));
 }
 
+/** The page drew all that is saved of a reply, and more text below it. */
+const goesOn = (drawn: string, saved: string): boolean =>
+  drawn.startsWith(saved) && !!drawn.slice(saved.length).trim();
+
+/** A page opened during a turn missed the start of its reply. The host has saved that
+ * start, and not the end: the drawn text begins with the last words of the saved text.
+ * Only for the read that the turn's end asked for, and a row the host names as its own. */
+function missesOpening(row: ChatMessage | undefined, saved: ChatMessage): boolean {
+  if (!row?.readAgain || !saved.turnId || drawnTurnOf(row) !== saved.turnId) return false;
+  const drawn = drawnText(row);
+  const held = drawnText(saved);
+  if (isClipped(saved) || drawn.startsWith(held) || held.includes(drawn)) return false;
+  let size = Math.min(drawn.length, held.length);
+  while (size >= SHORT && !held.endsWith(drawn.slice(0, size))) size--;
+  return size >= SHORT && goesOn(drawn, drawn.slice(0, size));
+}
+
 /**
  * A history replay of a transcript already on screen (a reconnect's resume or
  * snapshot, #1013) keeps what it repeats: a message at the same place with the
@@ -1052,6 +1069,7 @@ function keepDrawnMessages(
     ...next.slice(kept.length).map((received, at) => {
       const i = kept.length + at;
       if (split && i >= start && i < tail) return received;
+      const endsReply = next[i + 1]?.role !== "assistant";
       const old =
         split && i === tail
           ? joinSaved(drawn!, steps, next[tail]!, sameReply, !!prompt && samePlace)
@@ -1061,7 +1079,9 @@ function keepDrawnMessages(
               (missesText(drawn!, received) ||
                 missesCalls(drawn!, received, !!prompt && samePrompt, !!prompt && samePlace))
             ? joinSaved(drawn!, [], received, true)
-            : previous.messages[i];
+            : endsReply && missesOpening(previous.messages[i], received)
+              ? joinSaved(previous.messages[i]!, [], received, true)
+              : previous.messages[i];
       if (!old || old.role !== received.role) return received;
       // A request shell stands for the entire reply. Its cards can belong
       // to any saved step, so never merge it into the first by position.
@@ -1179,6 +1199,22 @@ function keepDrawnMessages(
       if (live && i === tail) {
         streaming = true;
         return { ...mergeLive(old, m), ...left };
+      }
+      // The host saved only the start of a turn whose end asked for this read.
+      if (old.readAgain && endsReply && m.role === "assistant" && goesOn(mine, theirs)) {
+        const whole = mergeLive(old, m);
+        return {
+          ...m,
+          content: whole.content,
+          parts: whole.parts,
+          thinking: whole.thinking,
+          toolCalls: whole.toolCalls,
+          askUserExchanges: whole.askUserExchanges,
+          blocks: whole.blocks,
+          files: whole.files,
+          id: old.id,
+          timestamp: old.timestamp,
+        };
       }
       if (
         (continuing &&
@@ -2162,6 +2198,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             now &&
             live &&
             now.id === live.id &&
+            // What an earlier chunk made of a turn that just ended is not all that was drawn.
+            !(live.readAgain && now.fromHistory) &&
             // The host's row that an ended answer was taken for can be another turn's.
             (!failures || live.isStreaming || !now.fromHistory || failedHere(now))
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
@@ -2188,12 +2226,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             boundary >= 0 &&
             base.isStreaming &&
             (then[boundary]?.isStreaming === true || boundary === then.length);
+          // A later chunk can hold more of the turn whose end asked for this read.
+          const again = then.findIndex((m) => m.readAgain && m.role === "assistant");
           const restored = next.findIndex((m, i) => m !== all[i]);
           const kept = keptRows(
             shown
               // This chunk can show that an earlier message is another turn's than
               // it seemed: a chunk can end between a message and its answer.
               .slice(0, Math.min(held ? boundary : received.length, firstMoved(then, rest)))
+              .slice(0, again < 0 ? undefined : again)
               .slice(0, restored < 0 ? undefined : restored),
             placed.messages,
           );
