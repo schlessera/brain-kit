@@ -10,6 +10,12 @@
 import { z } from "zod";
 
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
+import {
+  SCHEDULE_DEFINITION_INPUT_SCHEMA,
+  SCHEDULE_ID_PATTERN,
+  SCHEDULE_MAX_LIMITS,
+  type ScheduleDefinitionInput,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { canonicalJson } from "./canonical.js";
 import {
   canonicalTimeZone,
@@ -19,8 +25,8 @@ import {
   ScheduleTimeError,
 } from "./time.js";
 
-export const SCHEDULE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const DEFAULT_LIMITS = Object.freeze({ attemptTimeoutMs: 600_000, maxOperations: 3 });
+export const SCHEDULE_ID = SCHEDULE_ID_PATTERN;
+const DEFAULT_LIMITS = SCHEDULE_MAX_LIMITS;
 export const MAX_DEFINITION_FILE_BYTES = 32 * 1024;
 export const DEFINITIONS_DIR = "context/scheduled-tasks/definitions";
 export const RETIRED_DIR = "context/scheduled-tasks/retired";
@@ -43,43 +49,7 @@ type JsonScalar = null | boolean | string | number;
 type JsonValue = JsonScalar | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = { [key: string]: JsonValue };
 
-const jsonScalar = z.union([z.null(), z.boolean(), z.string(), z.number()]);
-const bound = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("enum"), values: z.array(jsonScalar).min(1).max(32) }),
-  z.strictObject({ kind: z.literal("string"), maxBytes: z.number().int().positive().max(16_384) }),
-  z.strictObject({ kind: z.literal("number"), min: z.number(), max: z.number() }),
-]);
-const scopeSchema = z.strictObject({
-  operation: z.string(),
-  tools: z
-    .array(z.strictObject({ name: z.string(), inputs: z.record(z.string(), z.unknown()) }))
-    .min(1)
-    .max(16),
-  targets: z.array(z.string()).max(32),
-  egress: z.array(z.string()).max(16),
-  variableInputs: z.array(z.strictObject({ pointer: z.string(), bound })).max(32),
-});
-const limitsSchema = z.strictObject({
-  attemptTimeoutMs: z.number().int().positive().max(DEFAULT_LIMITS.attemptTimeoutMs),
-  maxOperations: z.number().int().positive().max(DEFAULT_LIMITS.maxOperations),
-});
-const scheduleDefinitionInputSchema = z.strictObject({
-  prompt: z.string(),
-  when: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("at"), at: z.string(), timeZone: z.string().optional() }),
-    z.strictObject({
-      kind: z.literal("cron"),
-      cron: z.string(),
-      timeZone: z.string().optional(),
-      endAt: z.string().nullable().optional(),
-    }),
-  ]),
-  scope: scopeSchema,
-  limits: limitsSchema.optional(),
-  notifyOnSuccess: z.boolean().optional(),
-});
-type ScheduleDefinitionInput = z.infer<typeof scheduleDefinitionInputSchema>;
-type ScheduleScope = z.infer<typeof scopeSchema> & {
+type ScheduleScope = ScheduleDefinitionInput["scope"] & {
   tools: { name: string; inputs: JsonObject }[];
 };
 
@@ -219,7 +189,7 @@ function decodePointer(pointer: string): string[] {
     });
 }
 
-function validateScope(input: z.infer<typeof scopeSchema>): ScheduleScope {
+function validateScope(input: ScheduleDefinitionInput["scope"]): ScheduleScope {
   identifierText(input.operation, "operation", MAX_OPERATION_BYTES);
   if (input.operation.trim() === "") fail("operation must not be blank");
   const targets = new Set<string>();
@@ -320,7 +290,7 @@ function validatePrompt(prompt: string): string {
 
 /** Normalize the caller's input for request-key matching (no clock or zone resolution). */
 export function normalizeDefinitionInput(raw: unknown): ScheduleDefinitionInput {
-  const parsed = scheduleDefinitionInputSchema.safeParse(raw);
+  const parsed = SCHEDULE_DEFINITION_INPUT_SCHEMA.safeParse(raw);
   if (!parsed.success) fail("definition does not match the schedule schema");
   return { ...parsed.data, prompt: validatePrompt(parsed.data.prompt) };
 }
@@ -445,7 +415,7 @@ export function parseDefinitionFile(text: string): StoredDefinition {
   if (data.schedule_schema !== 1 || typeof data.id !== "string" || !SCHEDULE_ID.test(data.id))
     fail("definition schema or id is invalid");
   const stored = { ...data, prompt: parsed!.content } as unknown as StoredDefinition;
-  const input = scheduleDefinitionInputSchema.safeParse(publicDefinition(stored));
+  const input = SCHEDULE_DEFINITION_INPUT_SCHEMA.safeParse(publicDefinition(stored));
   if (!input.success) fail("definition does not match the schedule schema");
   validateScope(input.data.scope);
   if (serializeDefinition(stored) !== text) fail("definition file is not in canonical form");

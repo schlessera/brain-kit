@@ -12,8 +12,8 @@ import {
 } from "./helpers/schedule-fixture.js";
 
 let fixture: ScheduleFixture | undefined;
-afterEach(() => {
-  fixture?.close();
+afterEach(async () => {
+  await fixture?.close();
   fixture = undefined;
 });
 

@@ -47,6 +47,10 @@ test("only a proven read skips its result's observation; unknown, bash and write
     ["request_image_mask", "host_bridge", "write"],
     ["request_image_markup", "host_bridge", "write"],
     ["propose_policy_change", "host_bridge", "write"],
+    // #916: listing reads the host's store; creating and cancelling publish or retire a definition file.
+    ["list_scheduled_tasks", "host_bridge", "read"],
+    ["schedule_task", "host_bridge", "write"],
+    ["cancel_scheduled_task", "host_bridge", "write"],
     // Host evidence for a call that started as another tool proves nothing about what it ran.
     ["brain_search", "host_bridge", "unproven"],
     ["bash", "host_bridge", "unproven"],

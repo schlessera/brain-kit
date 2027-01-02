@@ -20,6 +20,7 @@
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { createAppAttachmentRoot } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { googleBrainId } from "@schlessera/brain-common/internal/google-ledger";
@@ -462,6 +463,7 @@ async function hosted(options: {
   pi.inferenceOrigin = async () => RECIPIENTS.pi.origin;
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },

@@ -1472,7 +1472,9 @@ whose message starts `provider_masked: <tool> is unavailable to this turn`.
 The activity record and inbox items keep free text from earlier runs that may
 quote a masked document. The tools stay registered with the same names and
 schemas; a turn without masked folders and the owner's UI read them as before.
-No governance event is recorded for these refusals.
+No governance event is recorded for these refusals. The three
+[schedule tools](integration-contract/mcp.md#schedule-tools) are refused the
+same way (#916), as `{ ok: false, error: { code: "provider_masked", message } }`.
 
 Additive (#2741, maintainer ruling C): an autonomous turn whose provider rules
 mask a folder starts only when host provenance shows every item and checkpoint
