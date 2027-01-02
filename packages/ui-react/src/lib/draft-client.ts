@@ -28,7 +28,7 @@ import {
   type DraftStoreState,
 } from "../stores/draft-state.js";
 import { detectClientEnvironment } from "./client-environment.js";
-import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
+import { hostFinishing, restorationOf, type MessageAttachment } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
 import { moveTracks, parkTracks, removeTracks, trackKey, unparkTracks } from "./draft-tracks.js";
 import { parkFiles, unparkFiles } from "./draft-files.js";
@@ -1550,9 +1550,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const c = chat.getState();
     const key = d.sessionId;
     const buffer = key === null ? c.draft : c.buffers[key];
-    // An open edit of a follow-up keeps the queue waiting with no turn running (#6571).
+    // An open edit of a follow-up keeps the queue waiting with no turn running (#6571),
+    // and so does a host still finishing the last turn (#4311).
     const queues =
       (buffer?.isStreaming ?? false) ||
+      (hostFinishing(buffer) && root.stores.connection.getState().followUpQueue) ||
       (key !== null && root.stores.followUp.getState().waiting[key] !== undefined);
     const source = message.source ?? "typed";
     if (queues && key !== null && root.stores.connection.getState().followUpQueue) {

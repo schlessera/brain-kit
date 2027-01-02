@@ -201,6 +201,7 @@ export "./internal" (./src/internal.ts)
   type InferenceRelay
   type InferenceRelayEvent
   type InferenceRelayForwarding
+  type InferenceRelayResultHold
   type InferenceTimingMark
   type LaunchedWorker
   MAINTENANCE_HOME

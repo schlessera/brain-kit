@@ -18,7 +18,7 @@ import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { setup, url } from "./turn-scope-writes.js";
 import { CODE_CHECKOUT_BYTES } from "./code-change-worker.js";
 import type { ActivityTurnHold } from "@schlessera/brain-ui-sdk/protocol";
-import type { JournalHold, TurnJournal } from "./turn-journal.js";
+import type { JournalHold, JournalHoldObserver, TurnJournal } from "./turn-journal.js";
 
 type Worker = Parameters<NonNullable<StartTurnRequest["workerStarted"]>>[0];
 type Live = {
@@ -48,6 +48,10 @@ type Live = {
 /** The reason a scope stop records when the owner chose Stop at its limit (#5690): the owner's, not the host's. */
 export const SCOPE_STOPPED_BY_OWNER = "You stopped the turn at its scope limit.";
 
+/** A stop control that failed sooner than this did not run its own deadline (`settleTree`). */
+const STOP_RETRY_WITHIN_MS = 1_000;
+/** How long a worker that reported itself gone may take to settle its exit. */
+export const STOP_EXIT_GRACE_MS = 1_000;
 export const SCOPE_DISCONNECTED_MS = 30 * 60_000;
 /** Matches the former default byte scope without charging generated versions. */
 export const INDEX_OBSERVATION_CAP_BYTES = 4 * 1024 ** 3;
@@ -172,6 +176,9 @@ export function createTurnScope(
             void save(turnId, turn, false);
           }
         }
+        // A pause no row holds cannot be read back or answered (#4401).
+        if (stored !== true && isPaused(turn))
+          unrecorded(turnId, new Error("no row holds this turn's scope pause"));
         return stored === true;
       },
       (error) => {
@@ -284,17 +291,25 @@ export function createTurnScope(
     }
   };
   const stamp = () => timing(now) ?? null;
-  const overlap = (record: ActivityTurnHold, read: () => boolean | null | undefined) => {
-    const value = timing(read);
+  /** Every record of one stop carries the overlap read when that stop was first recorded. */
+  const overlap = (
+    record: ActivityTurnHold | undefined,
+    worker: Worker,
+    read: () => boolean | null | undefined,
+  ) => {
+    const stop = confirmedStops.get(worker);
+    const value = stop?.overlap !== undefined ? stop.overlap : (timing(read) ?? null);
+    if (stop) stop.overlap = value;
+    if (!record) return;
     record.inferenceInFlight =
       record.inferenceInFlight === true || value === true
         ? true
-        : value == null
+        : value === null
           ? null
           : record.inferenceInFlight;
   };
   const scopeCapRecords = new Map<string, ActivityTurnHold>();
-  const confirmedStops = new WeakMap<Worker, number | null>();
+  const confirmedStops = new WeakMap<Worker, { at: number | null; overlap?: boolean | null }>();
   const stoppedWorkers = new WeakMap<ActivityTurnHold, Set<Worker>>();
   const attachStopped = (record: ActivityTurnHold, workers: Worker[], at: number | null) => {
     if (!workers.length) return;
@@ -304,11 +319,92 @@ export function createTurnScope(
     stoppedWorkers.set(record, owned);
   };
   const confirmed = (worker: Worker) => confirmedStops.has(worker);
+  /**
+   * One worker's stop. A control that fails at once is tried once more; one
+   * that failed only after its own deadline has already retried. Throwing means
+   * a live worker was not stopped: its turn ends, and no other turn does.
+   */
   const freeze = (worker: Worker) => {
-    const result = worker.freeze();
-    if (result === true) confirmedStops.set(worker, stamp());
-    else confirmedStops.delete(worker);
+    confirmedStops.delete(worker);
+    const started = performance.now();
+    let result: boolean | void;
+    try {
+      result = worker.freeze();
+    } catch (error) {
+      if (performance.now() - started >= STOP_RETRY_WITHIN_MS) throw error;
+      result = worker.freeze();
+    }
+    if (result === true) confirmedStops.set(worker, { at: stamp() });
     return result !== false; // Preserve legacy void control semantics without a timing mark.
+  };
+  /** Ends one turn whose worker could not be stopped. Its last observation still runs, at the turn's end. */
+  const endUnstopped = (turnId: string, turn: Live, cause: string) => {
+    const reason = `The host could not confirm that this turn's worker stopped, so the turn ended. Partial work remains. ${cause}`;
+    const paused = turn.summary.receipts.findLast((receipt) => receipt.state === "paused");
+    if (paused && turn.current()) {
+      paused.frozen = false;
+      delete paused.newCap;
+      stop(turnId, turn, paused, "stopped", reason);
+      return;
+    }
+    for (const worker of turn.workers) killWorker(worker);
+    if (turn.current()) turn.stop(reason);
+  };
+  /** `false` is a worker that has gone. One that has not exited shortly after was never stopped. */
+  const expectExit = (turnId: string, turn: Live, worker: Worker) => {
+    setTimeout(() => {
+      if (turn.workers.has(worker) && turn.current() && !confirmed(worker))
+        endUnstopped(turnId, turn, "Its stop control reported no stop, and it is still running.");
+    }, STOP_EXIT_GRACE_MS).unref?.();
+  };
+  /** Records the hold a cap asks for, then stops each worker. The record never decides the pause. */
+  const pauseWorkers = (
+    turnId: string,
+    turn: Live,
+    cause: { toolUseId?: string; changedPaths?: number },
+  ) => {
+    const hold = timing(() =>
+      options.journal.scopeHold?.(
+        turnId,
+        stamp() ?? Date.now(),
+        cause.toolUseId,
+        cause.changedPaths ?? null,
+      ),
+    );
+    if (hold) scopeCapRecords.set(turnId, hold);
+    try {
+      const results = [...turn.workers].map((worker) => {
+        const result = freeze(worker);
+        if (!result) expectExit(turnId, turn, worker);
+        if (hold && confirmed(worker))
+          timing(() => {
+            attachStopped(hold, [worker], confirmedStops.get(worker)?.at ?? null);
+            overlap(hold, worker, () => options.journal.inferenceInFlight?.(turnId));
+          });
+        return result;
+      });
+      return { hold, frozen: results.some(Boolean), freezeFailure: undefined };
+    } catch (error) {
+      for (const worker of turn.workers) killWorker(worker);
+      return {
+        hold,
+        frozen: false,
+        freezeFailure: `Scope freeze failed; the turn stopped: ${String(error)}`,
+      };
+    }
+  };
+  /** A paused turn nobody can answer ends after `SCOPE_DISCONNECTED_MS`. */
+  const endUnanswered = (turnId: string, turn: Live, receipt: ScopeCapReceipt) => {
+    if (options.connected(turn.sessionId)) turn.disconnectedAt = undefined;
+    else turn.disconnectedAt ??= now();
+    if (turn.disconnectedAt !== undefined && now() - turn.disconnectedAt >= SCOPE_DISCONNECTED_MS)
+      stop(
+        turnId,
+        turn,
+        receipt,
+        "ended_before_answer",
+        "No authorized client was connected for 30 minutes.",
+      );
   };
   function check(
     turnId: string,
@@ -319,12 +415,10 @@ export function createTurnScope(
     turn.summary.minutes = Math.max(0, (now() - turn.startedAt) / 60_000);
     if ((turn.checkoutBytes ?? 0) > CODE_CHECKOUT_BYTES) {
       if (!turn.checkoutReceipt) {
-        let frozen = false;
-        try {
-          frozen = [...turn.workers].map((worker) => freeze(worker)).some(Boolean);
-        } catch {
-          for (const worker of turn.workers) killWorker(worker);
-        }
+        // An earlier pause that was answered left its own time without a client.
+        if (!turn.summary.receipts.some((receipt) => receipt.state === "paused"))
+          turn.disconnectedAt = undefined;
+        const { frozen, freezeFailure } = pauseWorkers(turnId, turn, cause);
         const receipt: ScopeCapReceipt = {
           eventId: randomUUID(),
           dimension: "turn_bytes",
@@ -362,10 +456,12 @@ export function createTurnScope(
             turn,
             receipt,
             turn.origin === "voice" ? "voice_stopped" : "stopped",
-            receipt.reason!,
+            freezeFailure ?? receipt.reason!,
           );
       }
       refreshHeadroom(turn, turn.checkoutReceipt!);
+      if (turn.checkoutReceipt!.state === "paused")
+        endUnanswered(turnId, turn, turn.checkoutReceipt!);
       save(turnId, turn);
       return;
     }
@@ -508,16 +604,7 @@ export function createTurnScope(
           break;
         }
       }
-      if (options.connected(turn.sessionId)) turn.disconnectedAt = undefined;
-      else turn.disconnectedAt ??= now();
-      if (turn.disconnectedAt !== undefined && now() - turn.disconnectedAt >= SCOPE_DISCONNECTED_MS)
-        stop(
-          turnId,
-          turn,
-          pending,
-          "ended_before_answer",
-          "No authorized client was connected for 30 minutes.",
-        );
+      endUnanswered(turnId, turn, pending);
       save(turnId, turn);
       return;
     }
@@ -550,32 +637,7 @@ export function createTurnScope(
           : count === null || (dimension === "free_space_floor" ? count >= cap : count < cap)
       )
         continue;
-      const hold = timing(() =>
-        options.journal.scopeHold?.(
-          turnId,
-          stamp() ?? Date.now(),
-          cause.toolUseId,
-          cause.changedPaths ?? null,
-        ),
-      );
-      if (hold) scopeCapRecords.set(turnId, hold);
-      let frozen = false,
-        freezeFailure: string | undefined;
-      try {
-        const results = [...turn.workers].map((worker) => {
-          const result = freeze(worker);
-          if (hold && confirmed(worker))
-            timing(() => {
-              attachStopped(hold, [worker], confirmedStops.get(worker) ?? null);
-              overlap(hold, () => options.journal.inferenceInFlight?.(turnId));
-            });
-          return result;
-        });
-        frozen = results.some(Boolean);
-      } catch (error) {
-        freezeFailure = `Scope freeze failed; the turn stopped: ${String(error)}`;
-        for (const worker of turn.workers) killWorker(worker);
-      }
+      const { hold, frozen, freezeFailure } = pauseWorkers(turnId, turn, cause);
       // No worker means no proven pause; fail closed, never claim nothing is running.
       // A periodic snapshot was already taken after our confirmed hold.
       if (frozen && !periodicHeld.has(turnId)) {
@@ -680,10 +742,10 @@ export function createTurnScope(
     if (!workers.length) return;
     hold.stoppedTurns.add(turnId);
     const record = hold.participant(turnId);
+    for (const worker of workers) overlap(record, worker, () => hold.inferenceInFlight(turnId));
     if (record) {
       for (const worker of workers)
-        attachStopped(record, [worker], confirmedStops.get(worker) ?? null);
-      overlap(record, () => hold.inferenceInFlight(turnId));
+        attachStopped(record, [worker], confirmedStops.get(worker)?.at ?? null);
       const records = holdRecords.get(turnId) ?? [];
       if (!records.includes(record)) records.push(record);
       holdRecords.set(turnId, records);
@@ -718,8 +780,32 @@ export function createTurnScope(
     }
     holdRecords.delete(turnId);
     scopeCapRecords.delete(turnId);
+    unpause(turnId);
   }
-  const periodic = {
+  /** Model requests that wait for the owner's answer to a cap (#4292). */
+  const pauses = new Map<string, PromiseWithResolvers<void>>();
+  const unpause = (turnId: string) => {
+    pauses.get(turnId)?.resolve();
+    pauses.delete(turnId);
+  };
+  const isPaused = (turn: Live | undefined) =>
+    turn?.summary.receipts.some((receipt) => receipt.state === "paused") ?? false;
+  const periodic: JournalHoldObserver = {
+    stopped(turnId) {
+      const turn = active.get(turnId);
+      return (
+        turn !== undefined &&
+        turn.current() &&
+        turn.workers.size > 0 &&
+        [...active.values()].every((other) => [...other.workers].every(confirmed))
+      );
+    },
+    paused(turnId) {
+      if (!isPaused(active.get(turnId))) return;
+      let pause = pauses.get(turnId);
+      if (!pause) pauses.set(turnId, (pause = Promise.withResolvers<void>()));
+      return pause.promise;
+    },
     before(hold?: JournalHold) {
       if (hold) intervals.add(hold);
       if (observationHolds++ > 0) {
@@ -727,17 +813,25 @@ export function createTurnScope(
         return;
       }
       observationFailed = false;
+      const unstopped: [string, Live, unknown][] = [];
       for (const [turnId, turn] of active) {
         if (!turn.current() || turn.summary.receipts.some((receipt) => receipt.state === "paused"))
           continue;
         const held: Worker[] = [];
         periodicHeld.set(turnId, { turn, workers: held });
-        for (const worker of turn.workers) {
-          held.push(worker);
-          freeze(worker);
+        try {
+          for (const worker of turn.workers) {
+            held.push(worker);
+            if (!freeze(worker)) expectExit(turnId, turn, worker);
+          }
+        } catch (error) {
+          periodicHeld.delete(turnId);
+          unstopped.push([turnId, turn, error]);
         }
         if (hold) timing(() => recordStop(hold, turnId, held.filter(confirmed)));
       }
+      // The observation still runs: it is every turn's, this one's included.
+      for (const [turnId, turn, error] of unstopped) endUnstopped(turnId, turn, String(error));
     },
     after(completed: boolean, hold?: JournalHold) {
       if (hold) intervals.delete(hold);
@@ -850,6 +944,7 @@ export function createTurnScope(
         killWorker(worker);
         return;
       }
+      options.journal.takeResultHold?.();
       turn.workers.add(worker);
       void worker.exited
         .finally(() => {
@@ -861,12 +956,24 @@ export function createTurnScope(
         turn.summary.receipts.some((receipt) => receipt.state === "paused") ||
         observationHolds > 0
       ) {
-        freeze(worker);
+        try {
+          // A pause tells the owner that nothing runs, so it needs a confirmed
+          // stop. A void control gives none; a passing observation accepts it.
+          if (!freeze(worker)) expectExit(turnId, turn, worker);
+          else if (
+            !confirmed(worker) &&
+            turn.summary.receipts.some((receipt) => receipt.state === "paused")
+          )
+            throw new Error("A worker that started during a pause did not confirm its stop.");
+        } catch (error) {
+          endUnstopped(turnId, turn, String(error));
+          return;
+        }
         const cap = scopeCapRecords.get(turnId);
         if (cap && confirmed(worker))
           timing(() => {
-            attachStopped(cap, [worker], confirmedStops.get(worker) ?? null);
-            overlap(cap, () => options.journal.inferenceInFlight?.(turnId));
+            attachStopped(cap, [worker], confirmedStops.get(worker)?.at ?? null);
+            overlap(cap, worker, () => options.journal.inferenceInFlight?.(turnId));
           });
         if (observationHolds > 0) {
           const held = periodicHeld.get(turnId) ?? { turn, workers: [] };
@@ -892,9 +999,7 @@ export function createTurnScope(
       check(turnId, turn, { toolUseId });
     },
     isPaused(turnId: string) {
-      return (
-        active.get(turnId)?.summary.receipts.some((receipt) => receipt.state === "paused") ?? false
-      );
+      return isPaused(active.get(turnId));
     },
     /**
      * Settles once every scope write the turn made before the decision has
@@ -949,6 +1054,7 @@ export function createTurnScope(
       active.delete(turnId);
       holdRecords.delete(turnId);
       scopeCapRecords.delete(turnId);
+      unpause(turnId);
       return done;
     },
     close() {

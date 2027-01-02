@@ -6,13 +6,14 @@ import {
   mkdtempSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { buildTaxonomy } from "../src/lib/taxonomy.js";
 import { discoveryFiles } from "../src/lib/discovery-walk.js";
 import { getMarkdownFiles, getAssetFiles } from "../src/lib/indexer/scan.js";
@@ -473,6 +474,129 @@ test("a non-UTF-8 directory cannot block valid discovery siblings", () => {
       getAssetFiles(root, taxonomy).map((row) => row.path),
       "INVALID_UTF8_DIRECTORY_PRESERVES_ASSETS",
     ).toEqual(["chart.jpg"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+/** A work tree with `files`, each empty unless given. */
+function workTree(files: Record<string, string>, git = true): string {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-ignore-oracle-"));
+  if (git) expect(Bun.spawnSync(["git", "-C", root, "init", "-q"]).exitCode).toBe(0);
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(root, dirname(path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+const assetPaths = (root: string) =>
+  getAssetFiles(root, buildTaxonomy({}))
+    .map((asset) => asset.path)
+    .sort();
+/** What the old listing would keep of `paths`, for the asset scan and for statistics alike. */
+async function expectKept(root: string, paths: string[], label: string) {
+  const { gitIgnoredMatcher } = await import("../src/lib/git-ignore.js");
+  const ignored = previousIgnored(root),
+    counted = gitIgnoredMatcher(root),
+    kept = paths.filter((path) => !ignored(path)).sort();
+  expect(assetPaths(root), label).toEqual(kept);
+  expect(paths.filter((path) => !counted(path)).sort(), `${label}_STATISTICS`).toEqual(kept);
+  return kept;
+}
+
+test("core.ignorecase keeps a force-tracked asset that was renamed only by case (#4345)", async () => {
+  const root = workTree({ ".gitignore": "*.jpg\n", "Chart.jpg": "", "loom.jpg": "" });
+  try {
+    git(root, "add", "-f", "Chart.jpg");
+    renameSync(join(root, "Chart.jpg"), join(root, "chart.jpg"));
+    git(root, "config", "core.ignorecase", "false");
+    expect(await expectKept(root, ["chart.jpg", "loom.jpg"], "CASE_COUNTS_BY_DEFAULT")).toEqual([]);
+    git(root, "config", "core.ignorecase", "true");
+    expect(
+      await expectKept(root, ["chart.jpg", "loom.jpg"], "CASE_ONLY_RENAME_STAYS_TRACKED"),
+    ).toEqual(["chart.jpg"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a directory with a leftover .git file is no repository of its own (#4345)", async () => {
+  const files = { ".gitignore": "*.jpg\n", "harbour/chart.jpg": "", "harbour/crew.png": "" };
+  for (const declared of [false, true]) {
+    const root = workTree({
+      ...files,
+      "harbour/.git": "gitdir: ../../scylla\n",
+      ...(declared ? { ".gitmodules": '[submodule "harbour"]\n path = harbour\n' } : {}),
+    });
+    try {
+      expect(
+        await expectKept(
+          root,
+          ["harbour/chart.jpg", "harbour/crew.png"],
+          "STALE_GIT_FILE_IS_NO_BOUNDARY",
+        ),
+      ).toEqual(["harbour/crew.png"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a tracked submodule without its .git keeps its files from the outer rules (#4345)", async () => {
+  const root = workTree({ ".gitignore": "*.jpg\n", "harbour/chart.jpg": "", "loom.jpg": "" });
+  try {
+    git(root, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},harbour`);
+    expect(
+      await expectKept(root, ["harbour/chart.jpg", "loom.jpg"], "GITLINK_CLOSES_ITS_DIRECTORY"),
+    ).toEqual(["harbour/chart.jpg"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a brain that its parent repository ignores keeps its assets, and its own rules (#4345)", async () => {
+  const { gitIgnoredMatcher } = await import("../src/lib/git-ignore.js");
+  const parent = workTree({
+    ".gitignore": "/brain/\n",
+    "brain/chart.jpg": "",
+    "brain/notes/chart.jpg": "",
+  });
+  const brain = join(parent, "brain");
+  try {
+    expect(
+      await expectKept(brain, ["chart.jpg", "notes/chart.jpg"], "PARENT_RULE_EXCLUDES_NO_ASSET"),
+    ).toEqual(["chart.jpg", "notes/chart.jpg"]);
+    for (const path of [".gitignore", "secret.jpg", "log/raft.jpg", "log/kept.jpg"]) {
+      mkdirSync(join(brain, dirname(path)), { recursive: true });
+      writeFileSync(join(brain, path), path === ".gitignore" ? "/secret.jpg\nlog/\n" : "");
+    }
+    git(brain, "add", "-f", "log/kept.jpg");
+    const kept = ["chart.jpg", "log/kept.jpg", "notes/chart.jpg"];
+    expect(assetPaths(brain), "BRAIN_RULES_STILL_COUNT").toEqual(kept);
+    const counted = gitIgnoredMatcher(brain);
+    expect(
+      [...kept, "log/raft.jpg", "secret.jpg"].filter((path) => !counted(path)).sort(),
+      "STATISTICS_AGREE",
+    ).toEqual(kept);
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test("a tracked name that is not UTF-8 stands for no other file (#4345)", async () => {
+  const root = workTree({ ".gitignore": "*.jpg\n", "\uFFFD.jpg": "", "\u00E9a.jpg": "" });
+  try {
+    const raw = Buffer.concat([Buffer.from(`${root}/`), Buffer.from([0xff]), Buffer.from(".jpg")]);
+    writeFileSync(raw, "");
+    git(root, "add", "-f", "\u00E9a.jpg");
+    const added = Bun.spawnSync(
+      ["sh", "-c", "printf '\\377.jpg\\0' | git update-index --add -z --stdin"],
+      {
+        cwd: root,
+      },
+    );
+    expect(added.exitCode).toBe(0);
+    expect(assetPaths(root), "INVALID_TRACKED_NAME_IS_NO_ALIAS").toEqual(["\u00E9a.jpg"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

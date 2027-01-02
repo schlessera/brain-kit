@@ -74,9 +74,16 @@ Each entry has `checkout` (a logical `workspaces/<name>` or
 HEAD has `ref: null`), `tree_before`, `tree_after`, `paths` (each
 `{ path, kind: added|deleted|modified, untracked }`), `bytes` (sum of the two
 changed blob sizes), `untracked` (count of added, untracked paths), and
-`ignore_changed` (any changed `.gitignore`). The starting tree is the previous
-completed receipt's endpoint or the starting commit's tree. Tracked files and
-untracked files Git does not ignore are captured as raw bytes. Ignored output
+`ignore_changed` (any changed `.gitignore`). The starting tree is the endpoint
+of the receipt that completed last on this checkout, whichever turn started
+first. When the checkout does not hold that endpoint's commit, as after an
+unrelated repository took its place, it is the starting commit's tree. A turn
+whose receipt was open beside another turn's on the same checkout reports
+`sharedAttribution`. Every file in
+the checkout's index, also one an ignore rule matches, and untracked files that
+no `.gitignore` or `.git/info/exclude` ignores are captured as raw bytes. A
+configured `core.excludesFile` is not read
+([why](../decisions/code-receipt-ignore-rules.md)). Ignored output
 and intermediate versions are not retained. Submodules, linked worktrees, unborn checkouts, LFS and filter/encoding attributes refuse writable
 receipt admission rather than claim faithful coverage.
 
@@ -95,7 +102,13 @@ interrupted recording remains partial, never a completed endpoint.
 
 Managed worktrees retain the pool's per-operation allowance, replacing the
 journal's `turn_bytes` charge. In-brain checkouts have a 16 MiB total captured
-content bound. The existing maintenance transport bounds combined capture output to 64 MiB
+content bound. A running turn is held to it by the size a capture would find: the
+checkout's current `.gitignore` files and `.git/info/exclude` decide which
+untracked files count, also after the turn changes them. That pause records its
+own `scope` hold and, like any other, ends after 30 minutes without a connected
+client. The turn's `changedPaths` counts the union of the paths in all its
+receipts, so a path restored before the turn ends stays counted. The existing
+maintenance transport bounds combined capture output to 64 MiB
 (including base64 and path metadata); an endpoint pack that cannot fit refuses
 that operation without granting uncovered writes. A
 receipt-capacity refusal cannot grant uncovered writes.
@@ -114,8 +127,17 @@ From the same authenticated turn-history entry:
   operation. Results have `id`, `status` (`restored`, `conflict`, `unknown`, or
   `failed`); a conflict includes `expected`, `current` endpoint facts and a bounded
   `currentPreview` (`{ inline, diff?, reason? }`) for
-  owner review. Reusing an identity never dispatches its effect again. Lost
-  responses read the original identity; interrupted effects stay unknown.
+  owner review. After a restore the checkout is compared with `tree_before`
+  again. If it still differs, for example because the turn's own ignore rule hid
+  a file from the receipt, `restored` carries `residual.paths` (`{ path, kind }`);
+  without `residual` nothing differs. `current` and `residual` list at most 1,000
+  paths and 256 KiB of them; a cut list has `paths_truncated: true` and the whole
+  count in `paths_total`. Reusing an identity never dispatches its effect again. Lost
+  responses read the original identity; interrupted effects stay unknown. An
+  operation still waiting for running turns reads as `unknown` with an `error`
+  that says so. One that a closing server ended before it started has no record
+  and reads as 404. After the turn's history expires, a result keeps only its
+  `id` and `status`, with an `error` that names the expiry.
 
 These UI history transports do not introduce an Activity record kind. Receipt
 facts never enter a provider's history. Existing tool definitions remain
@@ -168,7 +190,9 @@ resume and are frozen before admission awaits; changing a save never changes
 an active turn. Enabled turns retain writable workspace qualification, the
 alias scan and byte bounds. Ordinary workspace files keep per-file journaling; covered Git checkouts use the receipt narrowing below. The saved switch is intent:
 host application writes remain protected unless admission actually qualifies
-a writable mount. Mode changes reach the worker through append-only new-turn context, without altering tools, the
+a writable mount. What an admitted turn asked for and got stays readable in its
+[journal summary](wire.md#retained-turn-journal-additive-1652) as
+`codeChangesAllowed` and `workspacesWritable` (additive, #6762). Mode changes reach the worker through append-only new-turn context, without altering tools, the
 system prompt or earlier messages. The refusal note names both writable
 alternatives: the session's code-changes switch and a managed worktree. Read-only tool failures in
 an inspected turn receive the fixed conditional sentence quoted in the
@@ -2589,7 +2613,10 @@ schemas, revision semantics and error codes are supported HTTP promises.
 ### Checkpoint cleanup diagnostics (additive, #3815)
 
 Authenticated `GET /api/status` adds `journalCleanup`: `retained` contains
-`pending`, `failed` and `retainedBytes` for this process's superseded checkpoints;
+`pending`, `failed` and `retainedBytes` for this process's superseded checkpoints,
+those of checkout receipts included. `retainedBytes` is an upper bound of the
+replaced or removed file content they hold; a managed worktree's checkpoint
+counts its whole allowance, because nothing observes that root between receipts;
 `lastFailure` is null or the durable historical failure with `kind`,
 `checkpointId`, `at` (epoch milliseconds), `scope`, `errorClass`, `cause` and
 `retrying: true` at the time it was recorded. The historical cause survives

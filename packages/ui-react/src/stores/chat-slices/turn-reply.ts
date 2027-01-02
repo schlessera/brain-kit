@@ -9,26 +9,61 @@ import type { ChatMessage, MessagePart, ToolCall } from "../chat-state.js";
  * follow-up queued below it does not move the frame past it. Otherwise it is
  * the last assistant message, but only if it answers the latest request: a
  * stop before that request's reply opened never claims an earlier answer.
- * -1 means no such reply; the caller opens one.
+ * -1 means no such reply; the caller opens one. `sent` is the request of a
+ * message sent after that turn: neither it nor its open reply is looked at.
  */
 export function unownedReplyIndex(
   msgs: readonly ChatMessage[],
   turnId: string | undefined,
   ownerOf: (message: ChatMessage) => string | undefined = drawnTurnOf,
+  sent?: string,
 ): number {
+  const before = (m: ChatMessage) => sent === undefined || m.requestId !== sent;
   const unowned = (m: ChatMessage) =>
-    m.role === "assistant" && [undefined, turnId].includes(ownerOf(m));
+    m.role === "assistant" && before(m) && [undefined, turnId].includes(ownerOf(m));
   const streaming = msgs.findLastIndex((m) => unowned(m) && m.isStreaming);
   if (streaming !== -1) return streaming;
-  const last = msgs.findLastIndex((m) => m.role === "assistant");
-  return last !== -1 && last > msgs.findLastIndex((m) => m.role === "user") && unowned(msgs[last]!)
-    ? last
-    : -1;
+  const last = msgs.findLastIndex((m) => m.role === "assistant" && before(m));
+  const prompt = msgs.findLastIndex((m) => m.role === "user" && before(m));
+  return last !== -1 && last > prompt && unowned(msgs[last]!) ? last : -1;
+}
+
+/** Where a turn that has no row gets one: last, or above the message `sent` since. */
+export function newRowIndex(rows: readonly ChatMessage[], sent: string | undefined): number {
+  const at = sent === undefined ? -1 : rows.findIndex((m) => m.requestId === sent);
+  return at === -1 ? rows.length : at;
 }
 
 /** The turn a row was drawn for. A replay that lacks a running row keeps the row
  * and moves its turn to `streamTurnId`. */
 export const drawnTurnOf = (m: ChatMessage): string | undefined => m.turnId ?? m.streamTurnId;
+
+/**
+ * The newest reply, for what the host says of the turn it works on (#4311).
+ * Another turn's request can stand in a row of its own below that reply, in
+ * the same exchange. `turnId` is the turn asked about, if it is known: its own
+ * request row is its reply.
+ */
+export function newestReplyIndex(rows: readonly ChatMessage[], turnId?: string): number {
+  const last = rows.findLastIndex((m) => m.role === "assistant");
+  const row = rows[last];
+  const isReply = (m: ChatMessage) =>
+    !!m.isStreaming || !!m.hostPhase || !!m.answered || (!!turnId && drawnTurnOf(m) === turnId);
+  if (!row?.turnShell || isReply(row)) return last;
+  for (let i = last - 1; i >= 0; i--) {
+    const above = rows[i]!;
+    if (above.role !== "assistant") break;
+    const turn = drawnTurnOf(above);
+    if (isReply(above) || (!above.turnShell && turn && turn !== drawnTurnOf(row))) return i;
+  }
+  return last;
+}
+
+/** The newest reply, unless a prompt was sent since. */
+export function closingReply(rows: readonly ChatMessage[]): ChatMessage | undefined {
+  const at = newestReplyIndex(rows);
+  return rows.slice(at + 1).some((m) => m.role === "user") ? undefined : rows[at];
+}
 
 /** The turn of the requests a row that names no turn holds. */
 const requestTurnOf = (m: ChatMessage): string | undefined =>

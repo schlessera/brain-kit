@@ -257,8 +257,17 @@ export function createReferenceWorktrees(options: {
   /**
    * Journal coverage for a worktree a worker generation is about to reach.
    * Absent: access refuses, so no write path exists without the journal.
+   * Resolves to true when this call began the coverage, so only it may end it.
    */
-  coverage?: (input: { turnId: string; worktreeId: string }, signal?: AbortSignal) => Promise<void>;
+  coverage?: (
+    input: { turnId: string; worktreeId: string },
+    signal?: AbortSignal,
+  ) => Promise<boolean | void>;
+  /**
+   * End coverage a refused grant began, once no worker can reach the worktree.
+   * `reached` says a worker could have written to it in the meantime.
+   */
+  uncovered?: (input: { turnId: string; worktreeId: string; reached: boolean }) => Promise<void>;
   released?: (input: { turnId: string; worktreeId: string }) => Promise<void>;
   inactivityMs?: number;
   now?: () => number;
@@ -1064,13 +1073,18 @@ export function createReferenceWorktrees(options: {
           );
         row = await recoverHolder(row, input.signal);
       }
-      let dispatched = false;
+      let dispatched = false,
+        began = false;
       try {
         const authority = await authorize(row, input.signal, input.acquisition);
         for (const pending of acquiringAuthority(input, authority)) await pending;
         if (row.holder !== target.id) {
           // Coverage first: no worker reaches a worktree its journal does not observe.
-          await options.coverage({ turnId: target.turn_id, worktreeId: row.id }, input.signal);
+          began =
+            (await options.coverage(
+              { turnId: target.turn_id, worktreeId: row.id },
+              input.signal,
+            )) === true;
           // Authority may have ended while revalidation or coverage awaited.
           for (const pending of acquiringAuthority(input, authority)) await pending;
           dispatched = true;
@@ -1088,10 +1102,19 @@ export function createReferenceWorktrees(options: {
         for (const pending of acquiringAuthority(input, authority)) await pending;
         return view(worktree(row.id)!);
       } catch (error) {
+        let parked = true;
         if (dispatched || row.holder === target.id)
-          await recoverHolder(worktree(row.id) ?? row, undefined, target.id).catch((cleanup) =>
-            warn("withdrawn managed worktree grant was not parked", cleanup),
-          );
+          await recoverHolder(worktree(row.id) ?? row, undefined, target.id).catch((cleanup) => {
+            parked = false;
+            warn("withdrawn managed worktree grant was not parked", cleanup);
+          });
+        // A worktree still in a worker's reach keeps its coverage.
+        if (began && parked)
+          await options
+            .uncovered?.({ turnId: target.turn_id, worktreeId: row.id, reached: dispatched })
+            .catch((cleanup) =>
+              warn("withdrawn managed worktree grant kept its journal coverage", cleanup),
+            );
         throw error;
       }
     });

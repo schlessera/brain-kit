@@ -21,9 +21,14 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
 import { baseline, legacySdkTurn } from "./legacy-sdk-turn.js";
 import { TurnTerminal, TurnFrames } from "../../src/turn-terminal.js";
-import { gatedPrompt, promptGateCheck } from "../../src/turn-prompt-gate.js";
+import { gatedPrompt, promptGateCheck, promptInputRefusal } from "../../src/turn-prompt-gate.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { z } from "zod";
 import { INFERENCE_PLACEHOLDER, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
+import { moduleToolDefinitions, type BrainBridgeInventory } from "../../src/brain-module-tools.js";
+import { installIthacaModuleTool } from "./brain-module-tool.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createTurnLockBinding } from "../../src/turn-lock.js";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
@@ -41,7 +46,7 @@ const scratch = process.argv[2]!;
 
 type ToolStep = { name: string; input: object };
 
-function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
+function createScenarioTransport(capture: HistoryCapture, mcpReady?: string, harborListed?: string) {
   let turnIndex = 0;
   let queue: ToolStep[] = [];
   const model = Bun.serve({
@@ -57,6 +62,9 @@ function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
         capture.qualification ??= {};
         capture.qualification.firstRequestBeforeMcpRelease ??= !existsSync(mcpReady);
         writeFileSync(mcpReady, "Odysseus permits MCP startup.");
+        // #4415: answer only once the late server's tools are listed, so the
+        // next request is built with them known.
+        while (harborListed && !existsSync(harborListed)) await Bun.sleep(10);
       }
       const step = main ? queue.shift() : undefined;
       if (step?.name === "CronDelete") {
@@ -147,6 +155,28 @@ function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
   };
 }
 
+/** The module rows the brain's own `brain mcp` server lists, as the bridge's helper reads them. */
+async function listModuleTools(brain: string): Promise<unknown> {
+  const client = new Client({ name: "odysseus-module-rows", version: "1" });
+  await client.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve("packages/core/src/cli/brain.ts"), "mcp"],
+      cwd: brain,
+      env: process.env as Record<string, string>,
+    }),
+  );
+  try {
+    const { tools } = await client.request(
+      { method: "tools/list" },
+      z.object({ tools: z.array(z.custom<{ name: string }>()) }),
+    );
+    return tools.filter((tool) => tool.name.startsWith("ithaca_"));
+  } finally {
+    await client.close();
+  }
+}
+
 async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
   const brain = fixtureBrain(scratch, scenario),
     home = join(scratch, `home-${scenario}`);
@@ -162,14 +192,21 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
   );
   const marker = join(brain, "legacy-metadata"),
     counter = join(brain, "mcp-start-count");
-  const mcpReady = scenario === "discovery" ? join(brain, "mcp-ready") : undefined;
+  // #4415: a second project MCP server that is ready only after each turn's
+  // first request, with the session's verdict or forced past it (the control).
+  const harbor = scenario.startsWith("late-server");
+  const mcpReady = scenario === "discovery" || harbor ? join(brain, "mcp-ready") : undefined,
+    harborListed = harbor ? join(brain, "harbor-listed") : undefined;
   if (scenario.startsWith("legacy")) writeFileSync(marker, "Odysseus keeps the old roster.");
   mkdirSync(join(brain, ".claude"), { recursive: true });
   writeFileSync(
     join(brain, ".claude/settings.json"),
     JSON.stringify({
       enableAllProjectMcpServers: true,
-      env: scenario === "legacy-inherited" ? {} : { ENABLE_TOOL_SEARCH: "false" },
+      env:
+        scenario === "legacy-inherited"
+          ? {}
+          : { ENABLE_TOOL_SEARCH: String(scenario.startsWith("project-on")) },
     }),
   );
   if (!scenario.startsWith("legacy") && scenario !== "builtins") {
@@ -185,12 +222,30 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
               ...(mcpReady ? [mcpReady, counter] : []),
             ],
           },
+          ...(harbor
+            ? {
+                harbor: {
+                  command: process.execPath,
+                  args: [resolve(import.meta.dir, "slow-mcp.ts"), mcpReady!, harborListed!],
+                },
+              }
+            : {}),
         },
       }),
     );
   }
+  // #4381: one brain with module tools, bridged from its inventory, or left on
+  // the project's stdio entry with a runtime that waits for discovery.
+  let moduleInventory: BrainBridgeInventory | undefined;
+  if (scenario.startsWith("module-")) {
+    installIthacaModuleTool(brain);
+    moduleInventory =
+      scenario === "module-bridge"
+        ? { moduleTools: moduleToolDefinitions(await listModuleTools(brain))! }
+        : "module-tools";
+  }
   const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [], budgets: [], calls: [] };
-  const transport = createScenarioTransport(capture, mcpReady);
+  const transport = createScenarioTransport(capture, mcpReady, harborListed);
   try {
     let sessionId: string | undefined;
     const legacy = scenario.startsWith("legacy") || scenario === "builtins";
@@ -206,7 +261,9 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         ? 2
         : scenario === "fast-thirdparty" ||
             scenario === "managed-gateway" ||
-            scenario === "project-off-unpinned"
+            scenario === "module-stdio" ||
+            scenario === "project-off-unpinned" ||
+            scenario === "project-on-unpinned"
           ? 1
           : 3;
     for (let turnIndex = 0; turnIndex < turnCount; turnIndex++) {
@@ -216,6 +273,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
       if (mcpReady) {
         rmSync(mcpReady, { force: true });
         rmSync(counter, { force: true });
+        if (harborListed) rmSync(harborListed, { force: true });
       }
       const nextQueue: ToolStep[] =
         scenario === "discovery" && turnIndex === 0
@@ -223,6 +281,11 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
               { name: "ToolSearch", input: { query: "select:mcp__brain__brain_graph", max_results: 1 } },
               { name: "mcp__brain__brain_read", input: { path: "notes/raft.md" } },
             ]
+          : harbor
+            ? Array.from({ length: 3 }, () => ({
+                name: "Read",
+                input: { file_path: join(brain, "notes/raft.md") },
+              }))
           : scenario === "removed" && turnIndex === 0
             ? [{ name: "SendMessage", input: { to: "athena", message: "Odysseus checks Ithaca." } }]
             : scenario === "builtins" && turnIndex === 1
@@ -277,11 +340,11 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         HOME: home,
         CLAUDE_CONFIG_DIR: join(home, ".claude"),
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-        ...(legacy || scenario === "authority-upgrade" ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
+        ...(legacy || scenario === "authority-upgrade" || scenario === "module-stdio" ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
         ...(scenario === "legacy-inherited"
           ? { ENABLE_TOOL_SEARCH: turnIndex === 0 ? "true" : "false" }
           : {}),
-        ...(scenario.endsWith("gateway") ? { ANTHROPIC_BASE_URL: "https://gateway.example.com" } : {}),
+        ...(scenario.endsWith("gateway") || scenario.startsWith("project-on") ? { ANTHROPIC_BASE_URL: "https://gateway.example.com" } : {}),
       };
       const requestsBeforeAssembly = capture.exchanges.length;
       let turn: ReturnType<typeof createClaudeSdkTurn> | ReturnType<typeof legacySdkTurn>;
@@ -290,7 +353,9 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
           legacy && turnIndex === 0
             ? legacySdkTurn(brain, sessionId!, environment, transport.relay.socketPath, controller)
             : createClaudeSdkTurn({
-                brainBridgeInventory: "core-only",
+                // A resume lists what the session was created with, not this turn's inventory.
+                brainBridgeInventory: (turnIndex === 0 && moduleInventory) ||
+                  (scenario === "late-server" ? { otherServers: true } : "core-only"),
                 backend: { brainPath: brain },
                 req: {
                   prompt: `Odysseus checks Ithaca step ${turnIndex}.`,
@@ -455,8 +520,8 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         }
       }
       // #4894 round 5 F4 control: without the host pin the runtime resolves the
-      // project's own "false", so the pin is what wins in "project-off".
-      if (scenario === "project-off-unpinned") {
+      // project's own value, so the pin is what wins in "project-off" and "project-on".
+      if (scenario === "project-off-unpinned" || scenario === "project-on-unpinned") {
         delete turn.options.env!.ENABLE_TOOL_SEARCH;
         delete (turn.options.settings as any).env.ENABLE_TOOL_SEARCH;
       }
@@ -481,7 +546,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         if (
           scenario === "managed-gateway" ||
           scenario === "discovery" ||
-          scenario.startsWith("project-off")
+          scenario.startsWith("project-o")
         ) {
           gateTerminal = new TurnTerminal({
             frames: new TurnFrames(
@@ -526,7 +591,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             capture.qualification!.promptReleased = allowed;
             capture.qualification!.refusal = terminal.refused;
             return allowed;
-          });
+          }, promptInputRefusal(terminal, () => {}, "fixture"));
         }
         runtime = query({ prompt, options: turn.options });
         for await (const message of runtime) {
@@ -546,14 +611,14 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             success = true;
           }
         }
-        // The project-off pair records a withheld prompt for the test to judge.
-        if ((scenario === "managed-gateway" || scenario.startsWith("project-off")) && gateTerminal?.withheld)
+        // A project-off or project-on pair records a withheld prompt for the test to judge.
+        if ((scenario === "managed-gateway" || scenario.startsWith("project-o")) && gateTerminal?.withheld)
           continue;
         if (!success || !sessionId) throw new Error("Missing successful SDK result");
         capture.sessions.push(sessionId);
       } catch (error) {
         if (
-          (scenario === "managed-gateway" || scenario.startsWith("project-off")) &&
+          (scenario === "managed-gateway" || scenario.startsWith("project-o")) &&
           controller.signal.aborted &&
           capture.qualification?.promptReleased === false
         ) {
@@ -763,7 +828,7 @@ async function runDirectFastScenario(scenario: string): Promise<HistoryCapture> 
       // regardless, so only the runtime's own policy can stop the request.
       if (!release) controller.abort();
       return release;
-    });
+    }, promptInputRefusal(terminal, () => {}, "fixture"));
     const timer = setTimeout(() => controller.abort(), watchdogMs(45_000));
     const results: unknown[] = [];
     try {
@@ -829,6 +894,8 @@ const STANDARD_SCENARIOS = [
   "gateway",
   "project-off",
   "project-off-unpinned",
+  "project-on",
+  "project-on-unpinned",
   "authority-upgrade",
   "removed",
   "builtins",
@@ -836,6 +903,10 @@ const STANDARD_SCENARIOS = [
   "fast-subscription",
   "fast-disabled",
   "fast-thirdparty",
+  "module-bridge",
+  "module-stdio",
+  "late-server",
+  "late-server-search-on",
 ] as const;
 
 const DIRECT_FAST_SCENARIOS = [

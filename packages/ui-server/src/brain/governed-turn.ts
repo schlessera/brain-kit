@@ -57,7 +57,7 @@ import { translateProviderTypesInView } from "./provider-types.js";
 import { providerHardlinks } from "./provider-hardlinks.js";
 import { ensureRetainedDirectories } from "./index-directory.js";
 import type { IndexBatch } from "./index-batch.js";
-import { nativeStartupReleases } from "./native-startup-releases.js";
+import { nativeStartupReleases, type StartupStallBudget } from "./native-startup-releases.js";
 import { createTurnDataTree, type TurnDataTree } from "./turn-data-tree.js";
 import type { GovernedAdmissionRecords } from "./governed-turn-writes.js";
 
@@ -243,10 +243,12 @@ export function createGovernedTurns(options: {
       });
   };
   async function begin(...args: Parameters<GovernedTurns["begin"]>): Promise<GovernedTurnHold> {
+    // Both waits behind failing checkpoint releases share one bound (#4349).
+    const stall = startupReleases.stallBudget();
     // No gate row or native view exists while qualification admission waits.
-    const qualification = await startupReleases.qualify(args[1]);
+    const qualification = await startupReleases.qualify(args[1], stall);
     try {
-      return await admit(args, qualification);
+      return await admit(args, qualification, stall);
     } finally {
       qualification.release();
     }
@@ -254,6 +256,7 @@ export function createGovernedTurns(options: {
   async function admit(
     args: Parameters<GovernedTurns["begin"]>,
     qualification: { release(): void },
+    stall: StartupStallBudget,
   ): Promise<GovernedTurnHold> {
     let releaseSlot: Awaited<ReturnType<typeof startupReleases.reserve>> | undefined;
     const [turnId, signal, origin = "interactive", preference, route, timing] = args;
@@ -687,7 +690,7 @@ export function createGovernedTurns(options: {
           // bounds pinned qualifications, and no peer sees an unplanned row.
           await releaseGate();
           releaseSlot = await step("startup_release_reserve", () =>
-            startupReleases.reserve(signal),
+            startupReleases.reserve(signal, false, stall),
           );
           hold = await step("gate_reacquire", () =>
             gate.acquire("shared", `turn:${turnId}`, { signal, turn: true }),

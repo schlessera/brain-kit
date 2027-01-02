@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createActivityStore } from "../src/activity/store.js";
 import { createUiDb } from "../src/db/client.js";
 import * as journalStore from "../src/brain/journal-store.js";
 import { createJournalAccounting } from "../src/brain/journal-accounting.js";
@@ -388,9 +389,14 @@ test("interrupted quarantine sync is retried until both directories are durable"
   });
   try {
     for (let n = 0; n < 2; n++) {
-      expect(() => f.store.scrubObjects(), "SCRUB_SYNC_RETRY_REFUSES_SUCCESS").toThrow(
-        "Ithaca directory sync refused",
-      );
+      expect(f.store.scrubObjects(), "SCRUB_SYNC_RETRY_REFUSES_SUCCESS").toMatchObject({
+        state: "partial",
+        quarantined: 0,
+        pending: 1,
+        readFailures: [
+          { path: sha("orphan"), operation: "sync", message: "Ithaca directory sync refused" },
+        ],
+      });
       expect(f.db.query("SELECT state FROM turn_journal_scrub_quarantine").get()).toEqual({
         state: "reserved",
       });
@@ -513,6 +519,20 @@ test("pending-file cleanup retries its directory barrier and retains the reserva
     expect(() => objects.discardPending(row.id), "PENDING_UNLINK_RETRY_STILL_SYNCS").toThrow(
       "Ithaca cleanup sync refused",
     );
+    const reservations = () =>
+      f.db.query("SELECT id FROM turn_journal_reservations").all() as { id: string }[];
+    // Its process is alive: without the producer's word recovery leaves it alone.
+    expect(accounting.recover({ ...objects, abandoned: undefined }).unresolvedRecords).toBe(0);
+    expect(accounting.recover(objects), "NO_BARRIER_NO_RELEASE").toMatchObject({
+      unresolvedRecords: 1,
+      firstCause: { reservationId: row.id, message: "Ithaca cleanup sync refused" },
+    });
+    expect(reservations(), "NO_BARRIER_NO_RELEASE").toEqual([{ id: row.id }]);
+    fault.mockRestore();
+    const live = accounting.reserveTemporary(6);
+    expect(accounting.recover(objects).unresolvedRecords).toBe(0);
+    expect(reservations(), "ONLY_THE_ABANDONED_CHARGE_IS_RELEASED").toEqual([{ id: live.id }]);
+    live.release();
   } finally {
     fault.mockRestore();
     link.mockRestore();
@@ -666,3 +686,271 @@ for (const operation of ["readSync", "openSync", "lstatSync"] as const)
       f.close();
     }
   });
+
+test("a full batch of read failures stays a structured Activity payload", () => {
+  const f = fixture();
+  try {
+    for (let n = 0; n < 32; n++) {
+      writeFileSync(join(f.objects, sha(`Ithaca ${n}`)), `Ithaca ${n}`);
+      f.store.statements([
+        {
+          sql: "INSERT INTO turn_journal_scrub_quarantine VALUES (?,6,'reserved')",
+          params: [sha(`Pylos ${n}`)],
+        },
+      ]);
+    }
+    const failure = "\u0001".repeat(4000),
+      actual = fs.lstatSync;
+    const fault = spyOn(fs, "lstatSync").mockImplementation(((...args: unknown[]) => {
+      if (/[a-f0-9]{64}$/.test(String(args[0])))
+        throw Object.assign(Error(failure), { code: "EIO" });
+      return Reflect.apply(actual, fs, args);
+    }) as typeof actual);
+    let result: ReturnType<typeof f.store.scrubObjects>;
+    try {
+      result = f.store.scrubObjects();
+    } finally {
+      fault.mockRestore();
+    }
+    // The write that stores it: what a client reads is this column.
+    const store = createActivityStore(f.db);
+    const span = store.startSpan({
+      spanId: "maintenance:root",
+      runId: "maintenance",
+      name: "cron journal-scrub",
+      kind: "cron",
+      origin: "cron",
+    });
+    store.appendEvent(span.spanId, "journal_scrub", result);
+    const row = f.db
+      .query("SELECT payload FROM activity_events WHERE span_id=? AND event_type='journal_scrub'")
+      .get(span.spanId) as { payload: string };
+    expect(JSON.parse(row.payload), "SCRUB_DIAGNOSTICS_STAY_STRUCTURED").toEqual({ v: result });
+    // 32 reserved destinations and 32 listed names, one of which may be the quarantine itself.
+    expect(
+      result.readFailures!.length + result.readFailuresOmitted!,
+      "SCRUB_COUNTS_WHAT_IT_OMITS",
+    ).toBeGreaterThanOrEqual(63);
+    expect(result.readFailures!.length, "SCRUB_KEEPS_ONE_FAILURE").toBeGreaterThan(0);
+    expect(result).toMatchObject({ state: "partial", listed: 32, pending: 32 });
+  } finally {
+    f.close();
+  }
+});
+
+const reservedRow = (hash: string) => ({
+  sql: "INSERT INTO turn_journal_scrub_quarantine VALUES (?,6,'reserved')",
+  params: [hash],
+});
+const ledger = (f: ReturnType<typeof fixture>) =>
+  f.db.query("SELECT hash,bytes,state FROM turn_journal_scrub_quarantine ORDER BY rowid").all() as {
+    hash: string;
+    bytes: number;
+    state: string;
+  }[];
+
+for (const recreated of [false, true])
+  test(`an unreadable reserved destination is never charged twice, source recreated=${recreated}`, () => {
+    const f = fixture();
+    try {
+      // The move happened, its commit did not; then the copy cannot be read.
+      fs.mkdirSync(join(f.objects, "quarantine"), { mode: 0o700 });
+      writeFileSync(join(f.objects, "quarantine", sha("orphan")), "orphan");
+      f.store.statements([reservedRow(sha("orphan"))]);
+      if (recreated) writeFileSync(join(f.objects, sha("orphan")), "orphan");
+      const actual = fs.openSync;
+      const fault = spyOn(fs, "openSync").mockImplementation(((...args: unknown[]) => {
+        const path = String(args[0]);
+        if (
+          path.endsWith(sha("orphan")) &&
+          fs.readlinkSync(path.slice(0, path.lastIndexOf("/"))).endsWith("quarantine")
+        )
+          throw Object.assign(Error("Ithaca read refused"), { code: "EIO" });
+        return Reflect.apply(actual, fs, args);
+      }) as typeof actual);
+      try {
+        for (let n = 0; n < 2; n++)
+          expect(f.store.scrubObjects(), "SCRUB_UNREAD_DESTINATION_IS_REPORTED").toMatchObject({
+            state: "partial",
+            pending: 1,
+            readFailures: [{ path: `quarantine/${sha("orphan")}` }],
+          });
+        expect(ledger(f), "SCRUB_UNREAD_DESTINATION_IS_CHARGED_ONCE").toEqual([
+          { hash: sha("orphan"), bytes: 6, state: "reserved" },
+        ]);
+      } finally {
+        fault.mockRestore();
+      }
+      f.store.scrubObjects();
+      const settled = f.store.scrubObjects();
+      expect(settled).toMatchObject({ state: "complete", pending: 0 });
+      expect(
+        ledger(f).map((row) => row.state),
+        "SCRUB_EACH_SURVIVING_FILE_IS_CHARGED_ONCE",
+      ).toEqual(recreated ? ["quarantined", "quarantined"] : ["quarantined"]);
+      expect(fs.readdirSync(join(f.objects, "quarantine"))).toHaveLength(recreated ? 2 : 1);
+    } finally {
+      f.close();
+    }
+  });
+
+test("a reservation whose two copies are gone is released on a later pass, and says so", () => {
+  const f = fixture();
+  try {
+    f.store.statements([reservedRow(sha("orphan")), reservedRow(sha("back"))]);
+    const first = f.store.scrubObjects();
+    expect(first, "ONE_LOOK_RELEASES_NOTHING").toMatchObject({ pending: 2, state: "partial" });
+    expect(first.releasedAbsent).toBeUndefined();
+    writeFileSync(join(f.objects, sha("back")), "back42");
+    const sync = fs.fsyncSync,
+      fault = spyOn(fs, "fsyncSync").mockImplementation(() => {
+        throw Error("Ithaca directory sync refused");
+      });
+    try {
+      expect(f.store.scrubObjects().releasedAbsent, "ABSENCE_IS_MADE_DURABLE_FIRST").toBe(
+        undefined,
+      );
+    } finally {
+      fault.mockRestore();
+    }
+    expect(fs.fsyncSync).toBe(sync);
+    expect(f.store.scrubObjects(), "ABSENT_RESERVATION_IS_RELEASED").toMatchObject({
+      releasedAbsent: 1,
+      releasedAbsentBytes: 6,
+    });
+    expect(
+      ledger(f).map((row) => row.hash),
+      "A_FILE_THAT_CAME_BACK_STAYS_CHARGED",
+    ).toEqual([sha("back")]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a persistent rename refusal is reported for its file while its sibling moves", () => {
+  const f = fixture();
+  try {
+    for (const text of ["orphan", "faulty"]) writeFileSync(join(f.objects, sha(text)), text);
+    const actual = fs.renameSync;
+    const fault = spyOn(fs, "renameSync").mockImplementation(((from: string, to: string) => {
+      if (from.endsWith(sha("faulty")))
+        throw Object.assign(Error("Ithaca rename refused"), { code: "EPERM" });
+      actual(from, to);
+    }) as typeof actual);
+    try {
+      expect(f.store.scrubObjects(), "RENAME_REFUSAL_IS_LOCAL").toMatchObject({
+        state: "partial",
+        reason: "quarantine_pending",
+        quarantined: 1,
+        pending: 1,
+        corrupt: 0,
+        readFailures: [
+          {
+            path: sha("faulty"),
+            errorClass: "Error",
+            message: "Ithaca rename refused",
+            operation: "rename",
+          },
+        ],
+      });
+      writeFileSync(join(f.objects, sha("late")), "late");
+      expect(f.store.scrubObjects(), "RENAME_REFUSAL_NEVER_STARVES").toMatchObject({
+        quarantined: 1,
+        pending: 1,
+      });
+      expect(ledger(f), "RENAME_REFUSAL_IS_CHARGED_ONCE").toHaveLength(3);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(f.store.scrubObjects()).toMatchObject({ quarantined: 1, pending: 0, state: "complete" });
+  } finally {
+    f.close();
+  }
+});
+
+test("a ledger restored from before a quarantine accounts for the moved file again", () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-restore-")),
+    path = join(root, "ui.db"),
+    objects = join(root, "objects"),
+    saved = join(root, "saved");
+  const open = () => {
+    const db = createUiDb(path);
+    const store = journalStore.setup(db, { dbPath: path, objectsRoot: objects });
+    return {
+      store,
+      charged: () =>
+        db.query("SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_scrub_quarantine").get(),
+      close() {
+        store.close();
+        db.close();
+      },
+    };
+  };
+  const databases = () => fs.readdirSync(root).filter((name) => name.startsWith("ui"));
+  try {
+    const before = open();
+    before.store.scrubObjects();
+    before.close();
+    fs.mkdirSync(saved);
+    for (const name of databases()) fs.copyFileSync(join(root, name), join(saved, name));
+    let host = open();
+    writeFileSync(join(objects, sha("orphan")), "orphan");
+    expect(host.store.scrubObjects()).toMatchObject({ quarantined: 1, state: "complete" });
+    host.close();
+
+    for (const name of databases()) rmSync(join(root, name));
+    for (const name of fs.readdirSync(saved)) fs.copyFileSync(join(saved, name), join(root, name));
+    writeFileSync(join(objects, "quarantine", sha("loom")), "torn cloth");
+    host = open();
+    try {
+      expect(host.charged(), "THE_RESTORED_LEDGER_FORGOT_THE_FILE").toEqual({ bytes: 0 });
+      expect(host.store.scrubObjects(), "RESTORED_LEDGER_ACCOUNTS_THE_QUARANTINE").toMatchObject({
+        unaccounted: 2,
+        unaccountedBytes: 16,
+        quarantined: 1,
+        quarantinedBytes: 6,
+        corrupt: 1,
+        corruptBytes: 10,
+      });
+      expect(host.charged()).toEqual({ bytes: 6 });
+      expect(
+        fs.readFileSync(join(objects, "quarantine", sha("loom")), "utf8"),
+        "A_MISMATCH_KEEPS_ITS_BYTES",
+      ).toBe("torn cloth");
+      expect(host.store.scrubObjects(), "AN_ACCOUNTED_FILE_IS_NOT_COUNTED_AGAIN").toMatchObject({
+        quarantined: 0,
+        unaccounted: 1,
+        corrupt: 1,
+      });
+    } finally {
+      host.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the quarantine walk is bounded, resumes, and is never complete before its verdict", () => {
+  const f = fixture();
+  try {
+    fs.mkdirSync(join(f.objects, "quarantine"), { mode: 0o700 });
+    for (let n = 0; n < 100; n++)
+      writeFileSync(join(f.objects, "quarantine", sha(`Ithaca ${n}`)), `Ithaca ${n}`);
+    // Stuck moves take their half of every pass and cannot hold up the walk.
+    fs.mkdirSync(join(f.objects, "quarantine", sha("stuck")));
+    f.store.statements([reservedRow(sha("stuck"))]);
+    let accounted = 0;
+    for (let n = 0; accounted < 100 && n < 10; n++) {
+      const result = f.store.scrubObjects();
+      expect(result.listed, "SCRUB_BOTH_WALKS_SHARE_THE_BOUND").toBeLessThanOrEqual(64);
+      expect(result.state, "NO_COMPLETE_BEFORE_THE_WALK_ENDS").toBe("partial");
+      accounted += result.quarantined;
+    }
+    expect(accounted, "THE_WALK_RESUMES_TO_ITS_END").toBe(100);
+    fs.rmdirSync(join(f.objects, "quarantine", sha("stuck")));
+    const states = Array.from({ length: 8 }, () => f.store.scrubObjects().state);
+    expect(states, "A_FINISHED_WALK_IS_COMPLETE").toContain("complete");
+  } finally {
+    f.close();
+  }
+});

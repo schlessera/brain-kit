@@ -154,7 +154,9 @@ export const Phone = meta.story({
     if (args.state === "offline") {
       await expect(send).toHaveAttribute("aria-disabled", "true");
       await expect(send).toHaveAttribute("tabindex", "-1");
-      await expect(getComputedStyle(send).pointerEvents).toBe("none");
+      // The pointer finds the reason there (#4311), and nothing to press.
+      await expect(send.title).not.toBe("");
+      await userEvent.click(send);
       send.click(); // Even programmatic activation must remain inert.
       await expect(args.onSend).not.toHaveBeenCalled();
       await expect(field.value).toContain("Chart Ithaca");

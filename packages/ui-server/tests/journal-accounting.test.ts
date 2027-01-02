@@ -698,74 +698,220 @@ test("recovery removes the dead producer's pending hardlink before validating th
   }
 });
 
-test("recovery releases a dead over-cap copy charge and intent pins before boot", async () => {
-  const root = mkdtempSync(join(tmpdir(), "odysseus-recovery-charge-")),
-    path = join(root, "ui.db"),
-    db = createUiDb(path);
-  const original = createJournalAccounting(db, path),
-    store = createJournalObjects(join(root, "objects"), original),
-    hash = "a".repeat(64),
-    bytes = 4 * 1024 * 1024;
-  const brain = join(root, "brain");
-  mkdirSync(brain);
-  const { createNativeJournalFixture } = await import("./helpers/native-journal-fixture.js"),
-    { createTurnJournal } = await import("../src/brain/turn-journal.js");
-  const native = createNativeJournalFixture(brain, root);
-  let journal: ReturnType<typeof createTurnJournal> | undefined;
+for (const copies of [1, 2])
+  test(`recovery releases ${copies === 1 ? "a dead over-cap copy charge" : "dead copy charges over the cap only together (#4357)"} and intent pins before boot`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-recovery-charge-")),
+      path = join(root, "ui.db"),
+      db = createUiDb(path);
+    const original = createJournalAccounting(db, path),
+      store = createJournalObjects(join(root, "objects"), original),
+      hashes = ["a", "b"].slice(0, copies).map((digit) => digit.repeat(64)),
+      bytes = 4 * 1024 * 1024;
+    const brain = join(root, "brain");
+    mkdirSync(brain);
+    const { createNativeJournalFixture } = await import("./helpers/native-journal-fixture.js"),
+      { createTurnJournal } = await import("../src/brain/turn-journal.js");
+    const native = createNativeJournalFixture(brain, root);
+    let journal: ReturnType<typeof createTurnJournal> | undefined;
+    try {
+      original.write(() =>
+        db
+          .query(
+            "INSERT INTO turn_journal_turns(turn_id,actor,profile,started_at,state,pid,pid_start) VALUES ('voyage','interactive','governed',0,'recording',2147483647,'dead')",
+          )
+          .run(),
+      );
+      original.reserveBatch(hashes.map((hash) => ({ hash, bytes, turnIds: ["voyage"] })));
+      original.write(() =>
+        db.query("UPDATE turn_journal_reservations SET pid=2147483647,pid_start='dead'").run(),
+      );
+      const bounded = createJournalAccounting(db, path, {
+        capBytes: original.usage() - copies * bytes + 512 * 1024,
+      });
+      expect(() => bounded.write(() => {}), "DEAD_RESERVATION_ALONE_EXCEEDS_CURRENT_CAP").toThrow(
+        JournalCapacityError,
+      );
+      journal = createTurnJournal(db, {
+        brainPath: brain,
+        dbPath: path,
+        objectsRoot: join(root, "objects"),
+        capBytes: original.usage() - copies * bytes + 512 * 1024,
+        nativeManager: native.manager,
+      });
+      await expect(
+        journal.ready,
+        "INTENT_ONLY_OVER_CAP_RESERVATION_CANNOT_BLOCK_BOOT",
+      ).resolves.toBeUndefined();
+      expect(
+        journal.recoveryStatus(),
+        "JOINTLY_OVER_CAP_CHARGES_LEAVE_NOTHING_UNRESOLVED",
+      ).toMatchObject({ unresolvedRecords: 0 });
+      expect(
+        db.query("SELECT count(*) AS n FROM turn_journal_reservations").get(),
+        "BOOT_RELEASES_EVERY_DEAD_CHARGE",
+      ).toEqual({ n: 0 });
+      expect(bounded.recover(store), "DEAD_COPY_RECOVERY_RELEASES_CHARGE_ATOMICALLY").toEqual({
+        unresolvedRecords: 0,
+        firstCause: null,
+      });
+      expect(
+        db.query("SELECT count(*) AS n FROM turn_journal_object_refs").get(),
+        "UNPUBLISHED_INTENT_PINS_ARE_RELEASED_ATOMICALLY",
+      ).toEqual({ n: 0 });
+      expect(
+        db.query("SELECT count(*) AS n FROM turn_journal_object_quarantine").get(),
+        "UNPUBLISHED_OVER_CAP_INTENT_IS_NOT_CORRUPTION",
+      ).toEqual({ n: 0 });
+      expect(
+        db.query("SELECT count(*) AS n FROM turn_journal_reservations").get(),
+        "DEAD_COPY_CHARGE_REMOVED",
+      ).toEqual({ n: 0 });
+      expect(
+        db.query("SELECT count(*) AS n FROM turn_journal_objects").get(),
+        "NEVER_PUBLISHED_ROWS_ARE_GONE",
+      ).toEqual({ n: 0 });
+      expect(
+        () => bounded.write(() => db.query("UPDATE turn_journal_turns SET started_at=1").run()),
+        "AN_UNRELATED_WRITE_PROCEEDS",
+      ).not.toThrow();
+    } finally {
+      await journal?.close();
+      await native.close();
+      store.close();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+/**
+ * A ledger with dead copies of these sizes. In memory its charge is exact to the
+ * byte; on disk it counts the ledger's own pages too.
+ */
+function deadCopies(
+  copies: { digit: string; bytes: number; published?: true; owners?: number }[],
+  onDisk = false,
+) {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-dead-copies-")),
+    path = onDisk ? join(root, "ui.db") : ":memory:",
+    db = createUiDb(path),
+    open = createJournalAccounting(db, path),
+    objects = createJournalObjects(join(root, "objects"), open);
+  open.write(() => {
+    for (const [i, copy] of copies.entries())
+      for (let n = 0; n < (copy.owners ?? 1); n++)
+        db.query(
+          "INSERT INTO turn_journal_turns(turn_id,actor,profile,started_at,ended_at,state) VALUES (?,'interactive','governed',0,1,'complete')",
+        ).run(`voyage-${i}-${n}`);
+  });
+  open.reserveBatch(
+    copies.map(({ digit, bytes, owners }, i) => ({
+      hash: digit.repeat(64),
+      bytes,
+      turnIds: Array.from({ length: owners ?? 1 }, (_, n) => `voyage-${i}-${n}`),
+    })),
+  );
+  open.write(() => {
+    db.query("UPDATE turn_journal_reservations SET pid=2147483647,pid_start='dead'").run();
+    for (const { digit, published } of copies)
+      if (published)
+        db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(
+          digit.repeat(64),
+        );
+  });
+  return {
+    db,
+    path,
+    open,
+    objects,
+    count: (table: string) =>
+      (db.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n,
+    close() {
+      objects.close();
+      db.close();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+test("one dead copy over the room left releases its charge in one pass", () => {
+  const f = deadCopies([{ digit: "a", bytes: 60 }]);
   try {
-    original.write(() =>
-      db
-        .query(
-          "INSERT INTO turn_journal_turns(turn_id,actor,profile,started_at,state,pid,pid_start) VALUES ('voyage','interactive','governed',0,'recording',2147483647,'dead')",
-        )
-        .run(),
-    );
-    original.reserveBatch([{ hash, bytes, turnIds: ["voyage"] }]);
-    original.write(() =>
-      db.query("UPDATE turn_journal_reservations SET pid=2147483647,pid_start='dead'").run(),
-    );
-    const bounded = createJournalAccounting(db, path, {
-      capBytes: original.usage() - bytes + 512 * 1024,
+    // 40 bytes of room, once the 60 are gone.
+    const bounded = createJournalAccounting(f.db, ":memory:", {
+      capBytes: f.open.usage() - 60 + 40,
     });
-    expect(() => bounded.write(() => {}), "DEAD_RESERVATION_ALONE_EXCEEDS_CURRENT_CAP").toThrow(
-      JournalCapacityError,
-    );
-    journal = createTurnJournal(db, {
-      brainPath: brain,
-      dbPath: path,
-      objectsRoot: join(root, "objects"),
-      capBytes: original.usage() - bytes + 512 * 1024,
-      nativeManager: native.manager,
-    });
-    await expect(
-      journal.ready,
-      "INTENT_ONLY_OVER_CAP_RESERVATION_CANNOT_BLOCK_BOOT",
-    ).resolves.toBeUndefined();
-    expect(bounded.recover(store), "DEAD_COPY_RECOVERY_RELEASES_CHARGE_ATOMICALLY").toEqual({
+    expect(() => bounded.write(() => {})).toThrow(JournalCapacityError);
+    expect(bounded.recover(f.objects), "SINGLE_DEAD_CHARGE_IS_RELEASED").toEqual({
       unresolvedRecords: 0,
       firstCause: null,
     });
-    expect(
-      db.query("SELECT count(*) AS n FROM turn_journal_object_refs").get(),
-      "UNPUBLISHED_INTENT_PINS_ARE_RELEASED_ATOMICALLY",
-    ).toEqual({ n: 0 });
-    expect(
-      db.query("SELECT count(*) AS n FROM turn_journal_object_quarantine").get(),
-      "UNPUBLISHED_OVER_CAP_INTENT_IS_NOT_CORRUPTION",
-    ).toEqual({ n: 0 });
-    expect(
-      db.query("SELECT count(*) AS n FROM turn_journal_reservations").get(),
-      "DEAD_COPY_CHARGE_REMOVED",
-    ).toEqual({ n: 0 });
-    expect(
-      db.query("SELECT count(*) AS n FROM turn_journal_objects WHERE hash=?").get(hash),
-    ).toEqual({ n: 0 });
+    expect(f.count("turn_journal_reservations")).toBe(0);
+    expect(() => bounded.write(() => {}), "ROOM_FOR_AN_UNRELATED_WRITE").not.toThrow();
   } finally {
-    await journal?.close();
-    await native.close();
-    store.close();
-    db.close();
-    rmSync(root, { recursive: true, force: true });
+    f.close();
+  }
+});
+
+test("a lost published object beside jointly over-cap copies is still quarantined (#4357)", () => {
+  const f = deadCopies([
+    { digit: "a", bytes: 60 },
+    { digit: "b", bytes: 60, published: true },
+    { digit: "c", bytes: 60 },
+  ]);
+  try {
+    const bounded = createJournalAccounting(f.db, ":memory:", {
+      capBytes: f.open.usage() - 180 + 40,
+    });
+    expect(bounded.recover(f.objects), "JOINT_RELEASE_SETTLES_THE_LOST_OBJECT_TOO").toEqual({
+      unresolvedRecords: 0,
+      firstCause: null,
+    });
+    expect(f.count("turn_journal_reservations")).toBe(0);
+    expect(
+      f.db.query("SELECT hash FROM turn_journal_object_quarantine").all(),
+      "ONLY_THE_PUBLISHED_HASH_IS_QUARANTINED",
+    ).toEqual([{ hash: "b".repeat(64) }]);
+    expect(
+      f.db.query("SELECT hash,state,bytes FROM turn_journal_objects").all(),
+      "QUARANTINED_BYTES_STAY_CHARGED",
+    ).toEqual([{ hash: "b".repeat(64), state: "present", bytes: 60 }]);
+    expect(
+      f.db.query("SELECT turn_id,state FROM turn_journal_turns ORDER BY turn_id").all(),
+    ).toEqual([
+      { turn_id: "voyage-0-0", state: "complete" },
+      { turn_id: "voyage-1-0", state: "partial" },
+      { turn_id: "voyage-2-0", state: "complete" },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test("a quarantine that does not fit never holds back the charges beside it (#4357)", () => {
+  // Marking this many owners partial takes pages the ledger has no room for.
+  const bytes = 64 * 1024;
+  const f = deadCopies(
+    [
+      { digit: "a", bytes },
+      { digit: "b", bytes: 60, published: true, owners: 3000 },
+      { digit: "c", bytes },
+    ],
+    true,
+  );
+  try {
+    const bounded = createJournalAccounting(f.db, f.path, {
+      capBytes: f.open.usage() - 2 * bytes + 32 * 1024,
+    });
+    const report = bounded.recover(f.objects);
+    expect(
+      f.db.query("SELECT hash FROM turn_journal_reservations").all(),
+      "HEALTHY_CHARGES_LEAVE_WITHOUT_THE_LOST_ONE",
+    ).toEqual([{ hash: "b".repeat(64) }]);
+    expect(report.unresolvedRecords, "THE_LOST_ONE_IS_REPORTED").toBe(1);
+    expect(report.firstCause?.hash).toBe("b".repeat(64));
+    expect(f.count("turn_journal_object_quarantine")).toBe(0);
+  } finally {
+    f.close();
   }
 });
 

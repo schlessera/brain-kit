@@ -14,7 +14,9 @@ import {
   providerTools,
   system,
   type Captures,
+  type Exchange,
 } from "../../../tests/helpers/provider-history.js";
+import { BRAIN_BRIDGE_INSTRUCTIONS } from "../src/brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS } from "../src/session-request-shape.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import baseline from "./fixtures/legacy-sdk-inputs.json" with { type: "json" };
@@ -283,6 +285,82 @@ test("#4325: static core reads survive non-blocking startup and graph discovery 
   }
 });
 
+test("#4381: a bridged session's first request carries the module definitions a discovered stdio entry gives", () => {
+  const moduleTools = (exchange: Exchange) =>
+    body(exchange).tools.filter((tool: any) => tool.name.startsWith("mcp__brain__ithaca_"));
+  const bridged = main(captures["module-bridge"]!),
+    stdio = moduleTools(main(captures["module-stdio"]!)[0]!);
+  expect(
+    stdio.map((tool: any) => tool.name),
+    "DISCOVERED_STDIO_CONTROL",
+  ).toEqual(["mcp__brain__ithaca_passage", "mcp__brain__ithaca_route"]);
+  identical(moduleTools(bridged[0]!), stdio, "FIRST_REQUEST_MODULE_DEFINITIONS");
+  expect(bridged.length).toBe(3);
+  // The later turns' inventory no longer names a module: the session's list stands.
+  for (const [a, b] of pairs(captures["module-bridge"]!))
+    identical(body(a).tools, body(b).tools, "MODULE_TOOLS_SURVIVE_RESUME");
+});
+
+test.each(["discovery", "module-bridge", "late-server"])(
+  "#4416: a bridged session's first request carries the bridge instructions once, unchanged afterwards (%s)",
+  (name) => {
+    const exchanges = main(captures[name]!);
+    expect(new Set(exchanges.map((exchange) => exchange.turn)).size, "RESUMED_TURNS_COVERED").toBe(
+      3,
+    );
+    const block = JSON.stringify(`## brain\n${BRAIN_BRIDGE_INSTRUCTIONS}`).slice(1, -1);
+    for (const exchange of exchanges)
+      expect(exchange.raw.split(block).length - 1, "BRIDGE_INSTRUCTIONS_SENT_ONCE").toBe(1);
+    for (const [a, b] of pairs(captures[name]!)) history(a, b);
+  },
+);
+
+// #4415: a second project server's tools arrive after the first request.
+test("#4415: a brain with a second project MCP server keeps tool search off, which would add and move unsearched definitions", () => {
+  const harbor = (exchange: Exchange) =>
+    body(exchange).tools.flatMap((tool: any, index: number) =>
+      tool.name.startsWith("mcp__harbor__") ? [{ index, ...tool }] : [],
+    );
+  const safe = captures["late-server"]!,
+    unsafe = captures["late-server-search-on"]!;
+  for (const capture of [safe, unsafe]) {
+    expect(
+      capture.qualification!.firstRequestBeforeMcpRelease,
+      "FIRST_REQUEST_PRECEDES_SECOND_SERVER",
+    ).toBe(true);
+    expect(harbor(main(capture)[0]!)).toEqual([]);
+    for (const [a, b] of pairs(capture)) {
+      identical(system(a), system(b), "SECOND_SERVER_SYSTEM");
+      history(a, b);
+    }
+  }
+  // The control: with search on, a definition no search referenced is added,
+  // and it moves on every later turn as its server disconnects and returns.
+  const [first, second] = main(unsafe);
+  expect(discoveredToolNames(first!, second!), "NO_SEARCH_REFERENCED_IT").toEqual([]);
+  expect(harbor(second!), "SEARCH_ON_ADDS_AN_UNSEARCHED_DEFINITION").toMatchObject([
+    { name: "mcp__harbor__harbor_log", defer_loading: true },
+  ]);
+  const broken = (capture: typeof safe) =>
+    pairs(capture).flatMap(([a, b]) =>
+      bytes(body(a).tools) === bytes(body(b).tools) ? [] : [b.turn],
+    );
+  expect(broken(unsafe), "SEARCH_ON_BREAKS_EVERY_TURN").toEqual([0, 1, 1, 2, 2]);
+
+  expect(
+    (safe.budgets as any[]).map(({ env, settings }) => [env, settings]),
+    "SECOND_SERVER_SESSION_IS_NOT_SEARCH_ELIGIBLE",
+  ).toEqual(Array(3).fill(["false", "false"]));
+  const roster = body(main(safe)[0]!).tools.map((tool: any) => tool.name);
+  expect(roster).not.toContain("ToolSearch");
+  expect(
+    roster.filter((name: string) => name.startsWith("mcp__brain__")).length,
+    "THE_BRIDGE_STILL_LISTS_EVERY_BRAIN_READ",
+  ).toBe(6);
+  // What remains is the runtime's own late listing, once in the session.
+  expect(broken(safe), "SEARCH_OFF_TOOLS_ARE_STABLE_AFTER_ONE_LATE_LISTING").toEqual([0]);
+});
+
 // #4324 (ruling 2026-11-26): string content equals one text block with the
 // same text. Through the relay, every transition keeps the complete strict
 // prefix under that equivalence, and the raw wire differs only by the carrier.
@@ -509,6 +587,33 @@ test("project settings alone cannot turn off a first-party bridge session", () =
   ).toEqual([undefined, undefined]);
   expect(control.qualification!.effectiveToolSearch, "CONTROL_RESOLVES_THE_PROJECT_VALUE").toBe(
     "false",
+  );
+  expect(control.qualification!.promptReleased, "CONTROL_PROMPT_WITHHELD").toBe(false);
+  expect(control.exchanges, "CONTROL_SENDS_NO_REQUEST").toHaveLength(0);
+});
+
+test("project settings alone cannot turn on search for a session the host pins off (#4418)", () => {
+  const capture = captures["project-on"]!,
+    control = captures["project-on-unpinned"]!;
+  for (const { qualification } of [capture, control])
+    expect(qualification!.projectToolSearch, "PROJECT_CASE_REQUESTS_TRUE").toBe("true");
+  for (const input of capture.budgets as any[])
+    expect([input.env, input.settings], "HOST_PINS_SEARCH_OFF").toEqual(["false", "false"]);
+  expect(capture.qualification!.effectiveToolSearch, "EFFECTIVE_VALUE_IS_THE_HOST_PIN").toBe(
+    "false",
+  );
+  // One captured request per turn, so the absence below is seen on the wire.
+  expect(
+    main(capture).map((exchange) => exchange.turn),
+    "EVERY_TURN_SENT_ITS_REQUEST",
+  ).toEqual([0, 1, 2]);
+  for (const exchange of main(capture)) {
+    const names = body(exchange).tools.map((tool: any) => tool.name);
+    expect(names, "THE_BRIDGE_ROSTER_WAS_SENT").toContain("mcp__brain__brain_graph");
+    expect(names, "PROJECT_CANNOT_ENABLE_WIRE_DISCOVERY").not.toContain("ToolSearch");
+  }
+  expect(control.qualification!.effectiveToolSearch, "CONTROL_RESOLVES_THE_PROJECT_VALUE").toBe(
+    "true",
   );
   expect(control.qualification!.promptReleased, "CONTROL_PROMPT_WITHHELD").toBe(false);
   expect(control.exchanges, "CONTROL_SENDS_NO_REQUEST").toHaveLength(0);

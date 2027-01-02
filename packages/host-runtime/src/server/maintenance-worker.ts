@@ -673,12 +673,20 @@ function* launchMaintenanceWorkerSteps(input: MaintenanceCommand): WorkerSteps<M
   }
 }
 
+/** How long a worker may take to exit after its stdout read failed. */
+const STDOUT_FAILURE_EXIT_GRACE_MS = 5_000;
 /** Runs one maintenance command to completion. An abort or the deadline kills the whole worker. */
 export async function runMaintenanceWorker(
   input: MaintenanceCommand & {
     stdin?: string | AsyncIterable<Uint8Array>;
     signal?: AbortSignal;
     timeoutMs?: number;
+    /**
+     * Report a failed stdout read as `stdoutReadFailed` beside the exit code
+     * instead of throwing, when the worker's own exit is still observed
+     * (#4379). Only for a caller that treats such a result as incomplete.
+     */
+    reportStdoutReadFailure?: boolean;
   },
   beforeLaunch?: () => void,
 ): Promise<MaintenanceResult> {
@@ -732,7 +740,22 @@ export async function runMaintenanceWorker(
     }
     return Buffer.concat(chunks).toString("utf8");
   };
-  const stdoutRead = collect(worker.stdout, "stdout"),
+  let stdoutReadFailed = false;
+  const stdoutRead = collect(worker.stdout, "stdout").catch(async (error: unknown) => {
+      if (!input.reportStdoutReadFailure || killed || input.signal?.aborted) throw error;
+      // An unread pipe can hold the worker back, so its exit is waited for only
+      // briefly. A worker killed after that did not complete by itself.
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      const exit = await Promise.race([
+        worker.exited.then(() => true),
+        new Promise<false>((resolve) => {
+          grace = setTimeout(() => resolve(false), STDOUT_FAILURE_EXIT_GRACE_MS);
+        }),
+      ]).finally(() => clearTimeout(grace));
+      if (!exit || killed) throw error;
+      stdoutReadFailed = true;
+      return "";
+    }),
     stderrRead = collect(worker.stderr, "stderr");
   const inputWrite = worker.input(input.stdin ?? "");
   try {
@@ -746,7 +769,15 @@ export async function runMaintenanceWorker(
     // abort that lands while they close still refuses the result.
     await released();
     input.signal?.throwIfAborted();
-    return { stdout, stderr, exitCode, killed, stdoutBytes: raw.stdout, stderrBytes: raw.stderr };
+    return {
+      stdout,
+      stderr,
+      exitCode,
+      killed,
+      stdoutBytes: raw.stdout,
+      stderrBytes: raw.stderr,
+      ...(stdoutReadFailed ? { stdoutReadFailed } : {}),
+    };
   } catch (error) {
     kill();
     await Promise.allSettled([stdoutRead, stderrRead, worker.exited, inputWrite]);

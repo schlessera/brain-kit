@@ -325,6 +325,58 @@ test("an abort that lands while a finished maintenance command's pipes close sti
   }
 });
 
+test("a failed stdout read is reported beside a known exit only on request, and still throws for a worker that stays", async () => {
+  const f = brainFixture();
+  const startupView = createFixtureWorkerStartupView(f.brain);
+  const real = workerPipes.fifoStream;
+  let created = 0;
+  // The first stream of a launch is stdout. It fails at its first bytes.
+  const streams = spyOn(workerPipes, "fifoStream").mockImplementation((fd) =>
+    created++ % 2
+      ? real(fd)
+      : real(fd).pipeThrough(
+          new TransformStream<Uint8Array, Uint8Array>({
+            transform: () => {
+              throw new Error("the harbour chain broke");
+            },
+          }),
+        ),
+  );
+  const run = (program: string, reportStdoutReadFailure?: boolean) =>
+    runMaintenanceWorker({
+      brainPath: f.brain,
+      startupView,
+      command: ["/bin/sh", "-c", program],
+      env: { PATH: "/usr/bin:/bin" },
+      credentials: false,
+      tempDomain: { statePath: join(f.root, "maintenance-state.db") },
+      ...(reportStdoutReadFailure === undefined ? {} : { reportStdoutReadFailure }),
+    });
+  try {
+    const ended = "printf ithaca; printf penelope >&2; exit 3";
+    expect(await run(ended, true), "FAILED_READ_KEEPS_THE_EXIT").toMatchObject({
+      stdout: "",
+      stderr: "penelope",
+      exitCode: 3,
+      killed: false,
+      stdoutReadFailed: true,
+    });
+    expect((await refusal(() => run(ended)))?.message, "FAILED_READ_THROWS_BY_DEFAULT").toBe(
+      "the harbour chain broke",
+    );
+    const startedAt = performance.now();
+    expect(
+      (await refusal(() => run("printf ithaca; exec sleep 60", true)))?.message,
+      "FAILED_READ_OF_A_STAYING_WORKER_THROWS",
+    ).toBe("the harbour chain broke");
+    expect(performance.now() - startedAt, "A_STAYING_WORKER_IS_STOPPED").toBeLessThan(30_000);
+  } finally {
+    streams.mockRestore();
+    startupView.cleanup();
+    f.cleanup();
+  }
+});
+
 test("Linux FIFO creation uses native mkfifo(2) with exact 0600 mode and zero subprocess spawns", async () => {
   const tmp = ownedTmp();
   const spawns = mkfifoSpawns();

@@ -12,8 +12,8 @@
  * The subscribe handler answers with a snapshot whose per-run high-water seq
  * and its consistent floor come from the store's read transaction. Floors
  * account for pending pump changes. Clipped lifecycle records receive private
- * repair deltas without changing the shared cursor. Legacy chunks retain
- * their complete authoritative scope map.
+ * repair deltas without changing the shared cursor. A scope whose high-water
+ * map is small repeats it in every chunk; a larger map is chunked too (#4341).
  *
  * Every row and delta reaches a subscription only when its reader sees the
  * run (#5933): the run's account, or the owner for host material
@@ -36,7 +36,12 @@ import type { Logger } from "@opentelemetry/api-logs";
 import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import type { WSContext } from "../ws/clients.js";
 import { sendSerialized, sendTo } from "../ws/clients.js";
-import { shrinkAndSerialize, shrinkForReplication } from "../ws/shrink.js";
+import {
+  jsonBytes,
+  MAX_WS_MESSAGE_BYTES,
+  shrinkAndSerialize,
+  shrinkForReplication,
+} from "../ws/shrink.js";
 import {
   answeredTo,
   listedTo,
@@ -58,6 +63,11 @@ import type {
 const SNAPSHOT_EVENT_CHUNK = 100;
 /** Spans per snapshot frame, same rationale. */
 const SNAPSHOT_SPAN_CHUNK = 100;
+/**
+ * Serialized size up to which every frame repeats the whole high-water map. A
+ * larger one is spread over the frames: repeated, it alone can exceed the cap.
+ */
+const REPEATED_HIGH_WATER_BYTES = 64 * 1024;
 /** Fast-poll cadence while subscriptions exist (foreign-writer liveness). */
 const POLL_INTERVAL_MS = 1500;
 /**
@@ -200,6 +210,77 @@ export function toWireRollup(r: RunRollupRow): ActivityRunRollup {
     pricingEstimate: r.pricingEstimate ?? undefined,
     failureReason: r.failureReason,
   };
+}
+
+/**
+ * A snapshot whose high-water map is spread over its frames (#4341). Each frame
+ * names exactly the runs its records belong to, so a client's staleness guard
+ * decides them together; runs without a record follow in frames of their own.
+ */
+function spreadSnapshotFrames(whole: ServerActivitySnapshot): ServerActivitySnapshot[] {
+  const { spans, events, lifecycles = [], highWaterSeq, ...scope } = whole;
+  const frames: ServerActivitySnapshot[] = [];
+  const named = new Set<string>();
+  const spanRuns = new Map(spans.map((span) => [span.spanId, span.runId]));
+  function add<T>(
+    records: T[],
+    size: number,
+    runOf: (record: T) => string | undefined,
+    put: (records: T[]) => Partial<ServerActivitySnapshot>,
+  ): void {
+    const build = (part: T[]): void => {
+      const seqs: Record<string, number> = Object.create(null);
+      for (const record of part) {
+        const runId = runOf(record);
+        if (runId !== undefined && Object.hasOwn(highWaterSeq, runId))
+          seqs[runId] = highWaterSeq[runId]!;
+      }
+      const frame: ServerActivitySnapshot = {
+        ...scope,
+        spans: [],
+        events: [],
+        ...put(part),
+        highWaterSeq: seqs,
+        ...(frames.length > 0 ? { append: true } : {}),
+      };
+      // Split before shrinking: shrinking a frame drops the tail of its records.
+      if (part.length > 1 && jsonBytes(frame) > MAX_WS_MESSAGE_BYTES) {
+        const half = Math.ceil(part.length / 2);
+        build(part.slice(0, half));
+        build(part.slice(half));
+        return;
+      }
+      for (const runId of Object.keys(seqs)) named.add(runId);
+      frames.push(frame);
+    };
+    for (let i = 0; i < records.length; i += size) build(records.slice(i, i + size));
+  }
+  // Spans first: a client finds an event's run through its span.
+  add(
+    spans,
+    SNAPSHOT_SPAN_CHUNK,
+    (span) => span.runId,
+    (part) => ({ spans: part }),
+  );
+  add(
+    events,
+    SNAPSHOT_EVENT_CHUNK,
+    (event) => spanRuns.get(event.spanId),
+    (part) => ({ events: part }),
+  );
+  add(
+    lifecycles,
+    SNAPSHOT_SPAN_CHUNK,
+    (record) => record.lifecycleId,
+    (part) => ({ lifecycles: part }),
+  );
+  add(
+    Object.keys(highWaterSeq).filter((runId) => !named.has(runId)),
+    SNAPSHOT_SPAN_CHUNK,
+    (runId) => runId,
+    () => ({}),
+  );
+  return frames;
 }
 
 export interface ActivityStream {
@@ -523,7 +604,12 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         const snap = readRun(root.runId, !steps, false);
         // The root could have closed since the candidate read. Only an
         // open root in this snapshot can bring its children or floor.
-        if (!snap?.spans.some((span) => span.parentSpanId === null && span.outcome === null))
+        // A root-only read without any row still names its floor (#4341).
+        if (!snap || (steps && snap.spans.length === 0)) continue;
+        if (
+          snap.spans.length > 0 &&
+          !snap.spans.some((span) => span.parentSpanId === null && span.outcome === null)
+        )
           continue;
         for (const span of snap.spans)
           if (steps || (span.parentSpanId === null && span.outcome === null)) spans.push(span);
@@ -635,29 +721,40 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     // Chunk: first span/event batch in the base frame, then append frames
     // for the rest (the client's applySnapshot merges append frames).
     const wireSpans = spans.map(toWireSpan);
-    const frames: ServerActivitySnapshot[] = [
-      {
+    const frames: ServerActivitySnapshot[] = [];
+    if (jsonBytes(highWater) > REPEATED_HIGH_WATER_BYTES)
+      frames.push(
+        ...spreadSnapshotFrames({
+          ...base,
+          lifecycles: consistent,
+          spans: wireSpans,
+          events: events.map(toWireEvent),
+        }),
+      );
+    else {
+      frames.push({
+        // Only the first frame carries the lifecycles; each continuation keeps their floors (#6684).
         lifecycles: consistent,
         ...base,
         spans: wireSpans.slice(0, SNAPSHOT_SPAN_CHUNK),
         events: events.slice(0, SNAPSHOT_EVENT_CHUNK).map(toWireEvent),
-      },
-    ];
-    for (let i = SNAPSHOT_SPAN_CHUNK; i < wireSpans.length; i += SNAPSHOT_SPAN_CHUNK) {
-      frames.push({
-        ...base,
-        spans: wireSpans.slice(i, i + SNAPSHOT_SPAN_CHUNK),
-        events: [],
-        append: true,
       });
-    }
-    for (let i = SNAPSHOT_EVENT_CHUNK; i < events.length; i += SNAPSHOT_EVENT_CHUNK) {
-      frames.push({
-        ...base,
-        spans: [],
-        events: events.slice(i, i + SNAPSHOT_EVENT_CHUNK).map(toWireEvent),
-        append: true,
-      });
+      for (let i = SNAPSHOT_SPAN_CHUNK; i < wireSpans.length; i += SNAPSHOT_SPAN_CHUNK) {
+        frames.push({
+          ...base,
+          spans: wireSpans.slice(i, i + SNAPSHOT_SPAN_CHUNK),
+          events: [],
+          append: true,
+        });
+      }
+      for (let i = SNAPSHOT_EVENT_CHUNK; i < events.length; i += SNAPSHOT_EVENT_CHUNK) {
+        frames.push({
+          ...base,
+          spans: [],
+          events: events.slice(i, i + SNAPSHOT_EVENT_CHUNK).map(toWireEvent),
+          append: true,
+        });
+      }
     }
     const sent = frames.map((frame) => shrinkForReplication(frame));
     if (sent.every((frame, index) => frame === frames[index])) {
@@ -672,9 +769,15 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     const repairs = consistent
       .filter((record) => !intact.has(JSON.stringify(record)))
       .map((lifecycle) => ({ lifecycle, seq: highWater[lifecycle.lifecycleId]! }));
-    for (const { lifecycle, seq } of repairs)
-      highWater[lifecycle.lifecycleId] = Math.max(0, seq - 1);
-    for (const frame of sent) sendTo(ws, { ...frame, highWaterSeq: highWater });
+    const lowered = new Map(
+      repairs.map(({ lifecycle, seq }) => [lifecycle.lifecycleId, Math.max(0, seq - 1)]),
+    );
+    for (const [index, frame] of sent.entries()) {
+      const highWaterSeq: Record<string, number> = Object.create(null);
+      for (const [runId, seq] of Object.entries(frames[index]!.highWaterSeq))
+        highWaterSeq[runId] = lowered.get(runId) ?? seq;
+      sendTo(ws, { ...frame, highWaterSeq });
+    }
     for (const { lifecycle, seq } of repairs)
       sendTo(ws, { type: "activity_delta", runId: lifecycle.lifecycleId, seq, lifecycle });
   }

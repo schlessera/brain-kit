@@ -1,4 +1,5 @@
 import { journalMetadataOnlyPath } from "./native-journal-policy.js";
+import { createExcludedNames } from "./native-journal-renames.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { nativeStartupReleases } from "./native-startup-releases.js";
 import { isJournalSteeringPath } from "./journal-steering.js";
@@ -473,6 +474,8 @@ interface NativeJournalObservation {
   indexBytes: number | null;
   stats: { readEntries: number; walkedDirectories: number };
   unreadable: NativeJournalUnreadable[];
+  /** File content that only checkpoints older than `afterRoot` hold once this commits. */
+  replacedBytes: number;
   /**
    * Invoke only after the caller's raw versions/change refs are durable.
    * Advances the root and hands the previous one to the release owner, which
@@ -775,22 +778,16 @@ export function createNativeJournalObserver(
       void job.completed.catch(() => {});
       const paths = new Set<string>(),
         prefixes = new Set<string>();
-      const excludedAliases = new Map<string, { path: string; at: number }>();
-      const renames: { from: string; to: string }[] = [];
+      const excludedNames = workspaces ? undefined : createExcludedNames("workspaces");
       try {
         for await (const candidate of parseNativeBrainDelta(job.stream, {
           before: { uuid: before.uuid, transaction: BigInt(before.transaction) },
           after: { uuid: after.uuid, transaction: BigInt(after.transaction) },
           signal: active,
         })) {
-          for (const path of candidate.paths) {
+          excludedNames?.add(candidate);
+          for (const path of candidate.paths)
             if (workspaces || !isWithin("workspaces", path)) paths.add(path);
-            else {
-              const at = renames.length + (candidate.rename?.to === path ? 1 : 0);
-              excludedAliases.set(`${at}:${path}`, { path, at });
-            }
-          }
-          if (candidate.rename) renames.push(candidate.rename);
           if (candidate.rename)
             for (const path of [candidate.rename.from, candidate.rename.to])
               if (workspaces || !isWithin("workspaces", path)) prefixes.add(path);
@@ -805,27 +802,18 @@ export function createNativeJournalObserver(
       }
       end?.();
       end = timing?.("observe_metadata");
-      // A send update may name only an excluded alias of an ordinary note.
+      // A send update may name only an excluded alias of an ordinary note, or
+      // an ordinary name of content that was excluded before it moved out.
       // Recover its inode from both sealed roots before dropping the namespace.
+      const names = excludedNames?.resolve();
       let aliasEntries = 0;
       const excludedBefore = new Map<string, NativeJournalMetadata>(),
         excludedAfter = new Map<string, NativeJournalMetadata>();
-      if (excludedAliases.size)
+      if (names && (names.before.size || names.after.size))
         for (const checkpoint of [before, after]) {
           const aliases = await RootMetadataReader.create(checkpoint, active, native, workerUid);
           try {
-            for (const { path, at } of excludedAliases.values()) {
-              // Each name belongs to its stream operation's namespace, not the
-              // final tree. Preserve that point across reused names and cycles.
-              let original = path;
-              if (checkpoint === before) {
-                for (const rename of renames.slice(0, at).reverse())
-                  if (isWithin(rename.to, original))
-                    original = rename.from + original.slice(rename.to.length);
-              } else
-                for (const rename of renames.slice(at))
-                  if (isWithin(rename.from, original))
-                    original = rename.to + original.slice(rename.from.length);
+            for (const original of checkpoint === before ? names.before : names.after) {
               const entry = await aliases.get(original, true);
               if (entry === undefined)
                 unavailable("Excluded alias metadata is unavailable for note attribution.");
@@ -923,11 +911,15 @@ export function createNativeJournalObserver(
         if (previous || current) changes.push({ path, before: previous, after: current });
       }
       let indexBytes: number | null = index.indexBytes;
-      for (const change of changes)
-        if (journalMetadataOnlyPath(change.path))
-          indexBytes +=
-            (change.after?.kind === "file" ? change.after.bytes : 0) -
-            (change.before?.kind === "file" ? change.before.bytes : 0);
+      // The patches are what a commit writes: they also hold a file that an
+      // earlier observation could not read, which is no change of this one.
+      for (const [path, entry] of patches) {
+        if (entry === undefined || !journalMetadataOnlyPath(path)) continue;
+        const previous = index.entries.get(path);
+        indexBytes +=
+          (entry?.kind === "file" ? entry.bytes : 0) -
+          (previous?.kind === "file" ? previous.bytes : 0);
+      }
       if (
         [...reader.unreadable.keys()].some(
           (path) => path === "." || path === ".brain-index" || journalMetadataOnlyPath(path),
@@ -955,6 +947,7 @@ export function createNativeJournalObserver(
         indexBytes,
         stats: { ...reader.stats, readEntries: reader.stats.readEntries + aliasEntries },
         unreadable: [...reader.unreadable.values()],
+        replacedBytes,
         async commit() {
           if (state === "aborted") unavailable("Native observation was already aborted.");
           if (state === "pending") {
@@ -1014,6 +1007,12 @@ export function createNativeJournalObserver(
     },
     unreadableEntries(): NativeJournalUnreadable[] {
       return [...missingInventory.values()];
+    },
+    within(path: string): IterableIterator<NativeJournalMetadata> {
+      if (closed) return unavailable("Native observer is closed.");
+      return visible(
+        [...index.descendants(path)].map((child) => index.entries.get(child)!).values(),
+      );
     },
     get(path: string): NativeJournalMetadata | undefined {
       if (closed) return unavailable("Native observer is closed.");

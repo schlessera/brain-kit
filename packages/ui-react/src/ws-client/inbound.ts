@@ -83,6 +83,19 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "network_rule_review",
 ]);
 
+/** Frames that put something of the turn on screen, so its phase no longer stands in for it. */
+const TURN_CONTENT = new Set<ServerMessage["type"]>([
+  "text_delta",
+  "thinking_delta",
+  "tool_use_start",
+  "tool_use_complete",
+  "tool_approval_request",
+  "ask_user_request",
+  "ask_user_list_request",
+  "ask_user_rank_request",
+  "ask_user_form_request",
+]);
+
 /**
  * The voice conversation's own frames (#3389), dispatched connection-wide at
  * the point the conversation client sees every frame. Nothing after that
@@ -718,6 +731,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         .getState()
         .setMessageEffort(key, msg.requestId, msg.thinkingLevel, msg.effectiveThinkingLevel);
     }
+    // Content takes the place of whatever the host said it was doing (#4311).
+    if (TURN_CONTENT.has(msg.type)) state.clearHostPhase(key);
     dispatchServerMessage(
       msg,
       context(state, key, frameSessionId, (msg as { turnId?: string }).turnId, () => {

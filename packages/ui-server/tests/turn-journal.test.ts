@@ -2239,6 +2239,171 @@ test("overlapping inspect and change turns retain and charge checkout changes on
   }
 });
 
+test("only the turns that keep a checkout file pin its content, until their history ends", async () => {
+  const f = fixture();
+  const source = "workspaces/ithaca/source.ts";
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  mkdirSync(join(f.brain, "workspaces/ithaca"), { recursive: true });
+  writeFileSync(join(f.brain, source), "Odysseus\n");
+  try {
+    await f.begin("inspect");
+    await f.begin("writer", true);
+    writeFileSync(join(f.brain, source), "Penelope returns\n");
+    writeFileSync(join(f.brain, "notes/odysseus.md"), "Athena\n");
+    await f.journal.observe();
+    const owners = (text: string) =>
+      (
+        f.db
+          .query("SELECT turn_id AS id FROM turn_journal_object_refs WHERE hash=? ORDER BY turn_id")
+          .all(hash(text)) as { id: string }[]
+      ).map((row) => row.id);
+    expect(owners("Odysseus\n"), "ONLY_THE_WRITER_PINS_CHECKOUT_CONTENT").toEqual(["writer"]);
+    expect(owners("Penelope returns\n")).toEqual(["writer"]);
+    expect(owners("Athena\n"), "BOTH_TURNS_PIN_THE_NOTE").toEqual(["inspect", "writer"]);
+    const stored = join(f.root, "objects", hash("Penelope returns\n"));
+    await f.journal.finish("writer");
+    await f.begin("later");
+    await f.journal.finish("later");
+    expect(existsSync(stored), "THE_WRITERS_HISTORY_KEEPS_THE_OBJECT").toBe(true);
+    const { createJournalAccounting } = await import("../src/brain/journal-accounting.js");
+    createJournalAccounting(f.db, join(f.root, "ui.db")).write(() =>
+      f.db.query("UPDATE turn_journal_turns SET ended_at=0 WHERE turn_id='writer'").run(),
+    );
+    await f.begin("after-expiry");
+    expect(existsSync(stored), "NO_INSPECT_PIN_OUTLIVES_THE_WRITERS_HISTORY").toBe(false);
+    await f.journal.finish("after-expiry");
+    await f.journal.finish("inspect");
+  } finally {
+    await f.close();
+  }
+});
+
+test("the one copy of a shared version is reserved for every turn that keeps it", async () => {
+  const f = fixture();
+  const reserved = new Map<string, readonly string[] | undefined>();
+  const capture = createNativeJournalCapture(f.native.manager, async (source, _b, _s, turnIds) => {
+    const text = readFileSync(`/proc/self/fd/${source}`, "utf8");
+    expect(reserved.has(text), "ONE_COPY_PER_VERSION").toBe(false);
+    reserved.set(text, turnIds);
+    return createHash("sha256").update(text).digest("hex");
+  });
+  mkdirSync(join(f.brain, "workspaces/ithaca"), { recursive: true });
+  try {
+    await capture.initialize();
+    const inspect = await capture.policy([], { workspaces: false });
+    const writer = await capture.policy();
+    writeFileSync(join(f.brain, "notes/odysseus.md"), "Athena");
+    writeFileSync(join(f.brain, "workspaces/ithaca/source.ts"), "Penelope");
+    const observed = await capture.observe(
+      new Map([
+        ["inspect", inspect],
+        ["writer", writer],
+      ]),
+    );
+    await observed.commit();
+    expect(reserved.get("Athena"), "RESERVED_BEFORE_ANY_ROW").toEqual(["inspect", "writer"]);
+    expect(reserved.get("Penelope")).toEqual(["writer"]);
+  } finally {
+    await capture.close();
+    await f.close();
+  }
+});
+
+test("a turn from before the workspace existed takes no part in a checkout's git changes", async () => {
+  const f = fixture();
+  const begin = (id: string, options: object) =>
+    f.journal.begin(
+      id,
+      {
+        sessionId: id,
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        policyHash: null,
+        ...options,
+      },
+      (error) => {
+        throw error;
+      },
+    );
+  try {
+    await begin("before", { workspaceMissing: true, workspaceReadOnly: false });
+    const gitDir = join(f.brain, "workspaces/ithaca/.git");
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+    await begin("writer", { workspaceReadOnly: false });
+    for (const branch of ["raft", "sail"]) {
+      writeFileSync(join(gitDir, "HEAD"), `ref: refs/heads/${branch}\n`);
+      await f.journal.observe();
+    }
+    const rows = f.db
+      .query(
+        "SELECT turn_id AS id,overlaps,conflict_observations AS conflicts FROM turn_journal_changes WHERE path='workspaces/ithaca/.git/HEAD'",
+      )
+      .all() as { id: string; overlaps: string; conflicts: string | null }[];
+    expect(rows.map((row) => row.id)).toEqual(["writer", "writer"]);
+    for (const row of rows) {
+      expect(JSON.parse(row.overlaps), "A_TURN_WITHOUT_THE_PATH_IS_NO_OBSERVER").toEqual([]);
+      expect(JSON.parse(row.conflicts ?? "[]"), "ONE_WRITER_NEVER_CONFLICTS").toEqual([]);
+    }
+    await f.journal.finish("before");
+    await f.journal.finish("writer");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a content that cannot be kept leaves a gap only for the turns that would keep it", async () => {
+  const f = fixture();
+  writeFileSync(join(f.brain, ".gitignore"), "private.md\n");
+  const begin = (id: string, options: object) =>
+    f.journal.begin(
+      id,
+      {
+        sessionId: id,
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        policyHash: null,
+        ...options,
+      },
+      (error) => {
+        throw error;
+      },
+    );
+  const path = "workspaces/ithaca/private.md",
+    lost = "Athena after";
+  try {
+    // The first turn ignores the path by the brain's own rules; the writer's checkout has none.
+    await begin("ordinary", { workspaceMissing: true });
+    mkdirSync(join(f.brain, "workspaces/ithaca"), { recursive: true });
+    writeFileSync(join(f.brain, path), "Athena before");
+    await begin("writer", { workspaceReadOnly: false });
+    const { createJournalAccounting } = await import("../src/brain/journal-accounting.js");
+    const accounting = createJournalAccounting(f.db, join(f.root, "ui.db")),
+      hash = createHash("sha256").update(lost).digest("hex");
+    accounting.write(() => {
+      f.db.query("INSERT INTO turn_journal_objects VALUES (?,?,'present')").run(hash, lost.length);
+      f.db
+        .query("INSERT INTO turn_journal_object_quarantine VALUES (?,?,?,?,?)")
+        .run(hash, 0, "Error", "Scrub fault", "test");
+    });
+    writeFileSync(join(f.brain, path), lost);
+    await f.journal.observe();
+    await f.journal.finish("ordinary");
+    await f.journal.finish("writer");
+    const missing = (id: string) => f.journal.details(id, id)!.missing.map((item) => item.path);
+    expect(missing("writer")).toEqual([path]);
+    expect(f.journal.summary("writer").state).toBe("partial");
+    expect(missing("ordinary"), "AN_IGNORING_TURN_HAS_NO_GAP").toEqual([]);
+    expect(f.journal.summary("ordinary").state, "ANOTHER_TURNS_READ_FAILURE_IS_NOT_ITS_OWN").toBe(
+      "complete",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
 test("an absent workspace stays ordinary retained content until the next mounted inspection", async () => {
   const f = fixture();
   const observed: { changedPaths: number; observedBytes: number; workspacePaths: number }[] = [];

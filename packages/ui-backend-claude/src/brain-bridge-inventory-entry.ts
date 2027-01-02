@@ -19,13 +19,21 @@
  * Anything else, including a missing or unreadable file, exits with
  * {@link NOT_CANONICAL}, and the host keeps the original stdio entry. A
  * qualifying brain runs `brain module list --json` and passes its output and
- * exit status through.
+ * exit status through. When an active module declares MCP tools, the output
+ * gains `definitions`: the rows the brain's own `brain mcp` server lists for
+ * them (#4381), or nothing when it does not list them all.
+ * When the project can also start another MCP server, the output gains
+ * `otherServers: true` and the listing runs with tool search off, the setting
+ * the session then keeps (#4415).
  */
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 
 /** Exit status for a project entry the bridge cannot reproduce. */
 export const NOT_CANONICAL = 3;
+
+/** Second argument of the run that already has tool search off. */
+const SEARCH_OFF = "search-off";
 
 /** The one project entry the bridge reproduces, byte for byte. */
 export function canonicalBrainEntry(entry: unknown): boolean {
@@ -42,21 +50,39 @@ export function canonicalBrainEntry(entry: unknown): boolean {
   );
 }
 
-/** Whether project Claude settings turn the `brain` project server off (F13). */
-export function projectDisablesBrain(settings: readonly unknown[]): boolean {
+/** Whether project Claude settings turn one project server off (F13). */
+export function projectDisables(server: string, settings: readonly unknown[]): boolean {
   return settings.some((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return false;
     const { disabledMcpjsonServers, enabledMcpjsonServers, enableAllProjectMcpServers } =
       value as Record<string, unknown>;
-    if (Array.isArray(disabledMcpjsonServers) && disabledMcpjsonServers.includes("brain"))
+    if (Array.isArray(disabledMcpjsonServers) && disabledMcpjsonServers.includes(server))
       return true;
     if (enableAllProjectMcpServers === false) return true;
     return (
       enableAllProjectMcpServers !== true &&
       Array.isArray(enabledMcpjsonServers) &&
-      !enabledMcpjsonServers.includes("brain")
+      !enabledMcpjsonServers.includes(server)
     );
   });
+}
+
+/**
+ * Whether the runtime can start an MCP server besides `brain`: another project
+ * entry its settings leave on, or a plugin they enable, which may bring one.
+ */
+export function startsOtherServers(servers: object, settings: readonly unknown[]): boolean {
+  return (
+    Object.keys(servers).some((name) => name !== "brain" && !projectDisables(name, settings)) ||
+    settings.some((value) => {
+      const plugins = (value as { enabledPlugins?: unknown } | null | undefined)?.enabledPlugins;
+      return (
+        Boolean(plugins) &&
+        typeof plugins === "object" &&
+        Object.values(plugins as object).some((enabled) => enabled !== false)
+      );
+    })
+  );
 }
 
 const readJson = (path: string): unknown => {
@@ -113,23 +139,80 @@ export function brainIndexReadable(root: string): boolean {
   return !wal || (isFile(`${path}-wal`) && isFile(`${path}-shm`));
 }
 
+/** The tool names a module list's active modules serve, in registration order. */
+export function activeModuleTools(list: unknown): string[] {
+  const enabled = (list as { enabled?: unknown } | null)?.enabled;
+  if (!Array.isArray(enabled)) return [];
+  return enabled.flatMap((module: { state?: unknown; tools?: unknown } | null) =>
+    module?.state !== "dormant" && Array.isArray(module?.tools) ? (module.tools as string[]) : [],
+  );
+}
+
+/** Adds the active modules' tool definitions, as the brain's own server lists them. */
+async function withModuleToolDefinitions(text: string): Promise<string> {
+  let list: unknown;
+  try {
+    list = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  const names = activeModuleTools(list);
+  if (names.length === 0) return text;
+  try {
+    // Loaded only here: a brain without module tools needs no MCP client.
+    const { moduleToolRows } = await import("./brain-module-rows.js");
+    return JSON.stringify({ ...(list as object), definitions: await moduleToolRows(names) });
+  } catch (error) {
+    console.error(`brain bridge: module tools have no static inventory: ${String(error)}`);
+    return text;
+  }
+}
+
 if (import.meta.main) {
   const expectedVersion = process.argv[2];
-  const entry = (readJson(".mcp.json") as { mcpServers?: Record<string, unknown> } | undefined)
-    ?.mcpServers?.brain;
+  const servers =
+    (readJson(".mcp.json") as { mcpServers?: Record<string, unknown> } | undefined)?.mcpServers ??
+    {};
   const settings = [readJson(".claude/settings.json"), readJson(".claude/settings.local.json")];
   if (
-    !canonicalBrainEntry(entry) ||
-    projectDisablesBrain(settings) ||
+    !canonicalBrainEntry(servers.brain) ||
+    projectDisables("brain", settings) ||
     !expectedVersion ||
     brainCoreVersion() !== expectedVersion ||
     !brainIndexReadable(process.cwd())
   )
     process.exit(NOT_CANONICAL);
+  const otherServers = startsOtherServers(servers, settings);
+  // The listing, and the module code this process loads for it, must see the
+  // setting this session's brain runs under. Run the check once more with it.
+  if (otherServers && process.argv[3] !== SEARCH_OFF) {
+    const again = Bun.spawnSync(
+      [
+        "/usr/bin/env",
+        "ENABLE_TOOL_SEARCH=false",
+        process.execPath,
+        import.meta.path,
+        expectedVersion,
+        SEARCH_OFF,
+      ],
+      { stdin: "ignore", stdout: "inherit", stderr: "inherit" },
+    );
+    process.exit(again.exitCode ?? 1);
+  }
   const child = Bun.spawnSync(
     [process.execPath, "node_modules/.bin/brain", "module", "list", "--json"],
     { stdin: "ignore", stdout: "pipe", stderr: "inherit" },
   );
-  await Bun.write(Bun.stdout, child.stdout);
+  let listed = child.stdout.toString();
+  if (otherServers && child.exitCode === 0)
+    try {
+      listed = JSON.stringify({ ...JSON.parse(listed), otherServers });
+    } catch {
+      // The host refuses a listing it cannot parse.
+    }
+  await Bun.write(
+    Bun.stdout,
+    child.exitCode === 0 ? await withModuleToolDefinitions(listed) : listed,
+  );
   process.exit(child.exitCode ?? 1);
 }

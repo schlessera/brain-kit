@@ -73,6 +73,11 @@ export function createJournalObjects(
     apply: (copy: (destination: number) => void) => T | Promise<T>,
   ): Promise<T>;
   discardPending(id: string): void;
+  /**
+   * Reservations whose producer failed before it could settle them. Its process
+   * is alive, so recovery releases them only when told that no one works on them.
+   */
+  abandoned: Set<string>;
   /** The body ends only after `released` settles, so a finished reader holds no lease. */
   stream(
     hash: string,
@@ -89,6 +94,7 @@ export function createJournalObjects(
   }
   const path = (name: string) => `/proc/self/fd/${directory}/${name}`;
   let closed = false;
+  const abandoned = new Set<string>();
   const publishing = new Map<string, Promise<void>>();
   async function withHash<T>(hash: string, work: () => Promise<T>): Promise<T> {
     const prior = publishing.get(hash);
@@ -117,6 +123,18 @@ export function createJournalObjects(
     }
     return fd;
   }
+  /** Runs a failed producer's cleanup; a charge it leaves behind is recovery's from then on. */
+  async function settleFailed(
+    reservation: JournalObjectReservation,
+    cleanup: () => Promise<boolean>,
+  ) {
+    let released = false;
+    try {
+      released = await cleanup();
+    } finally {
+      if (!released && reservation.id) abandoned.add(reservation.id);
+    }
+  }
   const has = (hash: string): boolean => {
     let fd: number | undefined;
     try {
@@ -143,6 +161,7 @@ export function createJournalObjects(
   };
   return {
     has,
+    abandoned,
     async putBytes(bytes, turnIds) {
       assertOpen();
       const digest = createHash("sha256").update(bytes).digest("hex");
@@ -195,10 +214,13 @@ export function createJournalObjects(
           await reservation.finish(digest, bytes.length, duplicate);
           return digest;
         } catch (error) {
-          if (output !== undefined) closeSync(output);
-          if (created) unlinkSync(path(temporary));
-          fsyncSync(directory);
-          if (!published) await reservation.cancel();
+          await settleFailed(reservation, async () => {
+            if (output !== undefined) closeSync(output);
+            if (created) unlinkSync(path(temporary));
+            fsyncSync(directory);
+            if (!published) await reservation.cancel();
+            return !published;
+          });
           throw error;
         } finally {
           reservation.settled?.();
@@ -293,10 +315,13 @@ export function createJournalObjects(
           await reservation.finish(digest, size, duplicate);
           return digest;
         } catch (error) {
-          if (output !== undefined) await closeAsync(output);
-          if (present) await unlinkAsync(path(name));
-          await syncAsync(directory);
-          if (!published) await reservation.cancel();
+          await settleFailed(reservation, async () => {
+            if (output !== undefined) await closeAsync(output);
+            if (present) await unlinkAsync(path(name));
+            await syncAsync(directory);
+            if (!published) await reservation.cancel();
+            return !published;
+          });
           throw error;
         } finally {
           reservation.settled?.();

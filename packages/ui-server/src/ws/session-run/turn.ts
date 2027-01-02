@@ -24,6 +24,7 @@ import {
 } from "./outcome.js";
 import { EARLIER_NOTES_KEPT, stoppedTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
+import { announcePhase } from "./turn-phase.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
 
@@ -262,7 +263,7 @@ function abortFacts({ turn, turnId, abortController }: TurnRun) {
 async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
   const { host, turn, backend, lifecycle, recorder, held, stops } = run;
   let outcome: TurnOutcome = UNCLASSIFIED_OUTCOME;
-  /** What the backend's `startTurn` rejected with, if it did. */
+  /** What the backend's `startTurn`, or building its request, failed with. */
   let rejection: { error: unknown } | undefined;
   turn.backendStarted = false;
   try {
@@ -276,14 +277,18 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     turn.backendStarted = true;
     // From here the model may read it: a late answer stays answered (#6497).
     run.current.lateAnswer?.delivered();
-    lifecycle?.mark("backendInvokedAt");
+    let invoked = false;
     try {
-      await backend.startTurn(turnRequest(run, prompt, bridge));
+      const request = turnRequest(run, prompt, bridge);
+      lifecycle?.mark("backendInvokedAt");
+      invoked = true;
+      announcePhase(host, turn, "starting");
+      await backend.startTurn(request);
     } catch (error) {
       rejection = { error };
       throw error;
     } finally {
-      lifecycle?.backendExit();
+      if (invoked) lifecycle?.backendExit();
     }
     turn.backendStarted = false;
     await held.settleIndex?.();

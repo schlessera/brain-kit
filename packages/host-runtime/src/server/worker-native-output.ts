@@ -380,6 +380,19 @@ export function bindPreparedWorkerOutputExit(
     });
   }
 }
+const maskedOutputFolders = new WeakMap<PreparedWorkerOutput, readonly string[]>();
+/**
+ * Launcher-only: the provider folders this worker's staged areas mask (#4353).
+ * Bubblewrap creates the mount point of a mask over an absent folder, and its
+ * missing parents, on the stage itself. Publication drops those empty
+ * directories and refuses any other change under a masked folder.
+ */
+export function bindPreparedWorkerOutputMasks(
+  output: PreparedWorkerOutput,
+  folders: readonly string[],
+): void {
+  maskedOutputFolders.set(output, Object.freeze([...folders]));
+}
 const FILE = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 type Entry = {
   type: "file" | "directory" | "symlink";
@@ -1106,8 +1119,33 @@ export async function prepareNativeWorkerOutput(
         after.set(rel, next);
         before.set(rel, await inspectInput(false, rel, !next.entry));
       }
-      const changed = [...before.keys()].filter(
-        (rel) => !equal(before.get(rel)!.entry, after.get(rel)!.entry),
+      const maskedFolders = (prepared && maskedOutputFolders.get(prepared)) ?? [];
+      const createdDirectory = (rel: string) =>
+        !before.get(rel)!.entry && after.get(rel)!.entry?.type === "directory";
+      const written = [...before.keys()].filter(
+        (rel) =>
+          !equal(before.get(rel)!.entry, after.get(rel)!.entry) &&
+          !(maskedFolders.includes(rel) && createdDirectory(rel)),
+      );
+      // A renamed parent takes its mask with it: the name can then be created again without one.
+      const unmasked = written.find((rel) => maskedFolders.some((folder) => isWithin(folder, rel)));
+      if (unmasked !== undefined)
+        throw Error(`maintenance output cannot change masked provider folder content ${unmasked}`);
+      // A parent that holds nothing but mount points was created for them.
+      const changed = written.filter(
+        (rel) =>
+          !(
+            createdDirectory(rel) &&
+            maskedFolders.some((folder) => isWithin(rel, folder, { includeRoot: false })) &&
+            !written.some(
+              (other) =>
+                isWithin(rel, other, { includeRoot: false }) &&
+                !(
+                  createdDirectory(other) &&
+                  maskedFolders.some((folder) => isWithin(other, folder, { includeRoot: false }))
+                ),
+            )
+          ),
       );
       if (selected(WAL_INDEX) && changed.some((rel) => WAL_INDEX_FAMILY.includes(rel))) {
         before.set(WAL_INDEX, await walIndexInput(false));

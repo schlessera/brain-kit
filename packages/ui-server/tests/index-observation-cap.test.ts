@@ -2,6 +2,12 @@ import { expect, test } from "bun:test";
 import { createUiDb } from "../src/db/client.js";
 import { createTurnScope, INDEX_OBSERVATION_CAP_BYTES } from "../src/brain/turn-scope.js";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
+import { resolveWorkerProtection } from "@schlessera/brain-host-runtime/internal";
+import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { admitGovernedTurn } from "../src/ws/session-run/admission.js";
 import type { TurnJournal } from "../src/brain/turn-journal.js";
 import { previousScopeSummarySchema } from "./helpers/activity-schema-0-44.js";
 import { turnScopeSummarySchema } from "@schlessera/brain-ui-sdk/schemas";
@@ -609,3 +615,102 @@ for (const pending of [false, true])
       db.close();
     }
   });
+
+for (const [name, protect, present, paused] of [
+  ["protects the index directory", [".brain-index"], true, false],
+  ["protects an index directory that does not exist yet", [".brain-index"], false, true],
+  ["protects one index file only", [".brain-index/brain.db"], true, true],
+  ["protects nothing extra", [], true, true],
+] as const)
+  for (const observed of [INDEX_OBSERVATION_CAP_BYTES + 1, null])
+    test(`a governed turn whose policy ${name} ${paused ? "pauses" : "runs on"} at index size ${observed} (#4348)`, async () => {
+      const brain = realpathSync(mkdtempSync(join(tmpdir(), "ithaca-protected-index-"))),
+        db = createUiDb(":memory:"),
+        policy = resolveGovernancePolicy({ schema_version: 1, protect: [...protect] });
+      if (present) {
+        mkdirSync(join(brain, ".brain-index"));
+        writeFileSync(join(brain, ".brain-index/brain.db"), "Ithaca");
+      }
+      let observe!: Parameters<TurnJournal["onObservation"]>[0],
+        held!: NonNullable<Parameters<TurnJournal["onObservation"]>[1]>;
+      const journal = {
+        onObservation(callback: typeof observe, control: typeof held) {
+          observe = callback;
+          held = control;
+          return () => true;
+        },
+      } as TurnJournal;
+      const scope = createTurnScope(db, {
+        brainPath: brain,
+        journal,
+        connected: () => true,
+        changed() {},
+        space: () => ({ total: 100 * 1024 ** 3, free: 50 * 1024 ** 3 }),
+      });
+      const resolved = resolveWorkerProtection(brain, { paths: protectedPaths(policy) });
+      expect(resolved.reason).toBeUndefined();
+      const run = {
+        slot: { initial: {}, firstTurnId: "voyage" },
+        host: {
+          log: { emit() {} },
+          governedTurns: {
+            begin: async () => ({
+              sandbox: {
+                profile: "governed",
+                areas: [],
+                noteFacts: {},
+                protection: resolved.protection,
+              },
+              policy: { hash: "h1", source: "brain", policy },
+            }),
+          },
+          scope,
+          turnTimeoutMs: 3600000,
+          isPrincipalAuthorized: () => true,
+        },
+        turn: {
+          turnId: "voyage",
+          sessionId: null,
+          principalId: "athena",
+          authorization: { valid: true },
+        },
+        backend: { id: "fake" },
+        current: {
+          principalId: "athena",
+          attachments: [],
+          authorization: { valid: true, expiresAt: Date.now() + 3600000 },
+        },
+        turnId: "voyage",
+        abortController: new AbortController(),
+        origin: "interactive",
+        startedAt: Date.now(),
+        mainModel: null,
+        stops: {},
+        budgetWrites: new Set(),
+        held: { referenceViews: null, referenceTurn: false, enteredBackend: false },
+      };
+      try {
+        await admitGovernedTurn(run as never);
+        scope.workerStarted("voyage", {
+          exited: new Promise(() => {}),
+          freeze() {},
+          resume() {},
+          kill() {},
+        } as never);
+        held.before();
+        observe("voyage", {
+          changedPaths: 0,
+          observedBytes: 0,
+          workspacePaths: 0,
+          partial: false,
+          indexBytes: observed,
+        });
+        held.after(true);
+        expect(scope.isPaused("voyage"), "INDEX_CAP_FOLLOWS_THE_MOUNTED_INDEX").toBe(paused);
+      } finally {
+        await scope.finish("voyage");
+        scope.close();
+        db.close();
+        rmSync(brain, { recursive: true, force: true });
+      }
+    });

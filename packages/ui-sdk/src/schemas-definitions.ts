@@ -2306,6 +2306,9 @@ export const turnJournalSummarySchema = /* @__PURE__ */ lazySchema(() =>
     policyHash: z.string().max(200).nullable(),
     sharedAttribution: z.boolean(),
     observedAt: z.number().int().nonnegative().nullable(),
+    // A value this build cannot read is unknown, not a reason to drop the summary (#6762).
+    codeChangesAllowed: z.boolean().optional().catch(undefined),
+    workspacesWritable: z.boolean().optional().catch(undefined),
     budget: turnBudgetReceiptSchema.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<import("./protocol.js").TurnJournalSummary>;
@@ -2856,6 +2859,7 @@ export const serverStatusSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("status"),
     status: z.enum(["thinking", "tool_executing", "idle", "cancelled", "queued"]),
     detail: z.string().optional(),
+    phase: z.string().max(MAX_ID_CHARS).optional().catch(undefined),
     retry: turnRetrySchema.optional().catch(undefined),
     activeSessionId: z.string().max(MAX_ID_CHARS).optional(),
     requestId: id.optional(),
@@ -3242,6 +3246,7 @@ const activityTurnLifecycleSchema = /* @__PURE__ */ lazySchema(() =>
     firstFrameAt: z.number().nullable(),
     failureObservedAt: z.number().nullable(),
     endedAt: z.number().nullable(),
+    endedAtLowerBound: z.literal(true).optional(),
     totalElapsedMs: z.number().nullable(),
     timeToFirstFrameMs: z.number().nullable(),
     queueWaitMs: z.number().nullable(),

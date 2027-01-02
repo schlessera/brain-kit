@@ -82,6 +82,7 @@ import {
   GOOGLE_TOOL_SPAN_NAMES,
   isGoogleToolSpan,
 } from "./google-spans.js";
+import { isHostMaintenanceReceipt } from "./host-receipt-spans.js";
 import {
   nullable,
   number,
@@ -1040,7 +1041,9 @@ export function createActivityStore(
 
   function rollupRunInTx(runId: string) {
     const rows = spanDbRow.all(db.query(ACTIVITY_SQL.spansByRun).all(runId));
-    const spans = rows.map(rowToSpan);
+    // A host maintenance receipt can precede its run's root, or belong to a
+    // run that never gets one. It is never the run and lends it no reason (#4350).
+    const spans = rows.map(rowToSpan).filter((span) => !isHostMaintenanceReceipt(span));
     if (spans.length === 0) return;
     const root = spans.find((s) => s.parentSpanId === null) ?? spans[0]!;
     // Aggregation scope: ROOT spans only. Result-level accounting (the

@@ -1,4 +1,5 @@
 /** Frozen pre-change CLI fields: additions must not extend an existing enum. */
+import { join } from "node:path";
 import { expect, spyOn, test } from "bun:test";
 import { z } from "zod";
 import * as fs from "node:fs";
@@ -134,6 +135,105 @@ test("packing capacity is measured at the actual object store, including relocat
       stat.mockRestore();
     }
   } finally {
+    cleanup(root);
+  }
+});
+
+for (const [name, available, skips] of [
+  ["no space", 0n, true],
+  ["space for refs only", 5000n, false],
+  ["no known capacity", null, true],
+] as const)
+  test(`a separate common directory with ${name} ${skips ? "skips packing before Git starts" : "lets packing run"} (#4412)`, async () => {
+    const { gitPackingHeadroom, packRepository, GitPackingSkipped } =
+      await import("../src/lib/git-storage.js");
+    const root = makeTempBrain(),
+      spies: { mockRestore(): void }[] = [];
+    try {
+      expect(Bun.spawnSync(["git", "-C", root, "init", "-q"]).exitCode).toBe(0);
+      const common = fs.realpathSync(join(root, ".git")),
+        separate = (path: fs.PathLike) => fs.realpathSync(path) === common;
+      const stat = fs.statSync,
+        capacity = fs.statfsSync(root, { bigint: true });
+      // One filesystem holds the objects, another the rest of the Git directory.
+      spies.push(
+        spyOn(fs, "statSync").mockImplementation(((path: fs.PathLike, options?: never) => {
+          const info = stat(path, options)!;
+          return separate(path) ? Object.assign(info, { dev: -1 }) : info;
+        }) as typeof fs.statSync),
+        spyOn(fs, "statfsSync").mockImplementation(((path: fs.PathLike) => {
+          if (!separate(path)) return { ...capacity, bavail: 9_000n, bsize: 4096n };
+          if (available === null) throw new Error("statfs refused");
+          return { ...capacity, bavail: available, bsize: 4096n };
+        }) as unknown as typeof fs.statfsSync),
+      );
+      const headroom = gitPackingHeadroom(root);
+      expect(headroom.availableBytes, "THE_TIGHTER_FILESYSTEM_IS_REPORTED").toBe(
+        available === null ? null : skips ? 0 : 9_000 * 4096,
+      );
+      const spawn = spyOn(Bun, "spawnSync");
+      spies.push(spawn);
+      if (!skips) {
+        packRepository(root, headroom);
+        return;
+      }
+      expect(() => packRepository(root, headroom), "PACKING_HEADROOM_SKIP").toThrow(
+        GitPackingSkipped,
+      );
+      expect(() => packRepository(root, headroom)).toThrow("packing_headroom");
+      expect(spawn, "GIT_IS_NOT_STARTED").not.toHaveBeenCalled();
+    } finally {
+      for (const spy of spies.reverse()) spy.mockRestore();
+      cleanup(root);
+    }
+  });
+
+test("an object store whose path ends in a space is measured, packed and cleaned (#4412)", async () => {
+  const { gitPackingHeadroom, packRepository } = await import("../src/lib/git-storage.js");
+  const root = makeTempBrain(),
+    before = process.env.GIT_OBJECT_DIRECTORY,
+    allowance = process.env.BRAIN_WORKER_OUTPUT_ALLOWANCE;
+  const run = (...args: string[]) => {
+    const out = Bun.spawnSync(["git", "-C", root, ...args], { stdin: Buffer.from("Ithaca") });
+    expect(out.exitCode, out.stderr.toString()).toBe(0);
+    return out.stdout.toString();
+  };
+  try {
+    run("init", "-q");
+    const objects = join(root, "island ");
+    fs.renameSync(join(root, ".git/objects"), objects);
+    process.env.GIT_OBJECT_DIRECTORY = objects;
+    run("hash-object", "-w", "--stdin");
+    expect(gitPackingHeadroom(root).availableBytes, "AN_UNTRIMMED_PATH_IS_MEASURED").toBeNumber();
+    expect(packRepository(root)).toEqual({ packed: 1 });
+    expect(fs.readdirSync(join(objects, "pack")).some((name) => name.endsWith(".pack"))).toBe(true);
+    // A failed run in its own output stage removes the temporaries it left there.
+    process.env.BRAIN_WORKER_OUTPUT_ALLOWANCE = JSON.stringify({
+      bytes: 64 * 1024 ** 2,
+      setting: "ODYSSEUS_STAGE_BYTES",
+    });
+    const spawn = Bun.spawnSync,
+      failing = spyOn(Bun, "spawnSync").mockImplementation(((command: string[], options: never) => {
+        if (!command.includes("maintenance")) return spawn(command, options);
+        fs.writeFileSync(join(objects, "pack", "tmp_pack_Troy"), "partial");
+        return { exitCode: 128, stdout: Buffer.from(""), stderr: Buffer.from("Out of diskspace") };
+      }) as unknown as typeof Bun.spawnSync);
+    try {
+      expect(() => packRepository(root)).toThrow("Out of diskspace");
+    } finally {
+      failing.mockRestore();
+    }
+    expect(
+      fs.readdirSync(join(objects, "pack")).filter((name) => name.startsWith("tmp_")),
+      "LEFTOVERS_ARE_LISTED_AT_THE_UNTRIMMED_PATH",
+    ).toEqual([]);
+  } finally {
+    for (const [name, value] of [
+      ["GIT_OBJECT_DIRECTORY", before],
+      ["BRAIN_WORKER_OUTPUT_ALLOWANCE", allowance],
+    ] as const)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     cleanup(root);
   }
 });

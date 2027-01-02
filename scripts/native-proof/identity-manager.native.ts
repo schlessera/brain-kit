@@ -27,6 +27,7 @@ import { createJournalAccounting } from "../../packages/ui-server/src/brain/jour
 import { createJournalObjects } from "../../packages/ui-server/src/brain/journal-objects.js";
 import { createNativeJournalCapture } from "../../packages/ui-server/src/brain/native-journal-capture.js";
 import { proveNativeProviderIndex } from "./provider-index.native.js";
+import { proveNativeProviderMasks } from "./provider-mask.native.js";
 
 const brain = "/brain-fixture/brain",
   socketPath = "/native-runtime/identity-manager.sock";
@@ -117,6 +118,7 @@ print('Odysseus strict managed stage')`,
     }
 
     await proveNativeProviderIndex(brain, manager);
+    await proveNativeProviderMasks(brain, manager);
 
     const data = "/identity-fixture/native-journal";
     mkdirSync(data, { mode: 0o700 });
@@ -211,6 +213,10 @@ os.chmod(${JSON.stringify(join(brain, "opaque"))},0)`,
                 bytes: entry.after?.bytes,
               })),
               unreadable: observation.unreadable,
+              unretained: [...observation.unretained].map(([turnId, failures]) => ({
+                turnId,
+                failures: [...failures.values()],
+              })),
             },
           }),
         );
@@ -221,10 +227,30 @@ os.chmod(${JSON.stringify(join(brain, "opaque"))},0)`,
         const unavailable = entries.find((entry) => entry.path === "unreadable.md")?.after;
         expect(unavailable?.bytes).toBe(16);
         expect(unavailable?.hash).toBeUndefined();
+        // Its metadata was read and only its content was not, so the failure
+        // belongs to the turn that keeps the path (#4331).
+        expect(
+          [...observation.unretained].map(([turnId, failures]) => [turnId, [...failures.values()]]),
+          "UNREADABLE_INPUT_HAS_EXPLICIT_METADATA_ROADBLOCK",
+        ).toEqual([
+          [
+            "odysseus",
+            [
+              {
+                path: "unreadable.md",
+                bytes: 16,
+                mode: 0,
+                kind: "file",
+                reason: "worker_reader_unavailable",
+                ms: expect.any(Number),
+              },
+            ],
+          ],
+        ]);
         expect(
           observation.unreadable.some((entry) => entry.path === "unreadable.md"),
-          "UNREADABLE_INPUT_HAS_EXPLICIT_METADATA_ROADBLOCK",
-        ).toBe(true);
+          "UNREADABLE_CONTENT_IS_NOT_SHARED_BY_EVERY_TURN",
+        ).toBe(false);
         expect(
           observation.unreadable.some(
             (entry) => entry.path === "opaque" && entry.kind === "directory",
@@ -311,6 +337,10 @@ os.chmod(${JSON.stringify(join(brain, "opaque"))},0)`,
             (entry) => entry.path === "opaque" || entry.path.startsWith("opaque/"),
           ),
         ).toBe(false);
+        expect(
+          [...(retried.unretained.get("odysseus-retry")?.values() ?? [])],
+          "RETRIED_TURN_KEEPS_EVERY_CHANGED_CONTENT",
+        ).toEqual([]);
         await retried.commit();
       } catch (error) {
         await retried.abort();
@@ -395,6 +425,7 @@ os.chmod(${JSON.stringify(join(brain, "opaque"))},0)`,
     writeFileSync("/proof/native-identity-child.stderr", detail);
     expect(code, detail).toBe(0);
     expect(text).toContain('"nativeIdentityManager":"pass"');
+    expect(text).toContain('"nativeProviderMask":"pass"');
     console.log(text);
   } finally {
     await service.close();

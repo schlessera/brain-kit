@@ -403,6 +403,7 @@ export function TurnJournalBody({
         <CodeChanges
           key={receipt.checkout}
           canRevert={details.summary.actor === "interactive" || details.summary.actor === "user"}
+          live={state === "recording"}
           receipt={receipt}
           sessionId={sessionId!}
           turnId={turnId!}

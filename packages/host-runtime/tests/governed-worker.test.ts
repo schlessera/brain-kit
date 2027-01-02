@@ -325,6 +325,25 @@ test("a missing protection root reports a strict fallback instead of throwing", 
   }
 });
 
+test("a status read accepts a required folder that admission creates, and prepares nothing", () => {
+  const brain = fixture();
+  const required = (folderPaths: string[], prepare?: false) =>
+    resolveWorkerProtection(brain, { paths: ["plans/policy.md"], folderPaths, prepare }).reason;
+  try {
+    expect(required(["plans"], false), "STATUS_NAMES_WHAT_ADMISSION_PREPARES").toBeUndefined();
+    expect(existsSync(join(brain, "plans")), "STATUS_CREATES_NO_FOLDER").toBe(false);
+    // Admission creates only the protected path's own ancestors.
+    expect(required(["plans/ithaca"], false), "UNPREPARED_FOLDER_STILL_REFUSED").toContain(
+      "ENOENT",
+    );
+    expect(required(["plans/ithaca"]), "ADMISSION_REFUSES_IT_TOO").toContain("ENOENT");
+    rmSync(join(brain, "plans"), { recursive: true, force: true });
+    expect(required(["plans"]), "ADMISSION_PREPARES_IT").toBeUndefined();
+  } finally {
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
+
 test("chat attachment originals are mounted read-only for governed workers without becoming a protected path", () => {
   const brain = fixture();
   mkdirSync(join(brain, ".brain-ui/attachments/00000000-0000-4000-8000-000000000001"), {

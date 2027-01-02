@@ -531,9 +531,11 @@ export function workerSandboxNote(
   }
   if (profile !== "restricted" && sandbox.scopePolicy) {
     const scope = sandbox.scopePolicy;
+    // A refused mount takes no writes, whatever the chat's code-changes switch says.
+    const workspaces = sandbox.areas.find((area) => area.name === "workspaces");
     lines.push(
       "",
-      `Scope limits per turn: ${scope.max_tool_calls} tool calls, ${scope.max_minutes} wall minutes, ${scope.max_files_changed} distinct observed changed paths and ${scope.max_bytes_written} observed written bytes in ${sandbox.codeChanges === undefined ? "brain, scratch and workspaces" : `brain and scratch${sandbox.codeChanges ? ", and workspaces" : ""}`}${sandbox.worktrees ? ", and managed worktrees" : ""}.`,
+      `Scope limits per turn: ${scope.max_tool_calls} tool calls, ${scope.max_minutes} wall minutes, ${scope.max_files_changed} distinct observed changed paths and ${scope.max_bytes_written} observed written bytes in ${sandbox.codeChanges === undefined ? "brain, scratch and workspaces" : `brain and scratch${sandbox.codeChanges && workspaces?.mount.writable ? ", and workspaces" : ""}`}${sandbox.worktrees ? ", and managed worktrees" : ""}.`,
       "One finite Continue grant per dimension adds its original cap. A second hit and the free-space floor max(5%, 2 GiB) allow Stop only. Voice stops without a grant. Observations cannot capture writes overwritten between snapshots.",
       ...(resolvedFacts.hardTimeoutFact === undefined && resolvedFacts.hardTimeoutMs === undefined
         ? []

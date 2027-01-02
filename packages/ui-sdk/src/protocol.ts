@@ -2399,12 +2399,23 @@ export interface ServerError extends SessionScoped {
   requestId?: string;
 }
 
+/** What this host reports it is doing with a turn (#4311), in {@link ServerStatus.phase}. */
+export type TurnPhase = "preparing" | "starting" | "model" | "recording" | "finishing";
+
 export interface ServerStatus extends SessionScoped {
   /** Host-only final idle after cleanup; receipt persistence may finish later. Never a backend idle. */
   hostTurnComplete?: true;
   type: "status";
   status: "thinking" | "tool_executing" | "idle" | "cancelled" | "queued";
   detail?: string;
+  /**
+   * What the host is doing now (additive; #4311): a {@link TurnPhase}, or a
+   * value this version does not know, shown as the generic status. Host-only:
+   * the host drops one a backend supplies. Sent once as each phase starts,
+   * with no repeats or durations. `finishing` follows the backend's own idle
+   * and precedes the host's final `idle`.
+   */
+  phase?: string;
   /**
    * On `thinking`: a failed model call the runtime is about to retry
    * (additive; #575). `detail` says the same in words for a client that does
@@ -5207,7 +5218,10 @@ export interface ServerActivitySnapshot {
   runId?: string;
   spans: ActivitySpan[];
   events: ActivitySpanEvent[];
-  /** Per-run high-water seq at snapshot time, keyed by runId. */
+  /**
+   * Per-run high-water seq at snapshot time, keyed by runId. In a non-append
+   * frame this is the first chunk of the scope; `append` frames may name more.
+   */
   highWaterSeq: Record<string, number>;
   /** True when this frame continues the previous snapshot frame. */
   append?: boolean;
@@ -5387,6 +5401,8 @@ export interface ActivityTurnLifecycle {
   firstFrameAt: number | null;
   failureObservedAt: number | null;
   endedAt: number | null;
+  /** The end clock was unreadable: `endedAt` is the latest earlier mark and `totalElapsedMs` a lower bound. */
+  endedAtLowerBound?: true;
   outcome: ActivitySpanOutcome | null;
   reason: string | null;
   totalElapsedMs: number | null;

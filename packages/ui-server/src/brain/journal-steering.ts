@@ -3,6 +3,7 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { steeringReferences, type SteeringReference } from "./journal-reference-roles.js";
 import { posix } from "node:path";
 import { INDEX_DB_PATH } from "@schlessera/brain-common/internal/index-location";
+import { journalPathScope } from "./native-journal-policy.js";
 import type { JournalSnapshot, JournalSnapshotEntry } from "./journal-snapshot.js";
 
 const instructions = /(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|SYSTEM|APPEND_SYSTEM)\.md$/;
@@ -16,6 +17,11 @@ const scripts = /\.(?:[cm]?[jt]sx?|json|toml|ya?ml|sh|bash)$/;
 /** Trusted journal-relative identities, never values inferred from repository text. */
 export interface JournalSteeringOptions {
   resolvedIndexPaths?: readonly string[];
+  /**
+   * The scope this turn's policy gives a path, null where it covers none. A
+   * `workspaces/` absent at admission is ordinary content of the root scope.
+   */
+  location?: (path: string) => { scope: string } | null;
 }
 
 export const isJournalSteeringPath = (path: string): boolean =>
@@ -67,6 +73,7 @@ function* steeringInventory(
     ),
   );
   for (const path of disposable) paths.delete(path);
+  const location = options.location ?? journalPathScope;
   const visited = new Set<string>();
   const moduleManifests = new Set<string>();
   const packageScope = (entry: JournalSnapshotEntry) => {
@@ -134,7 +141,7 @@ function* steeringInventory(
         resolved === ".." ||
         (from.scope
           ? !isWithin(from.scope, resolved, { includeRoot: false })
-          : resolved.startsWith("workspaces/"))
+          : location(resolved)?.scope !== "")
       )
         continue;
       if (policy.test(resolved) || disposable.has(resolved)) return;

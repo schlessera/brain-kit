@@ -426,6 +426,17 @@
   .bk-filter-row > .bk-hit { min-width: 44px; }
 }
 
+/* ── The composer's model chip with a lasting fact (#4296) ───────────────
+ * The model gives way first; the suffix keeps every word. A narrow row stacks
+ * them, by the row's own width and not by what else it holds, so the
+ * composer's height never moves with the connection (#1013). */
+[data-composer-hint][data-suffixed] { container: bk-composer-hint / inline-size; }
+.bk-model-suffixed { display: inline-flex; column-gap: 1ch; }
+.bk-model-suffixed > [data-model-suffix] { flex: none; white-space: nowrap; }
+@container bk-composer-hint (max-width: 419.98px) {
+  .bk-model-suffixed { flex-direction: column; }
+}
+
 /* ── Storage tool rows (#4545) ────────────────────────────────────────────
  * `ToolRow` lays itself out from its OWN width, so a Settings pane of any
  * width gets the right shape: stacked below 720px (name with the chip, then

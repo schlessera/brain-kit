@@ -13,7 +13,7 @@ import {
   git,
   turnDataTree,
 } from "../../../../tests/fixtures/provider-history-brain.js";
-import { GMAIL_POLICY, historyHost } from "../../../../tests/fixtures/provider-history-host.js";
+import { GMAIL_POLICY, historyHost, repositoryTurn } from "../../../../tests/fixtures/provider-history-host.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
 import { savePiSession } from "../../src/session-storage.js";
 import { sessionPromptContext, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
@@ -289,11 +289,12 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
             ],
             confirmBashPatterns: [],
           }),
+          { repositories: true },
         );
         try {
           for (turnIndex = 0; turnIndex < 3; turnIndex++) {
             if (turnIndex) changeRepository(brain, turnIndex);
-            if (turnIndex === 1) mkdirSync(join(brain, "workspaces"));
+            await repositoryTurn(hosted, brain, turnIndex, capture.sessions.at(-1));
             capture.sessions.push(
               await hosted.turn(
                 `Odysseus checks voyage step ${turnIndex}.`,
@@ -307,6 +308,9 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
             );
           }
           capture.budgets = hosted.receipts();
+          // Another device turns the setting off after the last turn: no recorded turn moves.
+          await hosted.allowCodeChanges(capture.sessions.at(-1)!, false);
+          capture.access = await hosted.turnAccess(capture.sessions.at(-1)!);
         } finally {
           await hosted.close();
         }

@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createBrainToolForwarder } from "../src/brain-tool-forwarder.js";
+import {
+  BRAIN_BRIDGE_INSTRUCTIONS,
+  createBrainToolForwarder,
+} from "../src/brain-tool-forwarder.js";
 import { brainReadDefinitions } from "@schlessera/brain/internal";
 
 async function connect(server: McpServer) {
@@ -12,6 +15,33 @@ async function connect(server: McpServer) {
   await client.connect(clientTransport);
   return client;
 }
+
+test("the bridge's fixed instructions name every tool it serves and nothing else (#4416)", async () => {
+  const bridge = async (instructions?: string) => {
+    const forward = createBrainToolForwarder(
+      () => Promise.reject(new Error("Listing starts no brain.")),
+      new AbortController().signal,
+      () => {},
+      undefined,
+      [],
+      instructions,
+    );
+    const client = await connect(forward.server.instance);
+    try {
+      return [client.getInstructions(), (await client.listTools()).tools] as const;
+    } finally {
+      await client.close();
+      await forward.close();
+    }
+  };
+  const [text, tools] = await bridge(BRAIN_BRIDGE_INSTRUCTIONS);
+  expect(text).toBe(BRAIN_BRIDGE_INSTRUCTIONS);
+  expect(
+    [...new Set(text!.match(/\bbrain_[a-z_]+/g))].sort(),
+    "INSTRUCTIONS_AND_ROSTER_AGREE",
+  ).toEqual(tools.map((tool) => tool.name).sort());
+  expect((await bridge())[0], "A_SESSION_CREATED_WITHOUT_THEM_HAS_NONE").toBeUndefined();
+});
 
 test("an early core read waits for readiness, then forwards unchanged; ready reads reuse the one process", async () => {
   const gate = Promise.withResolvers<void>(),
@@ -57,8 +87,6 @@ test("an early core read waits for readiness, then forwards unchanged; ready rea
         .map((tool) => tool.name)
         .sort(),
     ).toEqual(["brain_context", "brain_list", "brain_read", "brain_read_many", "brain_search"]);
-    forward.start();
-    await started.promise;
     let completed = false;
     const early = client
       .callTool({ name: "brain_read", arguments: { path: "notes/raft.md" } })
@@ -66,6 +94,10 @@ test("an early core read waits for readiness, then forwards unchanged; ready rea
         completed = true;
         return value;
       });
+    // Nothing else has started the brain, so its start is the handler receiving
+    // the call (#4418). The host's own start then joins the same process.
+    await started.promise;
+    forward.start();
     // Give a call that did not wait every chance to finish first (#4325 F16).
     await Bun.sleep(50);
     expect(completed, "READ_CANNOT_COMPLETE_BEFORE_SANDBOX_READY").toBe(false);

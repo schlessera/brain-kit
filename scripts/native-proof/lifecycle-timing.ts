@@ -39,6 +39,10 @@ export function requireAdmissionSteps(
     )
       fail();
   }
+  // Admission runs before the backend: governed first, then the journal.
+  if (sample.governedAcquiredAt! > sample.journalStartedAt!) fail();
+  for (const later of [sample.backendInvokedAt, sample.endedAt])
+    if (later !== null && !(sample.journalBeganAt! <= later)) fail();
   for (const [phase, start, end] of [
     ["governed", sample.governedStartedAt, sample.governedAcquiredAt],
     ["journal", sample.journalStartedAt, sample.journalBeganAt],

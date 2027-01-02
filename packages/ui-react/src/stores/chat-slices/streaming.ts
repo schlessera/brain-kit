@@ -15,6 +15,8 @@ import {
   joinEndedShell,
   joinOpenReply,
   joinRunningShell,
+  newestReplyIndex,
+  newRowIndex,
   settleOlderReply,
   requestReplyIndex,
   unownedReplyIndex,
@@ -26,6 +28,10 @@ type StreamingSliceSlice = Pick<
   | "failAssistantMessage"
   | "setTurnNotice"
   | "setRetry"
+  | "setHostPhase"
+  | "clearHostPhase"
+  | "clearHostPhases"
+  | "markAnswered"
   | "setMessageBlocks"
   | "setTurnJournal"
   | "rewriteMessageLinks"
@@ -54,7 +60,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         return { messages, isStreaming: false };
       }),
 
-    failAssistantMessage: (key, failure, turnId, replace = false) =>
+    failAssistantMessage: (key, failure, turnId, replace = false, sent) =>
       mutateBuffer(
         key,
         (chat) => {
@@ -64,9 +70,10 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             index = msgs.findLastIndex((m) => m.role === "assistant" && m.turnId === turnId);
           }
           // The composer opens the turn's message before the turn has an id.
-          if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId);
+          if (index === -1) index = unownedReplyIndex(msgs, turnId, (m) => m.turnId, sent);
           if (index === -1) {
-            msgs.push({
+            index = newRowIndex(msgs, sent);
+            msgs.splice(index, 0, {
               id: nextId(),
               role: "assistant",
               content: "",
@@ -76,7 +83,6 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
               timestamp: Date.now(),
               ...(turnId ? { turnId } : {}),
             });
-            index = msgs.length - 1;
           }
           const target = msgs[index];
           msgs[index] = {
@@ -94,7 +100,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         true,
       ),
 
-    setTurnNotice: (key, notice, turnId) =>
+    setTurnNotice: (key, notice, turnId, sent) =>
       mutateBuffer(key, (chat) => {
         const msgs = [...chat.messages];
         let index = turnId
@@ -103,7 +109,7 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             )
           : -1;
         // As failAssistantMessage.
-        if (index === -1) index = unownedReplyIndex(msgs, turnId);
+        if (index === -1) index = unownedReplyIndex(msgs, turnId, undefined, sent);
         // A failure is the one account of a stop, except the host's own stop
         // (#4565): the diagnostic error it raised does not say why it stopped.
         if (
@@ -113,7 +119,8 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         )
           return {};
         if (index === -1) {
-          msgs.push({
+          index = newRowIndex(msgs, sent);
+          msgs.splice(index, 0, {
             id: nextId(),
             role: "assistant",
             content: "",
@@ -123,7 +130,6 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
             timestamp: Date.now(),
             ...(turnId ? { turnId } : {}),
           });
-          index = msgs.length - 1;
         }
         msgs[index] = { ...msgs[index], runtimeNotice: notice, runtimeNoticeLive: true };
         return { messages: msgs };
@@ -139,6 +145,53 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         undefined,
         turnId,
       ),
+
+    setHostPhase: (key, name, { turnId, requestId, scoped }) =>
+      mutateBuffer(key, (chat) => {
+        const at = newestReplyIndex(chat.messages, turnId);
+        const last = chat.messages[at];
+        // `finishing` follows the answer; every other phase is about a reply still open.
+        if (!last || last.isStreaming === (name === "finishing")) return {};
+        const turn = last.turnId ?? last.streamTurnId;
+        const own =
+          turnId && turn
+            ? turnId === turn
+            : requestId && last.requestId
+              ? requestId === last.requestId
+              : // Nothing to compare: only the session's own frame can be about it.
+                scoped;
+        if (!own) return {};
+        const hostPhase = { name, at: Date.now() };
+        return { messages: chat.messages.with(at, { ...last, hostPhase }) };
+      }),
+
+    clearHostPhase: (key) =>
+      mutateBuffer(key, (chat) => {
+        // A request or a later reply can stand below the row that holds it.
+        if (!chat.messages.some((m) => m.hostPhase)) return {};
+        return {
+          messages: chat.messages.map((m) => {
+            if (!m.hostPhase) return m;
+            const { hostPhase: _phase, ...rest } = m;
+            return rest;
+          }),
+        };
+      }),
+
+    clearHostPhases: () => {
+      const { draft, buffers, clearHostPhase } = get();
+      if (draft) clearHostPhase(null);
+      for (const key of Object.keys(buffers)) clearHostPhase(key);
+    },
+
+    markAnswered: (key, turnId, sent) =>
+      mutateBuffer(key, (chat) => {
+        const rows = chat.messages.filter((m) => sent === undefined || m.requestId !== sent);
+        const reply = rows[newestReplyIndex(rows, turnId)];
+        if (!reply || reply.answered) return {};
+        const at = chat.messages.indexOf(reply);
+        return { messages: chat.messages.with(at, { ...reply, answered: true }) };
+      }),
 
     setMessageBlocks: (key, blocks, turnId) =>
       mutateBuffer(key, (chat) => {

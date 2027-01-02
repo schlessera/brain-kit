@@ -49,6 +49,7 @@ import { createSessionSlice } from "./chat-slices/session.js";
 import { createStatusSlice } from "./chat-slices/status.js";
 import { createStreamingSlice } from "./chat-slices/streaming.js";
 import { createTranscriptSlice } from "./chat-slices/transcript.js";
+import { newestReplyIndex } from "./chat-slices/turn-reply.js";
 import type { AnswerDelivery, BoundDelivery } from "../lib/answer-delivery/types.js";
 import type { RestoredApprovalClosure } from "../lib/restored-approvals.js";
 
@@ -58,6 +59,12 @@ export { isSettledExchange } from "./chat-slices/ask-user.js";
 export interface ChatMessage {
   /** Native replay can precede the earliest saved voice event. */
   fromHistory?: true;
+  /**
+   * @internal This page first drew the message from a replay, so `timestamp`
+   * is when the replay arrived, not when the message was sent (#6762). A live
+   * message a later replay repeats keeps its own time and does not carry it.
+   */
+  timedByReplay?: true;
   id: string;
   role: "user" | "assistant";
   content: string;
@@ -164,6 +171,18 @@ export interface ChatMessage {
   runtimeNoticeLive?: boolean;
   /** While streaming: the failed model call the runtime is retrying (#575). */
   retry?: TurnRetry;
+  /** What the host last said it is doing with this turn (#4311); gone once content arrives or the host is idle. */
+  hostPhase?: HostPhase;
+  /** The turn ended with a complete answer, live in this client. */
+  answered?: true;
+}
+
+/** A phase the host reported (#4311). */
+export interface HostPhase {
+  /** As the host named it; null when its status named none. */
+  name: string | null;
+  /** When the frame arrived, on this client's clock. */
+  at: number;
 }
 
 /**
@@ -1044,7 +1063,7 @@ export interface ChatState {
    * `failAssistantMessage` finds it. A turn that already shows a failure
    * keeps that, the fuller account; the same notice twice is one notice.
    */
-  setTurnNotice: (key: ChatKey, notice: TurnNotice, turnId?: string) => void;
+  setTurnNotice: (key: ChatKey, notice: TurnNotice, turnId?: string, sent?: string) => void;
   /**
    * Delivery state of submitted ask answers, by request id (#910). Held
    * outside the transcript buffers: an answer queued in one session must
@@ -1060,15 +1079,38 @@ export interface ChatState {
    * message gets one, so a failure is never left without a row. A message
    * that already records a failure keeps the first unless `replace` is set:
    * one failure is shown once, and the terminal frame's is the fullest.
+   * `sent` is the request of a message sent after that turn, whose open reply
+   * is never the one that failed.
    */
   failAssistantMessage: (
     key: ChatKey,
     failure: TurnFailure,
     turnId?: string,
     replace?: boolean,
+    sent?: string,
   ) => void;
   /** Show (or with null, clear) the retry the streaming turn is waiting on. */
   setRetry: (key: ChatKey, retry: TurnRetry | null, turnId?: string) => void;
+  /**
+   * Record the phase the host reported for a turn (#4311) on its reply: null
+   * when the status named none. `scoped` says the frame named the session, so
+   * the newest reply is its own unless an identity says otherwise.
+   */
+  setHostPhase: (
+    key: ChatKey,
+    name: string | null,
+    frame: { turnId?: string; requestId?: string; scoped: boolean },
+  ) => void;
+  /** The chat's phase is over: content arrived, or the host is idle. */
+  clearHostPhase: (key: ChatKey) => void;
+  /**
+   * The connection dropped: no chat's phase is known any more, and the frame
+   * that would end it may never arrive.
+   */
+  clearHostPhases: () => void;
+  /** The newest reply's turn ended with a complete answer. `turnId` is that turn,
+   * and `sent` the request of a message sent after it, which has no answer yet. */
+  markAnswered: (key: ChatKey, turnId?: string, sent?: string) => void;
   /**
    * Attach classified blocks (D42) to the assistant message of `turnId`, or,
    * when the turn is unknown, to the last assistant message only if it has
@@ -1166,6 +1208,11 @@ export function restorationOf(
   if (!sessionId || state.buffers[sessionId]?.historyConfirmed) return null;
   const failure = state.restoreFailures[sessionId];
   return failure ? { sessionId, phase: "failed", failure } : { sessionId, phase: "restoring" };
+}
+
+/** The newest answer is complete and the host still works on its turn (#4311). */
+export function hostFinishing(chat: Pick<SessionChat, "messages"> | null | undefined): boolean {
+  return chat?.messages[newestReplyIndex(chat.messages)]?.hostPhase?.name === "finishing";
 }
 
 /** The buffer currently in view (draft when no session is bound). */

@@ -1526,3 +1526,32 @@ test("the hard timeout is stated in the note, or the note names the fact that st
   );
   expect(named, "TIMEOUT_FACT_NO_MINUTES").not.toContain("30 minutes");
 });
+
+test("the scope limits name workspaces only when this turn can write it", () => {
+  const note = (codeChanges: boolean, mount: WorkerSandbox["areas"][number]["mount"]) =>
+    workerSandboxNote({
+      brain: "/fixture/brain",
+      host: { node: "", files: [], dirs: [] },
+      scratchAliasesRemoved: [],
+      home: { mode: "xdg" },
+      restricted: false,
+      profile: "governed",
+      codeChanges,
+      areas: [{ name: "workspaces", rel: "workspaces", mount }],
+      scopePolicy: {
+        max_files_changed: 1000,
+        max_minutes: 30,
+        max_tool_calls: 500,
+        max_bytes_written: 1 << 30,
+      },
+    } as WorkerSandbox);
+  const counted = "observed written bytes in brain and scratch, and workspaces.";
+  const uncounted = "observed written bytes in brain and scratch.";
+  const refused = {
+    writable: false,
+    reason: "workspaces/ithaca has a hardlink outside it",
+  } as const;
+  expect(note(true, { writable: true } as never), "WRITABLE_WORKSPACES_COUNTED").toContain(counted);
+  expect(note(true, refused), "REFUSED_WORKSPACES_NOT_COUNTED").toContain(uncounted);
+  expect(note(false, refused), "INSPECTED_WORKSPACES_NOT_COUNTED").toContain(uncounted);
+});

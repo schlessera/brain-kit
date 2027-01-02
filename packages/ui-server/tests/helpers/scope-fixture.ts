@@ -18,6 +18,8 @@ export function scopeFixture(
   clock?: () => number,
   brainRoot?: string,
   observationTrace?: Parameters<typeof createTurnJournal>[1]["observationTrace"],
+  /** Called when the host ends the turn, as its abort controller would be. */
+  onStop: () => void = () => {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "odysseus-scope-")),
     brain = brainRoot ?? join(root, "brain"),
@@ -61,6 +63,7 @@ export function scopeFixture(
       (error) => {
         current = false;
         stopped = error.message;
+        onStop();
       },
     );
     scope.begin("voyage", {
@@ -75,6 +78,7 @@ export function scopeFixture(
       stop: (reason) => {
         current = false;
         stopped = reason;
+        onStop();
       },
     });
   }

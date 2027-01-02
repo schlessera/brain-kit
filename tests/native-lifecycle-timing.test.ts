@@ -72,6 +72,7 @@ for (const missing of ["governed", "journal", "both"]) {
     const source = record();
     source.journalStartedAt = 1100;
     source.journalBeganAt = 1200;
+    source.backendInvokedAt = 1200;
     source.subPhases!.push({
       phase: "journal",
       name: "begin",
@@ -107,6 +108,47 @@ test("native admission accepts observed zero-duration steps in both admission ph
   expect(sample.steps["journal.begin"]).toBe(0);
   expect(() => requireAdmissionSteps(sample, "ithaca-zero")).not.toThrow();
 });
+
+for (const [name, change] of Object.entries({
+  "after the backend and the turn's end": { backendInvokedAt: 950, endedAt: 1000 },
+  "after the backend": { backendInvokedAt: 2109, endedAt: 3000 },
+  "after the turn's end": { backendInvokedAt: null, endedAt: 2109 },
+  "in the wrong order": { governedStartedAt: 2095, governedAcquiredAt: 2105 },
+}))
+  test(`native admission rejects complete admission steps ${name}`, () => {
+    const admit = (over: Partial<ActivityTurnLifecycle>) => {
+      const next: ActivityTurnLifecycle = {
+        ...record(),
+        governedStartedAt: 2000,
+        governedAcquiredAt: 2010,
+        journalStartedAt: 2100,
+        journalBeganAt: 2110,
+        backendInvokedAt: 2110,
+        endedAt: 2110,
+        ...over,
+      };
+      const step = (phase: "governed" | "journal", startedAt: number, endedAt: number) => ({
+        phase,
+        name: "step",
+        startedAt,
+        endedAt,
+        elapsedMs: null,
+      });
+      next.subPhases = [
+        step("governed", next.governedStartedAt!, next.governedAcquiredAt!),
+        step("journal", next.journalStartedAt!, next.journalBeganAt!),
+      ];
+      requireAdmissionSteps(lifecycleTimingSample(next), "ithaca");
+    };
+    expect(() => {
+      admit({});
+    }, "ORDERED_ADMISSION_IS_ACCEPTED").not.toThrow();
+    expect(() => {
+      admit(change);
+    }, "ADMISSION_PRECEDES_THE_BACKEND_AND_THE_END").toThrow(
+      "OBSERVATION_TIMING_ADMISSION_STEPS_RECORDED",
+    );
+  });
 
 test("native observation timing projects backend host steps, worker durations and missing SDK evidence", () => {
   const sample = lifecycleTimingSample(record())!;
@@ -665,6 +707,7 @@ for (const defect of ["phase-prefix", "missing-milestones", "unfinished-steps"] 
     const source = record();
     source.journalStartedAt = 1100;
     source.journalBeganAt = 1200;
+    source.backendInvokedAt = 1200;
     source.subPhases!.push({
       phase: "journal",
       name: "begin",
@@ -696,6 +739,7 @@ for (const phase of ["governed", "journal"] as const)
       const source = record();
       source.journalStartedAt = 1100;
       source.journalBeganAt = 1200;
+      source.backendInvokedAt = 1200;
       source.subPhases!.push({
         phase: "journal",
         name: "begin",

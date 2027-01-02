@@ -9,7 +9,7 @@ non-blocking startup can send a request before loading them. Names, input
 schemas, annotations and result envelopes are unchanged; other clients may
 ignore the metadata.
 
-New hosted Claude sessions with a proven core-only tool inventory register the six read definitions in an in-process
+New hosted Claude sessions with a proven tool inventory register the six read definitions in an in-process
 `brain` bridge from the versioned definitions shipped with the core package.
 Their visible names remain `mcp__brain__brain_search`, `mcp__brain__brain_context`,
 `mcp__brain__brain_read`, `mcp__brain__brain_list`, `mcp__brain__brain_read_many`
@@ -23,7 +23,9 @@ rejection before releasing a prompt, preventing a second brain server.
 The host forwards each read to one `brain mcp` worker started alongside runtime
 startup with the turn's sandbox, startup view, data tree and provider masks.
 It does not read brain content itself. Calls arriving before readiness wait up
-to 30 seconds; an individual forwarding request has the same 30-second bound.
+to 30 seconds; an individual core read has the same 30-second bound. A module
+tool's call has no forwarding bound of its own: the runtime and the turn bound
+it, as over stdio.
 Failures return `isError: true` with `brain_tool_unavailable` or
 `brain_tool_timeout`, without disabling other tools or falling back to a host
 read. A timed-out early call may succeed later once startup finishes.
@@ -45,12 +47,41 @@ brain paths to select this verdict, and retains no inventory cache. The helper
 overlaps independent runtime-version and route-input preparation before
 `query()`; its verdict selects the SDK brain server, project-entry rejection
 and tool-search pin. Resumed sessions use their retained selection and skip
-the helper. Module tools, a helper failure, a timeout or malformed output keep
-the original project stdio entry and search off, with a named owner diagnostic
-outside provider history. Static module inventory is tracked by #4381.
+the helper. A helper failure, a timeout or malformed output keep the original
+project stdio entry and search off, with the owner diagnostic
+`brain_bridge_fallback_inventory_unavailable` outside provider history.
+
+A new bridged session also receives `instructions` for this server (additive in
+0.47.0, #4416). They are fixed text owned by the backend package
+(`BRAIN_BRIDGE_INSTRUCTIONS`, `packages/ui-backend-claude/src/brain-tool-forwarder.ts`):
+the stdio server's reading guidance for the six core reads, with no owner name
+and no advice about write tools, since the host reads no brain file or config
+to build them. Like the stdio text they are descriptive, not frozen. A session
+keeps the text it was created with for its whole life, and one created before
+0.47.0 keeps none.
+
+When active modules declare MCP tools, the same helper asks the brain's own
+`brain mcp` server for their definitions, inside the turn sandbox, and the
+bridge lists them after the core reads (additive, #4381). Each keeps its name, title,
+description, schemas and annotations byte for byte as `brain mcp` lists them,
+and is always loaded, so the first request carries the definitions a session
+that waited for discovery would send. The brain's own server still validates
+and answers every call. The roster is all or nothing: a module that does not
+load, or a definition that cannot be built or listed, keeps the stdio entry
+with `brain_bridge_fallback_module_tools`. A module tool that does not declare
+`readOnlyHint: true` keeps it with `brain_bridge_fallback_module_writes`, since
+the forwarder's brain is read-only. A session retains the module definitions it
+was created with: a later configuration change never alters its request, and a
+call to a tool whose module is gone returns an error for that call alone.
 
 Only new first-party-origin relayed hosted sessions pin `ENABLE_TOOL_SEARCH`
 to `true`, in both environment and flag settings. Other routes pin it off.
+A brain whose project can start another MCP server keeps the bridge and pins it
+off too (0.47.0, #4415): another `.mcp.json` entry its settings leave on, or a
+plugin they enable. Such a server can become ready after the first request, and
+with search on the runtime then adds its always-loaded tools without a search
+and moves every loaded one on each later turn. With search off its tools join
+once, when it becomes ready, and stay in place.
 The effective-setting gate checks the runtime's selected value before releasing
 a prompt. Existing sessions retain their original stdio roster and tool-search
 selection; an internal retained bridge-version marker keeps resumes on the same

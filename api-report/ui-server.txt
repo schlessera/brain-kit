@@ -1998,6 +1998,13 @@ signatures (every public export and the types it is made of)
         inferenceInFlight(turnId: string): boolean | null;
         participant(turnId: string): ActivityTurnHold | undefined;
     }
+  JournalHoldObserver (packages/ui-server/src/brain/turn-journal.ts)
+    export interface JournalHoldObserver {
+        before(hold?: JournalHold): void;
+        after(completed: boolean, hold?: JournalHold): void;
+        stopped?(turnId: string): boolean;
+        paused?(turnId: string): Promise<void> | undefined;
+    }
   JournalStatement (packages/ui-server/src/brain/journal-store.ts)
     export type JournalStatement = {
         sql: string;
@@ -2524,6 +2531,12 @@ signatures (every public export and the types it is made of)
         request?: ClientChatMessage;
         prompt?: string;
         original?: RetainedRetry;
+    }
+  ResultHold (packages/ui-server/src/brain/deferred-hold.ts)
+    export interface ResultHold {
+        paused(): Promise<void> | undefined;
+        dispatching(): Promise<void> | undefined;
+        answering(): void;
     }
   RetainedRetry (packages/ui-server/src/ws/retry-requests.ts)
     export interface RetainedRetry {
@@ -3477,9 +3490,10 @@ signatures (every public export and the types it is made of)
     }): BackendRegistry;
   createTurnJournal (packages/ui-server/src/brain/turn-journal.ts)
     export function createTurnJournal(db: Database, options: TurnJournalOptions): {
-        attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<void>;
+        attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<boolean>;
         begin(turnId: string, metadata: {
             actor: "interactive" | "user" | "voice";
+            codeChangesAllowed?: boolean;
             coveredPaths?: readonly string[];
             model: null | string;
             policyHash: null | string;
@@ -3510,6 +3524,7 @@ signatures (every public export and the types it is made of)
         }>;
         configurationCoverage(): ConfigurationCoverageRead;
         coverPaths(turnId: string, paths: readonly string[]): void;
+        detachWorktree(turnId: string, worktreeId: string, reached: boolean): Promise<void>;
         details(sessionId: string, turnId: string): TurnJournalDetails | null;
         evidence(turnId: string, record?: (hold: ActivityTurnHold) => void, inference?: () => boolean): void;
         finish(turnId: string, lifecycle?: PhaseTimer): Promise<void>;
@@ -3535,10 +3550,7 @@ signatures (every public export and the types it is made of)
             observedBytes: number;
             partial: boolean;
             workspacePaths: number;
-        }) => void, periodic?: {
-            after(completed: boolean, hold?: JournalHold): void;
-            before(hold?: JournalHold): void;
-        }): () => boolean;
+        }) => void, periodic?: JournalHoldObserver): () => boolean;
         persistClaudeMemory(turnId: string, change: null | {
             after: Uint8Array;
             before: Uint8Array | null;
@@ -3559,10 +3571,12 @@ signatures (every public export and the types it is made of)
         removalCoverage(paths: readonly string[], signal?: AbortSignal, absent?: boolean): Promise<boolean[]>;
         reserveRevert(turnId: string, sourceTurnId: string, versions: readonly (JournalVersion | null)[], principalId?: null | string): Promise<void>;
         restrictedCheckouts(turnId: string): string[];
+        resultHold: (turnId: string) => ResultHold;
         retainBefore(turnId: string, path: string, signal?: AbortSignal): Promise<JournalVersion | null>;
         scopeHold(turnId: string, requestedAt: number, toolUseId?: string, changedPaths?: null | number): ActivityTurnHold | undefined;
         summaries: (turnIds: readonly string[]) => Map<string, TurnJournalSummary>;
         summary: (turnId: string) => TurnJournalSummary;
+        takeResultHold: () => void;
         toolEnded(turnId: string, toolUseId: string): Promise<void>;
         toolExecuted(turnId: string, toolUseId: string, path: ToolExecutionPath): void;
         toolStarted(turnId: string, toolUseId: string, name: string, start: boolean): void;

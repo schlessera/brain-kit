@@ -17,6 +17,7 @@ import { SessionProfileError } from "../session-profile-writes.js";
 import { emitTurnError } from "./turn-error.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
 import { hostStopOf, stopTurnForHost } from "../host-stop.js";
+import { createFramePhases } from "../session-run/turn-phase.js";
 
 /** The words a timed-out turn's `status: cancelled` carries in `detail`. */
 const TURN_TIMED_OUT = "Turn timed out";
@@ -107,8 +108,8 @@ function normalizeFrame(
   const { host, turn, turnId, requestId, backendId, signal } = ctx;
   let msg = message;
   if (msg.type === "status") {
-    // A backend cannot attest host teardown, even if it supplies this field.
-    const { hostTurnComplete: _hostTurnComplete, ...backendStatus } = msg;
+    // A backend cannot attest host teardown or a host phase, even if it supplies these fields.
+    const { hostTurnComplete: _hostTurnComplete, phase: _phase, ...backendStatus } = msg;
     msg = backendStatus;
   }
   // Pi preserves a bare acquisition error for direct SDK callers without
@@ -280,6 +281,7 @@ export function createEmission(
   const { promptText, onTerminalFailure, onTurnResult, promptLabel, pricingContext } = options;
   const { thinkingLevel, draftRef, attachmentFiles, draftPrincipalId, resumedSession } =
     captureFrameFields(ctx);
+  const phases = createFramePhases(host, turn, () => controller.signal.aborted || turn.cancelled);
   let profileBound = false;
   let draftSettled = false;
   let labelAsked = false;
@@ -652,13 +654,15 @@ export function createEmission(
         );
         host.scope?.toolCall(turnId, msg.toolUseId);
       }
+      let observed: Promise<void> | undefined;
       // Never awaited here: an observation's hold freezes the turn's workers,
       // which is what delays a worker's next provider request (#2834).
       if (msg.type === "tool_result" && turn.turnId === turnId)
-        void host.journal?.toolEnded(turnId, msg.toolUseId).catch((error) => {
-          stopTurnForHost(host, turn, turnId, controller, "change_journal", error);
-          if (turn.turnId === turnId) emitTurnError(host, turn, error);
-        });
+        observed = host.journal?.toolEnded(turnId, msg.toolUseId);
+      void observed?.catch((error) => {
+        stopTurnForHost(host, turn, turnId, controller, "change_journal", error);
+        if (turn.turnId === turnId) emitTurnError(host, turn, error);
+      });
       if (transcript.collector && turn.turnId === turnId) transcript.collector.observe(msg);
       if (msg.type === "session_info") msg = onSessionInfo(msg);
       if (msg.type === "result") msg = onResult(msg);
@@ -670,6 +674,9 @@ export function createEmission(
       const scoped = withTurnScope(msg, turn, turnId);
       if (msg.type === "session_info") work?.observe(scoped);
       host.sendToTurnAudience(principalId, scoped);
+      if (observed) phases.recording(observed);
+      if (msg.type === "status" && msg.status === "idle") phases.finishing();
+      else if (msg.type !== "status" && msg.type !== "result") phases.content();
       // Identity must reach the client before its first scoped journal receipt.
       // The journal publishes its receipt once the binding commits, after this frame.
       if (msg.type === "session_info" && turn.turnId === turnId) {

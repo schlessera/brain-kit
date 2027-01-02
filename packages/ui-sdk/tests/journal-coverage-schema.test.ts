@@ -45,3 +45,25 @@ test("kept files is optional for older summaries and never accepts an invented c
       `KEPT_FILES_REJECTS_${keptFiles}`,
     ).toBe(false);
 });
+
+test("a turn's admission facts are optional, and a value this build cannot read is unknown, never false (#6762)", () => {
+  for (const name of ["codeChangesAllowed", "workspacesWritable"]) {
+    expect(
+      turnJournalSummarySchema.parse(legacy),
+      `OLDER_SUMMARY_WITHOUT_${name}_PARSES`,
+    ).not.toHaveProperty(name);
+    for (const value of [true, false])
+      expect(
+        turnJournalSummarySchema.parse({ ...legacy, [name]: value }),
+        `SUMMARY_KEEPS_${name}`,
+      ).toHaveProperty(name, value);
+    for (const value of [null, 0, "false"]) {
+      const parsed = turnJournalSummarySchema.safeParse({ ...legacy, [name]: value });
+      expect(parsed.success, `UNREADABLE_${name}_KEEPS_THE_SUMMARY`).toBe(true);
+      expect(
+        (parsed.data as unknown as Record<string, unknown>)[name],
+        `UNREADABLE_${name}_IS_UNKNOWN`,
+      ).toBeUndefined();
+    }
+  }
+});

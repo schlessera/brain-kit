@@ -163,7 +163,27 @@ including broker completion. It does not independently inspect kernel process
 state, add `/proc` or cgroup reads, or recheck stop evidence. A false or void
 control return leaves that clock unknown. Diagnostic failures cannot change
 freeze/thaw/kill behavior. An explicit false result from every freeze control
-ends the scope as stopped; it never offers Continue. Supervisor
+ends the scope as stopped; it never offers Continue.
+
+A freeze control returns true only for a whole tree. It needs a process scan
+that began after every member it finds had stopped, and in which no process
+vanished before it was read, because either can hide a child forked meanwhile
+(`settleTree`, `packages/host-runtime/src/server/worker-freezer.ts`). The
+server checks a helper's STOP completion with the same read-only scan. If the
+host hides other users' processes, the control returns void instead. A tree
+that never settles within 5 seconds makes the control throw. False means that
+the worker has gone.
+
+A stop that is not confirmed ends only its own turn (`endUnstopped`,
+`packages/ui-server/src/brain/turn-scope.ts`). A control that throws at once is
+called once more; one that threw after its own deadline is not. If it still
+throws, the host kills that turn's workers and the turn's outcome names the
+failure. The observation goes on, and other turns resume. A worker that
+returned false but has not exited one second later ends its turn too. During a
+pause, a void result from a newly started worker also ends its turn, since a
+pause tells the owner that nothing runs.
+
+Supervisor
 death has an independent kernel-bound termination path established after UID
 transition. Control loss, server death, cancellation and setup failure also
 terminate owned workers. Recovery never begins while a known owned writer
@@ -1403,14 +1423,23 @@ before path use; nonregular entries stay in place without starving valid files.
 Unresolved reservations report `quarantine_pending` with
 pending counts and bytes rather than a clean pass. A quota-refused batch retries
 its bounded candidates individually, so an oversized orphan cannot block small
-siblings. Optional `capacityBlocked` counts candidates left for a future sweep; their
+siblings. Each pass also lists at most 32 entries of `<objects-root>/quarantine`: a
+verified file there without a charge, as after restoring an older ledger, is charged
+through the same steps, so the pass is complete only when both directories were read to
+their end. A refused move or directory sync stays with its file as a `readFailures`
+entry that names the `operation`; the other files are still handled. A pending charge
+whose file is missing in both places is released when a second look finds it missing
+again and both directories have synced; a place that cannot be read counts
+as unknown, keeps the charge and adds no second one. Optional `capacityBlocked` counts candidates left for a future sweep; their
 verified counts and bytes still appear in `unaccounted` / `unaccountedBytes`
 for that pass. Individual stat/open/read errors stay local, retain the file,
 and produce optional `readFailures` diagnostics (relative path, error class
-and message), with `partial` / `quarantine_pending`; an I/O refusal is not
+and message, bounded in total with `readFailuresOmitted` counting the rest), with `partial` / `quarantine_pending`; an I/O refusal is not
 proof of corruption. Corrupt files stay in place and are reported separately.
 Idle maintenance also retries interrupted-producer recovery and refreshes its
-status, including directory sync barriers previously refused at startup. A
+status, including directory sync barriers previously refused at startup. A charge that
+this process gave up after a failed write whose cleanup also failed is released there
+too, once the cleanup succeeds, without a restart. A
 crash between content link and pending unlink is recovered by removing and
 syncing the dead producer’s pending alias before validating the hash inode.
 A busy journal records `journal_busy` without waiting for the turn to end.

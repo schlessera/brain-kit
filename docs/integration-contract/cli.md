@@ -892,7 +892,10 @@ these existing values remain unchanged.
 `headroom` is null before capacity inspection, or `{availableBytes, requiredBytes:
 null, reason}`. Availability is a nullable live statfs observation of the Git
 objects filesystem (resolved by `git rev-parse --git-path objects`, which may
-differ from the common directory when objects are relocated). Additive in #4287/#4288: `headroom.packingRequiredBytes`
+differ from the common directory when objects are relocated). When the common
+directory, where `pack-refs` writes, is on another filesystem without room for
+the ref part of the need, availability is that filesystem's; if any of them
+cannot be measured it is null. Additive in #4287/#4288: `headroom.packingRequiredBytes`
 is the conservative preflight need: page-rounded three times the sum of raw Git
 object sizes plus 128 bytes per object, and ref text plus 128 bytes per ref,
 plus 16 MiB. `requiredBytes` retains its

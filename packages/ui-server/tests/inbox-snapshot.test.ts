@@ -23,6 +23,12 @@ import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { createJournalAccounting } from "../src/brain/journal-accounting.js";
+import {
+  JOURNAL_CODE_GUARDS,
+  JOURNAL_CONFLICT_GUARDS,
+  JOURNAL_SCRUB_GUARDS,
+} from "../src/db/journal-database.js";
 import { createInboxStore } from "../src/inbox/store.js";
 import {
   exportInboxSnapshot,
@@ -1701,3 +1707,38 @@ test("backup refuses a hygiene attempt naming another Action and a missing pendi
     ).rejects.toThrow("inbox_snapshot_hygiene_relations");
   }
 }, 120_000);
+
+// #4386: each optional journal table set is created with its guards in one admitted write.
+test("a restored image has each optional journal table set whole, guards included, or not at all", async () => {
+  const root = directory(),
+    db = connect(join(root, "ui.sqlite"));
+  const restore = (snapshot: InboxBackup) => {
+    const target = directory();
+    return restoreInboxSnapshot(snapshot, join(target, "ui.sqlite"), target, AT);
+  };
+  const sets = {
+    conflict: JOURNAL_CONFLICT_GUARDS,
+    receipt: JOURNAL_CODE_GUARDS,
+    scrub: JOURNAL_SCRUB_GUARDS,
+  };
+  const absent = await exportInboxSnapshot(db, root, AT);
+  await expect(restore(absent), "IMAGE_WITHOUT_ANY_SET").resolves.toMatchObject({ resumed: false });
+  const ledger = createJournalAccounting(db, join(root, "ui.sqlite"));
+  expect([
+    ledger.ensureConflictTables(),
+    ledger.ensureCodeReceiptTables(),
+    ledger.ensureScrubQuarantine(),
+  ]).toEqual([true, true, true]);
+  const whole = await exportInboxSnapshot(db, root, AT);
+  await expect(restore(whole), "IMAGE_WITH_EVERY_SET").resolves.toMatchObject({ resumed: false });
+  for (const [set, guards] of Object.entries(sets))
+    for (const dropped of [guards, guards.slice(1)])
+      await expect(
+        restore(
+          editImage(whole, (image) => {
+            for (const guard of dropped) image.exec(`DROP TRIGGER ${guard.name}`);
+          }),
+        ),
+        `${set.toUpperCase()}_TABLES_NEED_ALL_THEIR_GUARDS missing ${dropped.length}`,
+      ).rejects.toThrow("inbox_snapshot_schema");
+});

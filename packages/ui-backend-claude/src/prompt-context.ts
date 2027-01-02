@@ -35,6 +35,23 @@ export function claudePromptContextProvenanceLocation(
   return { dir: provenance, name };
 }
 const REQUIRED = "snapshot-required";
+const retainedContext = (brainPath: string, sessionId: string, env: NodeJS.ProcessEnv) =>
+  sessionPromptContext(
+    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+    brainPath,
+    sessionId,
+  );
+/**
+ * The saved prompt context for reading history only. It never consults the
+ * provenance marker, which protects resuming a session, not reading it (#4376).
+ */
+export function claudePromptHistory(
+  brainPath: string,
+  sessionId: string,
+  env = envSnapshot(),
+): Pick<ReturnType<typeof sessionPromptContext>, "userTexts"> {
+  return retainedContext(brainPath, sessionId, env);
+}
 /** Uses host native storage; profile overrides cannot change replay ownership. */
 export function claudePromptContext(
   brainPath: string,
@@ -42,14 +59,12 @@ export function claudePromptContext(
   env = envSnapshot(),
   existing = false,
 ) {
-  const context = sessionPromptContext(
-    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
-    brainPath,
-    sessionId,
-  );
+  const context = retainedContext(brainPath, sessionId, env);
   const provenance = claudePromptContextProvenanceLocation(brainPath, sessionId, env);
   const marker = join(provenance.dir, provenance.name);
   let required = false;
+  // An empty marker, left by an interrupted first write, is refused here and
+  // never repaired: it cannot say which append it was written for (#4376).
   try {
     if (regular(marker, 64).toString() !== REQUIRED)
       throw new Error("Invalid Claude prompt-context provenance");
@@ -86,11 +101,9 @@ export function claudePromptContext(
       try {
         writeFileSync(marker, REQUIRED, { flag: "wx", mode: 0o600 });
       } catch (error) {
-        if (
-          (error as NodeJS.ErrnoException).code !== "EEXIST" ||
-          regular(marker, 64).toString() !== REQUIRED
-        )
-          throw error;
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (regular(marker, 64).toString() !== REQUIRED)
+          throw new Error("Invalid Claude prompt-context provenance");
       }
       return retained;
     },

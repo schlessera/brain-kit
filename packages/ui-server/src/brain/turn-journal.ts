@@ -1,4 +1,5 @@
 import { scheduledJobsPrincipalThroughWrites, startCronSpan } from "../cron/activity.js";
+import { createDeferredHolds, type ResultHold } from "./deferred-hold.js";
 import type { JournalScrubResult } from "./journal-scrub.js";
 import {
   FINISH_REFERENCE_CLEANUP,
@@ -62,9 +63,10 @@ import { createNativeJournalCapture, type NativeJournalPolicy } from "./native-j
 import {
   INDEX_FAMILY_PATHS,
   INDEX_PUBLICATION_COPY,
+  checkoutIgnoreInput,
   journalMetadataOnlyPath,
 } from "./native-journal-policy.js";
-import type { NativeJournalManager } from "./native-journal-observer.js";
+import type { NativeJournalManager, NativeJournalMetadata } from "./native-journal-observer.js";
 import type { PhaseTimer } from "../activity/turn-lifecycle.js";
 import { processAlive, SELF } from "./process-identity.js";
 import { toolObservation, type ToolExecutionPath } from "./tool-observation.js";
@@ -92,6 +94,20 @@ const USABLE_CODE_RECEIPT = `CASE WHEN json_valid(receipt) THEN
   json_type(receipt) IS 'object' AND json_type(receipt,'$.paths') IS 'array'
   AND json_type(receipt,'$.state') IS 'text' AND json_type(receipt,'$.checkout') IS 'text'
   ELSE 0 END`;
+
+/**
+ * A checkout receipt as stored: the wire's receipt, and whether another turn's
+ * receipt on the same checkout was open while this one was (#4364).
+ */
+type StoredCodeReceipt = CodeChangeReceipt & { shared?: true };
+/** The receipt the wire and a restore see. */
+function readCodeReceipt(stored: string): CodeChangeReceipt {
+  const { shared: _, ...receipt } = JSON.parse(stored) as StoredCodeReceipt;
+  return receipt;
+}
+/** One turn's receipt paths, and whether any of its receipts is shared. */
+const CODE_COUNTS = `coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n,
+  coalesce(max(json_extract(receipt,'$.shared')),0) AS shared`;
 
 /** Historical index-family rows keep their existing summary semantics (#4302). */
 const DISPOSABLE_INDEX_PATHS = JSON.stringify(INDEX_FAMILY_PATHS);
@@ -129,6 +145,8 @@ type TurnRow = {
   steering_inventory_missing: string;
   configuration_set: string | null;
   failure: string;
+  code_changes_allowed: number | null;
+  workspaces_writable: number | null;
 };
 type ChangeRow = {
   sequence: number;
@@ -143,6 +161,13 @@ type ChangeRow = {
   conflict_observations: string;
   overlaps: string;
 };
+/** An admission fact as its nullable column holds it: absent stays unknown, never false (#6762). */
+const recordedFact = (value: boolean | undefined) => (value === undefined ? null : Number(value));
+const retainedFact = <K extends "codeChangesAllowed" | "workspacesWritable">(
+  name: K,
+  value: number | null,
+): Partial<Record<K, boolean>> =>
+  value === 0 || value === 1 ? ({ [name]: value === 1 } as Record<K, boolean>) : {};
 const statement = (sql: string, ...params: SQLQueryBindings[]): JournalStatement => ({
   sql,
   params,
@@ -224,6 +249,15 @@ export interface TurnJournalOptions {
     toolUseId?: string,
   ) => PhaseTimer | undefined;
 }
+/** Who stops and resumes the workers around an observation. */
+export interface JournalHoldObserver {
+  before(hold?: JournalHold): void;
+  after(completed: boolean, hold?: JournalHold): void;
+  /** Every active turn's live workers confirmed their stop, and this turn has one. */
+  stopped?(turnId: string): boolean;
+  /** Settles when the turn leaves its pause at a scope cap; undefined when it is not paused. */
+  paused?(turnId: string): Promise<void> | undefined;
+}
 /** Internal shared interval; scope records each turn's control acknowledgements. */
 export interface JournalHold {
   records: Map<string, ActivityTurnHold>;
@@ -294,8 +328,8 @@ function parseMissingObservations(raw: string): {
  * - `corrupt` or `pending` set: WARN;
  * - a pass skipped because the journal is busy: DEBUG;
  * - `quarantined` or `unaccounted` set, or another sign the quarantine is held
- *   up (a read failure, a capacity block, `reason: "quarantine_pending"`):
- *   INFO, so it stays visible at the default level;
+ *   up or gave way (a read failure, a capacity block, a released reservation,
+ *   `reason: "quarantine_pending"`): INFO, so it stays visible at the default level;
  * - otherwise a clean pass: DEBUG. That includes a `partial` pass with no
  *   reason, which only means the listing continues on the next pass: a pass
  *   reads at most a batch of the directory, so most clean passes are partial.
@@ -307,6 +341,7 @@ export function journalScrubSeverity(result: JournalScrubResult): "WARN" | "INFO
     result.quarantined ||
     result.unaccounted ||
     result.capacityBlocked ||
+    result.releasedAbsent ||
     result.readFailures?.length ||
     result.reason === "quarantine_pending"
   )
@@ -627,15 +662,27 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       };
     }
   >();
-  // The reservation durably pins actual owners before publication: shared
-  // observations pin their window, private memory only its turn.
-  const retainVersion = (source: number, bytes: number, signal?: AbortSignal) =>
-    retain(() => objects.putFileAsync(source, bytes, signal, [...active.keys()]));
+  // The reservation durably pins actual owners before publication: an
+  // observation pins for the turns whose history keeps the bytes, private
+  // memory only its turn.
+  const retainVersion = (
+    source: number,
+    bytes: number,
+    signal?: AbortSignal,
+    turnIds: readonly string[] = [...active.keys()],
+  ) => retain(() => objects.putFileAsync(source, bytes, signal, turnIds));
   const readIdentity = {
     brainPath: options.brainPath,
     async createTemporary(maximum: number) {
       const id = await retain(() => call("reserveTemporary", maximum));
-      const reservation = { id, release: () => call("releaseTemporary", id) };
+      const reservation = {
+        id,
+        release: () =>
+          call("releaseTemporary", id).catch((error: unknown) => {
+            objects.abandoned.add(id);
+            throw error;
+          }),
+      };
       const path = join(options.objectsRoot, `pending-${reservation.id}`);
       let file: Awaited<ReturnType<typeof open>> | undefined;
       const discard = async () => {
@@ -665,7 +712,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       } catch (error) {
         if (file) {
           await file.close();
-          await discard();
+          await discard().catch((cleanup: unknown) => {
+            objects.abandoned.add(id);
+            throw cleanup;
+          });
         }
         await reservation.release();
         throw error;
@@ -727,23 +777,39 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     checkout: string;
     manager: NativeJournalManager;
     relative: string;
-    receipt: CodeChangeReceipt;
+    receipt: StoredCodeReceipt;
     hash: string;
     files: Map<string, number>;
     bytes: number;
+    /** Files Git counts whatever its ignore rules say. */
+    tracked: Set<string>;
+    /** What a capture would ignore now; unset until an observation has read the rules (#4389). */
+    ignored?: (local: string) => boolean;
   };
   const checkouts = new Map<string, Checkout>();
   const pendingCodeCheckpoints = new Map<
     string,
-    { manager: NativeJournalManager; state: "pending" | "failed" }
+    {
+      manager: NativeJournalManager;
+      state: "pending" | "failed";
+      /** Upper bound of replaced content it holds, as in `NativeJournalReleaseAccounting`. */
+      bytes: number;
+    }
   >();
-  async function releaseCodeCheckpoint(id: string, manager: NativeJournalManager): Promise<void> {
-    pendingCodeCheckpoints.set(id, { manager, state: "pending" });
+  /** `bytes` bounds what a checkpoint of an unobserved root can hold; the brain's own starts empty. */
+  async function releaseCodeCheckpoint(
+    id: string,
+    manager: NativeJournalManager,
+    bytes = 0,
+  ): Promise<void> {
+    const checkpoint = pendingCodeCheckpoints.get(id) ?? { manager, state: "pending", bytes };
+    checkpoint.state = "pending";
+    pendingCodeCheckpoints.set(id, checkpoint);
     try {
       await manager.release(id);
       pendingCodeCheckpoints.delete(id);
     } catch (error) {
-      pendingCodeCheckpoints.set(id, { manager, state: "failed" });
+      checkpoint.state = "failed";
       releaseFailed(error, id);
       retryWorktreesLater();
     }
@@ -803,7 +869,62 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       await temporary.release();
     }
   }
-  const codeScopeFacts = new Map<string, { paths: Set<string>; sizes: Map<string, number> }>();
+  const codeScopeFacts = new Map<
+    string,
+    {
+      paths: Set<string>;
+      sizes: Map<string, number>;
+      /** Paths of every receipt the turn took, by checkout: a later receipt forgets none (#4389). */
+      receipts: Map<string, Set<string>>;
+    }
+  >();
+  const codeFacts = (turnId: string) => {
+    const known = codeScopeFacts.get(turnId) ?? {
+      paths: new Set<string>(),
+      sizes: new Map<string, number>(),
+      receipts: new Map<string, Set<string>>(),
+    };
+    codeScopeFacts.set(turnId, known);
+    return known;
+  };
+  /**
+   * Applies one observation to a checkout's live size and returns the paths it
+   * changed there. A touched file counts: the record keeps no content to compare.
+   */
+  async function observeCheckout(
+    root: Checkout,
+    observation: Awaited<ReturnType<typeof capture.observe>>,
+  ): Promise<{ path: string; bytes: number | null }[]> {
+    const local = (path: string) => path.slice(root.relative.length + 1);
+    const inside = observation.metadataChanges.filter((change) =>
+      isWithin(root.relative, change.path),
+    );
+    const settled =
+      root.ignored && !inside.some((change) => checkoutIgnoreInput(local(change.path)));
+    const view = settled ? undefined : await observation.checkout(root.relative);
+    const ignored = (root.ignored = view?.ignored ?? root.ignored!);
+    const measure = (path: string, after: NativeJournalMetadata | null) => {
+      const counted =
+        after &&
+        ["file", "symlink"].includes(after.kind) &&
+        (root.tracked.has(path) || !ignored(local(path)));
+      root.bytes += (counted ? after.bytes : 0) - (root.files.get(path) ?? 0);
+      if (counted) root.files.set(path, after.bytes);
+      else root.files.delete(path);
+    };
+    const visible = (path: string) => !path.split("/").includes(".git");
+    for (const change of inside) if (visible(change.path)) measure(change.path, change.after);
+    // New rules decide again about files that did not change themselves.
+    for (const entry of view?.entries ?? []) if (visible(entry.path)) measure(entry.path, entry);
+    return inside
+      .filter(
+        ({ path, before, after }) =>
+          visible(path) &&
+          !(before?.kind === "directory" && after?.kind === "directory") &&
+          !(before?.stamp === after?.stamp && before?.kind === after?.kind),
+      )
+      .map(({ path, after }) => ({ path, bytes: after?.kind === "file" ? after.bytes : null }));
+  }
   // The very same typed refusal reaches both the checkout ledger and fail().
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
@@ -832,15 +953,17 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     try {
       if (!(await call("ensureCodeReceiptTables")))
         throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
+      // The endpoint left last, whenever its turn started: turns end one at a
+      // time, each right after its own final capture (#4364).
       const previous =
         held ??
         (db
           .query(`SELECT c.receipt,c.pack_hash FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id)
-        WHERE checkout=? AND json_extract(c.receipt,'$.state')='complete' ORDER BY t.started_at DESC LIMIT 1`)
+        WHERE checkout=? AND json_extract(c.receipt,'$.state')='complete' ORDER BY t.ended_at IS NULL DESC,t.ended_at DESC,c.rowid DESC LIMIT 1`)
           .get(checkout) as { receipt: string; pack_hash: string } | null);
       const earlier = previous
         ? typeof previous.receipt === "string"
-          ? (JSON.parse(previous.receipt) as CodeChangeReceipt)
+          ? readCodeReceipt(previous.receipt)
           : previous.receipt
         : undefined;
       const previousHash = previous
@@ -864,6 +987,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               ? {
                   tree_before: held ? earlier.tree_before : earlier.tree_after,
                   head_before: held ? earlier.head_before : undefined,
+                  // An endpoint of a repository this one never knew says
+                  // nothing about it, whatever stood at the path before.
+                  known_commit: held ? undefined : earlier.head_after.commit,
                   pack: previousBody!,
                   pack_hash: previousHash,
                 }
@@ -875,10 +1001,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         signal,
       );
       const { pack, inventory, ...facts } = result;
-      const receipt: CodeChangeReceipt = {
+      const beside = [...checkouts.values()].filter(
+        (root) => root.checkout === checkout && root.turnId !== turnId,
+      );
+      const receipt: StoredCodeReceipt = {
         ...facts,
         checkout,
         state: final ? "complete" : "recording",
+        ...(held?.receipt.shared || beside.length ? { shared: true as const } : {}),
       };
       const hash = await retainPack(pack, turnId, signal);
       // FULL commit pins the self-contained endpoint pack before coverage can
@@ -893,6 +1023,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             checkout,
             JSON.stringify(receipt),
             hash,
+          ),
+          ...beside.map((root) =>
+            statement(
+              "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.shared',json('true')) WHERE turn_id=? AND checkout=?",
+              root.turnId,
+              checkout,
+            ),
           ),
           statement(
             "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
@@ -912,6 +1049,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             : []),
         ]),
       );
+      for (const root of beside) root.receipt = { ...root.receipt, shared: true };
       const files = new Map(
         inventory.map((item) => [relative ? `${relative}/${item.path}` : item.path, item.bytes]),
       );
@@ -924,7 +1062,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         hash,
         files,
         bytes: inventory.reduce((sum, item) => sum + item.bytes, 0),
+        tracked: new Set(
+          inventory
+            .filter((item) => item.tracked)
+            .map((item) => (relative ? `${relative}/${item.path}` : item.path)),
+        ),
       });
+      const { receipts } = codeFacts(turnId),
+        paths = receipts.get(checkout) ?? new Set<string>();
+      for (const item of receipt.paths) paths.add(`${checkout.replace(/\/$/, "")}/${item.path}`);
+      receipts.set(checkout, paths);
       publish(turnId);
     } catch (error) {
       const cause = {
@@ -979,7 +1126,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     } finally {
       await previousBody?.cancel().catch(() => {});
       if (packLease) await releaseRead(packLease);
-      if (checkpointAttempted) await releaseCodeCheckpoint(checkpointId, manager);
+      if (checkpointAttempted)
+        await releaseCodeCheckpoint(checkpointId, manager, relative ? 0 : maximum);
     }
   }
   async function attachBrainCheckouts(turnId: string, signal?: AbortSignal): Promise<void> {
@@ -1120,6 +1268,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     operation: () => Promise<T>,
     waited?: ReturnType<PhaseTimer>,
   ): Promise<T> {
+    deferred.take();
     const snapshot: QueueAhead | undefined = waited?.annotate
       ? { count: pendingOperations.size, kinds: [] }
       : undefined;
@@ -1153,10 +1302,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }
     }
   }
-  const periodicObservers = new Set<{
-    before(hold?: JournalHold): void;
-    after(completed: boolean, hold?: JournalHold): void;
-  }>();
+  const periodicObservers = new Set<JournalHoldObserver>();
+  /** Anything else that holds, admits, starts or ends takes an armed result's hold first (#4292). */
+  const deferred = createDeferredHolds({
+    stopped: (turnId) =>
+      periodicObservers.size > 0 &&
+      [...periodicObservers].every((holder) => holder.stopped?.(turnId) === true),
+    paused(turnId) {
+      for (const holder of periodicObservers) {
+        const paused = holder.paused?.(turnId);
+        if (paused) return paused;
+      }
+    },
+  });
   const evidence = new Map<
     string,
     { record: (hold: ActivityTurnHold) => void; inference: () => boolean }
@@ -1206,8 +1364,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       hold?: ActivityTurnHold;
     } = { kind: "scope", turnId: null },
   ): Promise<T> {
+    deferred.take();
     const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
-      requestedAt = Date.now();
+      requestedAt = cause.hold?.requestedAt ?? Date.now();
     const interval: JournalHold = {
       records: new Map(),
       stoppedTurns: new Set(),
@@ -1282,8 +1441,30 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       waited,
     );
   }
+  /**
+   * Whether only this turn's next model request can follow the result that just
+   * arrived. Anything pending, unknown or in flight says no, and the hold is
+   * taken at the result.
+   */
+  function deferrable(turnId: string): boolean {
+    return (
+      active.has(turnId) &&
+      !failures.has(turnId) &&
+      deferred.relays(turnId) &&
+      // No sibling, no subagent's parent and no other turn's call.
+      calls.size === 0 &&
+      // No other turn may still be writing behind a finished call.
+      ![...lasting].some((id) => id !== turnId) &&
+      // A hold in progress has already stopped the workers.
+      holds === 0 &&
+      // A request in flight could answer the worker before the hold.
+      journal.inferenceInFlight(turnId) === false &&
+      [...periodicObservers].every((holder) => holder.paused?.(turnId) === undefined)
+    );
+  }
   /** The turn is partial at once; its durable marker commits after. */
   async function fail(turnId: string, error: unknown, final = false) {
+    deferred.take();
     const turn = active.get(turnId);
     if (turn?.finalCheckpoint) turn.finalCheckpoint.multipleFailures = true;
     else if (turn && final && error instanceof ChangingWorktreeCheckpoint)
@@ -1356,7 +1537,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       keptFiles: number;
       sharedAttribution: number;
     };
-    codeCount: number;
+    code: { n: number; shared: number };
     checkpoint: TurnJournalSummary["checkpointFailure"];
     cost: { effective_cost_usd: number | null; pricing_estimate: number | null } | null;
     scope: { summary: string } | null;
@@ -1471,15 +1652,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .get(DISPOSABLE_INDEX_PATHS, INDEX_PUBLICATION_COPY, turnId) as SummaryFacts["counts"])),
     };
     const hasCode = codeReceiptTablesExist(db);
-    const codeCount = hasCode
-      ? (
-          db
-            .query(
-              "SELECT coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id=?",
-            )
-            .get(turnId) as { n: number }
-        ).n
-      : 0;
+    const code = hasCode
+      ? (db
+          .query(`SELECT ${CODE_COUNTS} FROM turn_journal_code_receipts WHERE turn_id=?`)
+          .get(turnId) as SummaryFacts["code"])
+      : { n: 0, shared: 0 };
     const cost = db
       .query("SELECT effective_cost_usd,pricing_estimate FROM activity_run_rollups WHERE run_id=?")
       .get(turnId) as SummaryFacts["cost"];
@@ -1490,7 +1667,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     return summarize({
       ...turn,
       counts,
-      codeCount,
+      code,
       checkpoint: checkpointFailures([turn], hasCode).get(turnId),
       cost,
       scope,
@@ -1530,9 +1707,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       hasCode
         ? (db
             .query(
-              `SELECT turn_id,coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
+              `SELECT turn_id,${CODE_COUNTS} FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
             )
-            .all(ids) as { turn_id: string; n: number }[])
+            .all(ids) as (SummaryFacts["code"] & { turn_id: string })[])
         : [],
     );
     const costs = new Map(
@@ -1586,7 +1763,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                       sharedAttribution: count.sharedAttribution,
                     }
                   : { changedFiles: 0, steeringFiles: 0, keptFiles: 0, sharedAttribution: 0 },
-                codeCount: codeCounts.get(turnId)?.n ?? 0,
+                code: codeCounts.get(turnId) ?? { n: 0, shared: 0 },
                 checkpoint: checkpoints.get(turnId),
                 cost: costs.get(turnId) ?? null,
                 scope: scopes.get(turnId) ?? null,
@@ -1613,7 +1790,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         sharedAttribution: false,
         observedAt: null,
       };
-    const { row, counts, codeCount, checkpoint, cost, scope, configuration } = facts;
+    const { row, counts, code, checkpoint, cost, scope, configuration } = facts;
     const retained =
       row.state === "expired" && row.summary
         ? (JSON.parse(row.summary) as {
@@ -1623,8 +1800,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             sharedAttribution: boolean;
           })
         : undefined;
-    counts.changedFiles += codeCount;
-    counts.keptFiles += codeCount;
+    counts.changedFiles += code.n;
+    counts.keptFiles += code.n;
     const partial =
       row.state !== "expired" &&
       (failures.has(row.turn_id) || row.failure.trim() || row.state === "partial");
@@ -1652,7 +1829,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         : partial && !counts.changedFiles
           ? null
           : counts.keptFiles,
-      sharedAttribution: retained?.sharedAttribution ?? Boolean(counts.sharedAttribution),
+      sharedAttribution:
+        retained?.sharedAttribution ?? Boolean(counts.sharedAttribution || code.shared),
       costUsd: cost?.effective_cost_usd ?? null,
       costIsEstimate: cost?.pricing_estimate == null ? null : Boolean(cost.pricing_estimate),
       profile: row.profile,
@@ -1662,6 +1840,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       model: row.model,
       policyHash: row.policy_hash,
       observedAt: row.ended_at ?? row.started_at,
+      ...retainedFact("codeChangesAllowed", row.code_changes_allowed),
+      ...retainedFact("workspacesWritable", row.workspaces_writable),
     };
   }
   function publish(turnId: string) {
@@ -1691,6 +1871,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? [
             statement("DELETE FROM turn_journal_code_failures WHERE turn_id=?", turnId),
             statement("DELETE FROM turn_journal_code_receipts WHERE turn_id=?", turnId),
+            // The outcome keeps the operation's identity from being used again;
+            // its diffs and paths are history and go with it (#4373).
+            statement(
+              `UPDATE turn_journal_code_reverts SET result=json_object('id',id,'status',
+                CASE WHEN json_valid(result) THEN json_extract(result,'$.status') ELSE 'unknown' END)
+                WHERE turn_id=? AND result IS NOT NULL`,
+              turnId,
+            ),
           ]
         : []),
       ...(db.query("SELECT 1 FROM journal.sqlite_schema WHERE name='turn_journal_path_peers'").get()
@@ -1824,9 +2012,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         }));
     return (maintaining ??= serialize("refresh", async () => {
       if (closing || active.size) return;
-      // Retry unresolved dead-producer barriers while idle, not on admission.
+      // Retry unresolved dead-producer barriers while idle, not on admission,
+      // and those a producer of this process gave up on (#4342).
       // Refresh the authenticated status once the existing recovery path settles.
-      recoveryStatus = await call("recover");
+      const abandoned = [...objects.abandoned];
+      recoveryStatus = await call("recover", abandoned);
+      const charged = db.query("SELECT 1 FROM turn_journal_reservations WHERE id=?");
+      for (const id of abandoned) if (!charged.get(id)) objects.abandoned.delete(id);
       await scrub().catch(() => {});
       if (active.size) return;
       await capture.initialize(shutdown.signal, { workspaces: false });
@@ -1906,6 +2098,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     released?.();
     const overlaps = [...active.keys()];
     const changedPaths = new Set<string>();
+    // Changes a receipt-covered checkout shows only to the turn that holds it.
+    const coveredPaths = new Map<string, ReadonlySet<string>>();
     const stopActive = async (error: unknown) => {
       const recorded: Promise<void>[] = [];
       for (const [id, turn] of active) {
@@ -1988,10 +2182,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           );
         const unreadable = [
           ...observation.unreadable,
+          ...(observation.unretained.get(turnId)?.values() ?? []),
           ...separate
             .filter((root) => root.turnId === turnId)
             .flatMap((root) =>
-              root.observation.unreadable.map((item) => ({
+              [
+                ...root.observation.unreadable,
+                ...(root.observation.unretained.get(turnId)?.values() ?? []),
+              ].map((item) => ({
                 ...item,
                 path: referenceWorktreeJournalPath(
                   root.worktreeId,
@@ -2020,7 +2218,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             pathObservers: Object.fromEntries(
               [...changedPaths].map((path) => [
                 path,
-                [...active].filter(([, peer]) => !peer.policy.excluded(path)).map(([id]) => id),
+                // A turn whose policy has no place for the path keeps no row of it.
+                [...active]
+                  .filter(
+                    ([, peer]) =>
+                      !peer.policy.excluded(path) && peer.policy.location(path) !== null,
+                  )
+                  .map(([id]) => id),
               ]),
             ),
             worktree,
@@ -2037,52 +2241,21 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         step?.();
         step = timing?.("observe_facts");
         const facts = { ...advanceCounters(turnId).facts };
-        const code = codeScopeFacts.get(turnId) ?? {
-          paths: new Set<string>(),
-          sizes: new Map<string, number>(),
-        };
+        const code = codeFacts(turnId);
         const covered = [...checkouts.values()].filter(
           (root) => root.turnId === turnId && root.relative,
         );
-        for (const change of observation.metadataChanges) {
-          const root = covered.find((root) => isWithin(root.relative, change.path));
-          if (!root || change.path.split("/").includes(".git")) continue;
-          const before = root.files.get(change.path) ?? 0;
-          const present =
-            change.after &&
-            ["file", "symlink"].includes(change.after.kind) &&
-            (root.files.has(change.path) || !turn.policy.ignored(change.path));
-          const after = present ? change.after!.bytes : 0;
-          root.bytes += after - before;
-          // Keep admitted names at zero after deletion: tracked ignored files
-          // remain part of the checkout ceiling when recreated later.
-          if (present || root.files.has(change.path)) root.files.set(change.path, after);
-          if (change.before?.kind === "directory" && change.after?.kind === "directory") continue;
-          if (
-            change.before?.stamp === change.after?.stamp &&
-            change.before?.kind === change.after?.kind
-          )
-            continue;
-          code.paths.add(change.path);
-          if (change.after?.kind === "file")
-            code.sizes.set(
-              change.path,
-              Math.max(code.sizes.get(change.path) ?? 0, change.after.bytes),
-            );
-        }
-        codeScopeFacts.set(turnId, code);
+        const touched = new Set<string>();
+        for (const root of covered)
+          for (const { path, bytes } of await observeCheckout(root, observation)) {
+            touched.add(path);
+            code.paths.add(path);
+            if (bytes !== null) code.sizes.set(path, Math.max(code.sizes.get(path) ?? 0, bytes));
+          }
+        coveredPaths.set(turnId, touched);
         facts.observedBytes += [...code.sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
         const paths = new Set(code.paths);
-        const codeFacts = codeReceiptTablesExist(db)
-          ? (db
-              .query(
-                "SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=?",
-              )
-              .all(turnId) as { checkout: string; paths: string }[])
-          : [];
-        for (const receipt of codeFacts)
-          for (const item of JSON.parse(receipt.paths) as { path: string }[])
-            paths.add(`${receipt.checkout.replace(/\/$/, "")}/${item.path}`);
+        for (const receipt of code.receipts.values()) for (const path of receipt) paths.add(path);
         facts.changedPaths += paths.size;
         facts.workspacePaths += [...paths].filter((path) =>
           isWithin(BRAIN_WORKSPACES_DIR, path),
@@ -2095,6 +2268,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             observationChangedPaths: new Set([
               ...changedPaths,
               ...worktree.map((item) => item.path),
+              ...touched,
             ]).size,
             ...facts,
             workspacePaths: turn.ordinaryWorkspaces ? 0 : facts.workspacePaths,
@@ -2106,11 +2280,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }
       const committed = timing?.("observe_commit");
       await observation.commit();
+      for (const checkpoint of pendingCodeCheckpoints.values())
+        if (checkpoint.manager === options.nativeManager)
+          checkpoint.bytes += observation.replacedBytes;
       for (const root of separate) await root.observation.commit();
       diagnostic(() => {
         for (const [id, record] of currentHold?.records ?? []) {
           const paths = currentHold!.paths.get(id) ?? new Set<string>();
           for (const path of changedPaths) paths.add(path);
+          for (const path of coveredPaths.get(id) ?? []) paths.add(path);
           for (const root of separate.filter((root) => root.turnId === id)) {
             for (const item of root.observation.changes.get(id) ?? []) {
               if (identity(item.before) !== identity(item.after))
@@ -2161,6 +2339,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       diagnostic(() => sink.record(record));
       return record;
     },
+    /** @internal What the turn's inference relay asks before it sends or answers (#4292). */
+    resultHold: (turnId: string): ResultHold => deferred.relay(turnId),
+    /** @internal Takes an armed result's hold now, before a new writer is admitted (#4292). */
+    takeResultHold: (): void => deferred.take(),
     inferenceInFlight(turnId: string): boolean | null {
       return diagnostic(() => evidence.get(turnId)?.inference() ?? false) ?? null;
     },
@@ -2186,10 +2368,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           observationToolUseId?: string;
         },
       ) => void,
-      periodic?: {
-        before(hold?: JournalHold): void;
-        after(completed: boolean, hold?: JournalHold): void;
-      },
+      periodic?: JournalHoldObserver,
     ) {
       observers.add(observer);
       if (periodic) periodicObservers.add(periodic);
@@ -2209,7 +2388,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         policyHash: string | null;
         coveredPaths?: readonly string[];
         workspaceReadOnly?: boolean;
+        /** The worker's sandbox has a writable `workspaces/`, whatever the chat's choice (#6762). */
         workspacesWritable?: boolean;
+        /** The chat's repository choice at admission (#6762). */
+        codeChangesAllowed?: boolean;
         workspaceMissing?: boolean;
       },
       stop: (error: Error) => void,
@@ -2247,7 +2429,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           await retain(() =>
             write([
               statement(
-                "INSERT INTO turn_journal_turns (turn_id,session_id,actor,principal_id,model,profile,policy_hash,pid,pid_start,started_at,state) VALUES (?,?,?,?,?,?,?,?,?,?,'recording') ON CONFLICT(turn_id) DO UPDATE SET started_at=excluded.started_at,principal_id=COALESCE(turn_journal_turns.principal_id,excluded.principal_id) WHERE turn_journal_turns.kind='revert' AND turn_journal_turns.ended_at IS NULL",
+                "INSERT INTO turn_journal_turns (turn_id,session_id,actor,principal_id,model,profile,policy_hash,pid,pid_start,started_at,code_changes_allowed,workspaces_writable,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'recording') ON CONFLICT(turn_id) DO UPDATE SET started_at=excluded.started_at,principal_id=COALESCE(turn_journal_turns.principal_id,excluded.principal_id) WHERE turn_journal_turns.kind='revert' AND turn_journal_turns.ended_at IS NULL",
                 turnId,
                 metadata.sessionId,
                 metadata.actor,
@@ -2258,6 +2440,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 SELF.pid,
                 SELF.start,
                 now(),
+                recordedFact(metadata.codeChangesAllowed),
+                recordedFact(metadata.workspacesWritable),
               ),
             ]),
           );
@@ -2283,6 +2467,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             });
             if (
               options.codeChanges &&
+              metadata.codeChangesAllowed !== false &&
               metadata.workspacesWritable === true &&
               !metadata.workspaceMissing &&
               metadata.actor !== "user"
@@ -2313,6 +2498,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             );
             active.delete(turnId);
             for (const [key, root] of checkouts) if (root.turnId === turnId) checkouts.delete(key);
+            codeScopeFacts.delete(turnId);
             failedAdmissions.add(turnId);
             try {
               await finalizeRefusedAdmission(turnId);
@@ -2385,6 +2571,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      * or another name, makes that call unproven.
      */
     toolStarted(turnId: string, toolUseId: string, name: string, start: boolean): void {
+      deferred.take();
       if (!active.has(turnId)) return;
       const key = callKey(turnId, toolUseId),
         call = calls.get(key);
@@ -2404,6 +2591,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      * @internal A call's result: observed, unless the call is proven read-only, no
      * other call is still running and no active turn ran a call whose effects
      * may outlast it. A call that could write is observed after its own result.
+     * The hold is taken here, or with the turn's next model request when nothing
+     * but that request can follow (`deferrable`, #4292).
      */
     toolEnded(turnId: string, toolUseId: string): Promise<void> {
       const key = callKey(turnId, toolUseId),
@@ -2412,19 +2601,22 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       const effect = call ? toolObservation(call.name, call.path) : "unproven";
       if (effect === "unproven" && active.has(turnId)) lasting.add(turnId);
       if (effect === "read" && !lasting.size && !calls.size) return Promise.resolve();
-      return held(
-        (timing) => observe(false, timing),
-        false,
-        traceFor("tool", turnId, toolUseId),
-        undefined,
-        { kind: "tool", turnId, toolUseId },
-      );
+      const observed = () =>
+        held(
+          (timing) => observe(false, timing),
+          false,
+          traceFor("tool", turnId, toolUseId),
+          undefined,
+          { kind: "tool", turnId, toolUseId },
+        );
+      return call && deferrable(turnId) ? deferred.arm(turnId, observed) : observed();
     },
     /**
      * Cover one managed worktree (#2430) for an active turn before any of its
      * workers can reach it: a baseline checkpoint and inventory of that root.
+     * Resolves to false when the turn already covered it.
      */
-    attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<void> {
+    attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<boolean> {
       return serialize("worktree", async () => {
         if (!options.referencePool)
           throw new JournalStorageUnavailable(
@@ -2438,12 +2630,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           (root) => root.checkout === referenceWorktreeJournalPath(worktreeId, ""),
         );
         if (receiptHolder) {
-          if (receiptHolder.turnId === turnId) return;
+          if (receiptHolder.turnId === turnId) return false;
           throw new JournalStorageUnavailable("another turn already observes this worktree");
         }
         const existing = worktrees.get(worktreeId);
         if (existing) {
-          if (existing.turnId === turnId) return;
+          if (existing.turnId === turnId) return false;
           throw new JournalStorageUnavailable("another turn already observes this worktree");
         }
         if (options.codeChanges) {
@@ -2459,7 +2651,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             "",
             signal,
           );
-          return;
+          return true;
         }
         const root = createNativeJournalCapture(
           referenceWorktreeJournalManager(
@@ -2479,11 +2671,59 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           const policy = await root.policy([], {}, signal);
           signal?.throwIfAborted();
           worktrees.set(worktreeId, { turnId, capture: root, policy });
+          return true;
         } catch (error) {
           await retireWorktree(root);
           throw signal?.aborted ? error : storageError(error);
         }
       });
+    },
+    /**
+     * Forget the coverage `attachWorktree` just began for a grant that was then
+     * refused (#4366), so the turn reports nothing for it and another turn can
+     * have the worktree. Edits a worker made while it was in reach keep it.
+     */
+    detachWorktree(turnId: string, worktreeId: string, reached: boolean): Promise<void> {
+      const detach = async () => {
+        // An ended turn already dropped its coverage and keeps its record.
+        if (!active.has(turnId)) return;
+        const checkout = referenceWorktreeJournalPath(worktreeId, ""),
+          key = checkoutKey(turnId, checkout),
+          root = checkouts.get(key);
+        if (root) {
+          if (reached) {
+            await captureCheckout(turnId, checkout, root.manager, "");
+            if (checkouts.get(key)!.receipt.tree_after !== root.receipt.tree_after) return;
+          }
+          await write([
+            statement(
+              "DELETE FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
+              turnId,
+              checkout,
+            ),
+          ]);
+          checkouts.delete(key);
+          codeScopeFacts.get(turnId)?.receipts.delete(checkout);
+          publish(turnId);
+          return;
+        }
+        const observed = worktrees.get(worktreeId);
+        if (observed?.turnId !== turnId) return;
+        if (reached) {
+          await observe(false);
+          if (
+            db
+              .query(
+                "SELECT 1 FROM turn_journal_changes WHERE turn_id=? AND substr(path,1,?)=? LIMIT 1",
+              )
+              .get(turnId, checkout.length, checkout)
+          )
+            return;
+        }
+        worktrees.delete(worktreeId);
+        await retireWorktree(observed.capture);
+      };
+      return reached ? held(detach) : serialize("worktree", detach);
     },
     /** Release captures a held endpoint; turn end captures again after writers exit. */
     releaseWorktree(turnId: string, worktreeId: string): Promise<void> {
@@ -2534,8 +2774,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         retained.failed += other.failed;
         retained.retainedBytes += other.retainedBytes;
       }
-      for (const checkpoint of pendingCodeCheckpoints.values())
-        retained[checkpoint.state === "failed" ? "failed" : "pending"]++;
+      for (const checkpoint of pendingCodeCheckpoints.values()) {
+        retained[checkpoint.state]++;
+        retained.retainedBytes += checkpoint.bytes;
+      }
       return {
         retained,
         lastFailure: getSetting<unknown>(db, "journal.cleanup.lastFailure", null),
@@ -2671,6 +2913,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             counters.delete(turnId);
             codeScopeFacts.delete(turnId);
             lasting.delete(turnId);
+            deferred.forget(turnId);
             for (const [key, call] of calls) if (call.turnId === turnId) calls.delete(key);
             let step = [...worktrees.values()].some((root) => root.turnId === turnId)
               ? timing?.("finish_worktrees")
@@ -3070,10 +3313,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       if (!row) throw new JournalStorageUnavailable("checkout receipt unavailable");
       const lease = await call("openRead", row.pack_hash, turnId);
       try {
-        return await operation(
-          JSON.parse(row.receipt) as CodeChangeReceipt,
-          await packBytes(row.pack_hash),
-        );
+        return await operation(readCodeReceipt(row.receipt), await packBytes(row.pack_hash));
       } finally {
         await releaseRead(lease);
       }
@@ -3261,7 +3501,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               )
               .all(turnId) as { receipt: string }[])
           : []
-      ).map((item) => JSON.parse(item.receipt) as CodeChangeReceipt);
+      ).map((item) => readCodeReceipt(item.receipt));
       const parsedMissing = parseMissingObservations(row.missing);
       const missingEntries = parsedMissing.malformed
         ? [{ path: ".", reason: "missing_json_malformed" }]
@@ -3339,6 +3579,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     maintain,
     async close() {
       closing = true;
+      deferred.take();
       clearInterval(idleTimer);
       shutdown.abort(new Error("turn journal closed"));
       clearTimeout(worktreeRetryTimer);

@@ -224,11 +224,10 @@ test("a conflicted path stores one relation as a thousand solo versions follow",
     ledger.write(() => {
       for (const guard of JOURNAL_CONFLICT_GUARDS) db.exec(`DROP TRIGGER journal.${guard.name}`);
     });
-    const previous = await exportInboxSnapshot(db, root, 1001);
-    expect(
-      previous.database.data.length,
-      "OLDER_CONFLICT_TABLE_PAIR_WITHOUT_GLOBAL_GUARDS_REMAINS_READABLE",
-    ).toBeGreaterThan(0);
+    await expect(
+      exportInboxSnapshot(db, root, 1001),
+      "BACKUP_REJECTS_UNGUARDED_CONFLICT_TABLES",
+    ).rejects.toThrow("inbox_snapshot_schema");
     ledger.ensureConflictTables();
     ledger.write(() =>
       db.exec("ALTER TABLE journal.turn_journal_path_peers ADD COLUMN forged TEXT"),

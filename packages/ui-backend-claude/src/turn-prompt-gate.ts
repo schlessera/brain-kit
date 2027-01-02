@@ -12,7 +12,7 @@ import {
 } from "./subscription.js";
 import type { ReportActivity } from "./turn-reporting.js";
 import type { TurnInferenceRelay } from "./turn-inference-relay.js";
-import type { TurnTerminal } from "./turn-terminal.js";
+import { thrownTurnFailure, type TurnRefusal, type TurnTerminal } from "./turn-terminal.js";
 import type { claudeRuntimeRequirements } from "./version-requirements.js";
 
 export interface PromptGateInputs {
@@ -217,6 +217,24 @@ export function promptGateCheck(inputs: PromptGateInputs): () => Promise<boolean
   };
 }
 
+/** The refusal of a turn whose own input could not be produced (#4375). */
+export function promptInputRefusal(terminal: TurnTerminal, log: BackendLogFn, profileId: string) {
+  return (error: unknown): void => {
+    // A cause that already decided the turn keeps it.
+    if (terminal.refused) return;
+    const { refusal, diagnostic } = thrownTurnFailure(error);
+    const { code, message, failure }: TurnRefusal = refusal ?? diagnostic!;
+    const named = `Claude could not store or prepare this turn's prompt, so it was not sent: ${message}`;
+    terminal.refused = {
+      code,
+      message: named,
+      ...(failure ? { failure: { ...failure, message: named } } : {}),
+    };
+    log("warn", "prompt preparation failed the turn", { "profile.id": profileId, reason: message });
+    terminal.withhold();
+  };
+}
+
 /** Startup settlement is bounded even if an injected/older SDK ignores abort. */
 export async function startupDeadline<T>(
   operation: Promise<T>,
@@ -248,15 +266,22 @@ export async function startupDeadline<T>(
 /**
  * The turn's prompt as a stream the SDK pulls from, released only if `check`
  * passes. A string prompt becomes the single user message the SDK would have
- * built from it.
+ * built from it. An input that cannot be produced, such as a prompt context
+ * that cannot be stored, is `refused` and never thrown into the SDK, which
+ * would abort the turn and report it as cancelled (#4375).
  */
 export async function* gatedPrompt(
   prompt: string | AsyncIterable<SDKUserMessage>,
   check: () => Promise<boolean>,
+  refused: (error: unknown) => void,
 ): AsyncIterable<SDKUserMessage> {
   if (!(await check())) return;
   if (typeof prompt !== "string") {
-    yield* prompt;
+    try {
+      yield* prompt;
+    } catch (error) {
+      refused(error);
+    }
     return;
   }
   yield {

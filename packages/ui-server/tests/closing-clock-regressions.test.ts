@@ -1111,6 +1111,58 @@ test("a throwing lifecycle clock leaves marks missing without escaping its callb
   }
 });
 
+test("an unreadable end clock keeps the known outcome and ends at the latest mark", () => {
+  const f = fixture();
+  let now = 1000,
+    fail = false;
+  const at = (turnId: string) =>
+    createTurnLifecycle(
+      f.store,
+      turnId,
+      "ithaca",
+      1000,
+      () => {},
+      () => {
+        if (fail) {
+          fail = false;
+          throw Error("clock failed once");
+        }
+        return now;
+      },
+    );
+  try {
+    const lifecycle = at("turn-loom");
+    now = 1400;
+    lifecycle.mark("failureObservedAt");
+    now = 2000;
+    fail = true;
+    expect(
+      () => lifecycle.finish("error", "loom_broke"),
+      "CLOCK_FAILURE_NEVER_ESCAPES_FINISH",
+    ).not.toThrow();
+    const ended = {
+      endedAt: 1400,
+      endedAtLowerBound: true,
+      totalElapsedMs: 400,
+      outcome: "error",
+      reason: "loom_broke",
+    } as const;
+    expect(f.store.lifecycle("turn-loom"), "KNOWN_OUTCOME_SURVIVES_THE_CLOCK").toMatchObject(ended);
+    lifecycle.finish("success");
+    f.store.sweepOwnOrphans();
+    expect(f.store.lifecycle("turn-loom"), "ENDED_TURN_IS_NOT_INTERRUPTED").toMatchObject(ended);
+
+    const normal = at("turn-shuttle");
+    normal.finish("success");
+    expect(f.store.lifecycle("turn-shuttle"), "NORMAL_END_IS_UNMARKED").not.toHaveProperty(
+      "endedAtLowerBound",
+    );
+    expect(f.store.lifecycle("turn-shuttle")!.endedAt).toBe(2000);
+  } finally {
+    f.close();
+  }
+});
+
 test("a diagnostic-only egress failure probe cannot fail teardown", async () => {
   const f = fixture();
   f.run.held.turnEgress = {
@@ -1137,3 +1189,96 @@ test("a diagnostic-only egress failure probe cannot fail teardown", async () => 
     f.close();
   }
 });
+
+test("a request that cannot be built records no backend call and no backend exit", async () => {
+  const { WsHost } = await import("../src/ws/host");
+  const { runSession } = await import("../src/ws/run-session");
+  const { createSessionCatalog } = await import("../src/ws/session-catalog");
+  const { createStaticBackendRegistry } = await import("../src/agent/backend");
+  const { createActivityStream } = await import("../src/activity/stream");
+  const { makeFakeBackend } = await import("./helpers/fake-backend");
+  const { testAuthorization } = await import("./helpers/principal");
+  const entry = await import("../src/ws/session-run/backend-entry");
+  const db = createUiDb(":memory:"),
+    store = createActivityStore(db),
+    stream = createActivityStream(store);
+  let started = 0;
+  const build = spyOn(entry, "turnRequest").mockImplementation(() => {
+    throw Error("request unavailable");
+  });
+  const backend = makeFakeBackend({
+    id: "pi",
+    async startTurn() {
+      started++;
+    },
+  });
+  const host = new WsHost({
+    brainPath: hostBrain(),
+    registry: createStaticBackendRegistry([backend], "pi"),
+    catalog: createSessionCatalog(() => db),
+    activity: { store, stream },
+  });
+  const run = async () => {
+    await runSession(host, {
+      authorization: testAuthorization("odysseus"),
+      text: "Plan Ithaca",
+      attachments: [],
+    });
+    const record = store.lifecycles().at(-1)!;
+    return {
+      outcome: record.outcome,
+      invoked: record.backendInvokedAt !== null,
+      exited: record.openSubPhases?.some((step) => step.name === "backend_exit") ?? false,
+    };
+  };
+  try {
+    expect(await run(), "UNBUILT_REQUEST_IS_NOT_A_BACKEND_CALL").toEqual({
+      outcome: "error",
+      invoked: false,
+      exited: false,
+    });
+    expect(started).toBe(0);
+  } finally {
+    build.mockRestore();
+    host.close();
+    stream.close();
+    db.close();
+  }
+});
+
+for (const reconciles of [true, false])
+  test(`a generation's close step ends before the reconciliation that ${reconciles ? "follows" : "fails"}`, async () => {
+    const f = fixture(),
+      order: string[] = [];
+    f.run.held.worktreeGeneration = { id: "argo" } as NonNullable<
+      TurnRun["held"]["worktreeGeneration"]
+    >;
+    Object.assign(f.run.host, {
+      referenceWorktreeGenerations: new Map(),
+      referenceWorktrees: {
+        async retireGeneration() {
+          order.push("retire");
+        },
+        async closeGeneration() {
+          order.push("close");
+          f.advance(50);
+        },
+        async reconcile() {
+          order.push("reconcile");
+          f.advance(700);
+          if (!reconciles) throw Error("another worktree is unavailable");
+        },
+      },
+    });
+    try {
+      await teardownTurn(f.run, outcome);
+      const step = f.store
+        .lifecycle("turn-ithaca")!
+        .openSubPhases!.find((item) => item.name === "worktree_generation_close")!;
+      expect(step.endedAt, "CONFIRMED_CLOSE_IS_COMPLETE").toBe(1050);
+      expect(step.startedAt).toBe(1000);
+      expect(order, "CLEANUP_ORDER_UNCHANGED").toEqual(["retire", "close", "reconcile"]);
+    } finally {
+      f.close();
+    }
+  });

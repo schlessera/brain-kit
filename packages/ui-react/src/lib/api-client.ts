@@ -48,6 +48,23 @@ import type {
   ModuleSettingsMigrationPreview,
 } from "@schlessera/brain-ui-sdk";
 
+/** A path list, cut to the answer's bound when `paths_truncated` is set. */
+export type CodeRevertPaths = {
+  paths: { path: string; kind: string }[];
+  paths_total?: number;
+  paths_truncated?: boolean;
+};
+export type CodeRevertResult = {
+  id: string;
+  status: "restored" | "conflict" | "unknown" | "failed";
+  expected?: string;
+  currentPreview?: { inline: boolean; diff?: string; reason?: string };
+  current?: { tree_after: string } & CodeRevertPaths;
+  /** What still differs from the earlier tree after a restore. */
+  residual?: CodeRevertPaths;
+  error?: string;
+};
+
 export class ApiRequestError extends Error {
   constructor(
     message: string,
@@ -755,26 +772,12 @@ export function createBrainApi(
         { signal },
       ),
     codeChangeRevert: (sessionId: string, turnId: string, checkout: string, id: string) =>
-      fetchJson<{
-        id: string;
-        status: "restored" | "conflict" | "unknown" | "failed";
-        expected?: string;
-        currentPreview?: { inline: boolean; diff?: string; reason?: string };
-        current?: { tree_after: string; paths: { path: string; kind: string }[] };
-        error?: string;
-      }>(
+      fetchJson<CodeRevertResult>(
         `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/journal/code/revert`,
         { method: "POST", body: JSON.stringify({ checkout, id }) },
       ),
     codeChangeRevertStatus: (sessionId: string, turnId: string, id: string) =>
-      fetchJson<{
-        id: string;
-        status: "restored" | "conflict" | "unknown" | "failed";
-        expected?: string;
-        currentPreview?: { inline: boolean; diff?: string; reason?: string };
-        current?: { tree_after: string; paths: { path: string; kind: string }[] };
-        error?: string;
-      }>(
+      fetchJson<CodeRevertResult>(
         `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/journal/code/revert/${encodeURIComponent(id)}`,
       ),
     turnJournalPreview: (

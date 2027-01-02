@@ -8,7 +8,15 @@ export function routineMaintenance(argv: readonly string[]): boolean {
   if (basename(program) === "brain") return argv[1] === "maintain";
   if (basename(program) !== "bun" && program !== process.execPath) return false;
   let index = 1;
-  while (argv[index] === "--no-env-file" || argv[index]?.startsWith("--config=")) index++;
+  const flags = () => {
+    while (argv[index] === "--no-env-file" || argv[index]?.startsWith("--config=")) index++;
+  };
+  flags();
+  // `bun run <entry>` is the same command, with Bun's flags on either side of `run`.
+  if (argv[index] === "run") {
+    index++;
+    flags();
+  }
   return Boolean(argv[index] && entry(argv[index]!) && argv[index + 1] === "maintain");
 }
 /** Host-selected machine output; explicit human callers retain the CLI's rendering. */
@@ -31,6 +39,10 @@ type Row = {
   result: string;
   trends?: { verdicts?: Array<{ state: string; message: string }> };
 };
+/** Stands in for a report the host holds only in part: a prefix would read as the whole. */
+function unusableReport(reason: string, cause: string): Row {
+  return { step: "report", result: `FAILED — ${reason}: ${cause}` };
+}
 /** Complete JSON is the conservative per-run receipt, independent of presentation. */
 export function maintenanceResult(
   code: number,
@@ -65,14 +77,26 @@ export function maintenanceResult(
     reason = "maintenance_report_too_large";
   else if (!rows) reason = "maintenance_report_invalid";
   else if (code !== 0) reason = "maintenance_failed";
+  // Every report names its Git step once, also a skipped one; any other count
+  // says nothing about packing (#4379).
+  else if (git!.length !== 1) reason = "maintenance_report_invalid";
   else if (
-    git?.length !== 1 ||
     !/^ok — packed \d+ loose object\(s\)(?:; garbage: \d+ file\(s\), \d+ bytes)?$/.test(
-      git[0]!.result,
+      git![0]!.result,
     )
   )
     reason = "git_step_not_ok";
   let stdout = text;
+  // `text` is all the caller could get: a held prefix, or whole but too large to render.
+  if (readState.failed) {
+    rows = [unusableReport(reason!, "the host could not read all of the command's output")];
+  } else if (!readState.complete) {
+    rows = [unusableReport(reason!, "the command's output did not end")];
+  } else if (readState.oversized || (human && Buffer.byteLength(text) > REPORT_BYTES)) {
+    rows = [unusableReport(reason!, `the report is larger than ${REPORT_BYTES} bytes`)];
+  }
+  const whole = readState.complete && !readState.oversized && !readState.failed;
+  if (!whole) stdout = JSON.stringify(rows);
   if (human && rows) {
     stdout = "Maintenance run:\n\n";
     for (const row of rows) {

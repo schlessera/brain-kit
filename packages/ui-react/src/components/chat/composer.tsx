@@ -25,7 +25,7 @@ import {
   type ClientMessage,
   type ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { useChatStore, activeChat, restorationOf } from "../../stores/chat-store.js";
+import { useChatStore, activeChat, hostFinishing, restorationOf } from "../../stores/chat-store.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { deriveConnectionIssue } from "../../lib/connection-issue.js";
 import { useFollowUpStore } from "../../stores/follow-up-store.js";
@@ -194,6 +194,11 @@ import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-en
 import { DraftIndicator } from "./draft-indicator.js";
 import { focusOldestSnapshot } from "./outgoing-snapshots.js";
 import { WorkerHostNotice } from "./worker-host-notice.js";
+import {
+  useCodeChanges,
+  withCodeChanges,
+  type ChatCodeState,
+} from "../../hooks/use-code-changes.js";
 import { useSessionProfile } from "../../hooks/use-session-profile.js";
 import { useChatProfileSlot } from "./chat-policy-state.js";
 import { useLocalWorkStatus, useWorkRestore } from "../../hooks/use-local-work.js";
@@ -638,7 +643,8 @@ export const Composer = memo(function Composer({
   const queueHeld = useFollowUpStore(
     (s) => sessionId !== null && s.waiting[sessionId] !== undefined,
   );
-  const queues = isStreaming || queueHeld;
+  // The answer is complete and the host still works on its turn (#4311).
+  const finishing = useChatStore((s) => hostFinishing(activeChat(s)));
   // A conversation with a settled reply can be continued on another backend (#61).
   const hasSettledTurn = useChatStore((s) => {
     const msgs = activeChat(s).messages;
@@ -690,7 +696,7 @@ export const Composer = memo(function Composer({
   }, [wsStatus, trackUploads, fileQueue]);
   const profilesSupported = useConnectionStore((s) => s.sessionProfiles);
   const profileEpoch = useConnectionStore((s) => s.profileEpoch);
-  const sessionProfile = useSessionProfile(
+  const profileFacts = useSessionProfile(
     sessionId,
     draftId,
     wsStatus === "connected",
@@ -698,6 +704,20 @@ export const Composer = memo(function Composer({
     profilesSupported,
     profileEpoch,
   );
+  // Whether this chat may change repositories (#4296): saved apart from the
+  // profile, and fixed under the same conditions.
+  const codeChanges = useCodeChanges(
+    sessionId,
+    draftId,
+    wsStatus === "connected",
+    profilesSupported,
+    profileEpoch,
+    // Without profile facts the host is only not known to forbid it.
+    profileFacts.chat.profile === null && wsStatus === "connected"
+      ? undefined
+      : profileFacts.chat.disabledReason,
+  );
+  const sessionProfile = withCodeChanges(profileFacts, codeChanges);
   // The chat policy panel draws these facts (D59 P5) from this one instance:
   // no second read and no second save path.
   const profileSlot = useChatProfileSlot();
@@ -712,7 +732,9 @@ export const Composer = memo(function Composer({
       lastPublishFn.current = publishProfile;
       return;
     }
-    const { onProfile: _onProfile, ...facts } = sessionProfile.chat;
+    const { onProfile: _onProfile, code, ...rest } = sessionProfile.chat;
+    const { onMode: _onMode, ...codeFacts } = code ?? {};
+    const facts = { ...rest, ...(code ? { code: codeFacts as ChatCodeState } : {}) };
     if (
       lastPublishFn.current === publishProfile &&
       lastPublishedFacts.current !== null &&
@@ -726,6 +748,14 @@ export const Composer = memo(function Composer({
       chat: {
         ...facts,
         onProfile: (preference) => profileActions.current.chat.onProfile?.(preference),
+        ...(facts.code
+          ? {
+              code: {
+                ...facts.code,
+                onMode: (mode) => profileActions.current.chat.code?.onMode?.(mode),
+              },
+            }
+          : {}),
       },
       refresh: () => profileActions.current.refresh(),
     });
@@ -740,6 +770,10 @@ export const Composer = memo(function Composer({
   );
   const chatRequestAck = useConnectionStore((s) => s.chatRequestAck);
   const followUpQueue = useConnectionStore((s) => s.followUpQueue);
+  // While the host finishes, a send waits in its queue, or waits here.
+  const queuesFinishing = finishing && followUpQueue && chatRequestAck && sessionId !== null;
+  const finishingHolds = finishing && !isStreaming && !queuesFinishing;
+  const queues = isStreaming || queueHeld || queuesFinishing;
   const vpnStatus = useConnectionStore((s) => s.vpnStatus);
   const handshakeFailures = useConnectionStore((s) => s.handshakeFailures);
   const lastCloseCode = useConnectionStore((s) => s.lastCloseCode);
@@ -1213,6 +1247,7 @@ export const Composer = memo(function Composer({
       root.stores.connection.getState().awaitingFirstFrame ||
       wsStatus !== "connected" ||
       waiting ||
+      finishingHolds ||
       sessionProfile.saving ||
       sessionProfile.awaitingDraftFacts
     )
@@ -1529,7 +1564,12 @@ export const Composer = memo(function Composer({
     if (hold.kind === "blocked") {
       setHeldSend(false);
       setEffortNotice(hold.sentence);
-    } else if (hold.kind === "send" && wsStatus === "connected" && !awaitingFirstFrame) {
+    } else if (
+      hold.kind === "send" &&
+      wsStatus === "connected" &&
+      !finishingHolds &&
+      !awaitingFirstFrame
+    ) {
       setHeldSend(false);
       submitHeldDraft.current();
     }
@@ -1543,6 +1583,7 @@ export const Composer = memo(function Composer({
     draftFailure,
     draftFiles,
     wsStatus,
+    finishingHolds,
     awaitingFirstFrame,
     frameVersion,
   ]);
@@ -1762,6 +1803,7 @@ export const Composer = memo(function Composer({
     !awaitingFirstFrame &&
     wsStatus === "connected" &&
     !waiting &&
+    !finishingHolds &&
     restorePhase === null &&
     !sessionProfile.saving &&
     !sessionProfile.awaitingDraftFacts &&
@@ -1962,6 +2004,7 @@ export const Composer = memo(function Composer({
                 (restorePhase !== null ||
                   sessionProfile.saving ||
                   sessionProfile.awaitingDraftFacts ||
+                  finishingHolds ||
                   (outgoingFull !== null && !isStreaming)))
                 ? // The kit's disabled send, with its own reason (#1328).
                   "offline"
@@ -1997,7 +2040,9 @@ export const Composer = memo(function Composer({
                         ? undefined
                         : isStreaming
                           ? `${followUpHint} · ${finePointer ? "esc or " : ""}the stop button ends the run`
-                          : `${followUpHint} · a follow-up is being edited`
+                          : queueHeld
+                            ? `${followUpHint} · a follow-up is being edited`
+                            : followUpHint
             }
             blockedWhy={
               awaitingFirstFrame
@@ -2009,13 +2054,17 @@ export const Composer = memo(function Composer({
                     !sessionProfile.awaitingDraftFacts
                   ? `${outgoingFull.limit} messages waiting · your text stays here`
                   : wsStatus === "connected" && sessionProfile.saving
-                    ? "saving this chat profile · your draft is kept"
+                    ? profileFacts.saving
+                      ? "saving this chat profile · your draft is kept"
+                      : "saving repository access · your draft is kept"
                     : wsStatus === "connected" && sessionProfile.awaitingDraftFacts
                       ? "waiting for this chat profile · open chat policy to retry"
                       : wsStatus === "connected" && restorePhase !== null
                         ? `${restorePhase === "failed" ? "this conversation could not be restored" : "restoring this conversation"} · your draft is kept`
                         : wsStatus === "connected"
-                          ? undefined
+                          ? finishingHolds
+                            ? `Sends when ${root.config.assistantName} has finished the last message.`
+                            : undefined
                           : `${connectionIssue === "capacity" ? "the host is full" : connectionIssue === "refused" ? "the host refused the connection" : "needs the host"} · your draft is kept`
             }
             paletteOpen={showCommandPalette}
@@ -2123,6 +2172,7 @@ export const Composer = memo(function Composer({
                     defaultEffort: displayProvider?.thinkingLevel,
                     effortLevels,
                     selectedEffort,
+                    suffix: codeChanges.code?.mode === "change" ? "changes code" : undefined,
                     effortExplanation:
                       selectedEffort &&
                       effort.requested &&

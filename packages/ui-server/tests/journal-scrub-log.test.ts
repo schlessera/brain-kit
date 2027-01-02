@@ -44,6 +44,7 @@ describe("journalScrubSeverity", () => {
     ["pending", { ...CLEAN, pending: 1, pendingBytes: 7 }, "WARN"],
     ["corrupt beside a quarantine", { ...CLEAN, corrupt: 1, quarantined: 1 }, "WARN"],
     ["a read failure", { ...CLEAN, readFailures: [{ path: "x" } as never] }, "INFO"],
+    ["a released charge", { ...CLEAN, releasedAbsent: 1, releasedAbsentBytes: 6 }, "INFO"],
     ["a capacity block", { ...CLEAN, capacityBlocked: 1 }, "INFO"],
     [
       "a pass skipped for an unadmitted quarantine schema",

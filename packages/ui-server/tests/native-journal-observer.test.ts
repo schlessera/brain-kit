@@ -1018,37 +1018,38 @@ test("inspection excludes journal rows but charges superseded checkout checkpoin
   }
 });
 
-test("renamed excluded checkout predecessors remain charged after failed release", async () => {
-  const f = releaseFixture();
-  mkdirSync(join(f.brain, "workspaces/ithaca"), { recursive: true });
-  writeFileSync(join(f.brain, "workspaces/ithaca/source.ts"), "x".repeat(8192));
-  const checkpoints = new Map<string, any>(),
-    checkpoint = f.native.manager.checkpoint.bind(f.native.manager);
-  f.native.manager.checkpoint = async (id, signal) => {
-    const root = await checkpoint(id, signal);
-    checkpoints.set(id, { ...root, entries: inventory(root.path) });
-    return root;
-  };
-  f.native.manager.delta = async (from, to) =>
-    fixtureDelta(checkpoints.get(from), checkpoints.get(to), to, [
-      { from: "workspaces/ithaca", to: "workspaces/scheria" },
-    ]);
-  try {
-    await f.observer.initialize(undefined, { workspaces: false });
-    renameSync(join(f.brain, "workspaces/ithaca"), join(f.brain, "workspaces/scheria"));
-    writeFileSync(join(f.brain, "workspaces/scheria/source.ts"), "Athena after");
-    const observation = await f.observer.observe(undefined, undefined, { workspaces: false });
-    await observation.commit();
-    (await f.next()).settle(new Error("checkpoint held"));
-    await f.observer.releasesSettled();
-    expect(
-      f.observer.releases().retainedBytes,
-      "RENAMED_EXCLUDED_PREDECESSOR_IS_STILL_RETAINED",
-    ).toBe(8192);
-  } finally {
-    await f.close();
-  }
-});
+for (const moved of ["workspaces/scheria", "notes/scheria"])
+  test(`an excluded checkout renamed to ${moved} and edited stays charged after a failed release`, async () => {
+    const f = releaseFixture();
+    mkdirSync(join(f.brain, "workspaces/ithaca"), { recursive: true });
+    writeFileSync(join(f.brain, "workspaces/ithaca/source.ts"), "x".repeat(8192));
+    const checkpoints = new Map<string, any>(),
+      checkpoint = f.native.manager.checkpoint.bind(f.native.manager);
+    f.native.manager.checkpoint = async (id, signal) => {
+      const root = await checkpoint(id, signal);
+      checkpoints.set(id, { ...root, entries: inventory(root.path) });
+      return root;
+    };
+    f.native.manager.delta = async (from, to) =>
+      fixtureDelta(checkpoints.get(from), checkpoints.get(to), to, [
+        { from: "workspaces/ithaca", to: moved },
+      ]);
+    try {
+      await f.observer.initialize(undefined, { workspaces: false });
+      renameSync(join(f.brain, "workspaces/ithaca"), join(f.brain, moved));
+      writeFileSync(join(f.brain, moved, "source.ts"), "Athena after");
+      const observation = await f.observer.observe(undefined, undefined, { workspaces: false });
+      await observation.commit();
+      (await f.next()).settle(new Error("checkpoint held"));
+      await f.observer.releasesSettled();
+      expect(
+        f.observer.releases().retainedBytes,
+        "RENAMED_EXCLUDED_PREDECESSOR_IS_STILL_RETAINED",
+      ).toBe(8192);
+    } finally {
+      await f.close();
+    }
+  });
 
 test("the sealed inventory overlaps bounded sibling stats and keeps byte order", async () => {
   const root = mkdtempSync(join(tmpdir(), "ithaca-inventory-"));
@@ -1114,6 +1115,58 @@ test("sibling changes share one open parent only within their sealed checkpoint"
     } finally {
       opens.mockRestore();
     }
+  } finally {
+    await observer.close();
+    await native.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an index file that grew while it was unreadable counts at its first readable observation (#4348)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-denied-index-")),
+    brain = join(root, "brain"),
+    database = join(brain, ".brain-index/brain.db");
+  mkdirSync(join(brain, ".brain-index"), { recursive: true });
+  mkdirSync(join(brain, "notes"));
+  writeFileSync(database, "x".repeat(100));
+  const native = createNativeJournalFixture(brain, root);
+  const denied = () => Object.assign(new Error("Ithaca index is private"), { code: "EACCES" });
+  const manager: NativeJournalManager = {
+    ...native.manager,
+    async statCheckpoint() {
+      throw denied();
+    },
+  };
+  const observer = createNativeJournalObserver(manager, () => 42);
+  const observe = async () => {
+    const observation = await observer.observe();
+    await observation.commit();
+    return observation;
+  };
+  try {
+    await observer.initialize();
+    writeFileSync(database, "x".repeat(5000));
+    const original = fs.open,
+      opens = spyOn(fs, "open").mockImplementation((async (
+        path: string,
+        ...rest: [string | number]
+      ) => {
+        if (String(path).endsWith("/.brain-index")) throw denied();
+        return original(path, ...rest);
+      }) as typeof fs.open);
+    try {
+      expect((await observe()).indexBytes, "A_DENIED_INDEX_HAS_NO_SIZE").toBeNull();
+    } finally {
+      opens.mockRestore();
+    }
+    writeFileSync(join(brain, "notes/ithaca.md"), "Odysseus is home");
+    expect((await observe()).indexBytes, "FIRST_READABLE_OBSERVATION_HAS_THE_NEW_SIZE").toBe(5000);
+    writeFileSync(join(brain, "notes/ithaca.md"), "Odysseus rests");
+    expect((await observe()).indexBytes, "A_RECOVERED_INDEX_IS_COUNTED_ONCE").toBe(5000);
+    writeFileSync(database, "x".repeat(300));
+    expect((await observe()).indexBytes).toBe(300);
+    rmSync(database);
+    expect((await observe()).indexBytes, "A_REMOVED_INDEX_IS_RELEASED").toBe(0);
   } finally {
     await observer.close();
     await native.close();

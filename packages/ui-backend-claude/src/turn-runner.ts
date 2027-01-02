@@ -1,3 +1,4 @@
+import type { BrainBridgeInventory } from "./brain-module-tools.js";
 import { probeBrainBridgeInventory } from "./brain-tool-forwarder.js";
 import {
   launchLimits,
@@ -44,7 +45,7 @@ import type { KeyedLock } from "@schlessera/brain-ui-sdk/server";
 
 import { archiveIdleSessions, transcriptPaths } from "./transcript-archive.js";
 import { relayAdapterOptions, TurnInferenceRelay } from "./turn-inference-relay.js";
-import { gatedPrompt, promptGateCheck } from "./turn-prompt-gate.js";
+import { gatedPrompt, promptGateCheck, promptInputRefusal } from "./turn-prompt-gate.js";
 import { reportTurnRuntime, turnActivityReporter, WorkerLimitReporter } from "./turn-reporting.js";
 import { runTurnStream, type TurnStreamInputs } from "./turn-stream.js";
 import { sessionTitlePrompt } from "./session-title.js";
@@ -471,6 +472,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
         reportActivity,
         reportRuntime,
       }),
+      promptInputRefusal(terminal, options.log, profile.id),
     );
     const result = runner.queryFn({
       prompt,
@@ -604,7 +606,7 @@ async function buildSdkTurn(
       }
     : undefined;
   const turnEnvironment = own?.turnEnvironment ?? claim.turnEnvironment;
-  let brainBridgeInventory: "core-only" | "module-tools" | "unavailable" | undefined;
+  let brainBridgeInventory: BrainBridgeInventory | undefined;
   if (
     checksBrainInventory(turnReq, relay.hostLogin, computeToolRoster(turnReq, allowedTools).hosted)
   ) {

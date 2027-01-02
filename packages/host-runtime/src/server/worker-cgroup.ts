@@ -267,6 +267,8 @@ export function createWorkerCgroup(
   return {
     path,
     freeze() {
+      // Removed with its last process: there is nothing left to stop.
+      if (!existsSync(path)) return false;
       writeFileSync(join(path, "cgroup.freeze"), "1");
       const deadline = Date.now() + 5_000;
       while (counter(join(path, "cgroup.events"), "frozen") !== 1) {

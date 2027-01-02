@@ -436,3 +436,55 @@ test("idle maintenance retries a transient startup recovery fsync and refreshes 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+for (const published of [true, false])
+  test(`idle maintenance releases what a live turn could not clean up, published=${published}`, async () => {
+    const fs = await import("node:fs"),
+      { spyOn } = await import("bun:test");
+    const f = fixture();
+    const objects = join(f.brain, "..", "objects");
+    const charged = () =>
+      f.db
+        .query("SELECT count(*) AS n FROM turn_journal_reservations WHERE kind<>'read'")
+        .get() as { n: number };
+    const refuse = (fd: number) =>
+      readlinkSync(`/proc/self/fd/${fd}`) === objects
+        ? Object.assign(Error("Ithaca cleanup sync refused"), { code: "EIO" })
+        : null;
+    const { fsync, fsyncSync, linkSync } = fs;
+    const faults = [
+      spyOn(fs, "fsync").mockImplementation(((fd: number, done: (error: Error | null) => void) => {
+        const error = refuse(fd);
+        if (error) queueMicrotask(() => done(error));
+        else fsync(fd, done);
+      }) as typeof fsync),
+      spyOn(fs, "fsyncSync").mockImplementation((fd) => {
+        const error = refuse(fd);
+        if (error) throw error;
+        fsyncSync(fd);
+      }),
+      ...(published
+        ? []
+        : [
+            spyOn(fs, "linkSync").mockImplementation(((from: string, to: string) => {
+              if (String(from).includes("/pending-")) throw Error("Ithaca link refused");
+              linkSync(from, to);
+            }) as typeof linkSync),
+          ]),
+    ];
+    try {
+      await f.journal.ready;
+      await f.begin("turn-loom");
+      writeFileSync(join(f.brain, "notes", "ithaca.md"), "# Ithaca, twenty years on\n");
+      await f.journal.finish("turn-loom").catch(() => {});
+      expect(charged(), "THE_FAILED_CLEANUP_STAYS_CHARGED").not.toEqual({ n: 0 });
+      for (const fault of faults) fault.mockRestore();
+      await f.journal.maintain();
+      expect(charged(), "IDLE_PASS_RELEASES_WITHOUT_A_RESTART").toEqual({ n: 0 });
+      expect(f.journal.recoveryStatus()).toEqual({ unresolvedRecords: 0, firstCause: null });
+      expect(readdirSync(objects).filter((name) => name.startsWith("pending-"))).toEqual([]);
+    } finally {
+      for (const fault of faults) fault.mockRestore();
+      await f.close();
+    }
+  });

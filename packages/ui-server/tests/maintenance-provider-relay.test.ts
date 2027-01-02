@@ -390,60 +390,68 @@ for (const method of ["run", "launch"] as const) {
       rmSync(join(brain, ".brain"), { recursive: true, force: true });
     }
   });
-  test(`headroom skip ${method} publishes no frozen Git objects`, async () => {
-    const { readFileSync, readdirSync } = await import("node:fs");
-    const snapshot = (prefix = ""): string[] =>
-      readdirSync(join(brain, ".git", prefix), { withFileTypes: true })
-        .flatMap((entry) =>
-          entry.isDirectory()
-            ? snapshot(prefix + entry.name + "/")
-            : [
-                prefix +
-                  entry.name +
-                  ":" +
-                  readFileSync(join(brain, ".git", prefix, entry.name)).toString("hex"),
-              ],
-        )
-        .sort();
-    expect(Bun.spawnSync(["git", "-C", brain, "init", "-q"]).exitCode).toBe(0);
-    // Force a new frozen attribute blob even if an earlier successful pack
-    // already published the empty attributes tree.
-    const attributes = `notes/ithaca.md -diff\n# Ithaca ${method}\n`;
-    writeFileSync(join(brain, ".gitattributes"), attributes);
-    const blob = Bun.spawnSync(["git", "-C", brain, "hash-object", "--stdin"], {
-      stdin: Buffer.from(attributes),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(blob.exitCode).toBe(0);
-    expect(
-      Bun.spawnSync(["git", "-C", brain, "cat-file", "-e", blob.stdout.toString().trim()], {
+  for (const spelling of [[], ["run"]])
+    test(`headroom skip ${method} publishes no frozen Git objects: ${["bun", ...spelling].join(" ")}`, async () => {
+      const { readFileSync, readdirSync, statSync } = await import("node:fs");
+      const snapshot = (prefix = ""): string[] =>
+        readdirSync(join(brain, ".git", prefix), { withFileTypes: true })
+          .flatMap((entry) =>
+            entry.isDirectory()
+              ? snapshot(prefix + entry.name + "/")
+              : [
+                  prefix +
+                    entry.name +
+                    ":" +
+                    readFileSync(join(brain, ".git", prefix, entry.name)).toString("hex"),
+                ],
+          )
+          .sort();
+      expect(Bun.spawnSync(["git", "-C", brain, "init", "-q"]).exitCode).toBe(0);
+      // Force a new frozen attribute blob even if an earlier successful pack
+      // already published the empty attributes tree.
+      const attributes = `notes/ithaca.md -diff\n# Ithaca ${method} ${spelling.join("")}\n`;
+      writeFileSync(join(brain, ".gitattributes"), attributes);
+      const blob = Bun.spawnSync(["git", "-C", brain, "hash-object", "--stdin"], {
+        stdin: Buffer.from(attributes),
         stdout: "pipe",
         stderr: "pipe",
-      }).exitCode,
-      "SKIP_FIXTURE_LACKS_FROZEN_ATTRIBUTE_BLOB",
-    ).not.toBe(0);
-    const before = snapshot(),
-      saved = process.env.BRAIN_UI_OUTPUT_STAGING_BYTES;
-    process.env.BRAIN_UI_OUTPUT_STAGING_BYTES = String(4 * 1024 * 1024);
-    try {
-      const { host } = boundary();
-      const result = await execute(host, method, {
-        argv: [process.execPath, BRAIN_CLI, "maintain", "--json"],
-        env: hostEnv(),
-        credentials: true,
-        gate: "exclusive",
-        purpose: "Odysseus skipped packing",
       });
+      expect(blob.exitCode).toBe(0);
       expect(
-        JSON.parse(result.stdout).find((row: { step: string }) => row.step === "git").result,
-        "HOSTED_HEADROOM_SKIP_EXECUTED",
-      ).toStartWith("skipped — packing_headroom");
-      expect(snapshot(), "SKIPPED_GIT_PUBLISHES_NO_SCAFFOLD_OBJECTS").toEqual(before);
-    } finally {
-      if (saved === undefined) delete process.env.BRAIN_UI_OUTPUT_STAGING_BYTES;
-      else process.env.BRAIN_UI_OUTPUT_STAGING_BYTES = saved;
-      rmSync(join(brain, ".gitattributes"), { force: true });
-    }
-  });
+        Bun.spawnSync(["git", "-C", brain, "cat-file", "-e", blob.stdout.toString().trim()], {
+          stdout: "pipe",
+          stderr: "pipe",
+        }).exitCode,
+        "SKIP_FIXTURE_LACKS_FROZEN_ATTRIBUTE_BLOB",
+      ).not.toBe(0);
+      const index = join(brain, ".brain-index/brain.db"),
+        indexBefore = statSync(index).mtimeMs;
+      const before = snapshot(),
+        saved = process.env.BRAIN_UI_OUTPUT_STAGING_BYTES;
+      // Room for the index copy, but below the smallest packing headroom.
+      process.env.BRAIN_UI_OUTPUT_STAGING_BYTES = String(12 * 1024 * 1024);
+      try {
+        const { host } = boundary();
+        const result = await execute(host, method, {
+          argv: [process.execPath, ...spelling, BRAIN_CLI, "maintain", "--json"],
+          env: hostEnv(),
+          credentials: true,
+          gate: "exclusive",
+          purpose: "Odysseus skipped packing",
+        });
+        expect(
+          JSON.parse(result.stdout).find((row: { step: string }) => row.step === "git").result,
+          "HOSTED_HEADROOM_SKIP_EXECUTED",
+        ).toStartWith("skipped — packing_headroom");
+        expect(snapshot(), "SKIPPED_GIT_PUBLISHES_NO_SCAFFOLD_OBJECTS").toEqual(before);
+        expect(result.exitCode, result.stderr + result.stdout).toBe(0);
+        expect(statSync(index).mtimeMs, "SKIPPED_GIT_STILL_PUBLISHES_INDEX").toBeGreaterThan(
+          indexBefore,
+        );
+      } finally {
+        if (saved === undefined) delete process.env.BRAIN_UI_OUTPUT_STAGING_BYTES;
+        else process.env.BRAIN_UI_OUTPUT_STAGING_BYTES = saved;
+        rmSync(join(brain, ".gitattributes"), { force: true });
+      }
+    });
 }

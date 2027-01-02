@@ -19,6 +19,8 @@ export interface HistoryCapture {
   exchanges: Exchange[];
   appends: unknown[];
   budgets?: unknown[];
+  /** #6762: each turn's repository choice and access, from the history a reloaded page reads. */
+  access?: unknown[];
   /** Private qualification evidence, never a product frame. */
   qualification?: Record<string, unknown>;
   voiceRefusal?: { message: string; before: number; after: number };

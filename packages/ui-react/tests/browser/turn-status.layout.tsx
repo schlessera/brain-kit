@@ -101,7 +101,11 @@ for (const width of [320, 1280])
         host!.querySelectorAll(
           '[role="button"][aria-label="Stop generating"],button[aria-label="Stop generating"]',
         );
-      expect(row()!.querySelector('[aria-live="polite"]')!.textContent).toBe("thinking");
+      expect(row()!.textContent).toMatch(/^thinking/);
+      // The page announces the turn itself, less often than the word changes (#4311).
+      expect(row()!.querySelector("[aria-live]")).toBeNull();
+      const live = host!.querySelector("[data-turn-announcement]")!;
+      expect(live.getAttribute("role")).toBe("status");
       expect(row()!.querySelectorAll(".bk-ghost")).toHaveLength(2);
       expect(row()!.querySelectorAll('button,[role="button"]')).toHaveLength(0);
       expect(row()!.textContent).not.toContain("$");
@@ -148,7 +152,9 @@ for (const width of [320, 1280])
         .poll(() => row()!.getBoundingClientRect().top - approval.getBoundingClientRect().bottom)
         .toBeGreaterThanOrEqual(0);
       expect(stops()).toHaveLength(1);
-      const live = row()!.querySelector('[aria-live="polite"]')!;
+      expect(row()!.querySelector('[aria-live="polite"]')!.textContent).toBe(
+        "waiting for approval",
+      );
       const announcements: string[] = [];
       const observer = new MutationObserver(() => announcements.push(live.textContent!));
       observer.observe(live, { subtree: true, childList: true, characterData: true });
@@ -167,8 +173,9 @@ for (const width of [320, 1280])
             status: 503,
           }),
         );
-        await settle();
-        expect(announcements).toEqual(["retrying"]);
+        expect(row()!.textContent).toMatch(/^retrying/);
+        // An effect says it, so its text can follow the row by more than a frame.
+        await expect.poll(() => announcements).toEqual(["Retrying"]);
         expect(row()!.textContent).toContain(
           "Retrying (attempt 2 of 5) in 8s after overloaded, HTTP 503",
         );
@@ -180,9 +187,11 @@ for (const width of [320, 1280])
         flushSync(() => chat.setActiveSession("crossing-b"));
         await expect.poll(() => row()).toBeNull();
         expect(stops()).toHaveLength(0);
+        await expect
+          .poll(() => announcements, { message: "LEAVING_EMPTIES" })
+          .toEqual(["Retrying", ""]);
         flushSync(() => chat.setActiveSession("crossing-a"));
         await expect.poll(() => row() !== null).toBe(true);
-        expect(announcements).toEqual(["retrying"]);
         expect(row()!.textContent).toContain("retrying");
         expect(stops()).toHaveLength(1);
         await userEvent.click(stops()[0] as HTMLElement);
@@ -204,6 +213,8 @@ for (const width of [320, 1280])
         expect(stops()).toHaveLength(0);
         expect(activeChat(root!.stores.chat.getState()).messages.at(-1)!.isStreaming).toBe(false);
         expect(host!.querySelector("strong")!.textContent).toBe("Scylla");
+        // Coming back was not news, nor is a stop: read last, when a late word has had its time.
+        expect(announcements, "COMING_BACK_IS_NOT_NEWS").toEqual(["Retrying", ""]);
       } finally {
         observer.disconnect();
       }

@@ -247,55 +247,22 @@ function validateDatabase(db: Database): void {
   const expected = createUiDb(":memory:");
   try {
     const actual = schema(db, true);
-    const admitted = JOURNAL_CONFLICT_TABLES.filter((table) =>
-      actual.some((row) => row.type === "table" && row.name === table.name),
-    );
-    if (admitted.length && admitted.length !== JOURNAL_CONFLICT_TABLES.length)
-      throw new Error("inbox_snapshot_schema");
-    // Both absent is an older image. When present, compare canonical SQL and
-    // preserve every row; runtime admission never weakens schema validation.
-    for (const table of admitted)
-      expected.exec(table.sql.replace("CREATE TABLE ", "CREATE TABLE journal."));
-    const guards = JOURNAL_CONFLICT_GUARDS.filter((guard) =>
-      actual.some((row) => row.type === "trigger" && row.name === guard.name),
-    );
-    if (
-      guards.length &&
-      (admitted.length !== JOURNAL_CONFLICT_TABLES.length ||
-        guards.length !== JOURNAL_CONFLICT_GUARDS.length)
-    )
-      throw new Error("inbox_snapshot_schema");
-    for (const guard of guards)
-      expected.exec(guard.sql.replace("CREATE TRIGGER ", "CREATE TRIGGER journal."));
-    const codeTables = JOURNAL_CODE_TABLES.filter((table) =>
-      actual.some((row) => row.type === "table" && row.name === table.name),
-    );
-    if (codeTables.length && codeTables.length !== JOURNAL_CODE_TABLES.length)
-      throw new Error("inbox_snapshot_schema");
-    for (const table of codeTables)
-      expected.exec(table.sql.replace("CREATE TABLE ", "CREATE TABLE journal."));
-    const codeGuards = JOURNAL_CODE_GUARDS.filter((guard) =>
-      actual.some((row) => row.type === "trigger" && row.name === guard.name),
-    );
-    if (
-      codeGuards.length &&
-      (codeTables.length !== JOURNAL_CODE_TABLES.length ||
-        codeGuards.length !== JOURNAL_CODE_GUARDS.length)
-    )
-      throw new Error("inbox_snapshot_schema");
-    for (const guard of codeGuards)
-      expected.exec(guard.sql.replace("CREATE TRIGGER ", "CREATE TRIGGER journal."));
-    const scrub = actual.some(
-      (row) => row.type === "table" && row.name === JOURNAL_SCRUB_QUARANTINE.name,
-    );
-    if (scrub) expected.exec(JOURNAL_SCRUB_QUARANTINE.sql);
-    const scrubGuards = JOURNAL_SCRUB_GUARDS.filter((guard) =>
-      actual.some((row) => row.type === "trigger" && row.name === guard.name),
-    );
-    if (scrubGuards.length && (!scrub || scrubGuards.length !== JOURNAL_SCRUB_GUARDS.length))
-      throw new Error("inbox_snapshot_schema");
-    for (const guard of scrubGuards)
-      expected.exec(guard.sql.replace("CREATE TRIGGER ", "CREATE TRIGGER journal."));
+    // An image without one of these sets is older than it. Each set's tables
+    // and guards are created in one admitted write, so an image holding any of
+    // them is compared with the whole set: a missing guard fails like a missing
+    // table, and runtime admission never weakens schema validation.
+    for (const [tables, guards] of [
+      [JOURNAL_CONFLICT_TABLES, JOURNAL_CONFLICT_GUARDS],
+      [JOURNAL_CODE_TABLES, JOURNAL_CODE_GUARDS],
+      [[JOURNAL_SCRUB_QUARANTINE], JOURNAL_SCRUB_GUARDS],
+    ] as const)
+      if (
+        tables.some((table) =>
+          actual.some((row) => row.type === "table" && row.name === table.name),
+        )
+      )
+        for (const { sql } of [...tables, ...guards])
+          expected.exec(sql.replace(/^CREATE (TABLE|TRIGGER) (?!journal\.)/, "CREATE $1 journal."));
     if (
       JSON.stringify(actual) !== JSON.stringify(schema(expected, true)) ||
       JSON.stringify(db.query("SELECT filename FROM _migrations ORDER BY filename").all()) !==

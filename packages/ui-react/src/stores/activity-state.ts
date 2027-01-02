@@ -87,6 +87,21 @@ export function createActivityStore(env: StoreEnvironment) {
     inboxOverdue = false;
     if (!disposed) void store.getState().loadInbox();
   }
+  /**
+   * What a non-append scope snapshot evicted, until the next one. The server
+   * spreads a large scope over several frames, so a run absent from the first
+   * may still be named by an `append` continuation: it then returns with the
+   * children this mirror had cached, which an index snapshot does not carry.
+   */
+  const evicted = new Map<
+    string,
+    {
+      spans: MirrorMaps["spans"][string];
+      events: MirrorMaps["events"];
+      highWater?: number;
+      deltaSeq?: number;
+    }
+  >();
   const store = createStore<ActivityState>((set, get) => ({
     supported: false,
     lifecycles: {},
@@ -155,6 +170,19 @@ export function createActivityStore(env: StoreEnvironment) {
           spanRun: { ...s.spanRun },
           payloadSeq: { ...s.payloadSeq },
         };
+        const scoped = msg.view === "session" || msg.view === "index";
+        if (scoped && !msg.append) evicted.clear();
+        for (const runId of scoped && evicted.size > 0 ? Object.keys(msg.highWaterSeq) : []) {
+          const held = evicted.get(runId);
+          if (!held) continue;
+          evicted.delete(runId);
+          maps.spans[runId] = { ...held.spans, ...maps.spans[runId] };
+          for (const spanId of Object.keys(held.spans)) maps.spanRun[spanId] = runId;
+          for (const [spanId, events] of Object.entries(held.events))
+            maps.events[spanId] = (maps.events[spanId] ?? []).reduce(insertEvent, events);
+          if (held.highWater !== undefined) maps.highWater[runId] ??= held.highWater;
+          if (held.deltaSeq !== undefined) maps.deltaSeq[runId] ??= held.deltaSeq;
+        }
         // Staleness guard: a run whose incoming high-water is strictly below
         // what is held (snapshot floor or an applied delta) carries older
         // state than what already applied — skip its spans/events. Equal
@@ -177,15 +205,26 @@ export function createActivityStore(env: StoreEnvironment) {
         }
         // Scope eviction: a fresh session/index snapshot is authoritative for
         // its scope. A held run that still looks live but is absent from the
-        // frame's high-water map is a ghost — the server says it is not
-        // running any more (its REST history remains fetchable).
-        if (!msg.append && (msg.view === "session" || msg.view === "index")) {
+        // snapshot's high-water map is a ghost — the server says it is not
+        // running any more (its REST history remains fetchable). This map may
+        // be the first chunk only, so what it evicts is kept until the next one.
+        if (!msg.append && scoped) {
           for (const [runId, byId] of Object.entries(maps.spans)) {
             if (runId in msg.highWaterSeq) continue;
             const root = rootSpanOf(byId);
             if (!root || root.outcome !== undefined) continue;
             const inScope = msg.view === "index" || root.sessionId === msg.sessionId;
-            if (inScope) evictRun(maps, runId);
+            if (!inScope) continue;
+            const events: MirrorMaps["events"] = {};
+            for (const spanId of Object.keys(byId))
+              if (maps.events[spanId]) events[spanId] = maps.events[spanId];
+            evicted.set(runId, {
+              spans: byId,
+              events,
+              highWater: maps.highWater[runId],
+              deltaSeq: maps.deltaSeq[runId],
+            });
+            evictRun(maps, runId);
           }
         }
         pruneTerminalRuns(maps);
@@ -265,6 +304,7 @@ export function createActivityStore(env: StoreEnvironment) {
 
     clear: () => {
       generation++;
+      evicted.clear();
       loadedHistorySessions.clear();
       payloadReads.clear();
       set({
@@ -471,6 +511,7 @@ export function createActivityStore(env: StoreEnvironment) {
     loadSpanPayloads,
     dispose() {
       disposed = true;
+      evicted.clear();
       stopInboxPolling();
       loadedHistorySessions.clear();
       payloadReads.clear();

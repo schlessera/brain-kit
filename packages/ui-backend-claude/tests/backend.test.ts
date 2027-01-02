@@ -71,7 +71,8 @@ for (const observed of [false, true]) {
     "throwing-name",
   ] as const) {
     test(`malformed MCP diagnostics (${malformed}, observer=${observed}) never fail a usable Claude stream`, async () => {
-      const missing: string[] = [];
+      const missing: string[] = [],
+        omitted: number[] = [];
       let diagnosticReads = 0;
       const backend = createClaudeBackend({
         brainPath: "/tmp/odyssey",
@@ -129,8 +130,9 @@ for (const observed of [false, true]) {
             ? {
                 startupTiming: {
                   start: () => () => {},
-                  missing: (name) => {
+                  missing: (name, count) => {
                     missing.push(name);
+                    if (count !== undefined) omitted.push(count);
                   },
                   worker() {},
                   received() {},
@@ -147,6 +149,10 @@ for (const observed of [false, true]) {
       if (observed)
         expect(missing, "MCP_DIAGNOSTIC_OMISSIONS_ARE_EXPLICIT").toContain(
           "mcp_connect:additional_servers_omitted",
+        );
+      if (observed)
+        expect(omitted, "ONLY_A_LISTED_SERVER_COUNTS_AS_OMITTED").toEqual(
+          malformed.endsWith("-entry") || malformed === "throwing-name" ? [1] : [],
         );
       expect(diagnosticReads, "NO_OBSERVER_DOES_NOT_READ_MCP_DIAGNOSTICS").toBe(observed ? 1 : 0);
     });

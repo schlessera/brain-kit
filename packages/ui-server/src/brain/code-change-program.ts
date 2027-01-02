@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
     # returned non-thin pack includes every reachable endpoint object.
     env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.path.join(source, "objects")
     def git(*values, data=None): return command(args + list(values), data)
+    known = request.get("known_commit")
+    if known is not None and (len(oid(known)) != len(commit) or subprocess.run(["/usr/bin/git", "--no-replace-objects", "--git-dir=" + repository, "cat-file", "-e", known + "^{commit}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env).returncode):
+        # Another repository stands at this path now. Its receipt starts from
+        # its own HEAD, and the endpoint before it belongs to the old one.
+        while sys.stdin.buffer.read(64 * 1024): pass
+        for key in ["tree_before", "pack_stream", "pack_hash"]: request.pop(key, None)
     if request.get("pack_stream"):
         # The worker owns this private temporary copy. Only stdin crosses the
         # UID boundary; the journal's 0600 objects are never worker mounts.
@@ -72,7 +78,14 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
         with open(os.path.join(repository, "info/exclude"), "wb") as target: target.write(exclude)
     except FileNotFoundError: pass
     source_index = os.path.join(scratch, "source-index")
-    with open(source_index, "wb") as target: target.write(bounded(os.path.join(source, "index"), 64 * 1024 * 1024))
+    index = bounded(os.path.join(source, "index"), 64 * 1024 * 1024)
+    with open(source_index, "wb") as target: target.write(index)
+    # A split index names the shared file with the rest of its entries by raw
+    # checksum. Git looks for that file in the working Git directory.
+    for name in os.listdir(source):
+        shared = re.fullmatch(r"sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})", name)
+        if shared and bytes.fromhex(shared.group(1)) in index:
+            with open(os.path.join(repository, name), "wb") as target: target.write(bounded(os.path.join(source, name), 64 * 1024 * 1024))
     index_env = dict(env, GIT_INDEX_FILE=source_index)
     current_tracked = set(command(args + ["ls-files", "--cached", "-z"], local_env=index_env).split(b"\0")) - {b""}
     tracked = set(git("ls-tree", "-r", "--name-only", "-z", tree_head).split(b"\0")) - {b""}
@@ -84,7 +97,26 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
         with open(os.path.join(repository, "info/attributes"), "wb") as target: target.write(bounded(os.path.join(source, "info/attributes")))
     except FileNotFoundError: pass
     candidates = set(git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
-    candidates |= tracked
+    # An indexed file is tracked whatever the ignore rules say about its path.
+    candidates |= tracked | current_tracked
+    if request.get("operation") == "revert":
+        # What a restore would write over or remove counts even where ignore
+        # rules hide it, so it conflicts with the receipt instead of being lost.
+        kept = set(git("ls-tree", "-r", "--name-only", "-z", tree_before).split(b"\0")) - {b""}
+        candidates |= set(git("ls-tree", "-r", "--name-only", "-z", oid(request["expected_tree"])).split(b"\0")) - {b""}
+        for raw in kept:
+            parts = raw.split(b"/")
+            for count in range(1, len(parts) + 1):
+                at = b"/".join(parts[:count])
+                try: mode = os.lstat(os.path.join(os.fsencode(root), at)).st_mode
+                except (FileNotFoundError, NotADirectoryError): break
+                if not stat.S_ISDIR(mode):
+                    candidates.add(at); break
+            else:
+                # A directory where a file returns: everything in it is in the way.
+                for folder, names, files in os.walk(os.path.join(os.fsencode(root), raw)):
+                    for name in files + [n for n in names if os.path.islink(os.path.join(folder, n))]:
+                        candidates.add(os.path.relpath(os.path.join(folder, name), os.fsencode(root)))
     attributes = git("check-attr", "-z", "--stdin", "filter", "working-tree-encoding", data=b"\0".join(sorted(candidates)) + b"\0").split(b"\0")
     for i in range(2, len(attributes) - 1, 3):
         if attributes[i] not in [b"unspecified", b"unset"]: fail("Filter and encoding receipts are unsupported")
@@ -125,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
             finally: os.close(fd)
             mode = "100755" if info.st_mode & 0o111 else "100644"
         else: fail("Unsupported checkout entry")
-        inventory.append({"path": path, "bytes": len(data)})
+        inventory.append({"path": path, "bytes": len(data), "tracked": raw in tracked or raw in current_tracked})
         total += len(data)
         if total > maximum: fail("Checkout receipt exceeds byte bound")
         # Git's loose-object encoding avoids one process per tracked file. The
@@ -161,11 +193,20 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
     receipt = {"head_before": request.get("head_before", {"commit": commit, "ref": ref}), "head_after": {"commit": commit, "ref": ref}, "tree_before": tree_before, "tree_after": tree_after, "paths": paths, "bytes": changed_bytes, "untracked": sum(1 for p in paths if p["untracked"]), "ignore_changed": any(p["path"].split("/")[-1] == ".gitignore" for p in paths), "pack": base64.b64encode(pack).decode(), "inventory": inventory}
     if request.get("operation") == "revert":
         receipt.pop("pack"); receipt.pop("inventory")
+        def bounded_paths(paths):
+            # The whole answer must fit the host's output limit, whatever the
+            # checkout holds: an answer that does not arrive reads as unknown.
+            shown, size = [], 0
+            for item in paths[:1000]:
+                size += len(json.dumps(item)) + 2
+                if size > 256 * 1024: break
+                shown.append(item)
+            return {"paths": shown} if len(shown) == len(paths) else {"paths": shown, "paths_total": len(paths), "paths_truncated": True}
         if tree_after != oid(request["expected_tree"]):
             current_diff = git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", tree_before, tree_after, "--")
             try: current_preview = {"inline": True, "diff": current_diff.decode("utf8", "strict")} if len(current_diff) <= 256 * 1024 else {"inline": False, "reason": "size"}
             except UnicodeDecodeError: current_preview = {"inline": False, "reason": "binary"}
-            print(json.dumps({"status": "conflict", "current": receipt, "expected": request["expected_tree"], "currentPreview": current_preview}))
+            print(json.dumps({"status": "conflict", "current": {**receipt, **bounded_paths(paths)}, "expected": request["expected_tree"], "currentPreview": current_preview}))
             sys.exit(0)
         desired = {}
         for line in git("ls-tree", "-r", "-z", tree_before).split(b"\0"):
@@ -232,7 +273,36 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
                     except FileNotFoundError: pass
                 os.fsync(parent)
             finally: os.close(parent)
-        print(json.dumps({"status": "restored", "tree_before": tree_before, "tree_after": tree_after}))
+        # Compare what stands here now with tree_before. The restored ignore
+        # rules decide, so a file the turn's own rules hid shows as left behind.
+        listed = set(git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
+        residual = []
+        for raw in sorted(listed | tracked | current_tracked | {path.encode("utf8") for path in desired}):
+            path = raw.decode("utf8", "replace")
+            wanted = desired.get(path)
+            # Git lists a nested repository as one directory and never enters it.
+            if raw.endswith(b"/"):
+                residual.append({"path": path, "kind": "added"}); continue
+            try: parent, name = parent_fd(os.fsdecode(raw))
+            except OSError: info = None
+            else:
+                try:
+                    info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode): info = None
+                    elif wanted:
+                        if stat.S_ISLNK(info.st_mode): found, data = b"120000", os.fsencode(os.readlink(name, dir_fd=parent))
+                        elif stat.S_ISREG(info.st_mode) and info.st_size <= maximum:
+                            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                            with os.fdopen(fd, "rb") as file: found, data = b"100755" if info.st_mode & 0o111 else b"100644", file.read(maximum + 1)
+                        else: found, data = None, b""
+                        encoded = b"blob " + str(len(data)).encode() + b"\0" + data
+                        blob = (hashlib.sha256(encoded) if len(commit) == 64 else hashlib.sha1(encoded)).hexdigest()
+                        if (found, blob) != wanted: residual.append({"path": path, "kind": "modified"})
+                except FileNotFoundError: info = None
+                finally: os.close(parent)
+            if info is None and wanted: residual.append({"path": path, "kind": "deleted"})
+            if info is not None and not wanted: residual.append({"path": path, "kind": "added"})
+        print(json.dumps({"status": "restored", "tree_before": tree_before, "tree_after": tree_after, **({"residual": bounded_paths(residual)} if residual else {})}))
     else: print(json.dumps(receipt))
 `;
 

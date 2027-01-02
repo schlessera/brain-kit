@@ -17,6 +17,7 @@ import type {
 } from "../../stores/chat-store.js";
 import { awaitsDecision, useChatStore } from "../../stores/chat-store.js";
 import { ToolCallTimelineCellView } from "./tool-call-timeline-view.js";
+import { PhaseRow } from "./turn-phase.js";
 import { TurnStatus } from "./turn-status.js";
 import { MarkdownContentView } from "./markdown-content-view.js";
 import { linkifyPaths } from "./brain-markdown-links.js";
@@ -30,6 +31,7 @@ import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { ZoomableImage } from "../images/zoomable-image.js";
 import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcript-turn.js";
+import { ReadOnlyOffer } from "./read-only-offer.js";
 import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
@@ -153,6 +155,10 @@ export interface MessageBubbleProps {
   ) => void;
   closing?: boolean;
   latestTurn?: boolean;
+  /** Shows what the host is doing after this row's content (#4311). */
+  phaseRow?: boolean;
+  /** The latest turn's first tool that failed as read-only: the offer goes under it (#4296). */
+  refusedWrite?: ToolCall;
   skipEntrance?: boolean;
   /** Optional hoisted chat-level session id to skip redundant per-row store hooks. */
   sessionId?: string | null;
@@ -174,7 +180,9 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   onAskUserFormSubmit,
   closing = false,
   latestTurn = closing,
+  phaseRow = latestTurn,
   revealStep,
+  refusedWrite,
   skipEntrance = false,
   anchor,
   journalVisible = true,
@@ -273,6 +281,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
       ) : (
         <AssistantContent
           revealStep={revealStep}
+          refusedWrite={refusedWrite}
           message={message}
           arrival={arrival}
           onToolApproval={onToolApproval}
@@ -284,6 +293,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
           onAskUserFormSubmit={onAskUserFormSubmit}
           closing={closing}
           latestTurn={latestTurn}
+          phaseRow={phaseRow}
           slots={slots}
         />
       )}
@@ -491,6 +501,7 @@ function blocksFor(message: ChatMessage, blockIndex: number, source = message.bl
 
 function AssistantContent({
   revealStep,
+  refusedWrite,
   message,
   arrival,
   onToolApproval,
@@ -502,6 +513,7 @@ function AssistantContent({
   onAskUserFormSubmit,
   closing,
   latestTurn,
+  phaseRow,
   slots,
 }: {
   message: ChatMessage;
@@ -527,8 +539,10 @@ function AssistantContent({
   ) => void;
   closing: boolean;
   latestTurn: boolean;
+  phaseRow: boolean;
   slots: ChatSlots;
   revealStep?: ToolCall;
+  refusedWrite?: ToolCall;
 }) {
   const { BlockCard, DeliveredExchange, StatsAnswer } = slots;
   const semanticMessage = arrival?.source ?? message;
@@ -603,7 +617,7 @@ function AssistantContent({
                 return next;
               });
             const collapsed = !group.keys.some((key) => expandedTools.has(key));
-            return group.keys.map((key, toolIndex) => (
+            const steps = group.keys.map((key, toolIndex) => (
               <ToolCallTimelineCellView
                 key={key}
                 toolCalls={group.toolCalls}
@@ -617,6 +631,9 @@ function AssistantContent({
                 slots={slots}
               />
             ));
+            return refusedWrite && group.toolCalls.includes(refusedWrite)
+              ? [...steps, <ReadOnlyOffer key={`read-only:${refusedWrite.id}`} />]
+              : steps;
           }
           case "block":
             return (
@@ -688,6 +705,8 @@ function AssistantContent({
         ) : groups.length === 0 && unmatchedExchanges.length === 0 ? (
           <TurnStatus message={message} mode="thinking" />
         ) : null)}
+
+      {phaseRow && groups.length > 0 ? <PhaseRow message={message} /> : null}
 
       {closing && <AnswerSuggestions message={semanticMessage} />}
     </div>

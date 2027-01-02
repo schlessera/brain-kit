@@ -20,6 +20,15 @@ It applies Keep a permanent copy and undoes it, and holds the server, the CLI
 and `brain sync` to one count. The fixture records the command and its exit
 code in `native-fixture.json`.
 
+The identity cell (`bun scripts/prove-worker-identity.ts`) serves the same
+manager to a separate worker UID (`identity-manager.native.ts`). Its
+`provider-mask.native.ts` case (#4353) runs strict workers with writable
+`workspaces/` under a mask over an absent provider folder. The manager's own
+stage inspection must name the mount point bubblewrap created on the overlay,
+and the publication to the Btrfs brain must leave the folder absent, publish a
+permitted sibling and publish nothing written beside a renamed masked parent.
+Its receipt is the `nativeProviderMask` line in `native-identity-child.stdout`.
+
 `--apply-timing` adds one strict conversation after the cancellation checks
 (#2835), once the earlier turns' index refresh has finished. Claude calls its
 turn's `brain-ui` MCP `write_file` handler 20 times and `edit_file` 20 times,
@@ -69,7 +78,11 @@ default qualification.
 content-addressed journal objects before the app starts. Defaults:
 `--workspace-entries=80000 --dependency-entries=19000 --journal-objects=30000
 --checkouts=40`. Workspace leaves are spread across the named checkouts and
-nested `node_modules`, with `.git` directories and `.gitignore` files. Counts
+nested `node_modules`, with `.git` directories and `.gitignore` files.
+`--journal-objects` accepts at most 199000: startup refuses more than 200000
+entries of private state (`STATE_ALIAS_ENTRY_LIMIT`,
+`packages/ui-server/src/brain/operational-state.ts`), and the turns of the run
+add their own. A larger value is refused before anything is seeded. Counts
 are generated entries, separate from the pre-existing CLI/notes fixture.
 The `tree` artifact section records these counts, five warm turns' per-step
 medians, observer bootstrap time, `workspaceMode` and each warm sample's

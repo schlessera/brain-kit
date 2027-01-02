@@ -56,6 +56,14 @@ test("large observation fixture validates parameter sizes and leaves default Doc
     ["--observation-timing", "--tree=large", "--journal-objects=-1"],
   ])
     expect(() => observationTreeOptions(bad)).toThrow();
+  const journal = (count: number) =>
+    observationTreeOptions(["--observation-timing", "--tree=large", `--journal-objects=${count}`]);
+  expect(journal(199_000), "THE_LARGEST_STARTABLE_JOURNAL_IS_ACCEPTED").toMatchObject({
+    journalObjects: 199_000,
+  });
+  expect(() => journal(199_001), "A_JOURNAL_STARTUP_REFUSES_IS_NOT_SEEDED").toThrow(
+    "at most 199000: the host refuses to start above 200000 private state entries",
+  );
   const base = nativeHostDockerArgs(
     "/repo",
     "/proof/run",

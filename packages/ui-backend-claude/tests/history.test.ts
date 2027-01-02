@@ -16,7 +16,10 @@ import {
 import { installTestHome } from "../../../scripts/test-home.js";
 import { buildSessionHistory, createHistory } from "../src/history";
 import { StreamAdapter } from "../src/stream-adapter";
-import { claudePromptContext } from "../src/prompt-context.js";
+import {
+  claudePromptContext,
+  claudePromptContextProvenanceLocation,
+} from "../src/prompt-context.js";
 
 const brain = mkdtempSync(join(tmpdir(), "claude-history-context-"));
 afterAll(() => rmSync(brain, { recursive: true, force: true }));
@@ -556,3 +559,38 @@ test("a history read opens the prompt-context file once, whatever the number of 
     home.dispose();
   }
 });
+
+for (const marker of ["invalid", ""])
+  test(`a damaged provenance marker (${JSON.stringify(marker)}) never hides the session's messages (#4376)`, async () => {
+    const home = installTestHome(),
+      ithaca = mkdtempSync(join(tmpdir(), "claude-history-marker-"));
+    try {
+      const session = crypto.randomUUID(),
+        store = claudePromptContext(ithaca, session);
+      store.retainAppend("Odysseus keeps the log.");
+      const sent = store.prepare("Which way to Ithaca?", { device: "tablet" });
+      store.acknowledge(sent.id);
+      const provenance = claudePromptContextProvenanceLocation(ithaca, session),
+        path = join(provenance.dir, provenance.name);
+      fs.writeFileSync(path, marker);
+      const history = createHistory({
+        brainPath: ithaca,
+        getSessionMessagesFn: (async () => [
+          { ...entry("user", [{ type: "text", text: sent.text }]), uuid: sent.id },
+          entry("assistant", [{ type: "text", text: "Sail west." }]),
+        ]) as unknown as typeof sdkGetSessionMessages,
+      });
+      expect(
+        (await history.getHistory(session)).map((message) => message.content),
+        "HISTORY_READS_WITHOUT_THE_MARKER",
+      ).toEqual(["Which way to Ithaca?", "Sail west."]);
+      expect(fs.readFileSync(path, "utf8"), "HISTORY_LEAVES_THE_MARKER").toBe(marker);
+      expect(
+        () => claudePromptContext(ithaca, session, undefined, true),
+        "RESUME_STILL_REFUSES",
+      ).toThrow("Invalid Claude prompt-context provenance");
+    } finally {
+      rmSync(ithaca, { recursive: true, force: true });
+      home.dispose();
+    }
+  });

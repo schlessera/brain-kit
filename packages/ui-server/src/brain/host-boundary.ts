@@ -1631,6 +1631,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                     ...(execution.signal ? { signal: execution.signal } : {}),
                     ...(execution.timeoutMs ? { timeoutMs: execution.timeoutMs } : {}),
                     ...(execution.outputBytes ? { outputBytes: execution.outputBytes } : {}),
+                    ...(routine ? { reportStdoutReadFailure: true } : {}),
                   },
                   () => {
                     execution.assertAuthorized?.();
@@ -1638,7 +1639,10 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                   },
                 );
                 const report = routine
-                  ? maintenanceResult(result.exitCode, result.stdout, routine.human)
+                  ? maintenanceResult(result.exitCode, result.stdout, routine.human, {
+                      complete: true,
+                      failed: result.stdoutReadFailed === true,
+                    })
                   : undefined;
                 const reason = result.killed
                   ? "maintenance_interrupted"

@@ -489,7 +489,10 @@ export async function runJob(
     if (exitCode !== 0) {
       const cause = proc.signalCode ? `killed by ${proc.signalCode}` : `exit code ${exitCode}`;
       const trimmedTail = stderrTail.trim();
-      errorMessage = trimmedTail ? `${cause}; stderr tail: ${trimmedTail}` : cause;
+      // An unusable report's cause, set above, stays beside the exit's (#4379).
+      errorMessage = [errorMessage, cause, trimmedTail && `stderr tail: ${trimmedTail}`]
+        .filter(Boolean)
+        .join("; ");
       if (inWorker && readOnlyWithoutBoundary(stderrTail)) {
         writeLine(stderr, `[cron-run] ${options.jobName}: ${READ_ONLY_BOUNDARY_HINT}`);
         outputTail = appendTail(

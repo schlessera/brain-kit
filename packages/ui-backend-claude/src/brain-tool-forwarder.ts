@@ -5,7 +5,18 @@ import type { ZodRawShape } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { CallToolResultSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolResultSchema,
+  type CallToolResult,
+  type JSONRPCMessage,
+} from "@modelcontextprotocol/sdk/types.js";
+import { toObservedShapeJsonSchema } from "./ask-user-tool.js";
+import {
+  listedSchema,
+  moduleToolInventory,
+  type BrainBridgeInventory,
+  type ModuleToolDefinition,
+} from "./brain-module-tools.js";
 import { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
 import {
   brainReadDefinitions,
@@ -43,6 +54,9 @@ export const BRAIN_TOOL_EXIT_WAIT_MS = 5_000;
  * that misses it selects the unchanged stdio path (#4325 F3).
  */
 export const BRAIN_INVENTORY_TIMEOUT_MS = 8_000;
+
+/** The longest timer the MCP client can hold: no forwarding bound of its own. */
+const UNBOUNDED_REQUEST_MS = 2_147_483_647;
 
 const signalled = new WeakSet<object>();
 /**
@@ -129,6 +143,24 @@ export function brainWorkerTransport(
   return transport;
 }
 
+/**
+ * What a new bridged session is told about its brain tools (#4416): the stdio
+ * server's guidance (`serverInstructions`, `packages/core/src/mcp-server.ts`)
+ * for the read tools the bridge serves. Fixed text: building it reads no brain
+ * file or config, so it names no owner. A session keeps the text it was created
+ * with, so an edit here reaches new sessions only.
+ */
+export const BRAIN_BRIDGE_INSTRUCTIONS =
+  "This brain is the source of truth for facts about the person it belongs to: identity, current focus, " +
+  "projects, notes and their history. Check it before answering from memory, and prefer " +
+  "these tools to grepping its files. Use brain_search to find documents on a topic and " +
+  "brain_context for a briefing on one within a token budget. For an exact or regex match, " +
+  "use brain_search with mode grep: it searches canonical brain data only, while native grep " +
+  "over the brain also reaches workspaces, whose content needs review. Use brain_read to read one " +
+  "document, brain_read_many to read several, brain_list to list documents by type, tag or status, " +
+  "and brain_graph to follow wiki-links. Never edit brain.db: it is a disposable index " +
+  "rebuilt from the markdown files.";
+
 /** Register immediately; start with backend invocation and await readiness only on a call. */
 export function createBrainToolForwarder(
   start: (signal: AbortSignal) => Promise<{
@@ -139,6 +171,10 @@ export function createBrainToolForwarder(
   signal: AbortSignal,
   report: (error: unknown) => void,
   timeoutMs = BRAIN_TOOL_TIMEOUT_MS,
+  /** The session's module tools, listed after core's as the brain's server lists them (#4381). */
+  moduleTools: readonly ModuleToolDefinition[] = [],
+  /** The session's retained instructions; a session created without them has none (#4416). */
+  instructions?: string,
 ) {
   const observe = (error: unknown) => {
     try {
@@ -189,55 +225,93 @@ export function createBrainToolForwarder(
     name: "brain",
     version: String(BRAIN_READ_DEFINITION_VERSION),
     tools: [],
+    ...(instructions === undefined ? {} : { instructions }),
   });
-  for (const [name, definition] of Object.entries(definitions)) {
-    server.instance.registerTool<ZodRawShape, ZodRawShape>(
-      name,
-      definition,
-      async (params, extra) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const callSignal = AbortSignal.any([ownedSignal, extra.signal]);
-        try {
-          await Promise.race([
-            startNow(),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("brain_tool_timeout")), timeoutMs);
-            }),
-          ]);
-          clearTimeout(timer);
-          if (failed) throw failed;
-          callSignal.throwIfAborted();
-          return await client.request(
-            { method: "tools/call", params: { name, arguments: params } },
-            CallToolResultSchema,
-            { timeout: timeoutMs, signal: callSignal },
-          );
-        } catch (error) {
-          observe(error);
-          const timeout =
-            (error as { code?: number })?.code === -32001 ||
-            (error as Error)?.message === "brain_tool_timeout";
-          const refusal = privateStateRefusalOf(error);
-          return {
-            isError: true,
-            content: [
-              {
-                type: "text" as const,
-                text: refusal
-                  ? `${refusal.reason}: the sandboxed brain server was refused because host private state is reachable in its sandbox. The next call checks again. Other tools remain available.`
-                  : `${timeout ? "brain_tool_timeout" : "brain_tool_unavailable"}: the sandboxed brain server could not complete this call. Other tools remain available.`,
-              },
-            ],
-          };
-        } finally {
-          clearTimeout(timer);
-        }
-      },
+  const forward = async (
+    name: string,
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+    requestTimeoutMs: number,
+  ): Promise<CallToolResult> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const callSignal = AbortSignal.any([ownedSignal, signal]);
+    try {
+      await Promise.race([
+        startNow(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("brain_tool_timeout")), timeoutMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (failed) throw failed;
+      callSignal.throwIfAborted();
+      return await client.request(
+        { method: "tools/call", params: { name, arguments: params } },
+        CallToolResultSchema,
+        { timeout: requestTimeoutMs, signal: callSignal },
+      );
+    } catch (error) {
+      observe(error);
+      const timeout =
+        (error as { code?: number })?.code === -32001 ||
+        (error as Error)?.message === "brain_tool_timeout";
+      const refusal = privateStateRefusalOf(error);
+      return {
+        isError: true,
+        content: [
+          {
+            type: "text" as const,
+            text: refusal
+              ? `${refusal.reason}: the sandboxed brain server was refused because host private state is reachable in its sandbox. The next call checks again. Other tools remain available.`
+              : `${timeout ? "brain_tool_timeout" : "brain_tool_unavailable"}: the sandboxed brain server could not complete this call. Other tools remain available.`,
+          },
+        ],
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  for (const [name, definition] of Object.entries(definitions))
+    server.instance.registerTool<ZodRawShape, ZodRawShape>(name, definition, (params, extra) =>
+      forward(name, params, extra.signal, timeoutMs),
     );
-  }
+  for (const tool of moduleTools)
+    server.instance.registerTool(
+      tool.name,
+      {
+        ...(tool.title === undefined ? {} : { title: tool.title }),
+        description: tool.description,
+        inputSchema: listedSchema(tool.inputSchema),
+        outputSchema: listedSchema(tool.outputSchema),
+        annotations: tool.annotations,
+        // In the first request, as the stdio entry's definitions are once discovered.
+        _meta: { "anthropic/alwaysLoad": true },
+      },
+      // A module's operation may run long: the runtime and the turn bound it, as over stdio.
+      (params, extra) =>
+        forward(tool.name, params as Record<string, unknown>, extra.signal, UNBOUNDED_REQUEST_MS),
+    );
   let closing: Promise<void> | undefined;
   return {
     server,
+    /** What this server gives the model, in listed order, for the prompt-prefix digest only (#4417). */
+    assembled: () => ({
+      instructions,
+      tools: [
+        ...Object.entries(definitions).map(([name, definition]) => ({
+          name,
+          description: definition.description,
+          schema: toObservedShapeJsonSchema(definition.inputSchema),
+          alwaysLoad: "_meta" in definition,
+        })),
+        ...moduleTools.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          schema: inputSchema,
+          alwaysLoad: true,
+        })),
+      ],
+    }),
     start: startOwned,
     /** The forwarding worker's limit hits, so a forwarded read reports them as a stdio descendant did (#4325 F27). */
     limitReports: (): WorkerLimitReport[] =>
@@ -565,14 +639,14 @@ export function bridgeBrainVersion(): string {
 }
 
 /**
- * #4381: without a static module inventory, select the unchanged stdio path.
- * Resolve configuration only in a sandbox, once before a new session's roster
+ * A module tool list the helper cannot define completely selects the unchanged
+ * stdio path (#4381). Resolve configuration only in a sandbox, once before a new session's roster
  * is retained. Never infer that an unknown or failed inventory is core-only.
  */
 async function readBrainBridgeInventory(
   input: BrainToolWorkerInput,
   signal: AbortSignal,
-): Promise<"core-only" | "module-tools" | "unavailable"> {
+): Promise<BrainBridgeInventory> {
   const controller = new AbortController();
   const ownedSignal = AbortSignal.any([signal, controller.signal]);
   let resource: Awaited<ReturnType<ReturnType<typeof startBrainToolWorker>>> | undefined;
@@ -642,12 +716,13 @@ async function readBrainBridgeInventory(
       return "unavailable";
     // Only active modules' tools are served by the brain's MCP server; a
     // dormant module's declarations do not count (#4894 round 7 F5).
-    return result.enabled.some(
-      (module: { tools: string[]; state?: unknown }) =>
-        module.state !== "dormant" && module.tools.length > 0,
-    )
-      ? "module-tools"
-      : "core-only";
+    const names = result.enabled.flatMap((module: { tools: string[]; state?: unknown }) =>
+      module.state === "dormant" ? [] : module.tools,
+    );
+    const otherServers = result.otherServers === true ? { otherServers: true as const } : undefined;
+    const inventory = names.length > 0 ? moduleToolInventory(names, result.definitions) : undefined;
+    if (inventory === undefined) return otherServers ?? "core-only";
+    return typeof inventory === "object" ? { ...inventory, ...otherServers } : inventory;
   } catch (error) {
     // A launch refused for private state is the turn's typed refusal, never a stdio fallback (#4973 r4 F48).
     if (privateStateRefusalOf(error)) throw error;

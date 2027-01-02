@@ -1,7 +1,12 @@
 import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
-import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
+import type { BrainBridgeInventory } from "./brain-module-tools.js";
+import {
+  BRAIN_BRIDGE_INSTRUCTIONS,
+  createBrainToolForwarder,
+  startBrainToolWorker,
+} from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
 import {
   workerProviderCredentials,
@@ -315,7 +320,7 @@ export function bridgedToolSearch(
 
 interface ClaudeSdkTurnOptions {
   /** Host-only resolved inventory; an absent or failed proof keeps project stdio. */
-  brainBridgeInventory?: "core-only" | "module-tools" | "unavailable";
+  brainBridgeInventory?: BrainBridgeInventory;
   identity?: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   /** Private single-turn handoff held strictly for launch-failure invalidation/re-probe (#4398). */
   hostQualification?: import("@schlessera/brain-host-runtime").WorkerHostQualificationHandoff;
@@ -898,9 +903,16 @@ export function assemblePromptContext(
         // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
         // released, so a turn its settings gate refuses persists nothing, and replay strips it by ownership.
         // Oldest first, each under its own key, so a newer earlier note never replaces an undelivered one.
-        for (const [index, earlier] of (req.hostNote?.earlier ?? []).entries())
-          context.queueNote(`${EARLIER_TURN_FACT}${index + 1}`, earlier.text, earlier.id);
-        if (req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
+        const queue = [
+          ...(req.hostNote?.earlier ?? []).map(({ id, text }, index) => ({
+            key: `${EARLIER_TURN_FACT}${index + 1}`,
+            id,
+            text,
+          })),
+          ...(req.hostNote
+            ? [{ key: PREVIOUS_TURN_FACT, id: req.hostNote.id, text: req.hostNote.text }]
+            : []),
+        ];
         return context.prepare(
           req.prompt,
           {
@@ -953,7 +965,7 @@ export function assemblePromptContext(
             ...(req.budgetContext ? { budget: req.budgetContext } : {}),
           },
           // When it was sent, only when that is news (#5713). A changed sandbox note carries only its changed lines (#6506).
-          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT] },
+          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT], queue },
         );
       }
     : undefined;
@@ -986,15 +998,27 @@ function assembleClaudeSdkTurn(
       ? NATIVE_WRITE_TOOLS
       : []),
   ];
+  const inventory = options.brainBridgeInventory;
+  const bridged = typeof inventory === "object" ? inventory : undefined,
+    moduleTools = bridged?.moduleTools;
   const bridgeEligible =
-    hosted && options.brainBridgeInventory === "core-only" && turnTempLimits.allowanceBytes >= 8192;
+    hosted &&
+    (inventory === "core-only" || bridged !== undefined) &&
+    turnTempLimits.allowanceBytes >= 8192;
   if (hosted && req.sessionId === undefined && !bridgeEligible) {
-    // #4381 supplies the future static module inventory. Until then retain the
-    // original stdio server; this owner diagnostic never enters model inputs.
+    // The original stdio server stays; this owner diagnostic never enters model inputs.
+    const reason =
+      inventory === "core-only" || bridged
+        ? "temp_allowance"
+        : inventory === "module-tools"
+          ? "module_tools"
+          : inventory === "module-writes"
+            ? "module_writes"
+            : "inventory_unavailable";
     try {
       log(
         "warn",
-        `brain_bridge_fallback_${options.brainBridgeInventory === "module-tools" ? "module_tools" : options.brainBridgeInventory === "core-only" ? "temp_allowance" : "inventory_unavailable"}: keeping the project brain stdio entry and tool search off.`,
+        `brain_bridge_fallback_${reason}: keeping the project brain stdio entry and tool search off.`,
       );
     } catch {
       /* Owner diagnostics never change the selected execution path. */
@@ -1013,9 +1037,14 @@ function assembleClaudeSdkTurn(
         [...mandatory, ...(hosted ? HOST_UNUSED_BUILTINS : [])],
         mandatory,
         undefined,
-        bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
+        // Another project MCP server's late tools break the discovery rule (#4415).
+        bridgeEligible && !bridged?.otherServers
+          ? bridgedToolSearch(options.hostInference, inheritedEnv)
+          : "false",
         bridgeEligible ? 1 : undefined,
         hosted,
+        bridgeEligible ? moduleTools : undefined,
+        bridgeEligible ? BRAIN_BRIDGE_INSTRUCTIONS : undefined,
       );
       if (retained.toolSearch === "true") {
         // Only the relay qualifies the route tool search needs; a direct turn's
@@ -1215,6 +1244,9 @@ function assembleClaudeSdkTurn(
           }),
           abortController.signal,
           (error) => log("warn", `Sandboxed brain tool forwarding: ${String(error)}`),
+          undefined,
+          retained.brainModuleTools,
+          retained.brainInstructions,
         )
       : undefined;
   // An explicit SDK entry overrides the project's brain stdio entry. Other
@@ -1298,7 +1330,14 @@ function assembleClaudeSdkTurn(
         ...BUNDLED_SKILLS_AND_WORKFLOWS_OFF,
       },
     };
-  if (!req.autonomous) reportPromptPrefix(req, sdkOptions, assembledTools);
+  if (!req.autonomous)
+    reportPromptPrefix(
+      req,
+      sdkOptions,
+      assembledTools,
+      // A session from before the bridge had instructions keeps the digest it reported.
+      retained?.brainInstructions === undefined ? undefined : brainTools?.assembled,
+    );
 
   // The selected relay origin makes the CLI coalesce custom system blocks.
   // Keep all per-item context in the user message, after the marked prefix.
@@ -1593,6 +1632,7 @@ function reportPromptPrefix(
   req: StartTurnRequest,
   sdkOptions: Options,
   assembledTools: unknown[] | undefined,
+  brainBridge: (() => unknown) | undefined,
 ): void {
   try {
     req.bridge.activity?.({
@@ -1608,6 +1648,7 @@ function reportPromptPrefix(
                 builtinSelection: sdkOptions.tools ?? "runtime_default",
                 disallowed: sdkOptions.disallowedTools,
                 bridge: assembledTools,
+                ...(brainBridge === undefined ? {} : { brain: brainBridge() }),
               },
         system: sdkOptions.systemPrompt,
         model: sdkOptions.model,

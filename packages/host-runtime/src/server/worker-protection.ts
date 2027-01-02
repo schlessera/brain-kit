@@ -127,6 +127,8 @@ export function resolveWorkerProtection(
   const paths: ProtectedWorkerPath[] = [];
   const ancestors = new Set<string>();
   const appeared = new Set(options.appeared ?? []);
+  /** Directories admission creates and a status read only names. */
+  const createdAtAdmission = new Set<string>();
   let root: number | undefined;
   try {
     root = openDirectory(brain);
@@ -172,6 +174,9 @@ export function resolveWorkerProtection(
             if (options.readOnlyRoots?.some((area) => isWithin(area, ancestor)))
               throw new Error(`${ancestor} is read-only; cannot create a protected-path ancestor`);
             if (options.prepare === false) {
+              for (let depth = i + 1; depth < segments.length; depth++)
+                createdAtAdmission.add(segments.slice(0, depth).join("/"));
+              if (DIRECTORIES.has(rel)) createdAtAdmission.add(rel);
               paths.push({
                 rel,
                 mode: "absent",
@@ -189,9 +194,12 @@ export function resolveWorkerProtection(
         }
         const path = at(fd, segments.at(-1)!);
         let info = lstatSync(path, { throwIfNoEntry: false });
-        if (!info && DIRECTORIES.has(rel) && options.prepare !== false) {
-          mkdirSync(path, { mode: 0o755 });
-          info = lstatSync(path);
+        if (!info && DIRECTORIES.has(rel)) {
+          if (options.prepare === false) createdAtAdmission.add(rel);
+          else {
+            mkdirSync(path, { mode: 0o755 });
+            info = lstatSync(path);
+          }
         }
         let mode: ProtectedWorkerPath["mode"] = "absent";
         if (info) {
@@ -243,6 +251,7 @@ export function resolveWorkerProtection(
         rel.split("/").some((part) => !part || part === "." || part === "..")
       )
         throw new Error("invalid provider folder path");
+      if (createdAtAdmission.has(rel)) continue;
       const segments = rel.split("/");
       let fd = openDirectory(at(root, "."));
       try {
@@ -275,7 +284,9 @@ export function resolveWorkerProtection(
     const orderedAncestors = [...ancestors].sort(
       (a, b) => a.split("/").length - b.split("/").length,
     );
-    if (!folderPaths.length) return { protection: { paths, ancestors: orderedAncestors } };
+    // A status read that skipped a folder has no pin for it, so nothing may start from it.
+    if (!folderPaths.length || folderPaths.some((rel) => createdAtAdmission.has(rel)))
+      return { protection: { paths, ancestors: orderedAncestors } };
     const identity = fstatSync(root, { bigint: true }),
       visible = lstatSync(brain, { bigint: true });
     if (identity.dev !== visible.dev || identity.ino !== visible.ino)

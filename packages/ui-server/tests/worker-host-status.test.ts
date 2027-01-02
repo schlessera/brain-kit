@@ -726,6 +726,37 @@ test("status includes required provider folder pins without preparing live paths
   }
 });
 
+test("status and admission agree on a required folder that holds a missing protected path", async () => {
+  probeAnswers({ ok: true });
+  const t = await createTestApp({
+    prepare(brain) {
+      mkdirSync(join(brain, "context/policies"), { recursive: true });
+      writeFileSync(
+        join(brain, "context/policies/governance.md"),
+        "---\nschema_version: 1\nprotect: [plans/policy.md]\nproviders: [{paths: [plans/**], allow: [anthropic]}]\n---\nAthena protects plans.\n",
+      );
+    },
+  });
+  try {
+    const status = (await workerHostOf(await t.fetch("/api/status")))?.governed;
+    expect(existsSync(join(t.brainPath, "plans")), "STATUS_IS_A_PURE_READ").toBe(false);
+    const admitted = prepareWorkerSandbox(t.brainPath, {
+      profile: "governed",
+      codeChanges: false,
+      protectedPaths: ["plans/policy.md"],
+      folderPaths: ["plans"],
+    });
+    expect(admitted.profile, admitted.fallbackReason).toBe("governed");
+    expect(status?.profileFallback, "STATUS_REPORTS_NO_FALLBACK").toBeUndefined();
+    expect(status, "STATUS_REPORTS_THE_ADMITTED_PROFILE").toMatchObject({
+      profile: "governed",
+      configurationView: "live",
+    });
+  } finally {
+    await t.teardown();
+  }
+});
+
 test("status leaves a type-dependent profile unknown until checkpoint taxonomy qualification", async () => {
   probeAnswers({ ok: true });
   const t = await createTestApp({

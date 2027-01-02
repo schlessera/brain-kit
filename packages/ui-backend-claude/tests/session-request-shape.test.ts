@@ -1,3 +1,8 @@
+import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { BRAIN_BRIDGE_INSTRUCTIONS } from "../src/brain-tool-forwarder.js";
+import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
@@ -58,6 +63,27 @@ const expected = {
   totalTokensReminder: "off",
   bridgeSchemas: "compact",
 } satisfies ClaudeSessionRequestShape;
+/** The digest of one whole record, in the order it is signed. */
+const shapeDigest = (shape: Record<string, unknown>) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(
+        Object.fromEntries(
+          [
+            "version",
+            "disallowedTools",
+            "toolSearch",
+            "brainBridge",
+            "totalTokensReminder",
+            "bundledSkillsAndWorkflows",
+            "bridgeSchemas",
+            "brainModuleTools",
+            "brainInstructions",
+          ].flatMap((key) => (shape[key] === undefined ? [] : [[key, shape[key]]])),
+        ),
+      ),
+    )
+    .digest("hex");
 function session() {
   const id = crypto.randomUUID();
   claudePromptContext(brain, id).retainAppend("Odysseus checks Ithaca.");
@@ -146,7 +172,7 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     relay = true,
     inherited?: string,
     hosted = true,
-    inventory: "core-only" | "module-tools" | "unavailable" = "core-only",
+    inventory: BrainBridgeInventory = "core-only",
     diagnosticsThrow = false,
   ) =>
     createClaudeSdkTurn({
@@ -243,6 +269,54 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
         await fallback.finishWorker();
       }
     }
+    // #4415: a second project server keeps the bridge but never search, for the session's life.
+    const crowded = (id?: string, inventory: BrainBridgeInventory = { otherServers: true }) =>
+      assemble("https://api.anthropic.com", id, true, undefined, true, inventory);
+    const beside = crowded();
+    await beside.finishWorker();
+    const besideResume = crowded(beside.options.sessionId!, "core-only"),
+      searching = crowded(enabledId);
+    try {
+      for (const turn of [beside, besideResume]) {
+        expect(turn.options.mcpServers!.brain?.type, "SECOND_SERVER_KEEPS_THE_BRIDGE").toBe("sdk");
+        expect(turn.options.env!.ENABLE_TOOL_SEARCH, "SECOND_SERVER_PINS_SEARCH_OFF").toBe("false");
+      }
+      expect(searching.options.env!.ENABLE_TOOL_SEARCH, "AN_EXISTING_SELECTION_STANDS").toBe(
+        "true",
+      );
+    } finally {
+      await besideResume.finishWorker();
+      await searching.finishWorker();
+    }
+    // #4416: a session keeps the bridge instructions it was created with, or none.
+    const instructions = async (id?: string) => {
+      const turn = assemble("https://api.anthropic.com", id);
+      const client = new Client({ name: "odysseus", version: "1" });
+      const [near, far] = InMemoryTransport.createLinkedPair();
+      try {
+        await (turn.options.mcpServers!.brain as McpSdkServerConfigWithInstance).instance.connect(
+          far,
+        );
+        await client.connect(near);
+        return [turn.options.sessionId!, client.getInstructions()] as const;
+      } finally {
+        await client.close();
+        await turn.finishWorker();
+      }
+    };
+    const [told, text] = await instructions();
+    expect(text, "NEW_BRIDGED_SESSION_IS_TOLD").toBe(BRAIN_BRIDGE_INSTRUCTIONS);
+    for (const [earlier, label] of [
+      ["Odysseus reads his notes first.", "RESUME_KEEPS_ITS_OWN_TEXT"],
+      [undefined, "PRE_CHANGE_SESSION_KEEPS_NONE"],
+    ] as const) {
+      const state = JSON.parse(readFileSync(path(told), "utf8")),
+        { selectionDigest: _, brainInstructions: __, ...shape } = state.claudeRequestShape;
+      const next = { ...shape, ...(earlier ? { brainInstructions: earlier } : {}) };
+      state.claudeRequestShape = { ...next, selectionDigest: shapeDigest(next) };
+      writeFileSync(path(told), JSON.stringify(state));
+      expect((await instructions(told))[1], label).toBe(earlier!);
+    }
     let observerFailure: ReturnType<typeof assemble> | undefined;
     expect(() => {
       observerFailure = assemble(
@@ -267,10 +341,11 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     previousState.claudeRequestShape.version = 4;
     delete previousState.claudeRequestShape.brainBridge;
     // A v4 session predates the token-reminder pin as well (#5696), the
-    // bundled-skill pin (#6502) and the compact bridge schemas (#6504).
+    // bundled-skill pin (#6502), the compact bridge schemas (#6504) and the bridge instructions (#4416).
     delete previousState.claudeRequestShape.totalTokensReminder;
     delete previousState.claudeRequestShape.bundledSkillsAndWorkflows;
     delete previousState.claudeRequestShape.bridgeSchemas;
+    delete previousState.claudeRequestShape.brainInstructions;
     previousState.claudeRequestShape.toolSearch = "false";
     previousState.claudeRequestShape.selectionDigest = selectionDigest(
       previousState.claudeRequestShape.disallowedTools,
@@ -696,6 +771,68 @@ test("a new session retains the compact bridge schemas; a legacy snapshot never 
     forge(state.claudeRequestShape);
     writeFileSync(path(forged), JSON.stringify(state));
     expect(() => retain(forged, true), "BRIDGE_SCHEMAS_PIN_IS_DIGESTED").toThrow(
+      "Invalid saved Claude session request shape",
+    );
+  }
+});
+
+// #4381: a bridged session keeps the module definitions it was created with.
+test("a bridged session retains its module tools by digest, whatever a resume's inventory says", () => {
+  const chart = {
+    name: "voyage_chart",
+    description: "Chart the way to Ithaca.",
+    inputSchema: { type: "object", properties: { crew: { type: "string" } } },
+    outputSchema: { type: "object" },
+    annotations: { readOnlyHint: true },
+  };
+  const keep = (id: string, resumed: boolean, tools?: (typeof chart)[]) =>
+    retainSessionRequestShape(
+      brain,
+      id,
+      resumed,
+      current,
+      legacy,
+      undefined,
+      "true",
+      1,
+      false,
+      tools,
+    );
+  const id = session();
+  expect(keep(id, false, [chart]).brainModuleTools).toEqual([chart]);
+  for (const later of [undefined, [{ ...chart, name: "voyage_helm" }]])
+    expect(keep(id, true, later).brainModuleTools, "RESUME_KEEPS_CREATED_TOOLS").toEqual([chart]);
+  const core = session();
+  expect("brainModuleTools" in keep(core, false)).toBe(false);
+  expect("brainModuleTools" in keep(core, true, [chart]), "RESUME_GAINS_NO_TOOLS").toBe(false);
+  const stdio = session();
+  expect(
+    "brainModuleTools" in
+      retainSessionRequestShape(
+        brain,
+        stdio,
+        false,
+        current,
+        legacy,
+        undefined,
+        "false",
+        undefined,
+        false,
+        [chart],
+      ),
+    "STDIO_SESSION_HAS_NO_BRIDGED_TOOLS",
+  ).toBe(false);
+  const saved = readFileSync(path(id), "utf8");
+  for (const forge of [
+    (shape: Record<string, unknown>) => delete shape.brainModuleTools,
+    (shape: Record<string, unknown>) => (shape.brainModuleTools = []),
+    (shape: Record<string, unknown>) =>
+      (shape.brainModuleTools = [{ ...chart, description: "Chart the way to Troy." }]),
+  ]) {
+    const state = JSON.parse(saved);
+    forge(state.claudeRequestShape);
+    writeFileSync(path(id), JSON.stringify(state));
+    expect(() => keep(id, true), "MODULE_TOOLS_ARE_DIGESTED").toThrow(
       "Invalid saved Claude session request shape",
     );
   }

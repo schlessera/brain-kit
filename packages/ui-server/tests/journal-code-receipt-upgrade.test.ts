@@ -195,8 +195,8 @@ test("upgrading a near-cap journal preserves writes and admits receipt tables on
   }
 });
 
-for (const admitted of [false, true, "legacy"] as const)
-  test(`backups preserve ${admitted === "legacy" ? "legacy" : admitted ? "admitted" : "absent"} receipt tables`, async () => {
+for (const admitted of [false, true] as const)
+  test(`backups preserve ${admitted ? "admitted" : "absent"} receipt tables`, async () => {
     const { exportInboxSnapshot, restoreInboxSnapshot } = await import("../src/inbox/snapshot.js");
     const root = mkdtempSync("/var/tmp/odysseus-code-backup-"),
       source = join(root, "source"),
@@ -218,10 +218,6 @@ for (const admitted of [false, true, "legacy"] as const)
             "INSERT INTO turn_journal_code_failures VALUES ('sail','workspaces/argo',?)",
           ).run(JSON.stringify({ message: "Odysseus capture refused" }));
         });
-        if (admitted === "legacy") {
-          const { JOURNAL_CODE_GUARDS } = await import("../src/db/journal-database.js");
-          for (const guard of JOURNAL_CODE_GUARDS) db.exec(`DROP TRIGGER journal.${guard.name}`);
-        }
       }
       const snapshot = await exportInboxSnapshot(db, source);
       await expect(
@@ -246,11 +242,10 @@ for (const admitted of [false, true, "legacy"] as const)
             cause: JSON.stringify({ message: "Odysseus capture refused" }),
           },
         ]);
-        if (admitted === true)
-          expect(
-            () => restored!.query("DELETE FROM turn_journal_code_failures").run(),
-            "RESTORED_RECEIPT_GUARDS_REMAIN_ACTIVE",
-          ).toThrow("outside capacity accounting");
+        expect(
+          () => restored!.query("DELETE FROM turn_journal_code_failures").run(),
+          "RESTORED_RECEIPT_GUARDS_REMAIN_ACTIVE",
+        ).toThrow("outside capacity accounting");
       }
     } finally {
       restored?.close();

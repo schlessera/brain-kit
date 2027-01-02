@@ -17,6 +17,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { z } from "zod";
+import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { openDatabase } from "@schlessera/brain/internal";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -241,7 +243,7 @@ test("forwarded core reads use the immutable worker view and refuse provider-mas
   }
 });
 
-test("a config change between two new sessions preserves the second session module MCP tool under its original name", async () => {
+test("a config change between two new sessions bridges the second session's module MCP tools as the project entry lists them", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "ithaca-module-forwarding-")),
     brain = join(scratch, "brain"),
     home = join(scratch, "home");
@@ -251,7 +253,23 @@ test("a config change between two new sessions preserves the second session modu
   let turn: ReturnType<typeof createClaudeSdkTurn> | undefined;
   let view: ReturnType<typeof createFixtureWorkerStartupView> | undefined;
   let resource: Awaited<ReturnType<ReturnType<typeof startBrainToolWorker>>> | undefined;
-  const client = new Client({ name: "odysseus-module-runtime", version: "1" });
+  /** A client of a turn's own `brain` entry: the in-process bridge the runtime would query. */
+  const bridged = async (selected: ReturnType<typeof createClaudeSdkTurn>) => {
+    const entry = selected.options.mcpServers!.brain;
+    if (entry?.type !== "sdk") throw new Error("MODULE_TOOLS_ARE_BRIDGED");
+    const [local, remote] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "odysseus-module-runtime", version: "1" });
+    await entry.instance.connect(remote);
+    await client.connect(local);
+    return client;
+  };
+  const moduleRows = async (client: Client) =>
+    // The raw rows, not the client's parsed ones: what a request would carry.
+    (await client.request({ method: "tools/list" }, z.object({ tools: z.array(z.any()) }))).tools
+      .filter((tool) => tool.name.startsWith("ithaca_"))
+      .map(({ _meta, ...row }) => ({ row: JSON.stringify(row), _meta }));
+  const project = new Client({ name: "odysseus-project-entry", version: "1" });
+  let client: Client | undefined;
   const controller = new AbortController();
   try {
     cpSync(resolve("packages/core/fixtures/corpus"), brain, { recursive: true });
@@ -287,37 +305,54 @@ test("a config change between two new sessions preserves the second session modu
       credentialEnv: [],
       req: { bridge: {} } as never,
     };
-    const firstInventory = await probeBrainBridgeInventory(input, controller.signal);
-    firstTurn = createClaudeSdkTurn({
-      backend: { brainPath: brain },
-      brainBridgeInventory: firstInventory,
-      req: {
-        prompt: "Odysseus checks the first route.",
-        applicationAuthority: "server",
-        workerSandbox: sandbox,
-        workerStartupView: view,
-        bridge: {
-          emit() {},
-          async requestPermission() {
-            return { behavior: "deny" as const, message: "The fixture cannot grant." };
+    const diagnostics: string[] = [];
+    const assemble = (
+      inventory: BrainBridgeInventory | undefined,
+      prompt: string,
+      sessionId?: string,
+    ) =>
+      createClaudeSdkTurn({
+        backend: { brainPath: brain },
+        brainBridgeInventory: inventory,
+        req: {
+          prompt,
+          sessionId,
+          applicationAuthority: "server",
+          workerSandbox: sandbox,
+          workerStartupView: view,
+          bridge: {
+            emit() {},
+            async requestPermission() {
+              return { behavior: "deny" as const, message: "The fixture cannot grant." };
+            },
           },
+          signal: controller.signal,
         },
-        signal: controller.signal,
-      },
-      profile: {
-        id: "fixture",
-        label: "Fixture",
-        billing: "api",
-        requiredEnvKeys: [],
-        buildEnv: () => ({}),
-      },
-      turnEnvironment: { HOME: home },
-      abortController: controller,
-      allowedTools: [],
-      confirmPatterns: [],
-      turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
-      log() {},
-    });
+        profile: {
+          id: "fixture",
+          label: "Fixture",
+          billing: "api",
+          requiredEnvKeys: [],
+          buildEnv: () => ({}),
+        },
+        turnEnvironment: { HOME: home },
+        abortController: controller,
+        allowedTools: [],
+        confirmPatterns: [],
+        turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+        log(_level, message) {
+          diagnostics.push(message);
+        },
+      });
+    const probe = (startupView: typeof view, startupTiming?: unknown) =>
+      probeBrainBridgeInventory(
+        { ...input, startupView, req: { bridge: {}, startupTiming } as never },
+        controller.signal,
+      );
+    firstTurn = assemble(
+      await probeBrainBridgeInventory(input, controller.signal),
+      "Odysseus checks the first route.",
+    );
     expect(firstTurn.options.mcpServers!.brain?.type, "FIRST_NEW_SESSION_USES_CORE_BRIDGE").toBe(
       "sdk",
     );
@@ -328,69 +363,87 @@ test("a config change between two new sessions preserves the second session modu
     view = createFixtureWorkerStartupView(brain);
     const changedInput = { ...input, startupView: view };
     const measured = inventoryTiming("module-tools");
-    const inventory = await probeBrainBridgeInventory(
-      { ...changedInput, req: { bridge: {}, startupTiming: measured.timing } as never },
-      controller.signal,
-    );
-    expect(inventory, "SECOND_NEW_SESSION_USES_UPDATED_MODULE_CONFIG").toBe("module-tools");
+    const inventory = await probe(view, measured.timing);
     measured.verify();
-    const diagnostics: string[] = [];
-    turn = createClaudeSdkTurn({
-      backend: { brainPath: brain },
-      brainBridgeInventory: inventory,
-      req: {
-        prompt: "Odysseus checks the route.",
-        applicationAuthority: "server",
-        workerSandbox: sandbox,
-        workerStartupView: view,
-        bridge: {
-          emit() {},
-          async requestPermission() {
-            return { behavior: "deny" as const, message: "The fixture cannot grant." };
-          },
-        },
-        signal: controller.signal,
-      },
-      profile: {
-        id: "fixture",
-        label: "Fixture",
-        billing: "api",
-        requiredEnvKeys: [],
-        buildEnv: () => ({}),
-      },
-      turnEnvironment: { HOME: home },
-      abortController: controller,
-      allowedTools: [],
-      confirmPatterns: [],
-      turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
-      log(_level, message) {
-        diagnostics.push(message);
-      },
-    });
-    const selected = turn.options.mcpServers!.brain;
-    if (selected?.type === "sdk") {
-      const [local, remote] = InMemoryTransport.createLinkedPair();
-      await selected.instance.connect(remote);
-      await client.connect(local);
-    } else {
-      resource = await startBrainToolWorker(changedInput)(controller.signal);
-      await client.connect(resource.transport);
-    }
+    turn = assemble(inventory, "Odysseus checks the route.");
+    expect(turn.options.mcpServers!.brain?.type, "SECOND_NEW_SESSION_BRIDGES_ITS_MODULE").toBe(
+      "sdk",
+    );
+    expect(diagnostics, "NO_STDIO_FALLBACK").toEqual([]);
+    client = await bridged(turn);
+    resource = await startBrainToolWorker(changedInput)(controller.signal);
+    await project.connect(resource.transport);
+    const listed = await moduleRows(client),
+      stdio = await moduleRows(project);
+    expect(stdio.length).toBe(2);
     expect(
-      (await client.listTools()).tools.map((tool) => tool.name),
-      "ORIGINAL_MODULE_TOOL_NAME_REACHABLE",
-    ).toContain("ithaca_route");
+      listed.map(({ row }) => row),
+      "BRIDGE_LISTS_THE_PROJECT_ENTRYS_ROWS",
+    ).toEqual(stdio.map(({ row }) => row));
+    expect(
+      listed.map(({ _meta }) => _meta),
+      "MODULE_DEFINITIONS_ARE_INLINE",
+    ).toEqual(listed.map(() => ({ "anthropic/alwaysLoad": true })));
     expect(await client.callTool({ name: "ithaca_route", arguments: {} })).toMatchObject({
       structuredContent: { route: "Odysseus sails to Ithaca." },
     });
+    // The brain's own server applies defaults and names a bad argument, as over stdio.
+    for (const args of [{ crew: "Odysseus" }, { crew: "Circe", days: 0 }]) {
+      const call = { name: "ithaca_passage", arguments: args };
+      const answer = await client.callTool(call);
+      expect(answer, "MODULE_CALL_ANSWERS_AS_OVER_STDIO").toEqual(await project.callTool(call));
+      expect(answer.isError === true).toBe("days" in args);
+    }
+    const created = turn.options.sessionId!;
+    await client.close();
+    client = undefined;
+    await turn.finishWorker();
+    turn = undefined;
+    // The owner removes the module: the created session keeps what it was sent.
+    view.cleanup();
+    writeFileSync(join(brain, "brain.config.json"), "{}");
+    view = createFixtureWorkerStartupView(brain);
+    turn = assemble(undefined, "Odysseus checks the route again.", created);
+    client = await bridged(turn);
+    expect(await moduleRows(client), "RESUME_KEEPS_THE_SESSIONS_MODULE_ROWS").toEqual(listed);
+    expect(
+      (await client.callTool({ name: "ithaca_route", arguments: {} })).isError,
+      "REMOVED_MODULE_TOOL_FAILS_THE_CALL_ONLY",
+    ).toBe(true);
+    await client.close();
+    client = undefined;
+    await turn.finishWorker();
+    turn = undefined;
+    // A tool that writes needs the project's own entry: the bridge's brain is read-only.
+    view.cleanup();
+    installIthacaModuleTool(brain, { writes: true });
+    view = createFixtureWorkerStartupView(brain);
+    const writing = await probe(view);
+    expect(writing, "A_WRITING_MODULE_TOOL_IS_NOT_BRIDGED").toBe("module-writes");
+    turn = assemble(writing, "Odysseus plans the passage.");
+    expect(turn.options.mcpServers!.brain, "WRITING_MODULE_KEEPS_STDIO").toBeUndefined();
     expect(turn.options.env!.ENABLE_TOOL_SEARCH, "MODULE_STDIO_SEARCH_REMAINS_OFF").toBe("false");
-    expect(diagnostics).toContain(
+    expect(diagnostics.at(-1)).toBe(
+      "brain_bridge_fallback_module_writes: keeping the project brain stdio entry and tool search off.",
+    );
+    await turn.finishWorker();
+    turn = undefined;
+    // A module whose definitions cannot be built has no inventory to list from.
+    view.cleanup();
+    installIthacaModuleTool(brain, { broken: true });
+    view = createFixtureWorkerStartupView(brain);
+    const broken = await probe(view);
+    expect(broken, "AN_UNBUILDABLE_DEFINITION_HAS_NO_INVENTORY").toBe("module-tools");
+    turn = assemble(broken, "Odysseus asks for the passage.");
+    expect(turn.options.mcpServers!.brain, "NO_INVENTORY_KEEPS_STDIO").toBeUndefined();
+    expect(diagnostics.at(-1)).toBe(
       "brain_bridge_fallback_module_tools: keeping the project brain stdio entry and tool search off.",
     );
   } finally {
     controller.abort();
     try {
-      await client.close();
+      await client?.close();
+      await project.close();
     } finally {
       try {
         await resource?.close();

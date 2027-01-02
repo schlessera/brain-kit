@@ -24,7 +24,30 @@ export type IgnoredMatcher = (path: string) => boolean;
 const NOTHING_IGNORED: IgnoredMatcher = () => false;
 
 /** Git prints paths as bytes; a leading U+FEFF is part of a file name, not a byte-order mark. */
-const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true });
+
+/**
+ * The NUL-separated names in Git's output. One that is not UTF-8 is left out:
+ * decoded, it would carry U+FFFD and stand for another file really named so.
+ */
+function names(output: Uint8Array): string[] {
+  try {
+    return decoder.decode(output).split("\u0000").filter(Boolean);
+  } catch {
+    const found: string[] = [];
+    for (let start = 0; start < output.length;) {
+      const nul = output.indexOf(0, start),
+        end = nul < 0 ? output.length : nul;
+      try {
+        if (end > start) found.push(decoder.decode(output.subarray(start, end)));
+      } catch {
+        /* Not UTF-8. */
+      }
+      start = end + 1;
+    }
+    return found;
+  }
+}
 
 /** Run git in `dir` and split its NUL-separated output; null when git fails or is missing. */
 function gitList(dir: string, args: string[], stdin?: Buffer): string[] | null {
@@ -41,7 +64,50 @@ function gitList(dir: string, args: string[], stdin?: Buffer): string[] | null {
   }
   if (stdin && result.exitCode === 1) return [];
   if (result.exitCode !== 0) return null; // not a work tree
-  return decoder.decode(result.stdout).split("\u0000").filter(Boolean);
+  return names(result.stdout as Uint8Array);
+}
+
+/**
+ * Whether `directory` is the root of a Git work tree, by Git's own rule: a
+ * leftover `.git` file that leads nowhere does not make it one. Git is asked
+ * only where a `.git` exists.
+ */
+const isWorkTree = (directory: string): boolean =>
+  existsSync(join(directory, ".git")) &&
+  gitList(directory, ["rev-parse", "--resolve-git-dir", ".git"]) !== null;
+
+/** Git folds only ASCII letters under `core.ignorecase`. */
+const folded = (path: string): string =>
+  path.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+
+/** What Git tracks below a work tree directory, submodules' own files apart. */
+function trackedPaths(dir: string) {
+  const entries = gitList(dir, ["ls-files", "--cached", "--stage", "-z"]);
+  if (entries === null) return null;
+  const paths = new Set<string>(),
+    links: string[] = [];
+  for (const entry of entries) {
+    const path = entry.slice(entry.indexOf("\t") + 1);
+    paths.add(path);
+    if (entry.startsWith("160000 ")) links.push(path);
+  }
+  return { paths, links };
+}
+
+/**
+ * The options that make Git take `dir` for a work tree of its own, when a
+ * parent repository ignores `dir` itself. That rule says nothing about one file
+ * in it more than another, so it excludes none (Git's own listing names only
+ * `./` then), and rules inside `dir` still count. Empty in any other layout.
+ */
+function ownWorkTree(dir: string): string[] {
+  if (existsSync(join(dir, ".git"))) return [];
+  if (
+    !gitList(dir, ["check-ignore", "--no-index", "--stdin", "-z"], Buffer.from("./\u0000"))?.length
+  )
+    return [];
+  const parent = gitList(dir, ["rev-parse", "--absolute-git-dir"])?.[0]?.replace(/\n$/, "");
+  return parent ? [`--git-dir=${parent}`, "--work-tree=."] : [];
 }
 
 /**
@@ -55,6 +121,7 @@ function collectIgnored(
   prefix: string,
   files: Set<string>,
   dirs: Set<string>,
+  kept: Set<string>,
   depth: number,
   candidates?: readonly string[],
 ): boolean {
@@ -65,29 +132,31 @@ function collectIgnored(
   const modules = submodulePaths(dir).filter(
     (path) =>
       (!local || local.some((file) => isWithin(path, file, { includeRoot: false }))) &&
-      existsSync(join(dir, path, ".git")),
+      isWorkTree(join(dir, path)),
   );
+  const own = ownWorkTree(dir);
   if (local) {
     // Ignore checking's index lookup treats wildcard names as pathspecs. Read
     // tracked names separately, then query literal stdin paths with --no-index.
     // Both process argv lists stay constant-sized regardless of corpus size.
-    const tracked = gitList(dir, ["ls-files", "--cached", "-z"]);
+    const tracked = trackedPaths(dir);
     if (tracked === null) return false;
-    const trackedNames = new Set(tracked),
+    const trackedNames = tracked.paths,
+      // The outer rules never reach into a submodule, checked out or not.
+      closed = [...modules, ...tracked.links],
       boundaries = new Map<string, string | undefined>();
     const boundary = (directory: string): string | undefined => {
       if (!directory) return;
       if (boundaries.has(directory)) return boundaries.get(directory);
       const slash = directory.lastIndexOf("/"),
         parent = slash < 0 ? "" : directory.slice(0, slash);
-      const found =
-        boundary(parent) ?? (existsSync(join(dir, directory, ".git")) ? directory : undefined);
+      const found = boundary(parent) ?? (isWorkTree(join(dir, directory)) ? directory : undefined);
       boundaries.set(directory, found);
       return found;
     };
     const queries = new Map<string, string>();
     for (const path of local) {
-      if (trackedNames.has(path) || modules.some((module) => isWithin(module, path))) continue;
+      if (trackedNames.has(path) || closed.some((module) => isWithin(module, path))) continue;
       const slash = path.lastIndexOf("/"),
         nested = boundary(slash < 0 ? "" : path.slice(0, slash));
       queries.set(path, nested ? `${nested}/` : path);
@@ -100,16 +169,28 @@ function collectIgnored(
     const ignored = input.length
       ? gitList(
           dir,
-          ["check-ignore", "--no-index", "--stdin", "-z"],
+          [...own, "check-ignore", "--no-index", "--stdin", "-z"],
           Buffer.from(input.map((path) => `./${path}\u0000`).join("")),
         )
       : [];
     if (ignored === null) return false;
-    const names = new Set(ignored.map((path) => path.replace(/^\.\//, "")));
+    const excluded = new Set(ignored.map((path) => path.replace(/^\.\//, "")));
+    let trackedAnyCase: Set<string> | undefined, foldsCase: boolean | undefined;
+    // With `core.ignorecase` a tracked file renamed only by case is still tracked.
+    // Asked only once an excluded path differs from a tracked one by nothing else.
+    const caseOnlyRename = (path: string): boolean => {
+      trackedAnyCase ??= new Set([...trackedNames].map(folded));
+      if (!trackedAnyCase.has(folded(path))) return false;
+      foldsCase ??=
+        gitList(dir, ["config", "--type=bool", "--get", "core.ignorecase"])?.[0]?.trim() === "true";
+      return foldsCase;
+    };
     for (const [path, query] of queries)
-      if (names.has(query)) (path.endsWith("/") ? dirs : files).add(prefix + path);
+      if (excluded.has(query) && !caseOnlyRename(path))
+        (path.endsWith("/") ? dirs : files).add(prefix + path);
   } else {
     const entries = gitList(dir, [
+      ...own,
       "ls-files",
       "--others",
       "--ignored",
@@ -118,6 +199,8 @@ function collectIgnored(
       "-z",
     ]);
     if (entries === null) return false;
+    // As a work tree of its own its tracked files look new to Git.
+    if (own.length) for (const path of trackedPaths(dir)?.paths ?? []) kept.add(prefix + path);
     for (const entry of entries) (entry.endsWith("/") ? dirs : files).add(prefix + entry);
   }
   if (depth >= MAX_SUBMODULE_DEPTH) return true;
@@ -126,8 +209,7 @@ function collectIgnored(
   // initialised has its own `.git`; an uninitialised one is an empty directory.
   for (const path of modules) {
     const nested = join(dir, path);
-    if (existsSync(join(nested, ".git")))
-      collectIgnored(nested, `${prefix}${path}/`, files, dirs, depth + 1, candidates);
+    collectIgnored(nested, `${prefix}${path}/`, files, dirs, kept, depth + 1, candidates);
   }
   return true;
 }
@@ -162,9 +244,12 @@ const MAX_SUBMODULE_DEPTH = 8;
 export function gitIgnoredMatcher(root: string, candidates?: readonly string[]): IgnoredMatcher {
   const files = new Set<string>();
   const dirs = new Set<string>();
-  if (!collectIgnored(root, "", files, dirs, 0, candidates)) return NOTHING_IGNORED;
+  /** Tracked paths that no ignored directory above them takes along. */
+  const kept = new Set<string>();
+  if (!collectIgnored(root, "", files, dirs, kept, 0, candidates)) return NOTHING_IGNORED;
   if (files.size === 0 && dirs.size === 0) return NOTHING_IGNORED;
   return (path) => {
+    if (kept.has(path)) return false;
     if (files.has(path)) return true;
     for (let slash = path.indexOf("/"); slash !== -1; slash = path.indexOf("/", slash + 1)) {
       if (dirs.has(path.slice(0, slash + 1))) return true;

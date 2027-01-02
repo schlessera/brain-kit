@@ -60,6 +60,7 @@ import { heldProfile, isRelayed, type GovernedAdmission } from "./admission.js";
 import type { TurnBudget } from "./budget.js";
 import { relayPricedBilling, type RunBilling } from "./billing.js";
 import { turnJournalState } from "../../brain/turn-journal.js";
+import { announcingModel } from "./turn-phase.js";
 import type { TurnRun } from "./types.js";
 import { stopTurnForHost } from "../host-stop.js";
 import { googleChatMarked } from "../../google/authority.js";
@@ -681,6 +682,7 @@ export async function prepareRelayedEgress(
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
     cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
+    ...(host.journal?.resultHold ? { resultHold: host.journal.resultHold(turn.turnId) } : {}),
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
     networkRefusal: (toolUseId) => host.coordinator.networkRefusal(turn.turnId, toolUseId),
@@ -945,7 +947,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     applicationAuthority: "server",
     // What the deployment has configured (#6503); the backend reads it only for a new session.
     ...(host.configuredCapabilities ? { configuredCapabilities: host.configuredCapabilities } : {}),
-    startupTiming: run.lifecycle?.startupTiming,
+    startupTiming: announcingModel(host, turn, run.lifecycle?.startupTiming),
     ...(run.workerHostQualification
       ? { workerHostQualification: run.workerHostQualification }
       : {}),

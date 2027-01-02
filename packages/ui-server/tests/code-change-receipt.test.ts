@@ -9,8 +9,19 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  writeFileSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { join } from "node:path";
+import { realpathSync } from "node:fs";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import { operationalStateMasks, privateStateLayout } from "../src/brain/operational-state.js";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
   CODE_CHANGE_PROGRAM,
@@ -255,48 +266,321 @@ test("index-added files are tracked while new files remain untracked", () => {
   }
 });
 
+test("a force-added file under an ignored path is in the receipt, as tracked (#4363)", () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.checkout, "build"));
+    writeFileSync(join(f.checkout, "build", "keep.js"), "kept\n");
+    git(f.checkout, "add", "-f", "build/keep.js");
+    writeFileSync(join(f.checkout, "build", "out.js"), "generated\n");
+    expect(capture(f.checkout).paths, "INDEXED_IGNORED_FILE_IS_TRACKED").toEqual([
+      { path: "build/keep.js", kind: "added", untracked: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+for (const shape of ["committed file", "uncommitted file", "parent"] as const)
+  test(`restore never replaces an ignored ${shape} it did not record (#4363)`, () => {
+    const f = fixture();
+    try {
+      mkdirSync(join(f.checkout, "route"));
+      writeFileSync(join(f.checkout, "route", "raft.md"), "Ogygia\n");
+      git(f.checkout, "add", ".");
+      git(f.checkout, "commit", "-qm", "Build the raft");
+      // The turn before left a file no commit holds; this one deletes it.
+      writeFileSync(join(f.checkout, "new.md"), "Ogygia\n");
+      const before = capture(f.checkout);
+      unlinkSync(join(f.checkout, "new.md"));
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      unlinkSync(join(f.checkout, "lost.md"));
+      rmSync(join(f.checkout, "route"), { recursive: true });
+      const receipt = capture(f.checkout, { tree_before: before.tree_after, pack: before.pack });
+      // Something the ignore rules hide now stands where a file would return.
+      const at = { "committed file": "lost.md", "uncommitted file": "new.md", parent: "route" }[
+        shape
+      ];
+      writeFileSync(join(f.checkout, ".git/info/exclude"), at + "\n");
+      writeFileSync(join(f.checkout, at), "Penelope's own\n");
+      const result = capture(f.checkout, {
+        ...receipt,
+        operation: "revert",
+        expected_tree: receipt.tree_after,
+      });
+      expect(result.status, "HIDDEN_CONTENT_IS_A_CONFLICT").toBe("conflict");
+      expect(result.expected).toBe(receipt.tree_after);
+      expect(result.current.paths, "CONFLICT_NAMES_THE_HIDDEN_PATH").toContainEqual({
+        path: at,
+        kind: shape === "parent" ? "added" : "modified",
+        untracked: shape === "parent",
+      });
+      expect(result.currentPreview.diff, "CONFLICT_SHOWS_THE_HIDDEN_CONTENT").toContain(
+        "+Penelope's own",
+      );
+      expect(readFileSync(join(f.checkout, at), "utf8"), "HIDDEN_CONTENT_SURVIVES").toBe(
+        "Penelope's own\n",
+      );
+      expect(readFileSync(join(f.checkout, "chart.md"), "utf8"), "CONFLICT_RESTORES_NOTHING").toBe(
+        "Scheria\n",
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+test("a recorded file that ignore rules hide later can still be restored (#4363)", () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.checkout, "new.md"), "The raft\n");
+    const receipt = capture(f.checkout);
+    writeFileSync(join(f.checkout, ".git/info/exclude"), "new.md\n");
+    expect(
+      capture(f.checkout, { ...receipt, operation: "revert", expected_tree: receipt.tree_after })
+        .status,
+      "UNCHANGED_RECORDED_FILE_IS_NO_CONFLICT",
+    ).toBe("restored");
+    expect(existsSync(join(f.checkout, "new.md"))).toBe(false);
+  } finally {
+    f.close();
+  }
+});
+
+test("a restore reports what its receipt could not see, and removes none of it (#4390)", () => {
+  const f = fixture();
+  const restore = (receipt: { tree_after: string }) =>
+    capture(f.checkout, { ...receipt, operation: "revert", expected_tree: receipt.tree_after });
+  try {
+    // The turn hid its own new file, a changed one and a clone behind its ignore rule.
+    writeFileSync(join(f.checkout, "raft.md"), "The raft\n");
+    mkdirSync(join(f.checkout, "clone"));
+    git(join(f.checkout, "clone"), "init", "-q");
+    writeFileSync(join(f.checkout, "clone", "oar.md"), "An oar\n");
+    writeFileSync(join(f.checkout, ".gitignore"), "build/\nraft.md\nclone/\n");
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    const receipt = capture(f.checkout);
+    expect(receipt.paths.map((item: { path: string }) => item.path)).toEqual([
+      ".gitignore",
+      "chart.md",
+    ]);
+    const result = restore(receipt);
+    expect(result.status).toBe("restored");
+    expect(result.residual, "A_RESTORE_NAMES_WHAT_IT_LEFT").toEqual({
+      paths: [
+        { path: "clone/", kind: "added" },
+        { path: "raft.md", kind: "added" },
+      ],
+    });
+    expect(readFileSync(join(f.checkout, "raft.md"), "utf8")).toBe("The raft\n");
+    expect(readFileSync(join(f.checkout, "chart.md"), "utf8")).toBe("Ithaca\n");
+    // Without the leftovers the same restore has nothing to report.
+    rmSync(join(f.checkout, "clone"), { recursive: true });
+    unlinkSync(join(f.checkout, "raft.md"));
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    symlinkSync("chart.md", join(f.checkout, "link.md"));
+    chmodSync(join(f.checkout, "lost.md"), 0o755);
+    expect(restore(capture(f.checkout)), "A_COMPLETE_RESTORE_HAS_NO_RESIDUAL").not.toHaveProperty(
+      "residual",
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("a restore keeps an ignored file of the earlier tree out of its residual (#4390)", () => {
+  const f = fixture();
+  try {
+    // An earlier turn's endpoint has a file and a link no commit holds; both are ignored since.
+    writeFileSync(join(f.checkout, "new.md"), "Ogygia\n");
+    symlinkSync("new.md", join(f.checkout, "link.md"));
+    chmodSync(join(f.checkout, "new.md"), 0o755);
+    const before = capture(f.checkout);
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    const receipt = capture(f.checkout, { tree_before: before.tree_after, pack: before.pack });
+    writeFileSync(join(f.checkout, ".git/info/exclude"), "new.md\nlink.md\n");
+    const result = capture(f.checkout, {
+      ...receipt,
+      operation: "revert",
+      expected_tree: receipt.tree_after,
+    });
+    expect(result.status).toBe("restored");
+    expect(result, "AN_IGNORED_FILE_THAT_IS_AS_BEFORE_IS_NO_RESIDUAL").not.toHaveProperty(
+      "residual",
+    );
+  } finally {
+    f.close();
+  }
+});
+
+for (const [names, fleet, prefix, most] of [
+  ["many short", 1_200, "ship-", 1_000],
+  // Six bytes of JSON for each letter: far fewer fit.
+  ["many long", 3_000, "é".repeat(120), 400],
+] as const)
+  test(`a conflict over ${names} paths stays a conflict, with a cut list (#4390)`, () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      const receipt = capture(f.checkout);
+      for (let ship = 0; ship < fleet; ship++)
+        writeFileSync(join(f.checkout, `${prefix}${ship}`), "");
+      const conflict = capture(f.checkout, {
+        ...receipt,
+        operation: "revert",
+        expected_tree: receipt.tree_after,
+      });
+      expect(conflict.status).toBe("conflict");
+      expect(
+        JSON.stringify(conflict).replace(/[\u0080-\uffff]/g, "\\u0000").length,
+        "THE_ANSWER_FITS_THE_HOST_LIMIT",
+      ).toBeLessThan(2 * 1024 * 1024);
+      expect(conflict.current).toMatchObject({ paths_total: fleet + 1, paths_truncated: true });
+      expect(conflict.current.paths.length).toBeGreaterThan(most / 2);
+      expect(conflict.current.paths.length, "THE_LIST_IS_BOUNDED").toBeLessThanOrEqual(most);
+      expect(readFileSync(join(f.checkout, "chart.md"), "utf8")).toBe("Scheria\n");
+    } finally {
+      f.close();
+    }
+  });
+
+test("a file ignored only through core.excludesFile is an untracked addition a restore can return (#4363)", () => {
+  const f = fixture();
+  try {
+    const rules = join(f.root, "excludes");
+    writeFileSync(rules, "scratch.md\n");
+    git(f.checkout, "config", "core.excludesFile", rules);
+    writeFileSync(join(f.checkout, "scratch.md"), "Knots\n");
+    const receipt = capture(f.checkout);
+    expect(receipt.paths, "CONFIGURED_EXCLUDES_ARE_NOT_READ").toEqual([
+      { path: "scratch.md", kind: "added", untracked: true },
+    ]);
+    const preview = Bun.spawnSync(["python3", "-I", "-S", "-c", CODE_CHANGE_PREVIEW_PROGRAM], {
+      env,
+      stdin: Buffer.from(JSON.stringify(receipt)),
+    });
+    expect(
+      JSON.parse(preview.stdout.toString()).diff,
+      "WHAT_A_RESTORE_REMOVES_STAYS_IN_THE_RECEIPT",
+    ).toContain("+Knots");
+  } finally {
+    f.close();
+  }
+});
+
+for (const [format, companion] of [
+  ["sha1", "present"],
+  ["sha256", "present"],
+  ["sha1", "missing"],
+] as const)
+  test(`a split index in a ${format} checkout with its shared file ${companion} (#4363)`, () => {
+    const f = fixture(format);
+    try {
+      git(f.checkout, "update-index", "--split-index");
+      writeFileSync(join(f.checkout, "staged.md"), "Athena\n");
+      git(f.checkout, "add", "staged.md");
+      writeFileSync(join(f.checkout, "new.md"), "Penelope\n");
+      const shared = readdirSync(join(f.checkout, ".git")).filter((name) =>
+        name.startsWith("sharedindex."),
+      );
+      expect(shared).not.toEqual([]);
+      if (companion === "present") {
+        expect(capture(f.checkout).paths, "SPLIT_INDEX_RECEIPT_IS_EXACT").toEqual([
+          { path: "new.md", kind: "added", untracked: true },
+          { path: "staged.md", kind: "added", untracked: false },
+        ]);
+        return;
+      }
+      for (const name of shared) unlinkSync(join(f.checkout, ".git", name));
+      const refused = Bun.spawnSync(
+        ["python3", "-I", "-S", "-c", CODE_CHANGE_PROGRAM, f.checkout, String(16 * 1024 * 1024)],
+        { env, stdin: Buffer.from("{}") },
+      );
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr.toString(), "BROKEN_SPLIT_INDEX_IS_REFUSED_BY_NAME").toContain(
+        "sharedindex",
+      );
+    } finally {
+      f.close();
+    }
+  });
+
 import {
   launchFixtureAgentWorker,
   prepareFixtureWorkerSandbox,
   createFixtureWorkerStartupView,
 } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
-test("a sandboxed worker cannot read or write receipt storage or its endpoint packs", async () => {
-  const f = fixture(),
-    brain = join(f.root, "brain"),
-    evidence = join(f.root, "private-evidence");
-  mkdirSync(brain);
-  mkdirSync(evidence);
-  writeFileSync(join(evidence, "endpoint.pack"), "owned endpoints");
-  const database = join(evidence, "journal.db");
-  writeFileSync(database, "receipt rows");
-  const sandbox = prepareFixtureWorkerSandbox(brain, {
-    profile: "strict",
-    areas: [],
-    maskPaths: [evidence],
-  });
+test("a writable governed worker cannot read or write receipt storage or its endpoint packs", async () => {
+  // The database is a link to another volume, so the packs' masks do not cover it.
+  const f = inBrainCodeJournal(undefined, { hostLayout: true });
   try {
-    const program = `import {readFileSync,writeFileSync} from "node:fs";const attempt=fn=>{try{fn();return true}catch{return false}};console.log(JSON.stringify([${JSON.stringify(database)},${JSON.stringify(join(evidence, "endpoint.pack"))}].map(path=>[attempt(()=>readFileSync(path)),attempt(()=>writeFileSync(path,"changed"))])));`;
-    const worker = launchFixtureAgentWorker({
-      brainPath: brain,
-      sandbox,
-      env: {},
-      command: [process.execPath, "--no-env-file", "-e", program],
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const { pack_hash } = f.db
+      .query("SELECT pack_hash FROM turn_journal_code_receipts WHERE turn_id='sail'")
+      .get() as { pack_hash: string };
+    const { journalRoot, privateStatePaths } = privateStateLayout({
+      dbPath: f.dbPath,
+      compute: { keys: {}, stateDir: null },
     });
-    worker.stdin.end();
-    const [code, stdout, stderr] = await Promise.all([
-      worker.exited,
-      new Response(worker.stdout as any).text(),
-      new Response(worker.stderr as any).text(),
-    ]);
-    expect(code, stderr).toBe(0);
-    expect(JSON.parse(stdout), "WORKER_CANNOT_REACH_RECEIPT_OR_ENDPOINTS").toEqual([
-      [false, false],
-      [false, false],
-    ]);
-    expect(readFileSync(database, "utf8")).toBe("receipt rows");
-    expect(readFileSync(join(evidence, "endpoint.pack"), "utf8")).toBe("owned endpoints");
+    expect(journalRoot, "THE_FIXTURE_USES_THE_HOSTS_LAYOUT").toBe(f.objectsRoot);
+    const pack = [...new Bun.Glob("**/*").scanSync({ cwd: realpathSync(f.objectsRoot) })].find(
+      (path) => path.includes(pack_hash.slice(-32)),
+    )!;
+    const note = join(f.brain, "note.md"),
+      targets = {
+        interface: realpathSync(f.dbPath),
+        receipts: journalDatabasePath(f.dbPath),
+        endpoints: join(realpathSync(f.objectsRoot), pack),
+      };
+    const kept = Object.values(targets).map((path) => readFileSync(path));
+    const reach = async (maskPaths: string[]) => {
+      const program = `import {closeSync,openSync,writeFileSync} from "node:fs";const attempt=(path,flags)=>{try{closeSync(openSync(path,flags));return true}catch{return false}};writeFileSync(${JSON.stringify(note)},"Ithaca");console.log(JSON.stringify(Object.fromEntries(Object.entries(${JSON.stringify(targets)}).map(([name,path])=>[name,[attempt(path,"r"),attempt(path,"r+")]]))));`;
+      const worker = launchFixtureAgentWorker({
+        brainPath: f.brain,
+        sandbox: {
+          ...prepareFixtureWorkerSandbox(f.brain, { profile: "governed", areas: [], maskPaths }),
+          // A place the host shows its workers: only the state's own masks hide what is in it.
+          readPaths: [process.execPath, join(f.root, "volume")],
+        },
+        env: {},
+        command: [process.execPath, "--no-env-file", "-e", program],
+      });
+      worker.stdin.end();
+      const [code, stdout, stderr] = await Promise.all([
+        worker.exited,
+        new Response(worker.stdout as any).text(),
+        new Response(worker.stderr as any).text(),
+      ]);
+      expect(code, stderr).toBe(0);
+      return JSON.parse(stdout);
+    };
+    const masks = operationalStateMasks({
+      brainPath: f.brain,
+      dbPath: f.dbPath,
+      privateStatePaths,
+    });
+    expect(await reach(masks), "WORKER_CANNOT_REACH_RECEIPT_OR_ENDPOINTS").toEqual({
+      interface: [false, false],
+      receipts: [false, false],
+      endpoints: [false, false],
+    });
+    expect(readFileSync(note, "utf8"), "THE_WORKER_CAN_WRITE_THE_BRAIN").toBe("Ithaca");
+    // Without its own mask each can be read, so the refusals above are the masks' doing.
+    const without = (path: string) => masks.filter((mask) => !isWithin(mask, path));
+    expect(await reach(without(targets.receipts)), "RECEIPTS_NEED_THE_DATABASE_MASK").toEqual({
+      interface: [true, false],
+      receipts: [true, false],
+      endpoints: [false, false],
+    });
+    expect(await reach(without(targets.endpoints)), "PACKS_NEED_THE_JOURNAL_ROOT_MASK").toEqual({
+      interface: [false, false],
+      receipts: [false, false],
+      endpoints: [true, false],
+    });
+    expect(Object.values(targets).map((path) => readFileSync(path))).toEqual(kept);
   } finally {
-    f.close();
+    await f.close();
   }
 });
 
@@ -441,6 +725,10 @@ test("managed checkout receipts capture at release and turn end without per-resu
         journal.summary("sail").changedFiles,
       ],
       "RECEIPT_SUMMARY_READS_NEVER_MUTATE_CACHED_COUNTS",
+    ).toEqual([1, 1, 1]);
+    expect(
+      [1, 2, 3].map(() => journal.summary("sail").keptFiles),
+      "RECEIPT_SUMMARY_READS_NEVER_MUTATE_CACHED_KEPT_COUNTS",
     ).toEqual([1, 1, 1]);
     writeFileSync(join(tree.path!, "raft.md"), "The raft\n");
     await journal.finish("sail");
@@ -1086,17 +1374,18 @@ test("restoring a file replaced by a directory refuses to remove unrelated direc
     const receipt = capture(f.checkout);
     writeFileSync(join(f.checkout, ".git", "info", "exclude"), "chart.md/cargo.bin\n");
     writeFileSync(join(path, "cargo.bin"), "Keep the cargo\n");
-    const result = Bun.spawnSync(
-      ["python3", "-I", "-S", "-c", CODE_CHANGE_PROGRAM, f.checkout, String(16 * 1024 * 1024)],
-      {
-        env,
-        stdin: Buffer.from(
-          JSON.stringify({ ...receipt, operation: "revert", expected_tree: receipt.tree_after }),
-        ),
-      },
+    const result = capture(f.checkout, {
+      ...receipt,
+      operation: "revert",
+      expected_tree: receipt.tree_after,
+    });
+    expect(result.status, "NONEMPTY_STRUCTURAL_DIRECTORY_REFUSES_REPLACEMENT").toBe("conflict");
+    expect(result.currentPreview.diff, "CONFLICT_SHOWS_THE_HIDDEN_CARGO").toContain(
+      "+Keep the cargo",
     );
-    expect(result.exitCode, "NONEMPTY_STRUCTURAL_DIRECTORY_REFUSES_REPLACEMENT").not.toBe(0);
-    expect(result.stderr.toString()).toContain("Directory not empty");
+    expect(readFileSync(join(path, "raft.md"), "utf8"), "CONFLICT_CHANGES_NOTHING").toBe(
+      "Scheria\n",
+    );
     expect(
       readFileSync(join(path, "cargo.bin"), "utf8"),
       "STRUCTURAL_RESTORE_PRESERVES_UNRELATED_BYTES",
@@ -1127,11 +1416,18 @@ test("receipt restores a file over an empty replacement directory", () => {
   }
 });
 
-function inBrainCodeJournal(capBytes?: number) {
+function inBrainCodeJournal(capBytes?: number, { hostLayout = false } = {}) {
   const f = fixture(),
     brain = join(f.root, "brain"),
-    dbPath = join(f.root, "ui.db");
+    dbPath = hostLayout ? join(f.root, "volume", "state", "ui.db") : join(f.root, "ui.db"),
+    objectsRoot = hostLayout ? `${dbPath}.journal` : join(f.root, "objects");
   mkdirSync(join(brain, "workspaces"), { recursive: true });
+  if (hostLayout) {
+    for (const place of ["state", "database"])
+      mkdirSync(join(f.root, "volume", place), { recursive: true, mode: 0o700 });
+    writeFileSync(join(f.root, "volume", "database", "ui.db"), "");
+    symlinkSync(join(f.root, "volume", "database", "ui.db"), dbPath);
+  }
   const checkout = join(brain, "workspaces", "argo");
   renameSync(f.checkout, checkout);
   const native = createNativeJournalFixture(brain, f.root),
@@ -1144,7 +1440,7 @@ function inBrainCodeJournal(capBytes?: number) {
     nativeManager: native.manager,
     brainPath: brain,
     dbPath,
-    objectsRoot: join(f.root, "objects"),
+    objectsRoot,
     capBytes,
     codeChanges: { maintenance },
   });
@@ -1152,6 +1448,7 @@ function inBrainCodeJournal(capBytes?: number) {
     ...f,
     brain,
     dbPath,
+    objectsRoot,
     checkout,
     native,
     maintenance,
@@ -1489,6 +1786,171 @@ test("code history rejects voice-turn receipts before dispatching a filesystem e
   }
 });
 
+/** A user history over the journal fixture, whose checkout effect is `effect` instead of a worker. */
+function userHistory(
+  f: ReturnType<typeof inBrainCodeJournal>,
+  gate: ReturnType<typeof createWriterGate>,
+  effect: () => Promise<object>,
+) {
+  return createCodeChangeHistory(f.db, {
+    brainPath: f.brain,
+    journal: f.journal,
+    gate,
+    lock: createKeyedLock(),
+    nativeManager: f.native.client,
+    maintenance: f.maintenance,
+    boundary: {
+      run: async () => ({ exitCode: 0, stdout: JSON.stringify(await effect()), stderr: "" }),
+    } as unknown as Parameters<typeof createCodeChangeHistory>[1]["boundary"],
+    isAuthorized: () => true,
+  });
+}
+
+test("expiry keeps only a revert's outcome, and an effect under way keeps its turn", async () => {
+  const f = inBrainCodeJournal(6 * 1026 * 1024),
+    gate = createWriterGate(f.db, f.brain),
+    started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let hold = false;
+  const history = userHistory(f, gate, async () => {
+    if (hold) {
+      started.resolve();
+      await release.promise;
+    }
+    return {
+      status: "conflict",
+      current: { files: [{ path: "scylla-strait.md" }] },
+      currentPreview: { inline: true, diff: "+Scylla waits\n" },
+    };
+  });
+  const row = (id: string) =>
+    f.db.query("SELECT state,result FROM turn_journal_code_reverts WHERE id=?").get(id) as {
+      state: string;
+      result: string;
+    };
+  const crowd = async (turn: string) => {
+    await f.journal.begin(turn, codeMetadata, () => {});
+    writeFileSync(join(f.brain, "cargo.bin"), randomBytes(1_000_000));
+    await f.journal.finish(turn);
+  };
+  let applying: Promise<unknown> | undefined;
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const id = crypto.randomUUID(),
+      other = crypto.randomUUID(),
+      revert = (operation: string) =>
+        history.revert(operation, "odysseus", "ithaca", "sail", "workspaces/argo");
+    expect(await revert(id)).toMatchObject({ id, status: "conflict" });
+    expect(row(id).result, "RESULT_HOLDS_HISTORY_BEFORE_EXPIRY").toContain("Scylla waits");
+    hold = true;
+    applying = revert(other);
+    await started.promise;
+    // The applying effect's source turn outlives newer turns; one of those goes first.
+    const crowded: string[] = [],
+      collected = () => crowded.some((turn) => f.journal.summary(turn).state !== "complete");
+    while (crowded.length < 12 && !collected()) {
+      crowded.push(`crowd-${crowded.length}`);
+      await crowd(crowded.at(-1)!);
+    }
+    expect(collected(), "THE_CAP_COLLECTED_A_NEWER_TURN").toBe(true);
+    expect(f.journal.summary("sail").state, "AN_APPLYING_REVERT_KEEPS_ITS_TURN").toBe("complete");
+    release.resolve();
+    expect(await applying).toMatchObject({ id: other, status: "conflict" });
+    // Stop at the first collection: a later one removes the expired turn itself.
+    for (let more = 0; more < 12 && f.journal.summary("sail").state === "complete"; more++)
+      await crowd(`more-${more}`);
+    expect(f.journal.summary("sail").state, "THE_SETTLED_TURN_EXPIRES").toBe("expired");
+    for (const operation of [id, other]) {
+      expect(JSON.parse(row(operation).result), "EXPIRY_KEEPS_ONLY_THE_OUTCOME").toEqual({
+        id: operation,
+        status: "conflict",
+      });
+      expect(
+        history.read(operation, "odysseus", "ithaca", "sail"),
+        "THE_ANSWER_SAYS_THE_HISTORY_EXPIRED",
+      ).toEqual({
+        id: operation,
+        status: "conflict",
+        error: "The turn's history expired; only this operation's outcome is kept.",
+      });
+    }
+  } finally {
+    release.resolve();
+    await applying?.catch(() => {});
+    await history.close();
+    await gate.settled();
+    await f.close();
+  }
+});
+
+test("closing ends a revert that waits for its turn, and settles one already under way", async () => {
+  const f = inBrainCodeJournal(),
+    gate = createWriterGate(f.db, f.brain, { pollMs: 5 }),
+    started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let effects = 0;
+  const effect = async () => {
+    effects++;
+    started.resolve();
+    await release.promise;
+    return { status: "restored" };
+  };
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const select = ["odysseus", "ithaca", "sail"] as const,
+      queued = crypto.randomUUID(),
+      waiting = userHistory(f, gate, effect),
+      turn = await gate.acquire("shared", "a running turn");
+    try {
+      const refused = waiting.revert(queued, ...select, "workspaces/argo").then(
+        () => "settled",
+        (error) => String(error),
+      );
+      expect(waiting.read(queued, ...select), "A_QUEUED_REVERT_READS_AS_WAITING").toEqual({
+        id: queued,
+        status: "unknown",
+        error: "Operation is waiting to start; read this identity again.",
+      });
+      expect(
+        waiting.read(queued, "athena", "ithaca", "sail"),
+        "A_QUEUED_REVERT_IS_ITS_OWNERS_ALONE",
+      ).toBeNull();
+      // The running turn never releases the gate during this close.
+      await waiting.close();
+      expect(await refused, "CLOSE_ENDS_THE_WAIT").toContain("server_shutdown");
+      expect(waiting.read(queued, ...select), "AN_ENDED_WAIT_READS_AS_NOT_STARTED").toBeNull();
+    } finally {
+      await turn.release();
+    }
+    expect(effects, "AN_ENDED_WAIT_NEVER_REACHES_THE_CHECKOUT").toBe(0);
+
+    const running = userHistory(f, gate, effect),
+      id = crypto.randomUUID(),
+      work = running.revert(id, ...select, "workspaces/argo");
+    await started.promise;
+    let closed = false;
+    const closing = running.close().then(() => {
+      closed = true;
+    });
+    await Bun.sleep(20);
+    expect(closed, "CLOSE_WAITS_FOR_AN_EFFECT_UNDER_WAY").toBe(false);
+    release.resolve();
+    await closing;
+    expect(await work, "AN_EFFECT_UNDER_WAY_KEEPS_ITS_OUTCOME").toMatchObject({
+      id,
+      status: "restored",
+    });
+  } finally {
+    release.resolve();
+    await gate.settled();
+    await f.close();
+  }
+});
+
 import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 test("large endpoint capture and previous-pack reads yield to the event loop without synchronous pack I/O", async () => {
@@ -1771,6 +2233,126 @@ test("a near-ceiling checkout pauses at 16 MiB independently of the default turn
     await f.close();
   }
 });
+
+for (const root of ["brain", "managed"] as const)
+  test(`cleanup status counts what an unreleased ${root} code checkpoint holds, until its retry succeeds (#4391)`, async () => {
+    const f = inBrainCodeJournal();
+    const allowance = 1024 * 1024,
+      pool = referencePoolDouble(join(f.root, "pool")),
+      source = await pool.poolCreate(crypto.randomUUID(), "source", null, allowance);
+    cpSync(f.checkout, source.path!, { recursive: true });
+    await pool.poolSeal(source.id);
+    const tree = await pool.poolCreate(crypto.randomUUID(), "worktree", source.id, allowance);
+    f.db
+      .query(
+        "INSERT INTO reference_worktrees (id,principal_id,domain,repository,revision,source_root,allowance,state,created_at,accessed_at) VALUES (?,'odysseus','public','file:///fixture/argo.git','main',?,?,'active',0,0)",
+      )
+      .run(tree.id, source.id, allowance);
+    await f.journal.close();
+    const unsupported = async () => {
+      throw Error("No private reader in this fixture");
+    };
+    let refuse = false,
+      latest = "";
+    const nativeManager = f.native.manager,
+      release = nativeManager.release.bind(nativeManager),
+      checkpoint = nativeManager.checkpoint.bind(nativeManager),
+      worker = workerSdk.runMaintenanceWorker,
+      held = new Set<string>();
+    nativeManager.checkpoint = async (...args) => {
+      latest = args[0];
+      return checkpoint(...args);
+    };
+    nativeManager.release = async (...args) => {
+      if (refuse && held.has(args[0])) throw Error("Checkout release refused");
+      return release(...args);
+    };
+    const spy = spyOn(workerSdk, "runMaintenanceWorker").mockImplementation(async (input) => {
+      if (root === "brain" && input.command[4] === CODE_CHANGE_PROGRAM) held.add(latest);
+      return worker(input);
+    });
+    const timers: (() => void)[] = [],
+      schedule = globalThis.setTimeout;
+    const clock = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      after?: number,
+      ...rest: unknown[]
+    ) => {
+      if (after !== 30_000) return schedule(run, after, ...(rest as []));
+      timers.push(run);
+      return schedule(() => {}, 0);
+    }) as typeof setTimeout);
+    const journal = createTurnJournal(f.db, {
+      nativeManager,
+      brainPath: f.brain,
+      dbPath: f.dbPath,
+      objectsRoot: f.objectsRoot,
+      codeChanges: { maintenance: f.maintenance },
+      referencePool: {
+        ...pool,
+        poolRelease: async (...args) => {
+          if (refuse && root === "managed") throw Error("Checkout release refused");
+          return pool.poolRelease(...args);
+        },
+        poolReadCheckpoint: unsupported,
+        poolStatCheckpoint: unsupported,
+        poolListCheckpoint: unsupported,
+      },
+    });
+    const status = () => journal.cleanupStatus().retained;
+    try {
+      refuse = root === "brain";
+      await journal.begin("sail", codeMetadata, () => {});
+      if (root === "managed") {
+        await journal.releasesSettled();
+        expect(status()).toEqual({ pending: 0, failed: 0, retainedBytes: 0 });
+        refuse = true;
+        await journal.attachWorktree("sail", tree.id);
+        expect(status(), "AN_UNOBSERVED_ROOT_COUNTS_ITS_ALLOWANCE").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: allowance,
+        });
+      } else {
+        await journal.releasesSettled();
+        expect(status(), "NOTHING_IS_REPLACED_YET").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: 0,
+        });
+        writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+        unlinkSync(join(f.checkout, "lost.md"));
+        await journal.observe();
+        await journal.releasesSettled();
+        expect(status(), "A_FAILED_CODE_CHECKPOINT_COUNTS_REPLACED_CONTENT").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: "Ithaca\n".length + "Troy\n".length,
+        });
+      }
+      refuse = false;
+      expect(timers.length).toBeGreaterThan(0);
+      timers.at(-1)!();
+      await journal.releasesSettled();
+      expect(status(), "A_RELEASED_CHECKPOINT_COUNTS_NOTHING").toEqual({
+        pending: 0,
+        failed: 0,
+        retainedBytes: 0,
+      });
+      await journal.finish("sail");
+    } finally {
+      refuse = false;
+      clock.mockRestore();
+      spy.mockRestore();
+      await journal.close();
+      nativeManager.release = release;
+      nativeManager.checkpoint = checkpoint;
+      f.maintenance.cleanup();
+      await f.native.close();
+      f.db.close();
+      f.close();
+    }
+  });
 
 test("failed checkout checkpoint releases remain visible and make final close fail", async () => {
   const f = inBrainCodeJournal(),
@@ -2760,3 +3342,85 @@ test("an early pipeline worker exit keeps a healthy retained pack checkout-local
     await f.close();
   }
 });
+
+test("the receipt that completed last is the next one's starting tree, whichever turn started first", async () => {
+  const f = inBrainCodeJournal();
+  const shared = (...turns: string[]) => [
+    ...turns.map((turn) => f.journal.summary(turn).sharedAttribution),
+    ...turns.map((turn) => f.journal.summaries(turns).get(turn)!.sharedAttribution),
+  ];
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    expect(shared("sail"), "LONE_TURN_IS_NOT_SHARED").toEqual([false, false]);
+    await Bun.sleep(2);
+    await f.journal.begin("row", codeMetadata, () => {});
+    expect(shared("sail", "row"), "OPEN_OVERLAP_IS_SHARED").toEqual([true, true, true, true]);
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("row");
+    writeFileSync(join(f.checkout, "raft.md"), "The raft\n");
+    await f.journal.finish("sail");
+    expect(shared("sail", "row"), "ENDED_OVERLAP_STAYS_SHARED").toEqual([true, true, true, true]);
+    await f.journal.begin("rest", codeMetadata, () => {});
+    await f.journal.finish("rest");
+    expect(
+      f.journal.details("ithaca", "rest")!.codeChanges![0]!.paths,
+      "LAST_COMPLETED_ENDPOINT_IS_THE_STARTING_TREE",
+    ).toEqual([]);
+    expect(f.journal.summary("rest").changedFiles).toBe(0);
+    expect(shared("rest"), "LATER_TURN_IS_NOT_SHARED").toEqual([false, false]);
+    for (const turn of ["sail", "row"])
+      expect(
+        Object.keys(f.journal.details("ithaca", turn)!.codeChanges![0]!),
+        "SHARED_MARK_STAYS_INTERNAL",
+      ).not.toContain("shared");
+  } finally {
+    await f.close();
+  }
+});
+
+for (const format of ["sha1", "sha256"])
+  test(`an unrelated ${format} repository at the same path starts from its own HEAD`, async () => {
+    const f = inBrainCodeJournal(),
+      other = fixture(format);
+    try {
+      await f.journal.begin("sail", codeMetadata, () => {});
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      // Larger than a pipe holds: dropping this endpoint pack never fails a capture.
+      const wood = new Uint8Array(1024 * 1024);
+      for (let at = 0; at < wood.length; at += 65536)
+        crypto.getRandomValues(wood.subarray(at, at + 65536));
+      writeFileSync(join(f.checkout, "wood.bin"), wood);
+      await f.journal.finish("sail");
+      const old = f.journal.details("ithaca", "sail")!.codeChanges![0]!;
+
+      // A new history: the fixture's own first commit is the same in every copy.
+      rmSync(join(other.checkout, ".git"), { recursive: true });
+      git(other.checkout, "init", "--object-format=" + format, "-q", "-b", "main");
+      writeFileSync(join(other.checkout, "olive.md"), "Olive tree\n");
+      git(other.checkout, "add", ".");
+      git(other.checkout, "commit", "-qm", "Plant");
+      rmSync(f.checkout, { recursive: true });
+      renameSync(other.checkout, f.checkout);
+      await f.journal.begin("home", codeMetadata, () => {});
+      expect(f.journal.restrictedCheckouts("home"), "REPLACED_CHECKOUT_IS_ADMITTED").toEqual([]);
+      writeFileSync(join(f.checkout, "olive.md"), "Olive bed\n");
+      await f.journal.finish("home");
+      const receipt = f.journal.details("ithaca", "home")!.codeChanges![0]!;
+      expect(receipt.paths, "REPLACEMENT_REPORTS_ONLY_ITS_OWN_CHANGES").toEqual([
+        { path: "olive.md", kind: "modified", untracked: false },
+      ]);
+      expect(receipt.tree_before, "REPLACEMENT_STARTS_FROM_ITS_HEAD").toBe(
+        git(f.checkout, "rev-parse", "HEAD^{tree}"),
+      );
+
+      expect(
+        f.journal.details("ithaca", "sail")!.codeChanges,
+        "OLD_RECEIPT_STAYS_READABLE",
+      ).toEqual([old]);
+      const preview = await f.journal.codePreview("ithaca", "sail", "workspaces/argo");
+      expect(JSON.stringify(preview), "OLD_RECEIPT_STAYS_PREVIEWABLE").toContain("Scheria");
+    } finally {
+      other.close();
+      await f.close();
+    }
+  });

@@ -1,4 +1,4 @@
-import { claudePromptContext } from "./prompt-context.js";
+import { claudePromptHistory } from "./prompt-context.js";
 import {
   pairToolResults,
   type ToolResult,
@@ -166,7 +166,7 @@ export async function buildSessionHistory(
     );
   const taskNotices = taskNotificationMessages(dir, sessionId, env);
 
-  const context = claudePromptContext(dir, sessionId);
+  const context = claudePromptHistory(dir, sessionId);
   // One prompt-context read per history read, taken at the first user entry (#4859).
   let userText: ((providerId: string, wire: string) => string) | undefined;
   const messages: SessionHistoryMessage[] = [];

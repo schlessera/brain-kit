@@ -19,6 +19,71 @@ type Rule = { directory: string; matcher: Ignore };
 const IGNORE_LIMIT = 1024 * 1024;
 const IGNORE_READ_BATCH = 8;
 
+/** Whether the rules of each directory, by its local path, ignore this local path. */
+function ignoredBy(group: ReadonlyMap<string, Ignore>, local: string): boolean {
+  const active: Rule[] = [];
+  let directory = "";
+  const components = local.split("/");
+  // A directory ignored by its parent's rules cannot be resurrected by a
+  // descendant .gitignore. Evaluate each ancestor before the final file.
+  for (let count = 1; count <= components.length; count++) {
+    // A file can only match rules from its own ancestors, root first.
+    const matcher = group.get(directory);
+    if (matcher) active.push({ directory, matcher });
+    const candidate = directory ? directory + "/" + components[count - 1] : components[count - 1]!;
+    directory = candidate;
+    let excluded = false;
+    for (const rule of active) {
+      const relative = rule.directory ? candidate.slice(rule.directory.length + 1) : candidate;
+      if (!relative) continue;
+      const match = rule.matcher.test(relative + (count < components.length ? "/" : ""));
+      if (match.ignored) excluded = true;
+      else if (match.unignored) excluded = false;
+    }
+    if (excluded) return true;
+  }
+  return false;
+}
+
+const CHECKOUT_EXCLUDE = ".git/info/exclude";
+/** Whether a path inside a checkout is one whose content decides what Git ignores there. */
+export const checkoutIgnoreInput = (local: string): boolean =>
+  local === CHECKOUT_EXCLUDE ||
+  (local.split("/").at(-1) === ".gitignore" && !local.split("/").includes(".git"));
+
+/**
+ * What a receipt capture of this checkout would ignore (#4389): its
+ * `.gitignore` files over its `.git/info/exclude`, case-sensitive as Git is
+ * here. A rule file that cannot be read hides nothing.
+ */
+export async function checkoutIgnoreRules(
+  inputs: Iterable<{ local: string; kind: Entry["kind"]; bytes: number }>,
+  read: (local: string, maximum: number) => Promise<Buffer>,
+  signal?: AbortSignal,
+): Promise<(local: string) => boolean> {
+  const rules = new Map<string, Ignore>();
+  const depth = (local: string) => (local === CHECKOUT_EXCLUDE ? 0 : local.split("/").length);
+  for (const input of [...inputs].sort((a, b) => depth(a.local) - depth(b.local))) {
+    if (input.kind !== "file" || input.bytes > IGNORE_LIMIT) continue;
+    const directory =
+      input.local === CHECKOUT_EXCLUDE
+        ? ""
+        : input.local.slice(0, Math.max(0, input.local.lastIndexOf("/")));
+    // Git never enters an ignored directory, so its rule files say nothing.
+    if (directory && ignoredBy(rules, directory + "/.gitignore")) continue;
+    let text: string;
+    try {
+      text = (await read(input.local, IGNORE_LIMIT)).toString("utf8");
+    } catch {
+      signal?.throwIfAborted();
+      continue;
+    }
+    // Later patterns win: the exclude file is read first and yields to them.
+    rules.set(directory, (rules.get(directory) ?? ignore({ ignorecase: false })).add(text));
+  }
+  return (local) => ignoredBy(rules, local);
+}
+
 /** Git internals are excluded except the existing raw HEAD/refs coverage. */
 export function journalPathScope(
   path: string,
@@ -102,30 +167,7 @@ export async function freezeNativeJournalPolicy(
     if (location.refs || admitted.has(path)) return false;
     const group = rules.get(location.scope);
     if (!group) return false;
-    const active: Rule[] = [];
-    let directory = "";
-    const components = location.local.split("/");
-    // A directory ignored by its parent's rules cannot be resurrected by a
-    // descendant .gitignore. Evaluate each ancestor before the final file.
-    for (let count = 1; count <= components.length; count++) {
-      // A file can only match rules from its own ancestors, root first.
-      const matcher = group.get(directory);
-      if (matcher) active.push({ directory, matcher });
-      const candidate = directory
-        ? directory + "/" + components[count - 1]
-        : components[count - 1]!;
-      directory = candidate;
-      let excluded = false;
-      for (const rule of active) {
-        const relative = rule.directory ? candidate.slice(rule.directory.length + 1) : candidate;
-        if (!relative) continue;
-        const match = rule.matcher.test(relative + (count < components.length ? "/" : ""));
-        if (match.ignored) excluded = true;
-        else if (match.unignored) excluded = false;
-      }
-      if (excluded) return true;
-    }
-    return false;
+    return ignoredBy(group, location.local);
   }
   return {
     ignored,

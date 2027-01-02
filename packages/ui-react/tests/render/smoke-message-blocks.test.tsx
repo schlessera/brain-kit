@@ -659,7 +659,9 @@ for (const backend of ["claude", "pi"] as const) {
       const view = render(waitingBubble(root, message));
       const row = view.container.querySelector("[data-kit-streaming-answer]");
       expect(row !== null).toBe(true);
-      expect(row!.querySelector('[aria-live="polite"]')!.textContent).toBe("thinking");
+      expect(row!.textContent).toMatch(/^thinking/);
+      // The page announces the turn itself, less often than the word changes (#4311).
+      expect(row!.querySelector("[aria-live]")).toBeNull();
       expect(row!.querySelectorAll(".bk-ghost")).toHaveLength(2);
       expect(row!.querySelectorAll('[role="button"],button')).toHaveLength(0);
       expect(row!.textContent).not.toContain("Stop");
@@ -751,7 +753,9 @@ test("waiting status follows thinking, tools, approvals, retry and terminal fact
     expect(view.container.querySelector("[data-kit-streaming-answer]")!.textContent).toContain(
       waitingRetryText(retry),
     );
-    expect(view.container.querySelector('[aria-live="polite"]')!.textContent).toBe("retrying");
+    expect(view.container.querySelector("[data-kit-streaming-answer]")!.textContent).toMatch(
+      /^retrying/,
+    );
     act(() => {
       chat.resolveToolApproval(null, "write-directions", true);
       chat.appendText(null, "Take the **Scylla passage**.");

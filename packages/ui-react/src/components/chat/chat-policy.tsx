@@ -218,7 +218,8 @@ type PolicyView =
   /** A host's rule screen, with the inputs its detail drew that can be accepted. */
   | { kind: "rule"; key: string; ids: readonly string[]; host: string | null; outcome: string }
   | { kind: "exact" }
-  | { kind: "limits" };
+  /** `access`: opened to change what the chat may do to repositories, so focus starts there. */
+  | { kind: "limits"; access?: boolean };
 
 // Keep the review order, reserving places on this page for the requested
 // inputs. "Show more" fills the gaps without repeating any row.
@@ -444,7 +445,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     // Limits and the restriction explanation contain no input selection.
     // They stay open and read the active chat's own facts on a switch.
     if (handled?.request !== request || view?.kind === "detail" || view?.kind === "rule")
-      setView(markedDetail);
+      setView(p.navigation?.limits ? { kind: "limits", access: true } : markedDetail);
     setShown(20);
     setPinned(null);
   } else if (open && view?.kind === "detail" && view.fromMark && view.key !== markedKey) {
@@ -603,8 +604,20 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Opened from a mark, focus starts on its input: the occurrence in a
   // detail, or the first highlighted row. Read by the panel once it is placed.
   const focusDetail = view?.kind === "detail" && view.key === markedKey;
-  const wantsFocus = focusDetail || !!firstTargeted;
+  const accessChoice = useRef<HTMLElement | null>(null);
+  const focusAccess = view?.kind === "limits" && !!view.access && !!profile;
+  const accessRef = useCallback((node: HTMLElement | null) => {
+    accessChoice.current =
+      node?.querySelector<HTMLElement>("input[data-code-mode]:checked:not(:disabled)") ?? null;
+    // Set while the panel commits, as for a highlighted input.
+    if (accessChoice.current) initial.current = accessChoice.current;
+  }, []);
+  const wantsFocus = focusDetail || !!firstTargeted || focusAccess;
   useLayoutEffect(() => {
+    if (focusAccess) {
+      initial.current = accessChoice.current;
+      return;
+    }
     initial.current = focusDetail
       ? highlightNode.current?.isConnected
         ? highlightNode.current
@@ -638,11 +651,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       last.waiting = false;
       if (view || document.activeElement !== heading.current) return;
     }
-    const node = focusDetail
-      ? highlightNode.current
-      : firstTargeted
-        ? rows.current.get(firstTargeted.key)
-        : null;
+    const node = focusAccess
+      ? accessChoice.current
+      : focusDetail
+        ? highlightNode.current
+        : firstTargeted
+          ? rows.current.get(firstTargeted.key)
+          : null;
     if (node?.isConnected) {
       node.focus({ preventScroll: true });
       node.scrollIntoView({ block: "nearest" });
@@ -1264,7 +1279,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     ) : view?.kind === "limits" && profile ? (
       <PolicyInnerView backLabel="Chat policy" onBack={() => setView(null)}>
         {liveIn === "view" && live}
-        <div data-policy-limits-view="">
+        <div data-policy-limits-view="" ref={view.access ? accessRef : undefined}>
           <ChatProfileGroup chat={profile.chat} />
         </div>
       </PolicyInnerView>

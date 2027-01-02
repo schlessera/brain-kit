@@ -1,4 +1,5 @@
 /** Deterministic, empty-file load for the existing offline timing fixture. */
+import { STATE_ALIAS_ENTRY_LIMIT } from "../../packages/ui-server/src/brain/operational-state.js";
 import { watchdogMs } from "../test-deadlines.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +11,12 @@ export interface ObservationTree {
   journalObjects: number;
   checkouts: number;
 }
+/**
+ * Most journal objects the seeded host still starts with: its alias walk reads the
+ * whole objects directory. The reserve leaves room for what the turns of a run add.
+ */
+export const MAX_SEEDED_JOURNAL_OBJECTS = STATE_ALIAS_ENTRY_LIMIT - 1000;
+
 export function observationTreeOptions(args: string[]): ObservationTree | undefined {
   const trees = args.filter((arg) => arg.startsWith("--tree="));
   if (trees.length > 1) throw Error("Only one --tree selection is allowed");
@@ -43,6 +50,10 @@ export function observationTreeOptions(args: string[]): ObservationTree | undefi
       (key === "checkouts" && (Number(raw) < 1 || Number(raw) > 1000))
     )
       throw Error(`Invalid --${fields[key]} size`);
+    if (key === "journalObjects" && Number(raw) > MAX_SEEDED_JOURNAL_OBJECTS)
+      throw Error(
+        `--journal-objects accepts at most ${MAX_SEEDED_JOURNAL_OBJECTS}: the host refuses to start above ${STATE_ALIAS_ENTRY_LIMIT} private state entries`,
+      );
     result[key] = Number(raw);
   }
   return result;

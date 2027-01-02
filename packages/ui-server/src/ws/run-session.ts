@@ -43,6 +43,7 @@ import {
   requestLifecycle,
 } from "./session-run/slot.js";
 import { publishTurnStatus } from "./session-run/teardown.js";
+import { announceAccepted } from "./session-run/turn-phase.js";
 import { mayActOnSession, sessionNotFound } from "./session-recovery.js";
 import { runSlotTurn } from "./session-run/turn.js";
 import type { HandoffHooks, RunSessionInput, TurnLifecycle } from "./session-run/types.js";
@@ -849,14 +850,8 @@ export async function handleChatMessage(
       requestId,
       host.catalog.getStoredBackendId(sessionId),
     );
-    host.sendToTurnAudience(
-      authorization.principalId,
-      withSessionId(
-        { type: "status", status: "thinking", ...(requestId ? { requestId } : {}) },
-        sessionId,
-      ),
-    );
   }
+  announceAccepted(host, { principalId: authorization.principalId, sessionId, requestId });
   const running = runSession(host, {
     authorization,
     ...(msg.replayPrompt !== undefined ? { replayPrompt: msg.replayPrompt } : {}),

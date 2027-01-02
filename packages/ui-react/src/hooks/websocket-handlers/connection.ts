@@ -2,6 +2,7 @@ import {
   FIRST_PARTY_FAILURE_CLASSES,
   FOLLOW_UP_ACTIONS_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { sentSince } from "./chat.js";
 import type { ServerMessageHandlerMap } from "./types.js";
 
 type ConnectionFrame =
@@ -186,6 +187,8 @@ export const connectionFrameHandlers = {
         msg.failure ?? { errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown, message: msg.message },
         context.frameTurnId,
         msg.failure !== undefined,
+        // A late error of the turn before is not that of a message sent since (#4311).
+        sentSince(msg, context),
       );
     }
   },

@@ -17,11 +17,12 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { envSnapshot } from "../../src/config/env.js";
 import { brainInventoryEntry, probeBrainBridgeInventory } from "../../src/brain-tool-forwarder.js";
+import type { BrainBridgeInventory } from "../../src/brain-module-tools.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createClaudeBackend } from "../../src/backend.js";
 import { DEFAULT_PROFILES } from "../../src/profiles.js";
 import { createTurnLockBinding } from "../../src/turn-lock.js";
-import { GMAIL_POLICY, historyHost } from "../../../../tests/fixtures/provider-history-host.js";
+import { GMAIL_POLICY, historyHost, repositoryTurn } from "../../../../tests/fixtures/provider-history-host.js";
 import {
   createFixtureWorkerStartupView,
   prepareFixtureWorkerSandbox,
@@ -574,10 +575,13 @@ async function runHandoffScenario(): Promise<HistoryCapture> {
 async function runBudgetScenario(): Promise<HistoryCapture> {
   const brain = fixtureBrain(scratch, "budget");
   const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [] };
+  const configDir = process.env.CLAUDE_CONFIG_DIR;
   const server = createScenarioServer("budget", brain, capture);
   try {
     const home = join(scratch, "home-budget");
     mkdirSync(join(home, ".claude"), { recursive: true });
+    // The host reads this chat's stored history where the profile writes it. A shard runs its scenarios one at a time.
+    process.env.CLAUDE_CONFIG_DIR = join(home, ".claude");
     const budgetBackend = createClaudeBackend({
       brainPath: brain,
       allowedTools: ["Read", "Bash"],
@@ -618,12 +622,12 @@ async function runBudgetScenario(): Promise<HistoryCapture> {
           },
         });
       },
-    });
+    }, { repositories: true });
     try {
       for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
         server.beginTurn(turnIndex);
         if (turnIndex) changeRepository(brain, turnIndex);
-        if (turnIndex === 1) mkdirSync(join(brain, "workspaces"));
+        await repositoryTurn(hosted, brain, turnIndex, capture.sessions.at(-1));
         capture.sessions.push(
           await hosted.turn(
             `Odysseus checks voyage step ${turnIndex}.`,
@@ -637,11 +641,16 @@ async function runBudgetScenario(): Promise<HistoryCapture> {
         );
       }
       capture.budgets = hosted.receipts();
+      // Another device turns the setting off after the last turn: no recorded turn moves.
+      await hosted.allowCodeChanges(capture.sessions.at(-1)!, false);
+      capture.access = await hosted.turnAccess(capture.sessions.at(-1)!);
     } finally {
       await hosted.close();
     }
     return capture;
   } finally {
+    if (configDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = configDir;
     server.stop();
   }
 }
@@ -789,7 +798,7 @@ async function runDiscoveryScenario(): Promise<HistoryCapture> {
   ]);
   try {
     let sessionId: string | undefined;
-    let brainBridgeInventory: "core-only" | "module-tools" | "unavailable" | undefined;
+    let brainBridgeInventory: BrainBridgeInventory | undefined;
     for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
       server.beginTurn(
         turnIndex,

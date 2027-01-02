@@ -1,3 +1,4 @@
+import { TurnPhaseAnnouncer } from "./turn-phase.js";
 import { ChatLifetime, RetirementNotice } from "./chat-lifetime.js";
 import {
   transcriptMessage,
@@ -53,6 +54,8 @@ import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
+import { latestRefusedWrite } from "../../lib/refused-write.js";
+import { closingReply } from "../../stores/chat-slices/turn-reply.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
 import { LAZY_CHAT_SLOTS, preloadToolCallEntry } from "./chat-slots-lazy.js";
@@ -1822,6 +1825,9 @@ export function ChatPage() {
       (activeChat(s).googleReadAnswers?.length ?? 0) > 0 ||
       (activeChat(s).calendarReceipts?.length ?? 0) > 0,
   );
+  const refusedWrite = useMemo(() => latestRefusedWrite(messages), [messages]);
+  // Another turn's question can stand below the reply the host still works on.
+  const lastReply = useMemo(() => closingReply(messages), [messages]);
   const closeSessionPanel = useCallback(() => setSessionPanelOpen(false), [setSessionPanelOpen]);
   const focusComposerEnd = useCallback(() => {
     composerRef.current?.focusEnd();
@@ -1908,6 +1914,7 @@ export function ChatPage() {
               />
             </MountOnOpen>
             <TrackerAnnouncer />
+            <TurnPhaseAnnouncer />
             <NetworkTurnAnnouncer />
             <ChatAuxPanels />
 
@@ -2213,6 +2220,11 @@ export function ChatPage() {
                                       ? inputTarget.step
                                       : undefined
                                   }
+                                  refusedWrite={
+                                    refusedWrite && msg.toolCalls.includes(refusedWrite)
+                                      ? refusedWrite
+                                      : undefined
+                                  }
                                   message={msg}
                                   skipEntrance={scrolledUp}
                                   {...(msg.source === "voice-context"
@@ -2233,6 +2245,10 @@ export function ChatPage() {
                                   latestTurn={
                                     (primary || !!entry.terminal) &&
                                     entry.message === messages[messages.length - 1]
+                                  }
+                                  // A reply split around spoken turns shows none, as voice does.
+                                  phaseRow={
+                                    entry.section === "whole" && entry.message === lastReply
                                   }
                                   closing={
                                     entry === closingEntry &&
