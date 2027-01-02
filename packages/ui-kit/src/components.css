@@ -654,6 +654,8 @@
  * sits above the overlay. */
 .bk-stretched-card {
   position: relative;
+  /* Keep the trigger and raised controls below sticky siblings outside the card. */
+  isolation: isolate;
   background: var(--bk-card-bg);
 }
 .bk-stretched-card:hover {

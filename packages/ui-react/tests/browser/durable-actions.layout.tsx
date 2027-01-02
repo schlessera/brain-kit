@@ -122,6 +122,47 @@ describe("durable Actions", () => {
     expect(durableCard.querySelector("[style*='animation']")).toBeNull();
   });
 
+  test("the sticky shortcut footer stays above scrolling notices and their controls", async () => {
+    server = createInboxFixtureServer();
+    const notices = Array.from({ length: 8 }, (_, i) => ({
+      id: i + 1,
+      runId: `run-beacon-${i}`,
+      spanId: null,
+      kind: "failure",
+      tag: "job:harbour-beacon",
+      title: `Harbour beacon ${i} failed`,
+      body: "",
+      lastError: "No tide reading",
+      status: "sent",
+      acknowledged: false,
+      createdAt: T0 - i,
+    }));
+    const d = await device("laptop", { width: 1280, height: 640, notices });
+    await settle();
+    const list = d.host.querySelector<HTMLElement>('[aria-label="Actions queue"]')!;
+    const footer = list.querySelector<HTMLElement>(":scope > p")!;
+    expect(footer.textContent).toContain("j / k move");
+    const box = footer.getBoundingClientRect();
+    expect(box.height).toBeGreaterThan(0);
+    const y = box.top + box.height / 2;
+    const notice = list.querySelectorAll<HTMLElement>("[data-intent-card]")[3]!;
+    // Scroll the stretched trigger and each raised child behind the same strip.
+    for (const target of [
+      button(notice, /^Harbour beacon/),
+      notice.querySelector("pre")!,
+      button(notice, /^Dismiss/),
+    ]) {
+      const before = target.getBoundingClientRect();
+      list.scrollTop += before.top + before.height / 2 - y;
+      await settle(1);
+      const rect = target.getBoundingClientRect();
+      expect(rect.top).toBeLessThan(y);
+      expect(rect.bottom).toBeGreaterThan(y);
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, y);
+      expect.soft(hit, `footer above ${target.textContent}`).toBe(footer);
+    }
+  });
+
   test("3 · 4: the exact effect is on screen before Approve, and a 180-character path wraps at 320px", async () => {
     server = createInboxFixtureServer();
     const path = `journeys/${"the-long-way-home-from-troy-by-way-of-ogygia-and-scheria/".repeat(3)}raft.md`;
