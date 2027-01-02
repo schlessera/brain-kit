@@ -4784,4 +4784,144 @@ describe("a page opened during a turn whose reply is saved late", () => {
         ]);
         expect(rows().flatMap((m) => m.tools.map(([id]) => id))).toEqual([CALL.id]);
       });
+
+  const HALL = "Twenty oars lie in the hall.";
+  const BEACH = " Two more lie on the beach.";
+  const SHIP = " The last one is aboard.";
+  const reply = (content: string, more: Partial<SessionHistoryMessage> = {}) => ({
+    role: "assistant" as const,
+    content,
+    toolCalls: [],
+    ...more,
+  });
+  const OWN = { turnId: TURN.turnId };
+  const asRows = (texts: readonly string[]) => [PROMPT.content, ...texts];
+
+  /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled. */
+  function cancelledTurn(texts: readonly string[]) {
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+    });
+    roots.push(root);
+    root.connection.connect();
+    const socket = Socket.instances.at(-1)!;
+    socket.open();
+    socket.deliver(ECHO_HOST_HELLO);
+    root.stores.chat.getState().setActiveSession("s1");
+    const history = (messages: readonly unknown[], append?: true) =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages,
+        ...(append ? { append } : {}),
+      });
+    const announce = () => socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+    const loaded = () =>
+      socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
+    const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
+    announce();
+    history([PROMPT]);
+    socket.deliver({
+      type: "status",
+      ...TURN,
+      status: "thinking",
+      detail: "Session in progress",
+    });
+    for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
+    const asked = resumes();
+    socket.deliver({ type: "status", ...TURN, status: "cancelled" });
+    socket.deliver({
+      type: "result",
+      ...TURN,
+      outcome: "cancelled",
+      isError: false,
+      durationMs: 1,
+      numTurns: 1,
+    });
+    expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+    const contents = () => buffer(root).messages.map((m) => m.content);
+    expect(contents(), "the page drew the reply").toEqual(asRows([texts.join("")]));
+    return { root, announce, history, loaded, contents };
+  }
+
+  // A cancelled worker can stop before its backend has the last step (Claude keeps
+  // an unfinished step nowhere, Pi is stopped after a second), and reports no failure.
+  for (const [name, drawn, chunks, expected] of [
+    ["its first step, named", [HALL, BEACH], [[PROMPT, reply(HALL, OWN)]], [HALL + BEACH]],
+    ["its first step, unnamed", [HALL, BEACH], [[PROMPT, reply(HALL)]], [HALL + BEACH]],
+    [
+      "its first step, whose start the page missed",
+      ["in the hall.", BEACH],
+      [[PROMPT, reply(HALL, OWN)]],
+      [HALL + BEACH],
+    ],
+    [
+      "two of its three steps",
+      [HALL, BEACH, SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+    [
+      "two of its three steps, in two chunks",
+      [HALL, BEACH, SHIP],
+      [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+  ] as const)
+    test(`keeps the end of a cancelled reply when the host has only ${name}`, () => {
+      const { root, announce, history, loaded, contents } = cancelledTurn(drawn);
+      announce();
+      for (const [at, messages] of chunks.entries()) history(messages, at ? true : undefined);
+      expect(contents(), "history alone does not take the end").toEqual(asRows(expected));
+      loaded();
+      expect(contents(), "nor does the status that ends the read").toEqual(asRows(expected));
+      expect(buffer(root).isStreaming, "the reply stays ended").toBe(false);
+      expect(buffer(root).messages.some((m) => m.isStreaming)).toBe(false);
+    });
+
+  test("keeps the host's own account of how that turn stopped", () => {
+    const { root, announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+    announce();
+    history([PROMPT, reply(HALL, { ...OWN, runtimeNotice: { cause: "aborted" } })]);
+    loaded();
+    expect(contents()).toEqual(asRows([HALL + BEACH]));
+    expect(buffer(root).messages.at(-1)).toMatchObject({
+      turnId: TURN.turnId,
+      runtimeNotice: { cause: "aborted" },
+    });
+  });
+
+  // The host's reply takes the place of the drawn one wherever it is not just its start.
+  for (const [name, chunks, expected] of [
+    ["the whole reply", [[PROMPT, reply(HALL + BEACH, OWN)]], [HALL + BEACH]],
+    ["a longer reply", [[PROMPT, reply(HALL + BEACH + SHIP, OWN)]], [HALL + BEACH + SHIP]],
+    ["other words", [[PROMPT, reply("No oars were counted.", OWN)]], ["No oars were counted."]],
+    ["another turn's reply", [[PROMPT, reply(HALL, { turnId: "other-turn" })]], [HALL]],
+    ["each step as a row", [[PROMPT, reply(HALL), reply(BEACH, OWN)]], [HALL, BEACH]],
+    ["each step in a chunk", [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]], [HALL, BEACH]],
+    ["each step as an unnamed row", [[PROMPT, reply(HALL), reply(BEACH)]], [HALL, BEACH]],
+    ["each unnamed step in a chunk", [[PROMPT, reply(HALL)], [reply(BEACH)]], [HALL, BEACH]],
+  ] as const)
+    test(`takes the host's copy of a cancelled reply when it has ${name}`, () => {
+      const { announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+      announce();
+      for (const [at, messages] of chunks.entries()) history(messages, at ? true : undefined);
+      loaded();
+      expect(contents()).toEqual(asRows(expected));
+    });
+
+  test("only the read that the turn's end asked for keeps the end of a reply", () => {
+    const { announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+    const read = (text: string) => {
+      announce();
+      history([PROMPT, reply(text, OWN)]);
+      loaded();
+    };
+    read(HALL + BEACH);
+    expect(contents()).toEqual(asRows([HALL + BEACH]));
+    read(HALL);
+    expect(contents(), "a later read is the host's word").toEqual(asRows([HALL]));
+  });
 });
