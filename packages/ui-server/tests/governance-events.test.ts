@@ -116,6 +116,12 @@ const SAMPLE_PAYLOADS: { [K in GovernanceEventKind]: GovernanceEventPayload<K> }
     message: "no such table: google_chat_markers",
   },
   google_availability: { state: "unavailable", reason: "home_moved", previous: null },
+  chat_cleanup_failed: {
+    lifecycleId: "ogygia",
+    store: "drafts",
+    errorClass: "SQLiteError:SQLITE_FULL",
+    message: "database or disk is full",
+  },
   egress_connection: {
     host: "ithaca.invalid",
     port: 443,

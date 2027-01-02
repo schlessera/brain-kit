@@ -275,10 +275,51 @@ test("refusals: size, emptiness, authority headers, envelope and key reuse store
     413,
     expect.objectContaining({ bound: "draftCount", limit: 10 }),
   ]);
+  // The answer to a stored upload can be lost: its repeat is the stored file, also in a full draft (#6614).
+  for (const [key, body, name] of [
+    ["same-key", "first", "a.txt"],
+    ["n9", "crew 9", "c9.txt"],
+  ] as const) {
+    const repeat = await upload("draft-a", key, body, name, "text/plain");
+    expect([repeat.status, await repeat.json()], "REPEAT_IN_FULL_DRAFT").toEqual([
+      200,
+      expect.objectContaining({ name, sha256: sha(body) }),
+    ]);
+  }
+  const other = await upload("draft-a", "n9", "another crew", "c9.txt", "text/plain");
+  expect([other.status, await other.json()], "FULL_DRAFT_KEY_REUSED").toEqual([
+    409,
+    expect.objectContaining({ error: "ATTACHMENT_KEY_REUSED" }),
+  ]);
+  expect(t.app.db.query("SELECT COUNT(*) AS n FROM attachment_reservations").get()).toEqual({
+    n: 0,
+  });
   // Exactly ten originals exist, and no partial is left behind.
   const dirs = readdirSync(join(t.brainPath, ".brain-ui", "attachments"));
   expect(dirs.filter((d) => !d.startsWith(".")).length).toBe(10);
   expect(dirs.filter((d) => d.startsWith("."))).toEqual([]);
+});
+
+test("a repeat whose stored file is gone stores it again, within the limits (#6614)", async () => {
+  const { t, upload } = await boot({ BRAIN_UI_ATTACHMENT_POOL_BYTES: "60" });
+  const send = (key: string, body: string) =>
+    upload("draft-gone", key, body, `${key}.txt`, "text/plain", {
+      "content-length": String(body.length),
+    });
+  const first = (await (await send("p1", "x".repeat(40))).json()) as AttachmentFile;
+  const gone = (state: string, fileId: string) =>
+    seedServingDb(t.app.db, (db) =>
+      db.query("UPDATE attachment_files SET state = ? WHERE file_id = ?").run(state, fileId),
+    );
+  gone("missing", first.fileId);
+  // The missing file is still charged, so there is no room for it a second time.
+  expect((await send("p1", "x".repeat(40))).status, "GONE_REPEAT_CHECKS_POOL").toBe(507);
+  seedServingDb(t.app.db, (db) =>
+    db.query("UPDATE attachment_files SET bytes = 1 WHERE file_id = ?").run(first.fileId),
+  );
+  const again = await send("p1", "x".repeat(40));
+  expect(again.status).toBe(201);
+  expect(((await again.json()) as AttachmentFile).fileId).not.toBe(first.fileId);
 });
 
 test("the pool refuses honestly at capacity and the read-back route verifies the digest", async () => {
@@ -295,6 +336,11 @@ test("the pool refuses honestly at capacity and the read-back route verifies the
     507,
     expect.objectContaining({ error: "ATTACHMENT_CAPACITY", bound: "pool", limit: 60 }),
   ]);
+  // A repeat of the stored upload needs no room (#6614).
+  const repeat = await upload("draft-pool", "p1", "x".repeat(40), "a.txt", "text/plain", {
+    "content-length": "40",
+  });
+  expect([repeat.status, await repeat.json()], "REPEAT_IN_FULL_POOL").toEqual([200, file]);
   // Nothing referenced or in grace was removed to make room.
   expect(onDisk(t, file).toString()).toBe("x".repeat(40));
 
@@ -326,4 +372,93 @@ test("the pool refuses honestly at capacity and the read-back route verifies the
   const body = await changed.text();
   expect([changed.status, body.includes("z")]).toEqual([409, false]);
   expect(JSON.parse(body)).toMatchObject({ error: "ATTACHMENT_CHANGED" });
+});
+
+// What the page offers to open in a tab (`SentImage` in ui-react) follows this (#3988).
+test("an image with no reader is a download, and one with a reader is shown inline", async () => {
+  const { call, upload, save } = await boot();
+  const heic = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]),
+    Buffer.from("ftypheic"),
+    Buffer.alloc(16),
+  ]);
+  const heicFile = (await (
+    await upload("draft-raft", "raft", heic, "raft.heic", "image/heic")
+  ).json()) as AttachmentFile;
+  const png = (await (
+    await upload("draft-raft", "deck", PNG, "deck.png")
+  ).json()) as AttachmentFile;
+  expect([heicFile, png].map(({ kind, reader }) => [kind, reader])).toEqual([
+    ["image", "none"],
+    ["image", "image"],
+  ]);
+  await save("draft-raft", 0, "bind", {
+    sessionId: null,
+    text: "The raft",
+    attachmentIds: [],
+    fileIds: [heicFile.fileId, png.fileId],
+  });
+  const shown = async (id: string) =>
+    (await call(`/api/attachments/${id}`)).headers.get("content-disposition")!.split(";")[0];
+  expect([await shown(heicFile.fileId), await shown(png.fileId)], "SHOWN_INLINE").toEqual([
+    "attachment",
+    "inline",
+  ]);
+});
+
+test("an SVG is served as a download, and its picture by the preview route alone (#3986)", async () => {
+  const { t, call, upload, save } = await boot();
+  const mast =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>x()</script><rect width="64" height="64" fill="#c00"/></svg>';
+  const file = attachmentFileSchema.parse(
+    await (await upload("draft-ithaca", "mast", mast, "mast.svg", "text/plain")).json(),
+  ) as AttachmentFile;
+  expect(file).toMatchObject({ kind: "image", reader: "image", mediaType: "image/svg+xml" });
+  const preview = (id: string) => call(`/api/attachments/${id}/preview`);
+  // Before the draft's first save binds it, its uploader reads the picture and not the original.
+  expect((await call(`/api/attachments/${file.fileId}`)).status).toBe(404);
+  expect((await preview(file.fileId)).status, "SVG_PREVIEW_UNBOUND").toBe(200);
+
+  const broken = (await (
+    await upload("draft-ithaca", "sail", mast.replace("</svg>", ""), "sail.svg")
+  ).json()) as AttachmentFile;
+  const png = (await (
+    await upload("draft-ithaca", "deck", PNG, "deck.png")
+  ).json()) as AttachmentFile;
+  const text = { sessionId: null, text: "The mast", attachmentIds: [] };
+  await save("draft-ithaca", 0, "bind", {
+    ...text,
+    fileIds: [file.fileId, broken.fileId, png.fileId],
+  });
+  const original = await call(`/api/attachments/${file.fileId}`);
+  expect(original.headers.get("content-type"), "SVG_NEVER_INLINE").toBe("application/octet-stream");
+  expect(original.headers.get("content-disposition")).toStartWith("attachment;");
+  expect(await original.text()).toBe(mast);
+
+  const picture = await preview(file.fileId);
+  expect(picture.headers.get("content-type")).toBe("image/png");
+  expect(picture.headers.get("content-security-policy")).toContain("default-src 'none'");
+  expect([...new Uint8Array(await picture.arrayBuffer()).subarray(0, 4)]).toEqual([
+    0x89, 0x50, 0x4e, 0x47,
+  ]);
+  expect(onDisk(t, file).toString(), "the original is untouched").toBe(mast);
+  for (const id of [broken.fileId, png.fileId]) {
+    const refused = await preview(id);
+    expect([refused.status, ((await refused.json()) as { error: string }).error]).toEqual([
+      422,
+      "ATTACHMENT_NO_PREVIEW",
+    ]);
+  }
+
+  // Unbound again, it reads as absent on both routes.
+  await save("draft-ithaca", 1, "drop", { ...text, fileIds: [] });
+  expect((await preview(file.fileId)).status, "SVG_PREVIEW_RELEASED").toBe(404);
+  // Changed on disk, none of it is drawn.
+  const kept = (await (
+    await upload("draft-ithaca", "keel", `${mast}\n`, "keel.svg")
+  ).json()) as AttachmentFile;
+  const path = join(t.brainPath, kept.path);
+  chmodSync(path, 0o644);
+  writeFileSync(path, mast.replace("#c00", "#00c") + "\n");
+  expect((await preview(kept.fileId)).status, "SVG_PREVIEW_DIGEST").toBe(409);
 });

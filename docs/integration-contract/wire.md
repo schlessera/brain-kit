@@ -3533,7 +3533,8 @@ D52's tab-only track path.
   (`.brain-ui/attachments/<fileId>/<name>`), `kind`, `bytes` and `sha256` for
   each original, and `inline` for images. It says the contents have not been
   read; since 0.46.0 (#5702) a new message's guidance also names Word
-  documents and what of them is not read, while a message recorded earlier
+  documents and what of them is not read, and since 0.47.0 (#3986) that the
+  source of an SVG image can be read as text. A message recorded earlier
   keeps its own wording. Contents are never injected. A validated track is also listed in the
   track block, at its attachment path. The block is recorded with the
   message's source and is part of the turn's prompt, so it never changes
@@ -3568,6 +3569,15 @@ D52's tab-only track path.
   unconfirmed snapshot; the single-slot write still works. `DELETE` of a draft
   holding a held or unconfirmed snapshot is 409 `DRAFT_OUTGOING_PENDING`. The
   rules are in the [HTTP API](../http-api.md#outgoing-snapshot-list-additive-0450-3588).
+- **Files of a snapshot (additive, 0.47.0, #3987).** On reads,
+  `DraftSnapshot.files?: AttachmentFile[]` lists the stored originals in
+  `fileIds` order, at most 10. Match by `fileId`. A missing original keeps
+  its id and has no record. An absent field gives no information about
+  availability, as on an older host. `DraftSnapshotWrite` still names only
+  ids. When a restored snapshot is sent by an explicit Send or Send again, the
+  React client reads these records and makes its frames again from the stored
+  originals before the message goes. A read that fails stops that send and is
+  shown on the message; a reload alone sends nothing.
 - **The React client writes the list (additive, #3155).** On a host that
   advertises `composerFiles`, `chatRequestAck` and
   `sessionDraftLimits.maxOutgoingSnapshots`, `@schlessera/brain-ui-react`
@@ -3592,7 +3602,12 @@ D52's tab-only track path.
   `MAX_IMAGES_PER_MESSAGE` and `MAX_TOTAL_IMAGE_BYTES` allow; past them, or
   when no frame can be made, the original is sent without one. After a
   reload the frame is made again from `GET /api/attachments/:fileId`. The
-  frame's shape and the host's rules are unchanged. Legacy draft images of an
+  frame's shape and the host's rules are unchanged. Since 0.47.0 (#3986) a BMP
+  and an SVG are such originals: a BMP's frame is made from its bytes, and an
+  SVG's from the PNG the host draws of it
+  ([`GET /api/attachments/:fileId/preview`](../http-api.md#get-apiattachmentsfileidpreview)).
+  One the host can't draw is sent without a frame. A host before 0.47.0 stores
+  an SVG as `text` and a BMP as `binary`. Legacy draft images of an
   existing draft, and a host without `composerFiles`, keep the inline-only
   path.
 
@@ -3744,7 +3759,8 @@ parses them, and a consumer that ignores unknown frame types is unaffected.
 `@schlessera/brain-ui-react` reads a session's records when its view opens and
 after each hello, appends each frame, and derives a sent row's read state only
 from those records. Until a session's records arrive, a sent row claims neither
-"read" nor "not read yet".
+"read" nor "not read yet". An image's row says nothing about reading, except
+that since 0.47.0 (#3988) an SVG's row shows the records of its source.
 
 <a id="markup-requests-additive-0450-3975"></a>
 

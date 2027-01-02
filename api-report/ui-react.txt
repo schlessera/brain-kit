@@ -538,6 +538,7 @@ signatures (every public export and the types it is made of)
     export interface MessageAttachment {
         previewUrl: string;
         mediaType: string;
+        fileId?: string;
     }
   MintedAgent (packages/ui-react/src/lib/api-client.ts)
     export interface MintedAgent {
@@ -1032,12 +1033,13 @@ signatures (every public export and the types it is made of)
         readonly reviewText: string;
     }
   ZoomViewer (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
-    export function ZoomViewer({ children, onClose, actions, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
+    export function ZoomViewer({ children, onClose, actions, detail, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
   ZoomViewerProps (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
     export interface ZoomViewerProps {
         children: React.ReactNode;
         onClose: () => void;
         actions?: React.ReactNode;
+        detail?: React.ReactNode;
         refitKey?: unknown;
         maxFitScale?: number;
         minScale?: number;

@@ -5,6 +5,7 @@ import { decodeText, detectKind } from "../src/attachments/detect";
 import { docxText } from "../src/attachments/docx";
 import { ZIP_DIRECTORY_BOUNDS } from "../src/attachments/zip-directory";
 import { docxMembers, LEDGER_BODY, loomLedgerDocx, zip } from "./helpers/odysseus-docx";
+import { deckBmp } from "./helpers/odysseus-bmp";
 
 // Routing on stored bytes (#3153, docs/plans/chat-attachments.md §4). Names and
 // MIME types are hints; the bytes decide. Odysseus fixtures only.
@@ -216,4 +217,44 @@ test("a directory past the byte bound stays an archive", () => {
     }),
   );
   expect(detectKind(within, at("loom-ledger.docx"))).toMatchObject({ kind: "document" });
+});
+
+test("an SVG is one by its root element, and a BMP by its headers (#3986)", () => {
+  const svg = { kind: "image", reader: "image", mediaType: "image/svg+xml" };
+  const root = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0H9"/></svg>';
+  for (const [text, name] of [
+    [root, "mast.txt"],
+    [`\ufeff<?xml version="1.0"?>\n<!-- Ithaca -->\n<!DOCTYPE svg>\n${root}`, "mast.svg"],
+    ['<s:svg xmlns:s="http://www.w3.org/2000/svg"/>', "mast"],
+  ] as const)
+    expect(detectKind(bytes(text), at(name)), "DETECT_SVG_ROOT").toMatchObject(svg);
+  for (const text of [
+    "<svg><path/></svg>",
+    '<svg xmlns="https://ithaca.example/ns"/>',
+    `<html xmlns="http://www.w3.org/1999/xhtml">${root}</html>`,
+    `Here is the mast: ${root}`,
+    "the mast",
+  ])
+    expect(
+      detectKind(bytes(text), at("mast.svg", "image/svg+xml")),
+      "DETECT_SVG_NOT",
+    ).toMatchObject({ kind: "text", reader: "text", mediaType: null });
+  expect(detectKind(bytes(GPX), at("mast.svg"))).toMatchObject({ kind: "track" });
+
+  const bmp = (reader: string) => ({ kind: "image", reader, mediaType: "image/bmp" });
+  expect(detectKind(deckBmp(), at("deck.txt"))).toMatchObject(bmp("image"));
+  expect(detectKind(deckBmp({ height: -48, depth: 1 }), at("deck"))).toMatchObject(bmp("image"));
+  for (const [why, broken] of Object.entries({
+    truncated: deckBmp({ pixels: 64 * 3 * 48 - 1 }),
+    edge: deckBmp({ width: 16_385, height: 1, depth: 1 }),
+    pixels: deckBmp({ width: 8_000, height: 5_001, depth: 1 }),
+    "run-length": deckBmp({ depth: 8, compression: 1 }),
+    empty: deckBmp({ width: 0 }),
+  }))
+    expect(detectKind(broken, at("deck.bmp")), `DETECT_BMP_UNFRAMED ${why}`).toMatchObject(
+      bmp("none"),
+    );
+  expect(detectKind(bytes("BM is how the crew signs."), at("crew.bmp"))).toMatchObject({
+    kind: "text",
+  });
 });

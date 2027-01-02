@@ -867,7 +867,9 @@ gains two methods beside `resend`, `check` and `edit`:
   old snapshot is returned and left out as its successor is created. It
   returns false when that send is not unconfirmed.
 - `sendPaused(draftId, snapshotId)`: Send for a held snapshot restored after a
-  reload, which never sends without this call.
+  reload, which never sends without this call. Since 0.47.0 (#3987) it first
+  reads the message's stored files and makes its image previews again; if that
+  fails, nothing is sent and the message says why.
 
 `check(requestId)` also accepts a snapshot's send. A recovery envelope with no
 accepted work (`revision` 0) returns that snapshot unsent. `UnconfirmedSends`
@@ -1015,7 +1017,9 @@ The approved wording is built in.
   (`PhotoSetReviewProps`, `ReviewPhoto`) adds `from` (`"camera" | "message"`),
   optional `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
   (`PhotoSetSentProps`, `SentPhoto`) adds `size`, `onReload(number)` and
-  optional `onLoadError(number)`. When `selected` is not in `photos`, the next
+  optional `onLoadError(number)`, after which the caller marks the photo
+  `missing` (the host does not have it) or, additive (#6625), `failed` (any
+  other reason). Each has its own text and the same Try again. When `selected` is not in `photos`, the next
   higher number is shown, or the last one. Only the shown photo and the two
   beside it load `src`, and only thumbnails in and near the visible strip load
   `thumb`, whatever the size of the set.
@@ -1035,7 +1039,7 @@ The approved wording is built in.
   none. `PhotoCapture` says each new photo (a higher `last.number`), camera
   state, notice and loss of connection once, and the deletion of the only photo
   (`count` from 1 to 0 while it is open, or as it opens); `PhotoSetViewer` a
-  changed photo, any other deletion, a missing photo and a failure while it is
+  changed photo, any other deletion, a missing or failed photo and a failure while it is
   open; `PhotoSetItem` a failure, and the photos added when `added` becomes a
   number. Each surface says one failed photo once; what is already there when it
   opens describes the dialog instead.
@@ -1048,6 +1052,45 @@ takes optional `capture` (`ImageEditorFrameCapture`: `status`, `actions`,
 screen and the viewer: it pads every safe area and puts the controls in a column
 beside the picture in short landscape. The image editors do not pass it. `IconName` gains `camera`,
 `camera-off` and `torch`.
+
+## UI-kit sent image row and its original (additive, 0.47.0, #4015)
+
+One sent image is one `AttachmentRow`. Its optional `preview` gains two
+optional fields:
+
+- `state` (`"loading" | "ready" | "failed"`): `loading` draws a ring and
+  `failed` the kind's glyph, neither with the picture. The ring turns only
+  without reduced motion. The thumbnail is decoration, so the caller also says
+  a failure in `meta`.
+- `large`: 64px on a phone and 96px from 768px, in place of `thumbSize`.
+
+`openLabel` names what a press does and ends the accessible name:
+"raft-at-ithaca.jpg, Image, 2.4 MB. Open preview." Without `onClick` it has no
+effect. The row stays one control and holds no other. A row that passes none of
+these is drawn and named as before.
+
+`OriginalFileActions` (`OriginalFileActionsProps`: `name`, optional `meta`,
+`note`, `onOpen`, `onDownload`) is the original in the head of the caller's
+viewer. "Open original" and "Download original" are drawn only with their
+callback; `note` says why they are missing or what went wrong, and is
+announced when it changes. It takes no address: access, addresses and the
+viewer are the caller's. This ships in a minor.
+
+## Sent images and their originals in the transcript (additive, 0.47.0, #3988)
+
+`@schlessera/brain-ui-react`'s `MessageAttachment` gains optional `fileId`: the
+original among the message's `attachmentFiles` that this picture was made of.
+The client sets it from the frame it sends. The transcript draws a picture and
+an original with the same `fileId` as one row; a picture without one, or whose
+original is not in the message, keeps its own thumbnail. A caller that builds
+messages itself may leave it out. `ZoomViewer` gains optional `detail`, a line
+between its toolbar and its stage.
+
+Drawing the row or opening its preview makes no request. "Open original" and
+"Download original" ask `GET /api/attachments/:fileId` at the press, so the
+host decides each time; no route or wire field changes. An SVG, and an image
+whose `reader` is `none`, such as HEIC, has only "Download original": the host
+never shows one in a tab. This ships in a minor.
 
 ## UI-kit GitHub components and untrusted text (additive, 0.45.0, #3800)
 
@@ -1979,8 +2022,8 @@ without it the output is unchanged. Shapes are documented in
 ([governance events](../http-api.md)), and since #5537 and #5553 the
 `google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
 `live_confirmation` and `extraction_judge` additively since #5612, and `host_log`
-additively since #5612 item 52, and since #5612 item 60 the `google_availability`
-kind. No existing export changes.
+additively since #5612 item 52, since #5612 item 60 the `google_availability`
+kind, and since 0.47.0 the `chat_cleanup_failed` kind (#6616). No existing export changes.
 
 ## Google read approvals
 
