@@ -2368,6 +2368,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/fixtures/google-host-fixture.ts": [
         "packages/common/tests/support/google-mcp.ts",
       ],
+      "packages/ui-server/tests/google-calendar-evidence.test.ts": [
+        "packages/common/tests/support/google-mcp.ts",
+      ],
       "packages/ui-server/tests/google-call-log.test.ts": [
         "packages/common/tests/support/google-mcp-mailbox.ts",
         "packages/common/tests/support/google-mcp.ts",
