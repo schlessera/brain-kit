@@ -452,9 +452,10 @@ for (const width of [320, 1280])
       const requests: string[] = [];
       root = createBrainUiRoot({
         storage: null,
-        request: async (input) => {
+        request: async (input, init) => {
           const path = new URL(String(input), location.href).pathname;
-          requests.push(path);
+          requests.push(`${init?.method ?? "GET"} ${path}`);
+          if (path === "/api/status") return Response.json({ healthy: true });
           if (path === "/api/sessions/ithaca/google/inverses") return Response.json(inverses);
           if (path.endsWith("/journal")) return Response.json(details);
           if (path.endsWith("/plan")) return Response.json({ turnId, action: "revert", paths: [] });
@@ -479,6 +480,7 @@ for (const width of [320, 1280])
           </BrainUiProvider>,
         ),
       );
+      expect(requests, "CLOSED_JOURNAL_ASKS_NOTHING").toEqual([]);
       await userEvent.click(page.getByRole("button", { name: /changed file/ }));
       await expect.poll(() => host!.querySelectorAll("[data-google-undo]").length).toBe(2);
       const section = host.querySelector<HTMLElement>("[data-google-journal-calls]")!,
@@ -547,8 +549,10 @@ for (const width of [320, 1280])
         element: host,
         path: `../../.vitest-attachments/turn-journal-google/journal-${theme}-${width}.png`,
       });
+      // The open journal's Undo notice reads the server's report once. Nothing else is asked.
       expect(
-        requests.filter((path) => !/\/(journal|plan|revert|google\/inverses)$/.test(path)),
-      ).toEqual([]);
+        requests.filter((call) => !/^GET .*\/(journal|plan|revert|google\/inverses)$/.test(call)),
+        "OPEN_JOURNAL_READS_STATUS_ONCE",
+      ).toEqual(["GET /api/status"]);
     });
   }

@@ -63,8 +63,8 @@ async function mount(
   const calls: string[] = [];
   ui = createBrainUiRoot({
     storage: null,
-    request: async (url) => {
-      calls.push(url);
+    request: async (url, init) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
       if (failure === "scene" && url.endsWith("/meta")) return Response.json(meta);
       if (failure === "unsupported") return Response.json({ error: "not_found" }, { status: 404 });
       return Response.json(
@@ -157,7 +157,10 @@ for (const width of [320, 1280, 1440])
       );
       await expect.poll(() => ui!.stores.graph.getState().mode).toBe("local");
       expect(host!.querySelector("h2")!.textContent).toBe("Server too old");
-      expect(calls).toEqual(["/api/graph/meta"]);
+      // The phone header's LIMITED chip reads the server's report once; the rail draws it from 480px.
+      expect(calls, "SERVER_TOO_OLD_ASKS_ONCE").toEqual(
+        width < 480 ? ["GET /api/status", "GET /api/graph/meta"] : ["GET /api/graph/meta"],
+      );
       expect(host!.querySelector('[aria-label="Selected node"]')).toBeNull();
       if (width >= 1280)
         expect(
