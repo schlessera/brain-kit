@@ -526,8 +526,18 @@ for (const theme of ["dark", "light"])
         await page.viewport(width, 1000);
         mount(width, theme, "pi");
         live({ errorClass: "server_error", message: "Reported retries", attempts: 2 });
+        const classes = () => cards().map((card) => card.dataset.turnFailure);
+        expect(classes()).toEqual(["server_error"]);
         expect(retryValue(cards()[0])).toBe("2");
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
+
+        // A failure that only this page has outlasts a history without it. The
+        // past failure is a claim of its own, so it gets a page of its own.
+        const previousRoot = root;
+        unmount();
+        mount(width, theme, "pi");
+        expect(root, "a new page").not.toBe(previousRoot);
+        expect(cards()).toHaveLength(0);
         replay([
           {
             role: "assistant",
@@ -537,6 +547,11 @@ for (const theme of ["dark", "light"])
             failure: { errorClass: "rate_limit", message: "Expired reset", resetsAt: NOW - 1 },
           },
         ]);
+        expect(classes(), "only the past failure").toEqual(["rate_limit"]);
+        expect(root!.stores.chat.getState().buffers[SESSION].messages.at(-1)).toMatchObject({
+          retryOfTurnId: "past-turn",
+          failure: { message: "Expired reset", resetsAt: NOW - 1 },
+        });
         expect(retryValue(cards()[0])).toBeUndefined();
         expect(action(cards()[0], "Retry")?.textContent?.trim()).toBe("Retry");
         const retryExpired = action(cards()[0], "Retry");
