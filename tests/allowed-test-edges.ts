@@ -1373,6 +1373,15 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
     },
   },
+  "ui-react -> compute-boat": {
+    direction: "unrelated",
+    imports: {
+      "packages/ui-react/tests/approval-recovery-runtime.test.ts": [
+        "packages/compute-boat/src/provider.ts",
+        "packages/compute-boat/tests/helpers/fake-boat.ts",
+      ],
+    },
+  },
   "ui-react -> core": {
     direction: "unrelated",
     imports: {
@@ -1528,6 +1537,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-react/tests/browser/draft-indicator.offline.tsx": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/browser/gmail-tools.layout.tsx": ["scripts/test-deadlines.ts"],
+      "packages/ui-react/tests/browser/history-frames-command.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/browser/hygiene-loop-command.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/browser/hygiene-server-command.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/browser/keep-in-brain.layout.tsx": ["scripts/test-deadlines.ts"],
@@ -1557,6 +1567,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-react/tests/deferred-question-runtime.test.ts": [
         "scripts/captures/core-fixture.ts",
+        "scripts/test-deadlines.ts",
       ],
       "packages/ui-react/tests/dictation-selection-runtime.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-react/tests/draft-runtime.test.ts": ["scripts/test-deadlines.ts"],
@@ -1606,7 +1617,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/browser-launch.ts",
         "tests/helpers/until.ts",
       ],
+      "packages/ui-react/tests/answer-delivery.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/api-client-sync.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-react/tests/approval-recovery-runtime.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/association-signout-harness.ts": [
         "tests/helpers/browser-launch.ts",
         "tests/helpers/test-password.ts",
@@ -1622,6 +1635,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/chrome-path.ts",
       ],
       "packages/ui-react/tests/browser/activity-report.layout.tsx": ["tests/helpers/until.ts"],
+      "packages/ui-react/tests/browser/answered-question-replay.layout.tsx": [
+        "tests/helpers/recorded-history.ts",
+      ],
       "packages/ui-react/tests/browser/diagram-export-command.ts": [
         "tests/helpers/browser-launch.ts",
       ],
@@ -1629,6 +1645,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-react/tests/connection-bootstrap.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-react/tests/deferred-question-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
+        "tests/helpers/until.ts",
       ],
       "packages/ui-react/tests/dictation-selection-runtime.test.ts": [
         "tests/helpers/browser-launch.ts",
@@ -1646,6 +1663,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "tests/helpers/until.ts",
       ],
       "packages/ui-react/tests/fixtures/dialogue-browser-server.ts": ["tests/helpers/until.ts"],
+      "packages/ui-react/tests/fixtures/history-frames.ts": ["tests/helpers/recorded-history.ts"],
       "packages/ui-react/tests/fixtures/runtime-host.ts": [
         "tests/helpers/browser-launch.ts",
         "tests/helpers/chrome-path.ts",
@@ -1722,8 +1740,19 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-react/tests/fixtures/dialogue-browser-server.ts": [
         "packages/ui-backend-claude/src/history.ts",
       ],
+      "packages/ui-react/tests/saved-order-reconnect.test.ts": [
+        "packages/ui-backend-claude/src/history.ts",
+      ],
       "packages/ui-react/tests/turn-journal-runtime.test.ts": [
         "packages/ui-backend-claude/src/worker-state.ts",
+      ],
+    },
+  },
+  "ui-react -> ui-backend-pi": {
+    direction: "unrelated",
+    imports: {
+      "packages/ui-react/tests/saved-order-reconnect.test.ts": [
+        "packages/ui-backend-pi/src/history.ts",
       ],
     },
   },
@@ -1884,7 +1913,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-react/tests/api-client.test.ts": ["packages/ui-server/src/routes/health.ts"],
       "packages/ui-react/tests/approval-recovery-runtime.test.ts": [
+        "packages/ui-server/tests/helpers/compute-host-fixture.ts",
         "packages/ui-server/tests/helpers/fake-backend.ts",
+        "packages/ui-server/tests/helpers/governed-turn.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
       "packages/ui-react/tests/artifact-recovery-runtime.test.ts": [
@@ -2037,6 +2068,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/native-app-fixture.ts",
         "packages/ui-server/tests/helpers/test-config.ts",
       ],
+      "packages/ui-react/tests/fixtures/history-frames.ts": [
+        "packages/ui-server/src/ws/history.ts",
+      ],
       "packages/ui-react/tests/fixtures/hygiene-browser-server.ts": [
         "packages/ui-server/src/app-env.ts",
         "packages/ui-server/src/brain/client.ts",
@@ -2114,7 +2148,11 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/tests/helpers/principal.ts",
         "packages/ui-server/tests/helpers/storage-removal-fixture.ts",
       ],
-      "packages/ui-react/tests/history-replay.test.ts": ["packages/ui-server/src/ws/history.ts"],
+      "packages/ui-react/tests/history-replay.test.ts": [
+        "packages/ui-server/src/ws/frames.ts",
+        "packages/ui-server/src/ws/history.ts",
+        "packages/ui-server/tests/helpers/compute-host-fixture.ts",
+      ],
       "packages/ui-react/tests/html-preview-runtime.test.ts": [
         "packages/ui-server/src/db/principals.ts",
         "packages/ui-server/tests/helpers/fake-backend.ts",
@@ -2223,6 +2261,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/src/routes/owner-safety-review.ts",
         "packages/ui-server/tests/helpers/held-owner-reviews.ts",
         "packages/ui-server/tests/helpers/safety-history-fixture.ts",
+      ],
+      "packages/ui-react/tests/saved-order-reconnect.test.ts": [
+        "packages/ui-server/src/classification/blocks-store.ts",
+        "packages/ui-server/src/ws/history.ts",
       ],
       "packages/ui-react/tests/scratch-links-runtime.test.ts": [
         "packages/ui-server/tests/helpers/fake-backend.ts",
@@ -3326,6 +3368,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/ws-governance-binding.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/ws-handoff-attachments.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/ws-handoff.test.ts": ["tests/helpers/until.ts"],
+      "packages/ui-server/tests/ws-history-reused-ids.test.ts": [
+        "tests/helpers/recorded-history.ts",
+      ],
       "packages/ui-server/tests/ws-inbox-intake-hold.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/ws-interactive-admission.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/ws-live-policy-parity.test.ts": ["tests/helpers/until.ts"],
