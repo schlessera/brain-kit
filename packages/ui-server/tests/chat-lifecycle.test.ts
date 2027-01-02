@@ -441,6 +441,40 @@ for (const stage of ["preflight", "commit"] as const)
     }
   });
 
+test("an old cursor cannot publish the retired dialogue before cleanup, by session or owner", async () => {
+  const f = await fixture();
+  try {
+    const { catalog, db } = f.host;
+    const owner = catalog.dialogueOwnerForSession!("voyage")!;
+    // Cross the real page byte limit. Keep the original marker on an older page.
+    for (let i = 1; i <= 40; i++)
+      await catalog.dialogueAppend!({
+        ownerId: owner.id,
+        principalId: f.owner,
+        generation: owner.generation,
+        identity: `voice:ithaca:${i}`,
+        evidence: voice("ithaca", i, "🌊".repeat(1000)),
+      });
+    const first = await catalog.dialogueRead!(f.owner, { sessionId: "voyage" });
+    const cursor = first!.cursor;
+    expect(cursor).toBeTruthy();
+    const read = () =>
+      Promise.all([
+        catalog.dialogueRead!(f.owner, { sessionId: "voyage", cursor }),
+        catalog.dialogueRead!(f.second, { ownerId: owner.id, cursor }),
+      ]);
+    for (const page of await read()) expect(JSON.stringify(page)).toContain(MARKER);
+    expect((await catalog.retireChat!(request(f.owner), idle)).status).toBe("retired");
+    expect(
+      db.query("SELECT 1 FROM dialogue_records WHERE owner_id=?").get(owner.id),
+    ).not.toBeNull();
+    expect(await read(), "RETIRED_CURSOR_CANNOT_READ_KEPT_ROWS").toEqual([null, null]);
+    expect(await readable(catalog, f.other, "aeaea")).toEqual([CONTROL]);
+  } finally {
+    await f.host.close();
+  }
+});
+
 test("retirement fences every identity, refuses late writes and keeps unrelated chats and accounting", async () => {
   const f = await fixture();
   try {

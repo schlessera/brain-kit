@@ -1,3 +1,4 @@
+import { useSessionDeletion } from "./chat-deletion.js";
 import { memo, useEffect, useRef } from "react";
 import { useRootStore } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
@@ -44,6 +45,12 @@ export const SessionsPane = memo(function SessionsPane({
   const freshKey = useRootStore("drafts", (s) => trackKey(null, s.originOf(s.fresh)));
   const holdsTracks = useStagedTracks().some((t) => t.key === freshKey) && inNewChat;
   const paneRef = useRef<HTMLElement>(null);
+  const { deletion, overlay, indicator } = useSessionDeletion(
+    paneRef,
+    true,
+    true,
+    props.onOpenTracker,
+  );
   const request = useUIStore((s) => s.sessionsPaneFocus);
   const take = useUIStore((s) => s.takeSessionsPaneFocus);
   // Redrawn when a list arrives, so a waiting request can be answered.
@@ -77,7 +84,13 @@ export const SessionsPane = memo(function SessionsPane({
       data-sessions-pane=""
       className="flex w-[280px] shrink-0 flex-col overflow-hidden border-r border-border bg-surface"
     >
-      <SessionList {...props} newWhy={empty && !holdsTracks ? "already a new chat" : undefined} />
+      {overlay}
+      <SessionList
+        {...props}
+        deletion={deletion}
+        indicator={indicator}
+        newWhy={empty && !holdsTracks ? "already a new chat" : undefined}
+      />
     </section>
   );
 });

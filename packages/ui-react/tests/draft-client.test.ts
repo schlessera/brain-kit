@@ -2281,6 +2281,455 @@ describe("check again (#3155, rev 5 §1)", () => {
   });
 });
 
+describe("retired chat draft recovery", () => {
+  const hello = {
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: { sessionDrafts: true, chatDeletion: true },
+  };
+  const secret = "Penelope hid the oar";
+  for (const cause of [
+    "missing during validation",
+    "explicit retirement",
+    "ordinary tombstone",
+  ] as const) {
+    test(cause + " cannot republish dirty words as an unbound draft", async () => {
+      const host = fakeHost();
+      const history = Promise.withResolvers<Response>();
+      let retired = false;
+      const writes: unknown[] = [];
+      const { ui, socket, drafts } = boot({
+        ...host,
+        async request(url, init) {
+          const path = new URL(url).pathname;
+          if (path === "/api/sessions")
+            return Response.json({
+              sessions: cause === "explicit retirement" ? [{ id: ITHACA }] : [],
+            });
+          if (path === "/api/sessions/" + ITHACA) return history.promise;
+          if (retired && init?.method === "PUT") {
+            const body = JSON.parse(String(init.body));
+            writes.push(body.sessionId);
+            if (body.sessionId === ITHACA && cause === "explicit retirement")
+              return Response.json({ error: "DRAFT_CHAT_RETIRED" }, { status: 410 });
+          }
+          return host.request(url, init);
+        },
+      });
+      socket.deliver(hello);
+      const id = drafts().idFor(ITHACA);
+      drafts().edit(id, ITHACA, { text: "Sail home" });
+      await until(() => drafts().drafts[id]?.host?.revision === 1);
+      retired = true;
+      host.rows.set(id, { ...host.rows.get(id)!, deleted: true });
+      drafts().edit(id, ITHACA, { text: secret });
+      const checking =
+        cause === "missing during validation" ? ui.stores.deletions.validate([ITHACA]) : undefined;
+      if (checking) socket.deliver(hello);
+      await clock.advance(SAVE_PAUSE);
+      history.resolve(Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 }));
+      await checking;
+      await clock.advance(FIRST_RETRY + SAVE_PAUSE);
+      expect(writes, "No unbound PUT after " + cause).toEqual(checking ? [] : [ITHACA]);
+      expect(ui.stores.deletions.known(ITHACA), "retire the bound chat").toBe(true);
+      expect(JSON.stringify(drafts())).not.toContain(secret);
+      expect([...host.rows.values()].some((row) => row.text === secret)).toBe(false);
+    });
+  }
+
+  test("a missing dirty draft stays bound on an empty history and recovers after a positive listing", async () => {
+    const host = fakeHost();
+    let listed = false;
+    const { ui, socket, drafts } = boot({
+      ...host,
+      async request(url, init) {
+        const path = new URL(url).pathname;
+        if (path === "/api/sessions")
+          return Response.json({ sessions: listed ? [{ id: ITHACA }] : [] });
+        if (path === "/api/sessions/" + ITHACA) return Response.json({ id: ITHACA, messages: [] });
+        return host.request(url, init);
+      },
+    });
+    socket.deliver(hello);
+    const id = drafts().idFor(ITHACA);
+    drafts().edit(id, ITHACA, { text: "Return to Ithaca" });
+    await until(() => drafts().drafts[id]?.host?.revision === 1);
+    host.rows.set(id, { ...host.rows.get(id)!, deleted: true });
+    drafts().edit(id, ITHACA, { text: secret });
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(drafts().drafts[id]).toMatchObject({ sessionId: ITHACA, text: secret });
+    expect(ui.stores.deletions.getState().validating.has(ITHACA)).toBe(true);
+    expect([...host.rows.values()].some((row) => row.text === secret)).toBe(false);
+    listed = true;
+    await ui.stores.deletions.validate([ITHACA]);
+    await until(() =>
+      [...host.rows.values()].some((row) => row.text === secret && row.sessionId === null),
+    );
+    expect(ui.stores.deletions.known(ITHACA)).toBe(false);
+  });
+
+  test("a retired image upload never reaches the follow-up save", async () => {
+    const host = fakeHost();
+    const { ui, socket, drafts } = boot({
+      ...host,
+      async request(url, init) {
+        if (new URL(url).pathname.endsWith("/attachments"))
+          return Response.json({ error: "DRAFT_CHAT_RETIRED" }, { status: 410 });
+        return host.request(url, init);
+      },
+    });
+    socket.deliver(hello);
+    const id = drafts().idFor(ITHACA);
+    drafts().edit(id, ITHACA, {
+      text: secret,
+      attachments: [
+        {
+          attachment: { data: "iVBORw0KGgo=", mediaType: "image/png" },
+          previewUrl: "blob:fixture/map",
+          bytes: 8,
+          name: "map.png",
+        },
+      ],
+    });
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(ui.stores.deletions.known(ITHACA)).toBe(true);
+    expect(drafts().drafts[id]).toBeUndefined();
+    expect(host.calls.filter((call) => call.startsWith("PUT"))).toEqual([]);
+  });
+});
+
+test("a held GET cannot publish through a principal switch or suppress the next listing", async () => {
+  const host = fakeHost();
+  const { socket, drafts, ui } = boot(host, {});
+  const login = (principalKey: string) =>
+    socket.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey,
+      capabilities: { sessionDrafts: true, chatDeletion: true },
+    });
+  const draft = (draftId: string, text: string) => ({
+    draftId,
+    sessionId: null,
+    revision: 1,
+    updatedAt: 2,
+    text,
+    attachments: [],
+  });
+  const old = draft("d-oar", "Odysseus ties the mast");
+  host.rows.set(old.draftId, old);
+  const release = host.holdGets();
+  login("odysseus");
+  await until(() => host.calls.includes("GET /drafts/d-oar"), 5000, true);
+  host.rows.clear();
+  const fresh = draft("d-sail", "Penelope waits");
+  host.rows.set(fresh.draftId, fresh);
+  const seen: string[] = [];
+  const off = ui.stores.drafts.subscribe((s) => {
+    if (s.drafts[old.draftId]) seen.push(s.drafts[old.draftId]!.text);
+  });
+  login("penelope");
+  await settle(true);
+  const refreshed = host.calls.includes("GET /drafts/d-sail");
+  await release();
+  off();
+  expect(seen, "a held host read belongs to its original login").toEqual([]);
+  expect(refreshed, "new login lists before the old read finishes").toBe(true);
+  expect(drafts().drafts[fresh.draftId]?.text).toBe(fresh.text);
+});
+
+test("a draft read during uncertain validation is discarded and reread after positive proof", async () => {
+  const host = fakeHost();
+  let listed = false;
+  const request = host.request;
+  host.request = async (url, init) =>
+    new URL(url, "http://localhost").pathname === "/api/sessions"
+      ? Response.json({ sessions: listed ? [{ id: ITHACA }] : [] })
+      : request(url, init);
+  const { socket, drafts, ui } = boot(host, {});
+  const hello = {
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: { sessionDrafts: true, chatDeletion: true },
+  };
+  socket.deliver(hello);
+  await settle();
+  const old = {
+    draftId: "d-oar",
+    sessionId: ITHACA,
+    revision: 1,
+    updatedAt: 2,
+    text: "Check the sails",
+    attachments: [],
+  };
+  host.rows.set(old.draftId, old);
+  const release = host.holdGets();
+  socket.deliver(hello);
+  await until(() => host.calls.includes("GET /drafts/d-oar"), 5000, true);
+  await ui.stores.deletions.validate([ITHACA]);
+  expect(ui.stores.deletions.getState().validating.has(ITHACA)).toBe(true);
+  const seen: string[] = [];
+  const off = ui.stores.drafts.subscribe((s) => {
+    if (s.drafts[old.draftId]) seen.push(s.drafts[old.draftId]!.text);
+  });
+  await release();
+  expect(seen, "no host draft during an inconclusive lifetime").toEqual([]);
+  host.rows.set(old.draftId, { ...old, text: "Row to Ithaca", revision: 2 });
+  listed = true;
+  await ui.stores.deletions.recheck();
+  await settle();
+  off();
+  expect(drafts().drafts[old.draftId]?.text, "live validation rereads the host draft").toBe(
+    "Row to Ithaca",
+  );
+  expect(seen).not.toContain(old.text);
+});
+
+test("a delayed save cannot acknowledge an edit after the login changes", async () => {
+  const host = fakeHost();
+  const { socket, drafts } = boot(host, {});
+  const login = (principalKey: string) =>
+    socket.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey,
+      capabilities: { sessionDrafts: true, chatDeletion: true },
+    });
+  login("odysseus");
+  await settle();
+  const id = drafts().idFor(ITHACA);
+  const release = host.hold();
+  drafts().edit(id, ITHACA, { text: "Check the sails" });
+  await clock.advance(SAVE_PAUSE, true);
+  expect(host.calls.filter((c) => c.startsWith("PUT "))).toHaveLength(1);
+  login("penelope");
+  await settle(true);
+  await release();
+  expect(
+    drafts().drafts[id]?.host,
+    "the previous login's save did not settle in the next login",
+  ).toBeNull();
+  expect(host.calls.filter((c) => c.startsWith("PUT "))).toHaveLength(1);
+});
+
+// A sign-in mints a new principal, so another login can be the same person
+// or someone else. Work with no chat to check it against waits for that answer.
+describe("a new chat's work across a login change", () => {
+  const wax = "Plug the crew's ears with wax";
+  const loom = "Penelope unpicks the shroud";
+  const VERIFY = "/api/vpn-check";
+  function deck(options: { chatDeletion?: boolean } = {}) {
+    const host = fakeHost();
+    const account = {
+      key: "account-ithaca",
+      reply: null as null | (() => Response | Promise<Response>),
+      asked: 0,
+    };
+    const { request } = host;
+    host.request = async (url, init) => {
+      if (new URL(url, "http://localhost").pathname !== VERIFY) return request(url, init);
+      account.asked++;
+      return account.reply?.() ?? Response.json({ vpn: true, accountKey: account.key });
+    };
+    const { ui, socket, drafts } = boot(host, {});
+    ui.stores.connection.getState().setVpnStatus("connected", account.key);
+    const login = (principalKey?: string) =>
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: 5,
+        ...(principalKey ? { principalKey } : {}),
+        capabilities: {
+          sessionDrafts: true,
+          chatRequestAck: true,
+          ...(options.chatDeletion === false ? {} : { chatDeletion: true }),
+        },
+      });
+    const texts = () => Object.values(drafts().drafts).map((d) => d.text);
+    const changes = () => host.calls.filter((c) => /^(PUT|POST|DELETE) /.test(c));
+    /** The host says a different account, or nothing, about the new login. */
+    const refuse = () => (account.reply = () => new Response(null, { status: 503 }));
+    return { host, account, ui, socket, drafts, login, texts, changes, refuse };
+  }
+
+  for (const next of ["penelope", undefined])
+    test(`is neither shown nor saved to the next login (${next ?? "unnamed"})`, async () => {
+      const { host, drafts, login, texts, changes, refuse } = deck();
+      login("odysseus");
+      await settle();
+      const mine = drafts().fresh;
+      drafts().edit(mine, null, { text: wax });
+      refuse();
+      login(next);
+      await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+      expect(changes(), "nothing of the first login goes to the next one").toEqual([]);
+      expect(texts()).toEqual([]);
+      expect(drafts().fresh, "the next login gets its own new chat").not.toBe(mine);
+      const theirs = drafts().fresh;
+      drafts().edit(theirs, null, { text: loom });
+      await clock.advance(SAVE_PAUSE);
+      expect([...host.rows.values()].map((r) => r.text)).toEqual([loom]);
+      // The first login again: its work is back, and is saved to it.
+      login("odysseus");
+      expect(texts()).toEqual([wax]);
+      expect(drafts().fresh).toBe(mine);
+      await clock.advance(SAVE_PAUSE);
+      expect(host.rows.get(mine)?.text).toBe(wax);
+    });
+
+  test("comes back once the host says the next login is the same account", async () => {
+    const { host, account, drafts, login, texts, changes } = deck();
+    login("odysseus");
+    await settle();
+    const mine = drafts().fresh;
+    drafts().edit(mine, null, { text: wax });
+    const answer = deferred();
+    account.reply = async () => {
+      await answer.promise;
+      return Response.json({ vpn: true, accountKey: account.key });
+    };
+    login("odysseus-again");
+    await clock.advance(SAVE_PAUSE);
+    expect(account.asked, "the account is asked for after the login changed").toBe(1);
+    expect(changes()).toEqual([]);
+    expect(texts()).toEqual([]);
+    answer.resolve();
+    await settle();
+    expect(texts()).toEqual([wax]);
+    expect(drafts().fresh).toBe(mine);
+    await clock.advance(SAVE_PAUSE);
+    expect(host.rows.get(mine)?.text).toBe(wax);
+  });
+
+  test("an account check with no answer is asked again, and another account keeps it held", async () => {
+    const { account, drafts, ui, login, texts, changes, refuse } = deck();
+    login("odysseus");
+    await settle();
+    drafts().edit(drafts().fresh, null, { text: wax });
+    refuse();
+    login("penelope");
+    await settle();
+    expect(account.asked).toBe(1);
+    account.reply = () => Response.json({ vpn: true, accountKey: "account-sparta" });
+    await clock.advance(FIRST_RETRY);
+    expect(account.asked).toBe(2);
+    expect(ui.stores.connection.getState().accountKey).toBe("account-sparta");
+    await clock.advance(SAVE_PAUSE + RETRY_DELAYS[1]!);
+    expect(account.asked, "an answer ends the asking").toBe(2);
+    expect(texts()).toEqual([]);
+    expect(changes()).toEqual([]);
+  });
+
+  test("late work, an unanswered send and an owed delete wait with it", async () => {
+    const { host, drafts, ui, login, changes, refuse } = deck();
+    login("odysseus");
+    await settle();
+    const old = drafts().fresh;
+    drafts().edit(old, null, { text: wax });
+    await until(() => host.rows.get(old)?.revision === 1);
+    host.rows.set(old, { ...host.rows.get(old)!, deleted: true, revision: 2 });
+    drafts().newChat();
+    const sent = drafts().fresh;
+    drafts().beginSend(
+      {
+        requestId: "req-wax",
+        draftId: sent,
+        sessionId: null,
+        text: "Row past the Sirens",
+        attachments: [],
+        message: {
+          type: "chat_message",
+          text: "Row past the Sirens",
+          requestId: "req-wax",
+          source: "typed",
+        },
+      },
+      "Row past the Sirens",
+    );
+    ui.stores.drafts.setState({ orphans: [{ draftId: "d-raft", revision: 1 }] });
+    const before = changes().length;
+    // One update: the orphan's delete has not left before the login changes.
+    refuse();
+    login("penelope");
+    const late: PendingAttachment = {
+      attachment: { data: "iVBORw0KGgo=", mediaType: "image/png" },
+      previewUrl: "blob:fixture/map",
+      bytes: 8,
+      name: "map.png",
+    };
+    drafts().edit(old, null, { attachments: [late] });
+    drafts().edit(sent, null, { attachments: [late] });
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(
+      changes()
+        .slice(before)
+        .filter((c) => !c.includes("d-raft")),
+    ).toEqual([]);
+    expect(drafts().drafts, "an image decoded late stays with its own login").toEqual({});
+    expect(drafts().sends).toEqual({});
+    expect(ui.connection.drafts.resend("req-wax")).toBe(false);
+    login("odysseus");
+    expect(drafts().drafts[old]).toMatchObject({ text: wax, attachments: [late] });
+    expect(drafts().drafts[sent]?.attachments).toEqual([late]);
+    expect(drafts().sends["req-wax"]?.state, "no answer for it can come now").toBe("unconfirmed");
+  });
+
+  test("staged files of a new chat stop, stay out of view and go on with their login", async () => {
+    const { ui, drafts, login, refuse } = deck();
+    login("odysseus");
+    await settle();
+    const key = trackKey(null, drafts().fresh);
+    tracksFor(ui, key).uploads.setOnline(false);
+    tracksFor(ui, key).uploads.add([new File(["{}"], "strait.geojson")]);
+    expect(stagedTrackViews(ui).map((v) => v.key)).toEqual([key]);
+    refuse();
+    login("penelope");
+    expect(stagedTrackViews(ui)).toEqual([]);
+    login("odysseus");
+    expect(stagedTrackViews(ui).map((v) => v.key)).toEqual([key]);
+  });
+
+  test("a host that cannot check a chat holds its draft too", async () => {
+    const { host, drafts, login, texts, changes, refuse } = deck({ chatDeletion: false });
+    login("odysseus");
+    await settle();
+    const id = drafts().idFor(ITHACA);
+    drafts().edit(id, ITHACA, { text: wax });
+    refuse();
+    login("penelope");
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(changes()).toEqual([]);
+    expect(texts()).toEqual([]);
+    login("odysseus");
+    await clock.advance(SAVE_PAUSE);
+    expect(host.rows.get(id)?.text).toBe(wax);
+  });
+
+  test("the host's copy read meanwhile never replaces what was typed", async () => {
+    const { host, account, drafts, login, texts } = deck();
+    login("odysseus");
+    await settle();
+    const mine = drafts().fresh;
+    drafts().edit(mine, null, { text: "Plug the" });
+    await until(() => host.rows.get(mine)?.revision === 1);
+    drafts().edit(mine, null, { text: wax });
+    const answer = deferred();
+    account.reply = async () => {
+      await answer.promise;
+      return Response.json({ vpn: true, accountKey: account.key });
+    };
+    login("odysseus-again");
+    await settle();
+    expect(texts(), "the same account's list has the older copy").toEqual(["Plug the"]);
+    answer.resolve();
+    await settle();
+    expect(texts()).toEqual([wax]);
+    await clock.advance(SAVE_PAUSE);
+    expect(host.rows.get(mine)).toMatchObject({ text: wax, revision: 2 });
+  });
+});
+
 test("cold draft batches reuse matched revisions, recover omissions, and keep warm refreshes summary-only", async () => {
   const host = fakeHost();
   for (const id of ["ship", "sea", "harbour"]) {

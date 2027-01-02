@@ -1,3 +1,4 @@
+import { useSessionDeletion } from "./chat-deletion.js";
 import { useRef } from "react";
 import { SlidePanel } from "../layout/slide-panel.js";
 import { LimitedChip } from "../capability/limited-chip.js";
@@ -36,6 +37,12 @@ export function SessionDrawer({
   // go to the top, and focus goes to the first Working row; then the session
   // in view, the first row, and the heading of an empty list.
   const panelRef = useRef<HTMLElement>(null);
+  const { deletion, overlay, indicator } = useSessionDeletion(
+    panelRef,
+    open,
+    false,
+    props.onOpenTracker,
+  );
   useDestinationPress("sessions", ({ keyboard }) => {
     const panel = panelRef.current;
     if (!open || !panel) return;
@@ -57,13 +64,15 @@ export function SessionDrawer({
       open={open}
       onClose={onClose}
       title="Sessions"
+      headerAction={indicator}
       wide
       destination
       panelRef={panelRef}
       returnFocus={returnFocus}
       headerExtra={<LimitedChip />}
     >
-      <SessionList {...props} />
+      {overlay}
+      <SessionList {...props} deletion={deletion} />
     </SlidePanel>
   );
 }

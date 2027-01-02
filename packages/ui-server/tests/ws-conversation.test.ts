@@ -206,6 +206,32 @@ function setup(
   return { host, live, turns, connect, db, backend };
 }
 
+test("retirement stops the live voice epoch before notifying the deletion-capable client", async () => {
+  const s = setup();
+  const client = await s.connect();
+  s.host.clients.setCapabilities(client.ws, { chatDeletion: true });
+  const opened = await client.open({ requestId: "ithaca-voice-open" });
+  s.host.chatRetired(testPrincipal().id, {
+    identities: {
+      sessions: [],
+      dialogueOwners: ["oar"],
+      conversations: [opened.id],
+      requests: [],
+      tasks: [],
+      nativeTasks: [],
+    },
+    generation: 2,
+  });
+  expect(
+    client.frames().filter((f) => f.type === "conversation_closed" || f.type === "chat_retired"),
+  ).toMatchObject([
+    { type: "conversation_closed", conversationId: opened.id, reason: "stopped" },
+    { type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 },
+  ]);
+  await until(() => opened.session.closed);
+  expect(opened.session.closed).toBe(true);
+});
+
 // #3131 current-behavior witness, not a proposed result-summarization policy.
 test("research result bounds keep only the prefix while backend rendering keeps the novel conclusion", async () => {
   const s = setup({ capabilities: { contextualTasks: "supported" } });

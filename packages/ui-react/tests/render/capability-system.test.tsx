@@ -20,6 +20,7 @@ import { CapabilityNotice } from "../../src/components/capability/capability-not
 import { LimitedChip } from "../../src/components/capability/limited-chip.js";
 import { GENERIC_RENDERER } from "../../src/components/chat/renderers/generic.js";
 import { referenceToolPack } from "../../src/components/chat/renderers/reference-tools.js";
+import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
 import { WorkerHostNotice } from "../../src/components/chat/worker-host-notice.js";
 import { SystemTab } from "../../src/components/settings/system-tab.js";
 import { reportTime } from "../../src/lib/capability-copy.js";
@@ -333,6 +334,36 @@ describe("one report", () => {
       settingsPanelOpen: true,
       settingsTab: "system",
     });
+  });
+
+  test("the Sessions header keeps the chip beside an unfinished chat deletion", async () => {
+    const drawer = <SessionDrawer open onClose={() => {}} onResume={() => {}} />;
+    const { root, view } = mount(drawer, [report("localTrusted")]);
+    const header = () => {
+      const all = view.baseElement.querySelectorAll<HTMLElement>(".bk-overlay-header");
+      expect(all, "ONE_HEADER").toHaveLength(1);
+      return within(all[0]!);
+    };
+    await waitFor(() => header().getByRole("button", { name: /^Limited: / }));
+    expect(header().queryByRole("button", { name: /Chat deletion/ })).toBeNull();
+    act(() =>
+      root.stores.deletions.setState({
+        principal: "odysseus",
+        operations: [
+          {
+            operationId: "00000000-0000-4000-8000-000000000001",
+            target: { sessionId: "winds-of-aeolus" },
+            expected: { backendId: null, generation: 1 },
+            requestedAt: Date.parse("2026-07-12T08:00:00.000Z"),
+            device: "this device",
+          },
+        ],
+      }),
+    );
+    expect(header().getByRole("heading", { name: "Sessions" })).toBeTruthy();
+    expect(header().getByRole("button", { name: /Chat deletion/ })).toBeTruthy();
+    expect(header().queryByRole("button", { name: /^Limited: / }), "CHIP_STAYS").not.toBeNull();
+    expect(header().getByRole("button", { name: "Close Sessions" })).toBeTruthy();
   });
 });
 

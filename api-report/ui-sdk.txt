@@ -22945,6 +22945,7 @@ signatures (every public export and the types it is made of)
     }
   ServerHello (packages/ui-sdk/src/protocol.ts)
     export interface ServerHello {
+        runningSessionIds?: string[];
         safetyCapabilities?: SafetyCapabilities;
         safetyHostReview?: SafetyHostReviewOffer;
         conversationProfile?: ConversationProfile;

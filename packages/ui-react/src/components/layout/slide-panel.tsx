@@ -1,7 +1,7 @@
 import type { ReactNode, Ref } from "react";
 import { openModal } from "../../lib/destination-start.js";
 import { useCloseRequest } from "../../lib/use-close-request.js";
-import { Overlay } from "@schlessera/brain-ui-kit";
+import { Overlay, IconButton } from "@schlessera/brain-ui-kit";
 
 /** Drawers use Overlay; panes are fixed regions beside the rail. */
 type SlidePanelMode = "drawer" | "pane";
@@ -19,6 +19,7 @@ export function SlidePanel({
   panelRef,
   returnFocus,
   headerExtra,
+  headerAction,
   children,
 }: {
   open: boolean;
@@ -42,6 +43,7 @@ export function SlidePanel({
   returnFocus?: boolean;
   /** One control in a drawer's header, before Close. */
   headerExtra?: ReactNode;
+  headerAction?: ReactNode;
   children: ReactNode;
 }) {
   // A pane is no dialog, so Escape and Android back reach it through the
@@ -73,7 +75,7 @@ export function SlidePanel({
       variant="panel"
       modal={!destination}
       size={wide ? "md" : "sm"}
-      title={title}
+      {...(headerAction ? { label: title } : { title })}
       data-panel={title}
       closedBy={closedBy}
       onClose={onClose}
@@ -81,6 +83,24 @@ export function SlidePanel({
       returnFocus={returnFocus}
       headerExtra={headerExtra}
     >
+      {headerAction && (
+        <header className="bk-overlay-header">
+          <h2 tabIndex={-1} data-destination-heading="">
+            {title}
+          </h2>
+          {headerExtra}
+          <div className="flex items-center">
+            {headerAction}
+            <IconButton
+              size="md"
+              tone="mute"
+              icon="dismiss"
+              name={`Close ${title}`}
+              onClick={onClose}
+            />
+          </div>
+        </header>
+      )}
       <div className="flex-1 overflow-y-auto">{children}</div>
     </Overlay>
   );

@@ -167,6 +167,12 @@ export const READINESS_NOTICES = {
   ready: "Waiting for voice readiness. Microphone off.",
   resync: "Synchronizing voice. Microphone off.",
 } as const;
+/** Said while a check of the chat holds the restart of voice (#3231). */
+export const HELD_ANNOUNCEMENTS = {
+  paused: "Voice is paused until this chat is confirmed. Microphone off.",
+  checking: "Checking whether this chat is still available. Microphone off.",
+  unanswered: "This chat couldn’t be confirmed. Voice stays paused. Microphone off.",
+} as const;
 /** Said by the field's own Muted word and pressed Mute (L7). */
 export const MUTED_NOTICE = "Microphone muted. Unmute to speak.";
 
@@ -322,7 +328,12 @@ export function createConversationClient(
     if (next.delete(id)) dialogueReads.setState(next, true);
   }
   function historyOwnerFor(key: string): string | undefined {
-    return root.stores.chat.getState().historyOwners[key];
+    const { sessionId, profile } = state.getState();
+    const liveOwner = sessionId === null ? profile?.historyOwnerId : undefined;
+    return (
+      root.stores.chat.getState().historyOwners[key] ??
+      (liveOwner && key === `dialogue:${liveOwner}` ? liveOwner : undefined)
+    );
   }
   function loadDialogue(key: string, older: boolean = false) {
     requestDialogue(key, older, !older);
@@ -399,8 +410,17 @@ export function createConversationClient(
   let generation = 0;
   let disposed = false;
   let requested = false;
+  let waitingStart: string | undefined;
+  /** The host ended this epoch, and may have deleted its chat. Only a new
+   * connection, which checks the chat first, or the user starts another. */
+  let hostStopped = false;
   let closedNotice = "";
   let openingId: string | undefined;
+  let openingSession: string | null = null;
+  function clearOpening() {
+    openingId = undefined;
+    openingSession = null;
+  }
   // Capture callbacks and opening ownership have different lifetimes: hiding
   // retires a microphone callback, never a same-entry opening request.
   let entryLifetime = 0;
@@ -488,6 +508,9 @@ export function createConversationClient(
   let draftId: string | null = null;
   let draftOrigin: string | null = null;
   let savedVoice = "";
+  let voiceOwner: string | undefined;
+  /** Unsaved recognition of a chat whose deletion is unanswered: out of view, not lost. */
+  const withheld = new Map<string, Pick<ConversationClientState, "unassigned" | "recognition">>();
   // Volatile presentation evidence, never tasks or provider input. Keep a
   // bounded set of origins while projecting only the selected chat's count.
   const unassignedWorkOwners: {
@@ -624,6 +647,8 @@ export function createConversationClient(
       draftCorrelation?: string;
       composerDraftId: string | null;
       sessionId: string | null;
+      /** With no session yet: the retained voice chat it was spoken in. */
+      voiceChat?: string;
       epoch: number;
       text: string;
     }
@@ -1038,7 +1063,16 @@ export function createConversationClient(
     const prefix =
       savedVoice && old.endsWith(savedVoice) ? old.slice(0, -savedVoice.length).trimEnd() : old;
     const next = [prefix, text].filter(Boolean).join("\n\n");
-    if (next !== old) drafts.edit(id, state.getState().sessionId, { text: next });
+    const { sessionId, profile } = state.getState();
+    if (profile?.historyOwnerId) voiceOwner = profile.historyOwnerId;
+    if (next !== old)
+      drafts.edit(id, sessionId, {
+        text: next,
+        // A draft with no session names the voice chat its words are from.
+        ...(sessionId === null && voiceOwner
+          ? { spoken: { chat: `dialogue:${voiceOwner}`, text, was: savedVoice } }
+          : {}),
+      });
     const retained = root.stores.drafts.getState().drafts[id];
     state.setState({ voiceDraft: text && retained ? { id, edit: retained.edit } : null });
     savedVoice = text;
@@ -1076,6 +1110,7 @@ export function createConversationClient(
     ready = false;
     setConsent(false);
     requested = false;
+    waitingStart = undefined;
     state.setState({
       connection: lost ? "Speech lost" : "Reconnecting",
       notice:
@@ -1088,14 +1123,14 @@ export function createConversationClient(
   }
   // Suspend the unavailable transport, never consent. Drop PCM rather than
   // accumulating disconnected speech for replay. A new disclosed epoch gates capture.
-  function suspend() {
+  function suspend(notify = true) {
     if (!state.getState().active) return;
     const retainedConsent = consent;
     const retainedCapture = state.getState().capture;
     suspending = true;
     try {
-      pause(true);
-      openingId = undefined;
+      pause(true, true, notify);
+      clearOpening();
       consent = retainedConsent;
       state.setState({
         capture: retainedCapture,
@@ -1158,6 +1193,7 @@ export function createConversationClient(
     state.setState({ notice: "" });
   }
   function leave() {
+    hostStopped = false;
     clearClosedNotice();
     if (!state.getState().active) return;
     const leaving = scope();
@@ -1182,7 +1218,12 @@ export function createConversationClient(
     applyLiveProfile();
     if (root.stores.voice.getState().mode === "conversation")
       root.stores.voice.getState().setMode("idle");
-    if (retainedOwner && leaving && !state.getState().sessionId) {
+    if (
+      retainedOwner &&
+      leaving &&
+      !state.getState().sessionId &&
+      !root.stores.deletions.blocked(`dialogue:${retainedOwner}`)
+    ) {
       const key = `dialogue:${retainedOwner}`;
       root.stores.chat.getState().setHistoryOwner(key, retainedOwner);
       moveUnassignedWork(null, key, leaving.conversationId, draftOrigin, false);
@@ -1216,10 +1257,21 @@ export function createConversationClient(
       !state.getState().active ||
       requested ||
       openingId ||
+      hostStopped ||
       (typeof document !== "undefined" && document.hidden) ||
       root.stores.connection.getState().wsStatus !== "connected"
     )
       return;
+    const { sessionId, profile } = state.getState();
+    const scope = sessionId
+      ? { sessionId, historyOwnerId: historyOwnerFor(sessionId) }
+      : { historyOwnerId: profile?.historyOwnerId };
+    const deletions = root.stores.deletions;
+    waitingStart = deletions.validatingFrame(scope);
+    // Nothing restarts until the check names this chat, and the check can stay
+    // without an answer for good. Say that, never that listening returns.
+    if (waitingStart) return announce(HELD_ANNOUNCEMENTS.paused);
+    if (deletions.fencedFrame(scope)) return;
     const advertised = state.getState().conversationProfile;
     if (!advertised || agreedEntry !== entryLifetime || agreedDisclosure === undefined) return;
     if (requireCurrentDisclosure()) return;
@@ -1248,9 +1300,10 @@ export function createConversationClient(
     resetRecovery();
     const s = state.getState();
     openingId = crypto.randomUUID();
+    openingSession = s.sessionId;
     openingEntry = entryLifetime;
     const persona = startPersona();
-    send({
+    const sent = send({
       type: "conversation_start",
       disclosed: advertised,
       ...(s.conversationProfiles.length ? { providerId: advertised.providerId } : {}),
@@ -1267,6 +1320,10 @@ export function createConversationClient(
           ? { sessionId: s.sessionId }
           : {}),
     });
+    if (!sent) {
+      requested = false;
+      clearOpening();
+    }
   }
   async function capture() {
     const profile = scope();
@@ -1478,6 +1535,9 @@ export function createConversationClient(
     requests.set(requestId, {
       ...noticeBinding(profile.conversationId, s.sessionId),
       sessionId: s.sessionId,
+      ...(s.sessionId === null && profile.historyOwnerId
+        ? { voiceChat: `dialogue:${profile.historyOwnerId}` }
+        : {}),
       composerDraftId: draftId,
       epoch: profile.epoch,
       text,
@@ -1547,6 +1607,11 @@ export function createConversationClient(
     )
       return;
     const provisionalKey = s.sessionId;
+    root.stores.deletions.bind(
+      sessionId,
+      ...(provisionalKey ? [provisionalKey] : []),
+      ...(p.historyOwnerId ? [`dialogue:${p.historyOwnerId}`] : []),
+    );
     const priorPage = provisionalKey ? s.dialogue[provisionalKey] : undefined;
     moveUnassignedWork(provisionalKey, sessionId, work.conversationId);
     state.setState({
@@ -1586,7 +1651,9 @@ export function createConversationClient(
     setConsent(false, "idle");
     ready = false;
     requested = false;
-    openingId = undefined;
+    waitingStart = undefined;
+    hostStopped = false;
+    clearOpening();
     // Retire the source before cutting playback: no old identity is sent on a new principal socket.
     state.setState({ active: false, profile: null });
     syncWakeLock();
@@ -1618,6 +1685,8 @@ export function createConversationClient(
     draftId = null;
     draftOrigin = null;
     savedVoice = "";
+    voiceOwner = undefined;
+    withheld.clear();
     advertisedProfile = null;
     startedService = null;
     state.setState({
@@ -1718,7 +1787,10 @@ export function createConversationClient(
         message.code === "DIALOGUE_PENDING_PRESSURE" ||
         message.code === "DIALOGUE_INDETERMINATE")
     ) {
+      const read = message.requestId && dialogueReads.getState().get(message.requestId);
       if (message.requestId) finishRead(message.requestId);
+      // The host could not say. That is no deletion, so voice only stays paused.
+      if (read && read.key === waitingStart) announce(HELD_ANNOUNCEMENTS.unanswered);
       if (
         (message.code === "DIALOGUE_STORAGE" ||
           message.code === "DIALOGUE_PENDING_PRESSURE" ||
@@ -1854,7 +1926,7 @@ export function createConversationClient(
     if (openingRejected && (!state.getState().active || openingEntry !== entryLifetime)) {
       // Settle the request that owns this rejection even after selection/entry
       // changed. It never opened a provider and cannot retire the new entry.
-      openingId = undefined;
+      clearOpening();
       requested = false;
       if (state.getState().active) queueMicrotask(startEpoch);
       return null;
@@ -1871,7 +1943,7 @@ export function createConversationClient(
       // A history read and provider opening can overlap. Only the opening's
       // own rejection consumes its request; otherwise keep the token so a late
       // provider response is stopped by the retired-entry path below.
-      if (openingRejected) openingId = undefined;
+      if (openingRejected) clearOpening();
       leave();
       state.setState({ profile: null, notice: message.message });
       // Opening correlation is not a backend task request. Let ordinary chat
@@ -1884,7 +1956,7 @@ export function createConversationClient(
       openingRejected && message.type === "error" && message.code === "CAPABILITY_UNAVAILABLE";
     if (message.type === "error" && (unavailable || message.code.startsWith("CONVERSATION_"))) {
       if (message.requestId && message.requestId !== openingId) return null;
-      openingId = undefined;
+      clearOpening();
       pause(true, true, false);
       // A refused first Start opened nothing (#3698): the Start card may pick
       // a service or persona again before the next explicit Start.
@@ -1919,6 +1991,11 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
+    root.stores.deletions.bind(
+      key,
+      `dialogue:${message.ownerId}`,
+      ...(read?.ownerId ? [read.key, `dialogue:${read.ownerId}`] : []),
+    );
     const firstLive = awaitingSnapshot.delete(read?.key ?? key) && !read;
     // Merge a matching refresh into the clicked window. Its records can
     // fill a gap even when a live arrival has advanced the last sequence.
@@ -2151,7 +2228,7 @@ export function createConversationClient(
         (message.conversationId !== s.profile.conversationId || message.epoch <= s.profile.epoch)
       )
         return;
-      openingId = undefined;
+      clearOpening();
       if (!s.active || openingEntry !== entryLifetime) {
         requested = false;
         send({ type: "conversation_stop", conversationId: message.conversationId });
@@ -2200,6 +2277,7 @@ export function createConversationClient(
         const old = drafts.drafts[id]?.text ?? "";
         drafts.edit(id, request.sessionId, {
           text: [old, request.text].filter(Boolean).join("\n\n"),
+          ...(request.voiceChat ? { spoken: { chat: request.voiceChat, text: request.text } } : {}),
         });
       }
       if (message.state === "refused" || message.state === "cancelled" || message.state === "error")
@@ -2239,6 +2317,14 @@ export function createConversationClient(
       manualReview.clear();
       incompleteReview.clear();
       lastInput = undefined;
+      if (message.historyOwnerId) {
+        const ownerKey = `dialogue:${message.historyOwnerId}`;
+        root.stores.deletions.bind(
+          ownerKey,
+          ...(s.sessionId ? [s.sessionId] : []),
+          ...(message.sessionId ? [message.sessionId] : []),
+        );
+      }
       const disclosureMismatch =
         agreedEntry !== entryLifetime ||
         agreedDisclosure !== disclosureKey(message, message.agentProviderId ?? entryProfileId);
@@ -2273,7 +2359,19 @@ export function createConversationClient(
       // this receipt must not retire the replacement request or its consent.
       if (openingId && requested) return;
       requested = false;
-      if (message.reason === "stopped") {
+      if (message.reason === "stopped" && root.stores.deletions.getState().principal) {
+        // Acknowledge a local pause without consuming explicit Resume.
+        if (paused) return;
+        // Both a deletion and a host shutdown send this. `chat_retired`
+        // follows the first and ends voice; the lost socket follows the
+        // second, and the reconnect checks the chat before it starts again.
+        // Without a name for the chat, no check could tell the two apart.
+        if (!state.getState().sessionId && !p.historyOwnerId) return leave();
+        hostStopped = true;
+        // The host has forgotten this conversation. Its answer to a stop
+        // would drop the profile, and the reconnect would start a new one.
+        suspend(false);
+      } else if (message.reason === "stopped") {
         suspend();
         startEpoch();
       } else if (message.reason === "disconnected" || message.reason === "provider_closed") {
@@ -2535,6 +2633,8 @@ export function createConversationClient(
         )
           continue;
         if (receipt.sessionId !== null && !historyOwnerFor(receipt.sessionId)) continue;
+        if (receipt.sessionId)
+          root.stores.deletions.bind(receipt.sessionId, receipt.acceptedSessionId);
         const origin = next.originOf(next.sendDraftId(receipt.requestId) ?? receipt.draftId);
         moveUnassignedWork(receipt.sessionId, receipt.acceptedSessionId, undefined, origin);
       }
@@ -2542,6 +2642,14 @@ export function createConversationClient(
   });
   const unwatchProvider = root.stores.provider.subscribe(() => {
     requireCurrentDisclosure();
+  });
+  const unwatchValidation = root.stores.deletions.subscribe((next, previous) => {
+    if (!waitingStart || next.validating.has(waitingStart)) return;
+    const key = waitingStart;
+    waitingStart = undefined;
+    if (previous.principal !== next.principal || root.stores.deletions.blocked(key)) return;
+    announce(consent ? "Chat confirmed. Restoring listening." : "Chat confirmed. Microphone off.");
+    startEpoch();
   });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
@@ -2559,12 +2667,14 @@ export function createConversationClient(
         available: false,
       });
     }
+    if (next.wsStatus !== previous.wsStatus) hostStopped = false;
     if (!state.getState().active || next.wsStatus === previous.wsStatus) return;
     if (next.wsStatus !== "connected") suspend();
     else {
       state.setState({ connection: "Reconnecting" });
       startEpoch();
-      announce(consent ? "Reconnected. Restoring listening." : "Reconnected. Microphone off.");
+      if (!waitingStart)
+        announce(consent ? "Reconnected. Restoring listening." : "Reconnected. Microphone off.");
     }
   });
   const hidden = () => {
@@ -2595,6 +2705,115 @@ export function createConversationClient(
   });
   return {
     loadDialogue,
+    readOwner(key: string, replace: boolean) {
+      if (!durableAvailable || !historyOwnerFor(key)) return;
+      if (replace)
+        for (const [id, read] of dialogueReads.getState()) if (read.key === key) finishRead(id);
+      loadDialogue(key);
+    },
+    adoption(message: Extract<ConversationFrame, { type: "dialogue_history" }>) {
+      if (!message.requestId || !message.sessionId) return;
+      const read = dialogueReads.getState().get(message.requestId);
+      if (
+        !read?.ownerId ||
+        read.older ||
+        read.retryable ||
+        historyOwnerFor(read.key) !== read.ownerId
+      )
+        return;
+      return read.key;
+    },
+    /** The new-chat view shows a live voice chat that this retained owner names. */
+    ownsNewChat(key: string) {
+      const { active, sessionId, profile } = state.getState();
+      return (
+        active &&
+        sessionId === null &&
+        !!profile?.historyOwnerId &&
+        key === `dialogue:${profile.historyOwnerId}`
+      );
+    },
+    /** The host did not delete this chat: its unsaved recognition is shown again. */
+    restored(key: string) {
+      const rows = withheld.get(key);
+      if (!withheld.delete(key) || !rows) return;
+      state.setState((s) => ({
+        unassigned: [...rows.unassigned, ...s.unassigned],
+        recognition: [...rows.recognition, ...s.recognition],
+      }));
+    },
+    retire(key: string, confirmed: boolean) {
+      const current = state.getState();
+      const same = (session: string | null | undefined) => session === key;
+      const live =
+        same(current.sessionId) ||
+        (current.profile?.historyOwnerId && key === `dialogue:${current.profile.historyOwnerId}`);
+      // A late refusal for this opening is itself fenced. Release the
+      // request here even if the user has since selected another chat.
+      if (openingId && (same(openingSession) || (live && openingEntry === entryLifetime))) {
+        clearOpening();
+        requested = false;
+        if (!live && current.active) queueMicrotask(startEpoch);
+      }
+      if (live) {
+        waitingStart = undefined;
+        leave();
+        agreedDisclosure = undefined;
+        agreedEntry = undefined;
+        savedVoice = "";
+        draftId = null;
+        draftOrigin = null;
+        manualReview.clear();
+        incompleteReview.clear();
+        fragments.clear();
+      }
+      permissions.retire(key);
+      awaitingSnapshot.delete(key);
+      for (const [id, read] of dialogueReads.getState()) if (read.key === key) finishRead(id);
+      for (const [id, request] of requests)
+        if (same(request.sessionId) || (confirmed && request.voiceChat === key))
+          requests.delete(id);
+      for (const [id, binding] of contextualWork)
+        if (same(binding.work.sessionId)) contextualWork.delete(id);
+      state.setState((s) => {
+        const { [key]: _page, ...dialogue } = s.dialogue;
+        const { [key]: _through, ...dialogueRestoredThrough } = s.dialogueRestoredThrough;
+        const keep = (row: { sessionId: string | null; conversationId: string }) =>
+          !same(row.sessionId) && !(live && row.conversationId === current.profile?.conversationId);
+        if (confirmed) withheld.delete(key);
+        else {
+          const named = <T extends { sessionId: string | null; conversationId: string }>(
+            rows: T[],
+          ) => rows.filter((row) => !keep(row)).map((row) => ({ ...row, sessionId: key }));
+          const held = withheld.get(key);
+          withheld.set(key, {
+            unassigned: [...(held?.unassigned ?? []), ...named(s.unassigned)],
+            recognition: [...(held?.recognition ?? []), ...named(s.recognition)],
+          });
+        }
+        return {
+          dialogue,
+          dialogueRestoredThrough,
+          outputs: s.outputs.filter(keep),
+          unassigned: s.unassigned.filter(keep),
+          recognition: s.recognition.filter(keep),
+          work: Object.fromEntries(Object.entries(s.work).filter(([, w]) => !same(w.sessionId))),
+          ...(live
+            ? {
+                active: false,
+                sessionId: null,
+                voiceDraft: null,
+                profile: null,
+                text: "",
+                notice: "",
+                announcement: "",
+                dialogueNotice: "",
+                disclosureOpen: false,
+              }
+            : {}),
+        };
+      });
+    },
     historyOwnerFor,
     state,
     frame,
@@ -2643,6 +2862,7 @@ export function createConversationClient(
       }
       draftId = root.stores.drafts.getState().idFor(sessionId);
       savedVoice = "";
+      voiceOwner = undefined;
       draftOrigin = root.stores.drafts.getState().originOf(draftId);
       const providers = root.stores.provider.getState();
       const agentProviderId = providers.available.some(
@@ -2740,6 +2960,7 @@ export function createConversationClient(
     resume() {
       if (state.getState().disclosureOpen) return;
       paused = false;
+      hostStopped = false;
       setConsent(true);
       if (!ready) startEpoch();
       void capture();
@@ -2816,6 +3037,7 @@ export function createConversationClient(
       unwatchChat();
       unwatchDrafts();
       unwatchProvider();
+      unwatchValidation();
       unwatchConnection();
       unwatchAuth();
       playback.dispose();

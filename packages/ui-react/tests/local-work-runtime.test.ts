@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { until as waitFor } from "../../../tests/helpers/until.js";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { chromePath } from "./fixtures/runtime-host";
@@ -34,6 +35,15 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 const executablePath = chromePath("local-work-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
+const RETIRING = "odysseus-aeaea";
+const removals: string[] = [];
+/** Chats one test adds to the host, each to be deleted by that test. */
+const added: string[] = [];
+/** Open connections of the host in use, so a test can drop them as a network would. */
+const hostSockets = new Set<{ terminate(): void }>();
+let socketOpens = 0;
+/** While set, no new connection reaches the host. */
+let holdUpgrades: Promise<void> | undefined;
 let browser: Browser | undefined;
 let scratch: string | undefined;
 let brain = "";
@@ -52,6 +62,44 @@ async function startHost(db: string) {
     passwordHash,
     cookieSecret: "odysseus-local-work-cookie-secret-0123456789",
     sessions: [SESSION, SECOND_SESSION],
+    // Only this suite deletes chats and controls the host's connections.
+    extendBackend: (backend) => ({
+      ...backend,
+      capabilities: { ...backend.capabilities, historyRemoval: true },
+      async removeSessionHistory(request) {
+        removals.push(request.operationId);
+        return { outcome: "removed" };
+      },
+      listSessions: async () => {
+        const rows = await backend.listSessions!();
+        const more = (id: string, title: string, lastActiveAt: number) => ({
+          ...rows[0]!,
+          id,
+          title,
+          lastActiveAt,
+        });
+        return [
+          ...rows,
+          more(RETIRING, "Circe holds the crew", Date.UTC(2026, 6, 12)),
+          ...added.map((id) => more(id, "The harbour at Pylos", Date.now())),
+        ];
+      },
+    }),
+    beforeFetch: async (req) => {
+      if (req.headers.has("upgrade")) await holdUpgrades;
+    },
+    extendWebsocket: (websocket) => ({
+      ...websocket,
+      open(ws) {
+        socketOpens++;
+        hostSockets.add(ws);
+        return websocket.open?.(ws);
+      },
+      close(ws, code, reason) {
+        hostSockets.delete(ws);
+        return websocket.close?.(ws, code, reason);
+      },
+    }),
   });
   port = next.server.port!;
   origin = `http://127.0.0.1:${port}`;
@@ -113,6 +161,8 @@ afterAll(() =>
 type Outcome<T = unknown> = { ok: true; value: T } | { ok: false; error: string };
 type Fixture = {
   connected(): boolean;
+  greeted(): boolean;
+  chatsSettled(): boolean;
   accountKey(): string | null;
   vpn(): string;
   status(): { failed: boolean; pending: boolean } | null;
@@ -1293,4 +1343,314 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
         await context.close();
       }
     }, 120_000);
+});
+
+describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () => {
+  test("Sessions retires one real SQLite chat, its saved draft and the browser copy through a lost socket and a reload", async () => {
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    try {
+      host!.app.wsHost.catalog.persistSessionStub(
+        RETIRING,
+        "Circe holds the crew",
+        null,
+        "local-scripted",
+      );
+      await host!.app.wsHost.catalog.settled!();
+      await signIn(page);
+      await page.goto(origin);
+      await until(page, "f.connected() && f.accountKey() !== null");
+      const row = page.locator('[data-session="odysseus-aeaea"]');
+      await row.locator("[data-session-main] [role=button]").click();
+      await until(page, 'f.activeSessionId() === "odysseus-aeaea" && f.messages() === 24');
+      await field(page).fill(DRAFT);
+      await committed(page);
+      await until(
+        page,
+        "f.draft(f.draftId())?.revision !== null && f.draft(f.draftId())?.revision > 0",
+      );
+      const device = () => fixture(page, (f) => f.list(f.accountKey()!));
+      expect(JSON.stringify(await device())).toContain(DRAFT);
+      expect(
+        (await fixture(page, (f) => f.hostDrafts())).some((d) => d.sessionId === RETIRING),
+      ).toBe(true);
+      await row.getByRole("button", { name: "More for Circe holds the crew" }).click();
+      await page.getByText("Delete chat…", { exact: true }).click();
+      const confirmation = page.getByRole("button", { name: "Delete chat", exact: true });
+      await confirmation.waitFor({ timeout: watchdogMs(30_000) });
+      // The connection drops while the owner reads the review, and comes back for the same login.
+      const before = socketOpens;
+      for (const socket of [...hostSockets]) socket.terminate();
+      await waitFor(() => socketOpens > before, "a replacement socket");
+      await until(page, "f.connected()");
+      expect(removals, "a lost connection deletes nothing").toEqual([]);
+      expect(await fixture(page, (f) => f.activeSessionId())).toBe(RETIRING);
+      expect(await fixture(page, (f) => f.text())).toBe(DRAFT);
+      const posted = page.waitForResponse((r) => r.url().endsWith("/api/chat-deletions"), {
+        timeout: watchdogMs(30_000),
+      });
+      await confirmation.click();
+      const reply = await posted;
+      const receipt = await reply.json();
+      expect(
+        [reply.status(), receipt.status, removals],
+        "the exact reviewed chat was admitted once",
+      ).toEqual([200, "removed", [receipt.operationId]]);
+      expect(receipt.stores).toEqual({
+        native: "removed",
+        dialogue: "removed",
+        projections: "removed",
+        drafts: "removed",
+        tasks: "removed",
+      });
+      await page.getByText(/Chat deleted from this brain/).waitFor();
+      expect(await row.count()).toBe(0);
+      expect(await page.locator('[data-session="odysseus-pylos"]').count()).toBe(1);
+      expect(await field(page).inputValue()).toBe("");
+      await field(page).press("Enter");
+      expect(await fixture(page, (f) => f.activeSessionId())).toBeNull();
+      await committed(page);
+      expect(JSON.stringify(await device())).not.toContain(DRAFT);
+      expect(
+        (await fixture(page, (f) => f.hostDrafts())).some((d) => d.sessionId === RETIRING),
+      ).toBe(false);
+      const history = await page.evaluate(async (id) => {
+        const old = await fetch("/api/sessions/" + id);
+        return [old.status, (await old.json()).error];
+      }, RETIRING);
+      expect(history).toEqual([404, "SESSION_NOT_FOUND"]);
+      await page.reload();
+      await until(page, "f.connected() && f.accountKey() !== null");
+      await fixture(page, (f) => f.restoring());
+      await page.locator('[data-session="odysseus-pylos"]').waitFor();
+      expect(await row.count()).toBe(0);
+      expect(await fixture(page, (f) => f.texts())).not.toContain(DRAFT);
+      expect(await page.locator(".bk-status-indicator-btn").count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
+
+  /** The same login deletes the chat with no page of this browser involved. Its cookie is
+   * `Secure`, so asking for the cookies of a plain HTTP origin would leave it out. */
+  async function removeElsewhere(context: BrowserContext, id: string) {
+    const cookies = await context.cookies();
+    const reply = await fetch(`${origin}/api/chat-deletions`, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/json",
+        cookie: cookies.map((c) => `${c.name}=${c.value}`).join("; "),
+      },
+      body: JSON.stringify({
+        operationId: crypto.randomUUID(),
+        target: { sessionId: id },
+        expected: { backendId: "local-scripted", generation: 1 },
+      }),
+    });
+    expect([reply.status, (await reply.json()).status]).toEqual([200, "removed"]);
+  }
+
+  /** A page about to reload onto one chat, with an unsent message kept for another one behind it.
+   * The chat in view is resumed, which the host refuses. Only a check or a frame reaches the other. */
+  async function reopening(id: string) {
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    added.push(id);
+    host!.app.wsHost.catalog.persistSessionStub(id, "Calypso's island", null, "local-scripted");
+    await host!.app.wsHost.catalog.settled!();
+    await signIn(page);
+    await page.goto(origin);
+    await until(page, "f.connected() && f.accountKey() !== null");
+    for (const [chat, text] of [
+      [id, DRAFT],
+      [SECOND_SESSION, KEPT],
+    ] as const) {
+      await page.locator(`[data-session="${chat}"] [data-session-main] [role=button]`).click();
+      await until(page, `f.activeSessionId() === "${chat}" && f.messages() === 24`);
+      await field(page).fill(text);
+      await committed(page);
+    }
+    /** Frames of the deletion this page receives after its reload. */
+    let frames = 0;
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        if (String(payload).includes('"type":"chat_retired"')) frames++;
+      }),
+    );
+    let reads = 0;
+    page.on("request", (request) => {
+      if (request.url().includes("/api/sessions?")) reads++;
+    });
+    return {
+      context,
+      page,
+      frames: () => frames,
+      reads: () => reads,
+      remove: () => removeElsewhere(context, id),
+      /** The deleted chat and its message are gone from the page and the device; other work stays. */
+      async closed() {
+        await until(page, `!f.texts().includes(${JSON.stringify(DRAFT)})`, watchdogMs(10_000));
+        await page.locator(`[data-session="${id}"]`).waitFor({ state: "detached" });
+        await committed(page);
+        const device = JSON.stringify(await fixture(page, (f) => f.list(f.accountKey()!)));
+        expect(device, "ITS_MESSAGE_IS_GONE").not.toContain(DRAFT);
+        expect(await fixture(page, (f) => f.activeSessionId())).toBe(SECOND_SESSION);
+        expect(await field(page).inputValue(), "OTHER_WORK_IS_KEPT").toBe(KEPT);
+      },
+    };
+  }
+  const KEPT = "Nestor's ships wait at the harbour";
+
+  for (const first of ["is answered", "fails, and Check again asks anew"] as const)
+    test(`a chat deleted elsewhere after the page listed it and before it connected closes when the first check ${first}`, async () => {
+      const t = await reopening(first === "is answered" ? "odysseus-ogygia" : "odysseus-scheria");
+      const connecting = Promise.withResolvers<void>();
+      const { page } = t;
+      try {
+        holdUpgrades = connecting.promise;
+        await page.reload();
+        // The page shows its list and the chat it kept, and is not connected.
+        await page.locator('[data-session="odysseus-pylos"]').waitFor();
+        await until(page, `f.text() === ${JSON.stringify(KEPT)}`);
+        await fixture(page, (f) => f.restoring());
+        await page.waitForLoadState("networkidle");
+        expect(await fixture(page, (f) => f.connected())).toBe(false);
+        await t.remove();
+        // The saved draft list would drop the message too. Leave it to the check.
+        await page.route("**/api/drafts**", (route) => route.fulfill({ status: 503 }));
+        if (first !== "is answered")
+          await page.route("**/api/sessions**", (route) => route.fulfill({ status: 503 }));
+        const before = t.reads();
+        connecting.resolve();
+        await until(page, "f.connected()");
+        if (first !== "is answered") {
+          const again = page.getByRole("button", { name: "Check again" });
+          await again.waitFor();
+          expect(await fixture(page, (f) => f.texts()), "UNPROVEN_IS_KEPT").toContain(DRAFT);
+          await page.unroute("**/api/sessions**");
+          await again.click();
+        }
+        await t.closed();
+        expect(t.reads(), "THE_HOST_WAS_ASKED_AGAIN").toBeGreaterThan(before);
+        expect(t.frames(), "NO_FRAME_TOLD_IT").toBe(0);
+      } finally {
+        connecting.resolve();
+        holdUpgrades = undefined;
+        await t.context.close();
+      }
+    }, 60_000);
+
+  // The opening list is a stale one either way: it still names the deleted chat. The page shows
+  // that row until the host is asked again, so the count waits for that answer. A quiet network
+  // does not stand for it: there is a gap between the two lists.
+  for (const [order, id] of [
+    ["after", "odysseus-thrinacia"],
+    ["before", "odysseus-ismaros"],
+  ] as const)
+    test(`a chat with no work here, deleted while the opening list was on its way, leaves no row when that list arrives ${order} the host's greeting`, async () => {
+      const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+      const page = await context.newPage();
+      const connecting = Promise.withResolvers<void>();
+      const arriving = Promise.withResolvers<void>();
+      const greeting = Promise.withResolvers<void>();
+      const asking = Promise.withResolvers<void>();
+      const row = page.locator(`[data-session="${id}"]`);
+      const other = page.locator('[data-session="odysseus-pylos"]');
+      try {
+        added.push(id);
+        host!.app.wsHost.catalog.persistSessionStub(
+          id,
+          "Cattle of the Sun",
+          null,
+          "local-scripted",
+        );
+        await host!.app.wsHost.catalog.settled!();
+        await signIn(page);
+        const answered = Promise.withResolvers<string>();
+        let reads = 0;
+        await page.route("**/api/sessions?**", async (route) => {
+          if (reads++) {
+            await asking.promise;
+            return route.continue();
+          }
+          const response = await route.fetch();
+          answered.resolve(await response.text());
+          await arriving.promise;
+          await route.fulfill({ response });
+        });
+        const frames: string[] = [];
+        await page.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
+          const upstream = route.connectToServer();
+          route.onMessage((message) => upstream.send(message));
+          let sent = order === "before" ? greeting.promise : Promise.resolve();
+          upstream.onMessage((message) => {
+            frames.push((JSON.parse(String(message)) as { type: string }).type);
+            sent = sent.then(() => route.send(message));
+          });
+        });
+        holdUpgrades = connecting.promise;
+        await page.goto(origin);
+        expect(await answered.promise, "THE_OPENING_LIST_NAMES_IT").toContain(id);
+        await field(page).fill(KEPT);
+        await removeElsewhere(context, id);
+        connecting.resolve();
+        if (order === "after") await until(page, "f.greeted()");
+        arriving.resolve();
+        await row.waitFor();
+        await other.waitFor();
+        expect(await fixture(page, (f) => f.chatsSettled()), "NOT_YET_ASKED_AGAIN").toBe(false);
+        greeting.resolve();
+        asking.resolve();
+        await until(page, "f.chatsSettled()");
+        expect(await row.count(), "NO_ROW_IS_LEFT").toBe(0);
+        expect(await other.count(), "OTHER_CHATS_STAY").toBe(1);
+        expect(await field(page).inputValue(), "OTHER_WORK_IS_KEPT").toBe(KEPT);
+        expect(reads, "ONE_MORE_LIST").toBe(2);
+        expect(frames, "THE_HOST_GREETED_IT").toContain("server_hello");
+        expect(frames, "NO_FRAME_TOLD_IT").not.toContain("chat_retired");
+      } finally {
+        connecting.resolve();
+        arriving.resolve();
+        greeting.resolve();
+        asking.resolve();
+        holdUpgrades = undefined;
+        await context.close();
+      }
+    }, 60_000);
+
+  test("a chat deleted elsewhere after the socket opened and before the page spoke on it closes by its frame", async () => {
+    const t = await reopening("odysseus-aeolia");
+    const { page } = t;
+    const probe = Promise.withResolvers<void>();
+    try {
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        await probe.promise;
+        await route.fulfill({ response });
+      });
+      const listed = page.waitForResponse((r) => r.url().includes("/api/sessions?"));
+      const opens = socketOpens;
+      await page.reload();
+      await (await listed).finished();
+      await waitFor(() => socketOpens > opens, "the opening page's socket");
+      await t.remove();
+      expect(t.frames(), "NOT_BEFORE_IT_DECLARES").toBe(0);
+      // Only the frame is left to say so.
+      await page.route("**/api/sessions**", (route) => route.fulfill({ status: 503 }));
+      await page.route("**/api/drafts**", (route) => route.fulfill({ status: 503 }));
+      probe.resolve();
+      await until(page, "f.connected()");
+      await waitFor(() => t.frames() > 0, "the frame held for this socket");
+      await until(page, `!f.texts().includes(${JSON.stringify(DRAFT)})`);
+      await page.unroute("**/api/sessions**");
+      await page.getByRole("button", { name: "Check again" }).click();
+      await until(page, `f.text() === ${JSON.stringify(KEPT)}`);
+      await t.closed();
+      expect(t.frames(), "TOLD_ONCE").toBe(1);
+    } finally {
+      probe.resolve();
+      await t.context.close();
+    }
+  }, 60_000);
 });

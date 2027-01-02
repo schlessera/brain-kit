@@ -2,7 +2,7 @@ import {
   SAFETY_READ_CAPABILITIES,
   IMAGE_MARKUP_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { createHash } from "node:crypto";
+import { principalKey as answerQueueKey } from "../principal-key.js";
 import { upgradeWebSocket, websocket as honoWebsocket } from "hono/bun";
 import type { MiddlewareHandler } from "hono";
 import {
@@ -55,20 +55,6 @@ import type { WSContext } from "./clients.js";
 export const websocket: typeof honoWebsocket = Object.assign({}, honoWebsocket, {
   perMessageDeflate: { compress: "shared", decompress: "shared" },
 } satisfies Pick<Bun.WebSocketHandler<unknown>, "perMessageDeflate">);
-
-/**
- * The opaque per-principal key a client files queued ask answers under
- * (#910). A client must not replay an answer that one principal submitted
- * over a connection another principal holds, and it cannot read its own
- * principal from an httpOnly cookie. A one-way digest says "same principal or
- * not" without handing the id itself to every page.
- */
-export function answerQueueKey(principalId: string): string {
-  return createHash("sha256")
-    .update(`brain-ui-answer-queue\u0000${principalId}`)
-    .digest("base64url")
-    .slice(0, 22);
-}
 
 /** The frames `client_hello.bootstrap` may carry (#6278). */
 const BOOTSTRAP_TYPES: ReadonlySet<unknown> = new Set<BootstrapRequest["type"]>([
@@ -174,6 +160,25 @@ export function createWsHandlers(
       host.log.emit({ severityText: "INFO", body: "client connected" });
       const { coordinator, catalog } = host;
 
+      // Only a turn of this very login can keep its existing editor
+      // active across a reconnect. Never disclose another login's ids or
+      // treat a missing ownership or lifecycle check as positive evidence.
+      const runningSessionIds: string[] = [];
+      if (host.chatDeletion && catalog.chatRetired && catalog.sessionOwnedBy) {
+        for (const turn of coordinator.running) {
+          const sessionId = turn.sessionId;
+          if (!sessionId || turn.principalId !== principal.id || turn.lastResult !== null) continue;
+          try {
+            if (
+              !catalog.chatRetired({ sessionId }) &&
+              catalog.sessionOwnedBy(sessionId, principal.id) === true
+            )
+              runningSessionIds.push(sessionId);
+          } catch {
+            // Omit this hint. The client will check the chat independently.
+          }
+        }
+      }
       const livePersona = host.conversations?.livePersona(principal);
       // Per-host review (#5979) only where this principal may review at all.
       const hostReview = host.safetyHistory
@@ -185,6 +190,7 @@ export function createWsHandlers(
         type: "server_hello",
         protocolRev: PROTOCOL_REV,
         principalKey: answerQueueKey(principal.id),
+        ...(runningSessionIds.length ? { runningSessionIds } : {}),
         ...(host.safetyHistory
           ? {
               safetyCapabilities:

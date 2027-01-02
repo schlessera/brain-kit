@@ -19,6 +19,7 @@ import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { approvalRequestFrame } from "../../ui-server/src/ws/frames.js";
 import { computeFixture } from "../../ui-server/tests/helpers/compute-host-fixture.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { createHistoryReplay } from "../src/ws-client/history-replay.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
@@ -71,6 +72,7 @@ const roots: BrainUiRoot[] = [];
 let hashes: Promise<ArrayBuffer>[] = [];
 let digest: Mock<typeof crypto.subtle.digest>;
 beforeEach(() => {
+  hostAnswer = nothing;
   const original = crypto.subtle.digest.bind(crypto.subtle);
   digest = spyOn(crypto.subtle, "digest").mockImplementation(((...args: [string, Uint8Array]) => {
     const hash = original(...(args as Parameters<typeof original>));
@@ -123,11 +125,15 @@ const LOG = [
 ];
 const NEXT = [user("And me?", "t3"), answer("Bind me to the mast.", "t3")];
 
+/** Another login's account is asked for (#3231); this host gives none. */
+const nothing = async (_url: string) => new Response(null, { status: 503 });
+let hostAnswer = nothing;
 function page() {
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const root = createBrainUiRoot({
     storage: null,
     config: { backendUrl: "https://ithaca-harbour.example" },
+    request: (url) => hostAnswer(url),
   });
   roots.push(root);
   root.connection.connect();
@@ -540,6 +546,55 @@ test("a page that opens a chat with every row is offered once whole, never part 
   await hashed();
   const fourth = reconnect(root, paging);
   expect(fourth.resumes("s2").at(-1)).toEqual({ type: "session_resume", sessionId: "s2" });
+});
+
+// With deletion and changes of login (#3231).
+
+/** The replay alone, holding LOG as proven rows of s1. */
+async function replaying() {
+  const { root } = page();
+  root.stores.chat.getState().setActiveSession("s1");
+  const socket = {
+    hello: "received" as const,
+    capabilities: { [INCREMENTAL_HISTORY_CAPABILITY]: true } as Record<string, boolean>,
+    principalKey: "odysseus" as string | null,
+  };
+  const full: string[] = [];
+  const replay = createHistoryReplay(root, {
+    socket: () => socket,
+    requestFull: (sessionId) => void full.push(sessionId),
+  });
+  const ask = () => {
+    let sent!: ClientSessionResume;
+    replay.resume({ type: "session_resume", sessionId: "s1" }, (msg) => ((sent = msg), true));
+    return sent;
+  };
+  const reply = (resume: ClientSessionResume, rows: SessionHistoryMessage[]) =>
+    replyTo(resume, rows).map((raw) => JSON.parse(raw) as ServerSessionHistory);
+  for (const frame of reply(ask(), LOG)) replay.receive(frame);
+  await hashed();
+  return { root, socket, replay, full, ask, reply };
+}
+
+test("a proof is offered only on a connection of the login that read the rows", async () => {
+  const { socket, ask } = await replaying();
+  expect(ask()).toHaveProperty("sinceIndex", 4);
+  const other = await replaying();
+  other.socket.principalKey = "circe";
+  // Asked by the page before the replay itself was handed the greeting.
+  expect(other.ask()).toEqual({ type: "session_resume", sessionId: "s1" });
+  expect(socket.principalKey).toBe("odysseus");
+});
+
+test("a partial reply that ends after its chat was deleted asks the host for nothing", async () => {
+  const { root, replay, full, ask, reply } = await replaying();
+  const frames = reply(ask(), [...LOG, ...NEXT]);
+  expect(frames).toMatchObject([{ incremental: true }]);
+  root.stores.deletions.retire({ sessionId: "s1", historyOwnerIds: [] });
+  for (const frame of frames) replay.receive(frame);
+  await hashed();
+  expect(full).toEqual([]);
+  replay.dispose();
 });
 
 /** Resent requests arrive after history but before the running status (#6832).
@@ -4869,3 +4924,56 @@ for (const kind of KINDS) {
       });
   }
 }
+
+// On a host that deletes chats the page checks a chat again, and its frames wait for that (#3231).
+for (const [when, cuts] of [
+  ["on the same connection", 0],
+  ["after a reconnect", 1],
+  ["after a second connection was lost during its check", 2],
+] as const)
+  test(`#3136 a refused dismissal opens its card once its chat is checked, ${when}`, async () => {
+    let list = Promise.resolve();
+    hostAnswer = async (url) => {
+      const { pathname } = new URL(url, "https://ithaca-harbour.example");
+      if (!pathname.endsWith("/sessions")) return nothing(url);
+      await list;
+      return Response.json({ sessions: [{ id: "s1", title: "Set sail" }] });
+    };
+    const h = sailing();
+    const asked = requestFrame("ask_user", "sail", "two");
+    h.resume([sailPrompt], asked);
+    const { deletions } = h.root.stores;
+    const checking = () => deletions.getState().validating.has("s1");
+    const checked = async () => {
+      for (let i = 0; i < 200 && checking(); i++)
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(checking(), "CHECK_ENDS").toBe(false);
+    };
+    const capable = hello({ capabilities: { askReceipts: true, chatDeletion: true } });
+    h.socket.deliver(capable);
+    await checked();
+    const owner = draftOwner(h.cards()[0]!);
+    dismissSail(h);
+    const held = Promise.withResolvers<void>();
+    list = held.promise;
+    // As a draft read of this chat starts one.
+    if (!cuts) void deletions.validate(["s1"]);
+    // The host's refusal of a dismissal names no chat, so no check holds it back.
+    h.socket.deliver(dismissalRefused());
+    let { socket } = h;
+    for (let i = 0; i < Math.max(cuts, 1); i++) {
+      if (cuts) socket = reconnect(h.root, capable);
+      expect(checking(), "CHECK_UNDER_WAY").toBe(true);
+      socket.deliver(asked);
+      expect(h.cards(), "WAITS_FOR_THE_CHECK").toMatchObject([{ cancelled: true }]);
+    }
+    held.resolve();
+    await checked();
+    expect(openCard(h), "OPENS_AFTER_THE_CHECK").toHaveLength(1);
+    expect(h.cards(), "ONE_CARD").toHaveLength(1);
+    expect(draftOwner(h.cards()[0]!), "RESTORED_DRAFT").toBe(owner);
+    // The refusal is used up: the next dismissal, which went through, stays.
+    dismissSail(h);
+    socket.deliver(asked);
+    expect(h.cards(), "LATER_DISMISSAL_KEPT").toMatchObject([{ cancelled: true }]);
+  });

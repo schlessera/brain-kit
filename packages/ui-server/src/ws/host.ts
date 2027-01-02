@@ -1272,7 +1272,9 @@ export class WsHost {
         generation: retirement.generation,
       },
       principalId,
-      { requiredCapability: CHAT_DELETION_CAPABILITY },
+      // A page reads its chats as it connects. A deletion between that read
+      // and its hello must still reach it.
+      { requiredCapability: CHAT_DELETION_CAPABILITY, holdUntilDeclared: true },
     );
   }
 

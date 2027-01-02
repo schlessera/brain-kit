@@ -181,6 +181,10 @@ export function createTrackUploads(
       }));
       notify();
     },
+    /** Another queue of the same view came back: its files go first. `setOnline` starts them. */
+    adopt(back: readonly PendingTrack[]) {
+      files = [...back, ...files];
+    },
     remove(id: string) {
       running.get(id)?.abort();
       files = files.filter((file) => file.id !== id);
