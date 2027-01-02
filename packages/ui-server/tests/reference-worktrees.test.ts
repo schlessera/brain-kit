@@ -15,6 +15,8 @@ import {
   referenceWorktreeOwner,
   REFERENCE_WORKTREE_INACTIVITY_MS,
 } from "../src/brain/reference-worktrees";
+import { settledWorktreeIds, worktreeWrites } from "../src/brain/reference-worktree-writes";
+import { JOURNAL_CODE_TABLES } from "../src/db/journal-database";
 import { referencePoolDouble } from "./helpers/reference-pool-double";
 
 import { NativeBrainManagerError } from "@schlessera/brain-host-runtime/internal";
@@ -1254,4 +1256,183 @@ describe("changing pool release assessment", () => {
         n: 0,
       });
     });
+});
+
+describe("record retention (#6887)", () => {
+  // The ruled 30 days, written out so that changing the product's window fails here.
+  const RECORD_MS = 30 * DAY * 1000;
+  const recorded = () =>
+    (["reference_worktrees", "reference_worktree_cleanups"] as const).map(
+      (table) => (db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n,
+    );
+  const elapse = (ms: number) => {
+    clock += ms;
+  };
+
+  test("a removed worktree's record is deleted 30 days after its release, not a moment earlier", async () => {
+    const { worktrees, pool } = service();
+    const penelope = owner();
+    const request = { principalId: penelope.id, repository: PUBLIC, revision: "main" };
+    const gone = await worktrees.allocate(request);
+    const kept = await worktrees.allocate(request);
+    writeFileSync(join(pool.records.get(kept.id)!.path!, "odyssey.md"), "Unfinished.\n");
+    for (const tree of [gone, kept])
+      await worktrees.release({ worktreeId: tree.id, principalId: penelope.id });
+    expect(pool.records.get(gone.id)?.state).toBe("reclaimed");
+    expect(recorded()).toEqual([2, 1]);
+    elapse(RECORD_MS - 1);
+    await worktrees.reconcile();
+    expect(recorded(), "RECORD_KEPT_INSIDE_WINDOW").toEqual([2, 1]);
+    const source = pool.records.get(gone.id)!.from!;
+    expect(referenceWorktreeDependents(db, source)).toBe(true);
+    elapse(1);
+    await worktrees.reconcile();
+    expect(recorded(), "RECORD_DELETED_PAST_WINDOW").toEqual([1, 0]);
+    // Work that was retained keeps its record, its files and its source, however old.
+    expect(worktrees.get({ worktreeId: kept.id, principalId: penelope.id }).state).toBe("released");
+    expect(pool.records.get(kept.id)?.state).toBe("writable");
+    expect(referenceWorktreeDependents(db, source), "SOURCE_STILL_PROTECTED").toBe(true);
+    expect(() => worktrees.get({ worktreeId: gone.id, principalId: penelope.id })).toThrow(
+      "No managed worktree",
+    );
+  });
+
+  test("an expired worktree's 30 days run from its removal, and its source stays free", async () => {
+    const { worktrees, pool } = service();
+    const penelope = owner();
+    const tree = await worktrees.allocate({
+      principalId: penelope.id,
+      repository: PUBLIC,
+      revision: "main",
+    });
+    elapse(REFERENCE_WORKTREE_INACTIVITY_MS + RECORD_MS);
+    // Long idle, expired only now: its window has just begun.
+    await worktrees.reconcile();
+    const source = pool.records.get(tree.id)!.from!;
+    expect(recorded(), "EXPIRED_RECORD_KEPT").toEqual([1, 1]);
+    expect(referenceWorktreeDependents(db, source)).toBe(false);
+    elapse(RECORD_MS - 1);
+    await worktrees.reconcile();
+    expect(recorded()).toEqual([1, 1]);
+    elapse(1);
+    await worktrees.reconcile();
+    expect(recorded(), "EXPIRED_RECORD_DELETED").toEqual([0, 0]);
+    expect(referenceWorktreeDependents(db, source)).toBe(false);
+  });
+
+  test("a record past the window is kept while anything durable still depends on it", () => {
+    for (const { name, sql } of JOURNAL_CODE_TABLES)
+      db.run(sql.replace(`CREATE TABLE ${name}`, `CREATE TABLE journal.${name}`));
+    db.run("PRAGMA foreign_keys = OFF"); // Journal rows without the turn they belong to.
+    const run = (sql: string, ...params: unknown[]) => db.query(sql).run(...(params as never[]));
+    const receipt = (id: string, value: string) =>
+      run(
+        "INSERT INTO turn_journal_code_receipts (turn_id, checkout, receipt, pack_hash) VALUES (?, ?, ?, 'pack')",
+        `turn-${id}`,
+        `reference-worktree://${id}/`,
+        value,
+      );
+    const revert = (id: string, state: string) =>
+      run(
+        "INSERT INTO turn_journal_code_reverts (id, principal_id, session_id, turn_id, checkout, state, pid, pid_start) VALUES (?1, 'p', 's', 't', ?2, ?3, 1, '1')",
+        `revert-${id}`,
+        `reference-worktree://${id}/`,
+        state,
+      );
+    const finding = (id: string, state: string) =>
+      run(
+        "INSERT INTO reference_worktree_findings (id, worktree_id, kind, state, fingerprint, fields_json, first_seen, last_seen) VALUES (?1, ?1, 'cleanup-failed', ?2, 'f', '{}', 1, 1)",
+        id,
+        state,
+      );
+    const row = (id: string, sql: string) =>
+      run(`UPDATE reference_worktrees SET ${sql} WHERE id = ?`, id);
+    const cleanup = (id: string, sql: string) =>
+      run(`UPDATE reference_worktree_cleanups SET ${sql} WHERE worktree_id = ?`, id);
+    const unsettled: Record<string, (id: string) => void> = {
+      active: (id) => row(id, "state = 'active'"),
+      held: (id) => row(id, "holder = 'generation'"),
+      baseline: (id) => row(id, "baseline = 'checkpoint'"),
+      "released-without-a-time": (id) => row(id, "released_at = NULL"),
+      "released-lately": (id) => row(id, "released_at = 1001"),
+      "expired-lately": (id) => {
+        row(id, "state = 'expired', released_at = NULL");
+        cleanup(id, "finished_at = 1001");
+      },
+      "never-removed": (id) =>
+        run("DELETE FROM reference_worktree_cleanups WHERE worktree_id = ?", id),
+      ...Object.fromEntries(
+        ["started", "deleted", "failed", "interrupted"].map((state) => [
+          `removal-${state}`,
+          (id: string) => cleanup(id, `state = '${state}'`),
+        ]),
+      ),
+      checkpoint: (id) =>
+        run(
+          "INSERT INTO reference_worktree_checkpoints (id, worktree_id, owner_pid, owner_start, owner_boot, owner_pid_namespace, created_at) VALUES (?1, ?1, 1, '1', 'b', 'n', 1)",
+          id,
+        ),
+      ...Object.fromEntries(
+        ["open", "dismissed", "snoozed"].map((state) => [
+          `finding-${state}`,
+          (id: string) => finding(id, state),
+        ]),
+      ),
+      "receipt-recording": (id) => receipt(id, '{"state":"recording"}'),
+      "receipt-unreadable": (id) => receipt(id, "{malformed"),
+      "revert-applying": (id) => revert(id, "applying"),
+    };
+    const settled: Record<string, (id: string) => void> = {
+      released: () => {},
+      expired: (id) => row(id, "state = 'expired', released_at = NULL"),
+      "finding-resolved": (id) => finding(id, "resolved"),
+      "receipt-complete": (id) => receipt(id, '{"state":"complete"}'),
+      "revert-complete": (id) => revert(id, "complete"),
+    };
+    const writes = worktreeWrites(db);
+    for (const [id, change] of Object.entries({ ...unsettled, ...settled })) {
+      run(
+        `INSERT INTO reference_worktrees (id, principal_id, domain, repository, revision, source_root, allowance, state, created_at, accessed_at, released_at)
+         VALUES (?, 'odysseus', 'public', ?, 'main', 'source', 1, 'released', 1, 1, 1000)`,
+        id,
+        PUBLIC,
+      );
+      writes.startRemoval(id, "automatic", "released", 1000);
+      writes.finishRemoval("reclaimed", 1000, id);
+      change(id);
+    }
+    expect(settledWorktreeIds(db, 1000).sort(), "ONLY_SETTLED_SELECTED").toEqual(
+      Object.keys(settled).sort(),
+    );
+    // The deletion asks again: one selected before something changed is kept.
+    for (const id of [...Object.keys(unsettled), ...Object.keys(settled)])
+      writes.forgetSettled(id, 1000);
+    const ids = (sql: string) => (db.query(sql).all() as { id: string }[]).map((r) => r.id).sort();
+    const left = Object.keys(unsettled).sort();
+    expect(ids("SELECT id FROM reference_worktrees"), "UNSETTLED_RECORDS_KEPT").toEqual(left);
+    expect(ids("SELECT worktree_id AS id FROM reference_worktree_cleanups")).toEqual(
+      left.filter((id) => id !== "never-removed"),
+    );
+    // What referred to a deleted record is not the retention's to remove.
+    expect(ids("SELECT id FROM reference_worktree_findings WHERE state = 'resolved'")).toEqual([
+      "finding-resolved",
+    ]);
+  });
+
+  test("one reconciliation deletes a bounded number of records and the next ones the rest", async () => {
+    const { worktrees } = service();
+    const writes = worktreeWrites(db);
+    for (let i = 0; i < 130; i++) {
+      db.query(
+        `INSERT INTO reference_worktrees (id, principal_id, domain, repository, revision, source_root, allowance, state, created_at, accessed_at, released_at)
+         VALUES (?, 'odysseus', 'public', ?, 'main', 'source', 1, 'released', 1, 1, 1)`,
+      ).run(`tree-${i}`, PUBLIC);
+      writes.startRemoval(`tree-${i}`, "automatic", "released", 1);
+      writes.finishRemoval("reclaimed", 1, `tree-${i}`);
+    }
+    await worktrees.reconcile();
+    expect(recorded(), "BOUNDED_PASS").toEqual([30, 30]);
+    await worktrees.reconcile();
+    expect(recorded(), "BACKLOG_GONE").toEqual([0, 0]);
+  });
 });

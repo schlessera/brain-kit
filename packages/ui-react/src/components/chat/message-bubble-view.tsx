@@ -1,3 +1,4 @@
+import { isCutNotice } from "../../lib/cut-notice.js";
 import { matchAskExchanges } from "../../lib/ask-exchanges.js";
 import type { ApprovalHandler } from "./google-read-approval.js";
 import { ConversationTaskContext } from "../voice/conversation-outputs.js";
@@ -35,7 +36,7 @@ import { clockTime } from "../../lib/format-time.js";
 import type { ChatSlots } from "./chat-slots.js";
 import type { NetworkTurnScroll } from "./network-turns.js";
 
-import { SentFiles, SentTrackFiles } from "./message-attachments.js";
+import { pairPreviews, SentFiles, SentTrackFiles } from "./message-attachments.js";
 
 const LazyMessageShareMenuInner = eagerLazyChunk(() =>
   import("./message-share-menu.js").then((m) => ({ default: m.MessageShareMenu })),
@@ -263,8 +264,6 @@ export const MessageBubbleView = memo(function MessageBubbleView({
             </span>
           )}
           <UserAttachments message={message} />
-          {!!message.files?.length && <SentTrackFiles files={message.files} />}
-          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
           {!spoken && message.content && (
             <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
               {linkifyPaths(message.content)}
@@ -336,8 +335,6 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
       <div className="flex flex-col">
         <UserTurn spoken={false}>
           <UserAttachments message={message} />
-          {!!message.files?.length && <SentTrackFiles files={message.files} />}
-          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
           {request ? (
             <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
               {linkifyPaths(request)}
@@ -353,38 +350,49 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
 }
 
 /**
- * User-message image attachments. Live messages render real thumbnails from
- * their local object URLs; resumed-from-history messages carry only a count,
- * so they get a neutral "N image(s)" chip instead. A photo set's contact
- * sheets are in neither: the set has its own row.
+ * What the user attached. An image whose original is known is one row with its
+ * preview (#3988). Other images render as thumbnails from their local URLs;
+ * resumed-from-history messages carry only a count, so they get a neutral
+ * "N image(s)" chip instead. A photo set's contact sheets are in neither: the
+ * set has its own row.
  */
 function UserAttachments({ message }: { message: ChatMessage }) {
-  if (message.attachments && message.attachments.length > 0) {
-    return (
-      <div className="flex flex-wrap gap-2">
-        {message.attachments.map((a, i) => (
-          <ZoomableImage
-            key={i}
-            src={a.previewUrl}
-            alt="Attached image"
-            toolbar={false}
-            className="h-20 w-20 cursor-zoom-in rounded-lg border border-border/60 object-cover"
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (message.attachmentCount && message.attachmentCount > 0) {
-    return <AttachmentCount count={message.attachmentCount} />;
-  }
-
-  return null;
+  const { paired, loose } = pairPreviews(message.attachments, message.attachmentFiles);
+  return (
+    <>
+      {loose.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {loose.map((a, i) => (
+            <ZoomableImage
+              key={i}
+              src={a.previewUrl}
+              alt="Attached image"
+              toolbar={false}
+              className="h-20 w-20 cursor-zoom-in rounded-lg border border-border/60 object-cover"
+            />
+          ))}
+        </div>
+      ) : !paired.size && message.attachmentCount && message.attachmentCount > 0 ? (
+        <AttachmentCount count={message.attachmentCount} />
+      ) : null}
+      {!!message.files?.length && <SentTrackFiles files={message.files} />}
+      {!!message.attachmentFiles?.length && (
+        <SentFiles files={message.attachmentFiles} previews={paired} />
+      )}
+    </>
+  );
 }
 
 type PartGroup =
   | { kind: "thinking"; text: string; isLast: boolean }
-  | { kind: "text"; text: string; isLast: boolean; isLastText: boolean; textIndex: number }
+  | {
+      kind: "text";
+      text: string;
+      isLast: boolean;
+      isLastText: boolean;
+      textIndex: number;
+      blockIndex: number;
+    }
   | { kind: "tools"; toolCalls: ToolCall[]; keys: string[]; isLast: boolean }
   | { kind: "askUser"; exchange: AskUserExchange; isLast: boolean }
   | { kind: "block"; payload: ShowBlockPayload; isLast: boolean };
@@ -407,6 +415,8 @@ function groupParts(
   const { byPart, unmatched } = matchAskExchanges(parts, toolCalls, askUserExchanges);
   let partIndex = -1;
   let textSeen = 0;
+  // The host's blocks count the reply's own texts.
+  let notices = 0;
   let textOffset = 0;
   const textOffsets: number[] = [];
   for (const part of parts) {
@@ -440,13 +450,17 @@ function groupParts(
       if (part.kind === "text") {
         textOffsets.push(textOffset);
         textOffset += part.text.length;
+        const isNotice = isCutNotice(part);
         groups.push({
           kind: "text",
           text: part.text,
           isLast: false,
           isLastText: false,
-          textIndex: textSeen++,
+          textIndex: textSeen,
+          blockIndex: isNotice ? -1 : textSeen - notices,
         });
+        textSeen++;
+        if (isNotice) notices++;
       } else {
         groups.push({ kind: "thinking", text: part.text, isLast: false });
       }
@@ -469,9 +483,9 @@ function groupParts(
 }
 
 /** The classified blocks anchored to the n-th text part, or nothing. */
-function blocksFor(message: ChatMessage, textIndex: number, source = message.blocks) {
+function blocksFor(message: ChatMessage, blockIndex: number, source = message.blocks) {
   if (!source || source.length === 0) return undefined;
-  const own = source.filter((b) => b.partIndex === textIndex);
+  const own = source.filter((b) => b.partIndex === blockIndex);
   return own.length ? own : undefined;
 }
 
@@ -623,7 +637,7 @@ function AssistantContent({
                 <div className="chat-message-body">
                   <MarkdownContentView
                     content={group.text}
-                    blocks={blocksFor(message, group.textIndex, arrival?.blocks)}
+                    blocks={blocksFor(message, group.blockIndex, arrival?.blocks)}
                     range={range}
                     streaming={message.isStreaming && group.isLast}
                     BlockCard={BlockCard}
@@ -636,7 +650,7 @@ function AssistantContent({
               <div key={i} className="chat-message-body">
                 <MarkdownContentView
                   content={group.text}
-                  blocks={blocksFor(message, group.textIndex, arrival?.blocks)}
+                  blocks={blocksFor(message, group.blockIndex, arrival?.blocks)}
                   range={range}
                   streaming={message.isStreaming && group.isLast}
                   BlockCard={BlockCard}

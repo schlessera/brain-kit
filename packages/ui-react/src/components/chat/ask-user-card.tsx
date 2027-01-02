@@ -4,8 +4,10 @@
  * Dismissed requests reopen locally and send a normal composer reask message.
  */
 
+import { deliveryFor, deliveryKey } from "../../lib/answer-delivery/types.js";
 import { useAskDraft } from "@schlessera/brain-ui-kit/internal";
-import { useBrainUiRoot } from "../../root-context.js";
+import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
+import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import { useEffect, useRef, useState } from "react";
 import {
   AskUserCard as KitAskUserCard,
@@ -107,6 +109,7 @@ export const WITHHELD_ANSWER_META = "you answered · reloading the chat left the
 
 export function AskUserCard({
   record,
+  tooLong,
   requestId,
   questions,
   answered,
@@ -122,6 +125,8 @@ export function AskUserCard({
 }: {
   /** The record's head while its answer is unconfirmed (#910). */
   record?: RecordHead;
+  /** A rejected answer remains editable at its source. */
+  tooLong?: { sessionId: string | null; turnId?: string | null; typed?: boolean };
   requestId: string;
   questions: AskUserQuestion[];
   answered?: Record<string, string>;
@@ -209,11 +214,24 @@ export function AskUserCard({
     setState((prev) => prev.map((s, i) => (i === qi ? { ...s, focused: label } : s)));
   }
 
-  function answerFor(s: PerQuestionState): string[] {
-    return s.selected.flatMap((label) =>
-      label === OTHER_LABEL ? (s.otherText.trim() ? [s.otherText.trim()] : []) : [label],
-    );
-  }
+  // Only watch draft edits while this question has a rejected typed answer.
+  const typedLength = useRootStore("drafts", (store) =>
+    tooLong?.typed
+      ? (store.drafts[store.idFor(tooLong.sessionId)]?.text ?? "").trim().length
+      : null,
+  );
+  useEffect(() => {
+    if (!tooLong) return;
+    const chat = root.stores.chat.getState();
+    const current = deliveryFor(chat.deliveries, { requestId, ...tooLong });
+    if (current?.state !== "tooLong") return;
+    // A multi-select includes its other picks and separators in the same value.
+    const length =
+      typedLength ?? Math.max(...state.map((s) => answerFor(s).join(MULTI_JOIN).length));
+    if (length <= MAX_ANSWER_CHARS) chat.setDelivery(deliveryKey(chat.deliveries, current), null);
+    else if (length !== current.answerLength)
+      chat.setDelivery(requestId, { ...current, answerLength: length });
+  }, [tooLong, root, requestId, typedLength, state]);
 
   function submit(override?: { qi: number; text: string }) {
     const answers: Record<string, string> = {};
@@ -475,6 +493,12 @@ export function AskUserCard({
         );
       })}
     </div>
+  );
+}
+
+function answerFor(s: PerQuestionState): string[] {
+  return s.selected.flatMap((label) =>
+    label === OTHER_LABEL ? (s.otherText.trim() ? [s.otherText.trim()] : []) : [label],
   );
 }
 

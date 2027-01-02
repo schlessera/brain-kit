@@ -95,8 +95,8 @@ export interface ComposerSnapshot {
   snapshotId: string;
   requestId: string;
   text: string;
-  /** Older hosts return ids only. A restored image's record does not restore its local preview (#3987). */
-  files: { fileId: string; file?: AttachmentFile; missing?: true; restoredImage?: true }[];
+  /** Older hosts return ids only. A record list can also tell us which originals are missing. */
+  files: { fileId: string; file?: AttachmentFile; missing?: true }[];
   state: DraftSnapshotState;
   /** The host's creation time, once known. */
   createdAt: number | null;
@@ -106,6 +106,8 @@ export interface ComposerSnapshot {
   why?: SnapshotReturn;
   /** Local: a held snapshot restored after a reload. It waits for an explicit Send. */
   paused?: boolean;
+  /** Local: its files' records and previews are being read, for the Send that was tapped (#3987). */
+  preparing?: boolean;
   /** Local: this tab owes its `chat_message` once the host holds it dispatched (`due`), or sent it (`sent`). */
   dispatch?: "due" | "sent";
   /** Local: the frame as composed at Send, without `draftRef` and `attachmentRefs`. */
@@ -190,15 +192,14 @@ function savedSnapshot({
 }
 
 /** Match by id, never position: the host leaves unavailable originals out of files (#6626). */
-function snapshotFiles(host: DraftSnapshot, local?: ComposerSnapshot): ComposerSnapshot["files"] {
+export function snapshotFiles(
+  host: DraftSnapshot,
+  local?: ComposerSnapshot,
+): ComposerSnapshot["files"] {
   return host.fileIds.map((fileId) => {
-    const known = local?.files.find((f) => f.fileId === fileId);
-    if (!host.files) return known ?? { fileId };
+    if (!host.files) return local?.files.find((f) => f.fileId === fileId) ?? { fileId };
     const file = host.files.find((f) => f.fileId === fileId);
-    if (!file) return { fileId, missing: true };
-    if (file.kind === "image" && (!known?.file || known.restoredImage))
-      return { fileId, file, restoredImage: true };
-    return { fileId, file };
+    return file ? { fileId, file } : { fileId, missing: true };
   });
 }
 
@@ -240,7 +241,7 @@ function mergeSnapshots(
         createdAt: h.createdAt,
         ...(h.state === "held" ? { paused: true } : {}),
       };
-    const { uploads, why, paused, dispatch, message, replaces } = mine;
+    const { uploads, why, paused, preparing, dispatch, message, replaces } = mine;
     return {
       snapshotId: h.snapshotId,
       requestId: h.requestId,
@@ -249,8 +250,15 @@ function mergeSnapshots(
       state: h.state,
       createdAt: h.createdAt,
       ...(h.state === "held" && uploads ? { uploads } : {}),
-      ...(h.state === "returned" && why ? { why } : {}),
+      // Why a Send or Send again here stopped, while the message is still where it was (#3987).
+      ...((h.state === "returned" ||
+        (h.state === "held" && paused) ||
+        (h.state === "dispatched" && mine.state === "dispatched")) &&
+      why
+        ? { why }
+        : {}),
       ...(h.state === "held" && paused ? { paused } : {}),
+      ...(preparing ? { preparing } : {}),
       ...(dispatch ? { dispatch } : {}),
       ...(message ? { message } : {}),
       ...(replaces ? { replaces } : {}),
@@ -443,6 +451,12 @@ export interface DraftStoreState {
     draftId: string,
     sessionId: string | null,
   ): { draftId: string; sessionId: string | null };
+  /**
+   * This page's own message named the draft and has no answer here yet, so
+   * the host may have consumed the draft with it (#6810). What the draft
+   * still holds goes on under its next id once the answer is in.
+   */
+  mayBeConsumed(draftId: string): boolean;
   /** The first id of a draft's line of rotations: what its staged tracks are kept under. */
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
@@ -1190,6 +1204,13 @@ export function createDraftStore(
       },
       resolveTarget,
       originOf: (draftId) => own(links().origins, draftId) ?? draftId,
+      mayBeConsumed: (draftId) =>
+        Object.hasOwn(links().consumed, draftId) ||
+        Object.values(get().sends).some(
+          (s) =>
+            s.draftRef?.draftId === draftId && (s.state === "pending" || s.state === "unconfirmed"),
+        ),
+
       sendDraftId: (requestId) => {
         const send = get().sends[requestId];
         return send ? sendTarget(send) : undefined;

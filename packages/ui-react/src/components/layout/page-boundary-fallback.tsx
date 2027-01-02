@@ -386,7 +386,7 @@ function PageErrorFallback({
             onClose={() => setReviewing(false)}
             returnFocus={() =>
               box.current
-                ?.querySelector<HTMLElement>("[data-fallback-action='copy'] [role='button']")
+                ?.querySelector<HTMLElement>("[data-fallback-action='copy'] button")
                 ?.focus()
             }
           />

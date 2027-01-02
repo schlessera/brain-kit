@@ -272,10 +272,10 @@ test("Strict Mode replay keeps Play usable and releases its busy state", async (
     })
     .toMatch(/^blob:/);
   await expect
-    .poll(() => button(c.host, "Play recording")?.getAttribute("aria-disabled"), {
+    .poll(() => button(c.host, "Play recording")?.hasAttribute("disabled"), {
       message: "Strict Mode Play releases busy state",
     })
-    .not.toBe("true");
+    .toBe(false);
 });
 
 test("a failed transcript input still allows local playback and confirmed discard", async (ctx) => {
@@ -399,7 +399,7 @@ test("audio loss preserves a surviving transcript for editing and acceptance", a
   expect(c.host.textContent).toContain(
     "Audio is no longer available on this device. Your transcript is kept.",
   );
-  expect(button(c.host, "Play recording").getAttribute("aria-disabled")).toBe("true");
+  expect(button(c.host, "Play recording").hasAttribute("disabled")).toBe(true);
   await userEvent.fill(
     c.host.querySelector<HTMLTextAreaElement>("textarea:not([data-composer])")!,
     "Penelope confirms the fleet.",

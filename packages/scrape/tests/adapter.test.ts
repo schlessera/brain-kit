@@ -9,8 +9,13 @@ import { runAdapters } from "../src/adapter/runner.js";
 import { extractCards, type SiteSelectors } from "../src/adapter/selectors.js";
 import { ok, partial, type SiteAdapter } from "../src/adapter/types.js";
 import { ScrapeClient } from "../src/fetch/http.js";
-import { parseHtml, stripHtml } from "../src/parse/html.js";
-import { parseRssItems } from "../src/parse/feed.js";
+import {
+  parseHtml,
+  parseRssItems,
+  parseRssItemsDecoded,
+  parseRssItemsWithHtmlDescription,
+  stripHtml,
+} from "../src/index.js";
 
 const LISTING = `
 <html><body>
@@ -160,6 +165,14 @@ describe("stripHtml", () => {
       ),
     ).toBe("A & B\n\n<port> \"row\" 'oar'/ship");
   });
+
+  test("callers keep what it returns: `&amp;` is decoded first, other entities stay (#1816)", () => {
+    const written =
+      "&amp;amp; &amp;lt; &amp;gt; &amp;quot; &amp;#39; [&amp;nbsp;] &amp;#x27; &amp;#x2F;";
+    expect(stripHtml(`<p>${written}</p>`)).toBe("&amp; < > \" ' [ ] ' /");
+    const other = "&#38; &#x26; &uuml; &#8217; &apos; &LT;";
+    expect(stripHtml(other)).toBe(other);
+  });
 });
 
 describe("parseRssItems", () => {
@@ -178,6 +191,33 @@ describe("parseRssItems", () => {
         media_content_url: "https://example.com/img.png",
       },
     ]);
+  });
+
+  test("reads items whose tag carries attributes (#2497)", () => {
+    const xml = `<rss><channel>
+      <item xml:base="https://ithaca.example/"><title>Harbour master</title></item>
+      <item
+        rdf:about='https://ithaca.example/2'><title>Rigger</title></item >
+      <item title="depth > 2 fathoms"><title>Pilot</title></item>
+      <item><title>Oar fitter</title></item>
+    </channel></rss>`;
+    expect(parseRssItems(xml)).toEqual([
+      { title: "Harbour master" },
+      { title: "Rigger" },
+      { title: "Pilot" },
+      { title: "Oar fitter" },
+    ]);
+  });
+
+  test("does not read other elements, or an empty item, as an item (#2497)", () => {
+    const xml = `<channel>
+      <items><title>A list</title></items>
+      <itemfoo><title>Another element</title></itemfoo>
+      <item-foo a="1"><title>Another element</title></item-foo>
+      <item rdf:about="https://ithaca.example/empty"/>
+      <item><title>Rigger</title></item>
+    </channel>`;
+    expect(parseRssItems(xml)).toEqual([{ title: "Rigger" }]);
   });
 
   test("keeps feed items separate and ignores channel and non-URL metadata", () => {
@@ -202,6 +242,144 @@ line & sea]]> </description>
       },
       { title: "Row & sail", link: "https://example.org/row" },
     ]);
+  });
+});
+
+describe("parseRssItemsWithHtmlDescription: the description is the HTML that was sent (#1816)", () => {
+  const read = (description: string) =>
+    parseRssItemsWithHtmlDescription(`<item><description>${description}</description></item>`)[0]
+      .description;
+
+  test.each([
+    [
+      "each XML reference",
+      "&lt;b&gt; &amp; &quot;oar&quot; &apos;s &#8217; &#x1F6F6;",
+      '<b> & "oar" \'s \u2019 \u{1f6f6}',
+    ],
+    ["one level only", "&amp;lt;oar&amp;gt; &amp;amp; &amp;#60;", "&lt;oar&gt; &amp; &#60;"],
+    [
+      "CDATA as written",
+      "<![CDATA[<p>&lt;oar&gt; &amp;amp;</p>]]>",
+      "<p>&lt;oar&gt; &amp;amp;</p>",
+    ],
+    ["a split CDATA end", "<![CDATA[a]]]]><![CDATA[>b]]>", "a]]>b"],
+    ["inline markup as written", "<p>&lt;oar&gt; &amp;amp;</p>", "<p>&lt;oar&gt; &amp;amp;</p>"],
+    ["a bare ampersand", "Row & sail &lt;br&gt;", "Row & sail <br>"],
+    ["an HTML entity XML does not have", "Row&nbsp;on &hellip;", "Row&nbsp;on &hellip;"],
+    [
+      "numbers that are no character",
+      "&#0; &#xD800; &#x110000; &#99999999999;",
+      "&#0; &#xD800; &#x110000; &#99999999999;",
+    ],
+    [
+      "inline markup after CDATA",
+      "<![CDATA[a]]> <b>&lt;oar&gt;</b>",
+      "<![CDATA[a]]> <b>&lt;oar&gt;</b>",
+    ],
+    ["an unclosed CDATA section", "&lt;b&gt; <![CDATA[oar", "&lt;b&gt; <![CDATA[oar"],
+    ["a CDATA start inside CDATA", "<![CDATA[a <![CDATA[ b &lt;]]>", "a <![CDATA[ b &lt;"],
+    ["nothing", "", ""],
+    ["an empty CDATA section", "<![CDATA[]]>", ""],
+  ])("%s", (_, sent, html) => {
+    expect(read(sent)).toBe(html);
+  });
+
+  test("every other field is what parseRssItems returns", () => {
+    const xml = `<item><title>R&amp;D: Rigger</title><link>https://ithaca.example/?a=1&amp;b=2</link>
+      <guid>id&#38;1</guid><media:description>&lt;b&gt;</media:description></item>`;
+    expect(parseRssItemsWithHtmlDescription(xml)).toEqual([
+      {
+        title: "R&amp;D: Rigger",
+        link: "https://ithaca.example/?a=1&amp;b=2",
+        guid: "id&#38;1",
+        media_description: "&lt;b&gt;",
+      },
+    ]);
+  });
+});
+
+describe("parseRssItemsDecoded: every value has its XML escaping undone once (#6912)", () => {
+  const read = (title: string) =>
+    parseRssItemsDecoded(`<item><title>${title}</title></item>`)[0].title;
+
+  test.each([
+    ["named references", "R&amp;D &lt;oar&gt; &quot;a&quot; &apos;b&apos;", "R&D <oar> \"a\" 'b'"],
+    ["numbers", "R&#38;D K&#xFC;ste", "R&D K\u00fcste"],
+    ["one level only", "R&amp;amp;D &amp;#38;", "R&amp;D &#38;"],
+    ["CDATA as written", "<![CDATA[R&D &amp; oar]]>", "R&D &amp; oar"],
+    ["CDATA and references", "<![CDATA[R&D]]> &amp; oar", "R&D & oar"],
+    ["a bare ampersand", "Row & sail", "Row & sail"],
+    ["an HTML entity XML does not have", "Row&nbsp;on", "Row&nbsp;on"],
+    ["an unclosed CDATA section", "R&amp;D <![CDATA[oar", "R&amp;D <![CDATA[oar"],
+    ["inline markup", "<b>R&amp;D</b>", "<b>R&amp;D</b>"],
+    ["nothing", "", ""],
+  ])("%s", (_, sent, text) => {
+    expect(read(sent)).toBe(text);
+  });
+
+  const xml = `<item><title>R&amp;D</title><link>https://ithaca.example/?a=1&amp;b=2</link>
+      <dc:creator>Row &#38; Sail</dc:creator><description>&lt;p&gt;a &amp;amp; b&lt;/p&gt;</description>
+      <media:content url="https://ithaca.example/i?a=1&amp;b=2"/></item>
+    <item><description><![CDATA[<b>oar</b>]]></description></item><item/><item></item>`;
+
+  test("it covers every field, a description as its HTML and an attribute's address", () => {
+    expect(parseRssItemsDecoded(xml)).toEqual([
+      {
+        title: "R&D",
+        link: "https://ithaca.example/?a=1&b=2",
+        dc_creator: "Row & Sail",
+        description: "<p>a &amp; b</p>",
+        media_content_url: "https://ithaca.example/i?a=1&b=2",
+      },
+      { description: "<b>oar</b>" },
+      {},
+    ]);
+  });
+
+  test("its items and fields line up with the other two functions, which stay as they are", () => {
+    const written = {
+      title: "R&amp;D",
+      link: "https://ithaca.example/?a=1&amp;b=2",
+      dc_creator: "Row &#38; Sail",
+      media_content_url: "https://ithaca.example/i?a=1&amp;b=2",
+    };
+    const second = { description: "<b>oar</b>" };
+    const raw = "&lt;p&gt;a &amp;amp; b&lt;/p&gt;";
+    expect(parseRssItems(xml)).toEqual([{ ...written, description: raw }, second, {}]);
+    expect(parseRssItemsWithHtmlDescription(xml)).toEqual([
+      { ...written, description: "<p>a &amp; b</p>" },
+      second,
+      {},
+    ]);
+  });
+
+  test("each of the three is a callback for map", () => {
+    for (const parse of [parseRssItems, parseRssItemsWithHtmlDescription, parseRssItemsDecoded]) {
+      expect([xml, xml, xml].map(parse)).toEqual([parse(xml), parse(xml), parse(xml)]);
+      expect(parse.length).toBe(1);
+    }
+  });
+});
+
+describe("parseRssItems: a description keeps its XML escaping (#1816)", () => {
+  const feed = (description: string) => `<item><description>${description}</description></item>`;
+
+  test.each([
+    ["XML references", "&lt;b&gt; &amp;amp; &#60; &#x3c;", "&lt;b&gt; &amp;amp; &#60; &#x3c;"],
+    ["one CDATA section", "<![CDATA[<p>&lt;oar&gt;</p>]]>", "<p>&lt;oar&gt;</p>"],
+    ["two CDATA sections", "<![CDATA[a]]><![CDATA[b]]>", "a]]><![CDATA[b"],
+    ["CDATA and references", "<![CDATA[a]]> &lt;b&gt;", "<![CDATA[a]]> &lt;b&gt;"],
+    ["inline markup", "<p>&lt;oar&gt;</p>", "<p>&lt;oar&gt;</p>"],
+  ])("%s", (_, sent, returned) => {
+    expect(parseRssItems(feed(sent))[0].description).toBe(returned);
+  });
+
+  test("it is a callback for map, whose index and array change nothing", () => {
+    const sent = ["&lt;a&gt;", "&lt;b&gt;", "&lt;c&gt;"];
+    const items = sent.map(feed).map(parseRssItems);
+
+    expect(items).toEqual(sent.map((description) => [{ description }]));
+    expect(parseRssItems.length).toBe(1);
   });
 });
 

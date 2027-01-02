@@ -5,12 +5,13 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 // layout at 320px and 1440px, light and dark, and 200% zoom at 320px.
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
 import { chromium, type Browser, type Page } from "playwright";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -22,20 +23,7 @@ import { createPrincipal, type Principal } from "../../ui-server/src/db/principa
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Untrusted marks runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING untrusted marks runtime proof: no Chrome; the Files marks UI is unverified locally.",
-  );
+const executablePath = chromePath("untrusted-marks-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "untrusted-marks-runtime-secret-0123456789";
@@ -343,7 +331,11 @@ describe.skipIf(!executablePath)("untrusted marks in the real Files panel", () =
         expect(body).toContain("Only the owner can see or clear it then.");
         expect(body).toContain("Only the owner can clear a mark.");
         await noHorizontalScroll(page, "reader mark dialog");
-        await targetsAtLeast44(page, "[data-untrusted-body] [role=button]", "reader mark dialog");
+        await targetsAtLeast44(
+          page,
+          "[data-untrusted-body] :is(button, [role=button])",
+          "reader mark dialog",
+        );
         // Escape returns to the button.
         await page.keyboard.press("Escape");
         await page.waitForFunction(() => !document.querySelector("dialog[open]"));
@@ -500,8 +492,12 @@ describe.skipIf(!executablePath)("untrusted marks in the real Files panel", () =
           "brain-kit doesn't follow moves, so a moved copy is not marked.",
         );
         await noHorizontalScroll(page, "missing dialog");
-        await targetsAtLeast44(page, "[data-untrusted-body] [role=button]", "missing dialog");
-        await page.locator("[data-missing-close] [role=button]").click();
+        await targetsAtLeast44(
+          page,
+          "[data-untrusted-body] :is(button, [role=button])",
+          "missing dialog",
+        );
+        await page.locator("[data-missing-close] :is(button, [role=button])").click();
         await page.waitForFunction(
           (path) => document.activeElement?.getAttribute("data-mark-row") === path,
           LETTER,

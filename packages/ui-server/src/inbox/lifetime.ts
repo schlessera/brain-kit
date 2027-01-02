@@ -12,6 +12,10 @@ import {
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const runStatusRow = rowShape("budget reservation", { run_id: text, status: text });
+const runIdRow = rowShape("run", { run_id: text });
 
 const memoryRuns = new WeakMap<Database, Set<string>>();
 
@@ -115,28 +119,34 @@ export function acquireInboxRunLifetime(db: Database, runId: string) {
 
 /** Status retirement cannot end an acquired attempt or erase unsettled spend. */
 export function inboxThreadAwaitingSettlement(db: Database, threadId: string): boolean {
-  const rows = db
-    .query(`SELECT r.run_id, r.status FROM inbox_budget_reservations r
+  const rows = runStatusRow.all(
+    db
+      .query(`SELECT r.run_id, r.status FROM inbox_budget_reservations r
     JOIN inbox_items i ON i.id = r.item_id WHERE i.thread_id = ?
     AND r.runtime_acquired_at IS NOT NULL AND r.run_id IS NOT NULL`)
-    .all(threadId) as { run_id: string; status: string }[];
+      .all(threadId),
+  );
   if (rows.some((row) => row.status === "active" || inboxRunIsLive(db, row.run_id))) return true;
-  const interactive = db
-    .query(
-      "SELECT s.run_id FROM inbox_interactive_shares s JOIN inbox_items i ON i.id = s.item_id WHERE i.thread_id = ?",
-    )
-    .all(threadId) as { run_id: string }[];
+  const interactive = runIdRow.all(
+    db
+      .query(
+        "SELECT s.run_id FROM inbox_interactive_shares s JOIN inbox_items i ON i.id = s.item_id WHERE i.thread_id = ?",
+      )
+      .all(threadId),
+  );
   return interactive.some((row) => inboxRunIsLive(db, row.run_id));
 }
 
 /** Dead attempts' disposable files are reaped with compensation, outside the
  * operational write transaction. Their frozen accounting and receipts remain. */
 export function reapInboxThreadLifetimes(db: Database, threadId: string): void {
-  const rows = db
-    .query(`SELECT r.run_id FROM inbox_budget_reservations r
+  const rows = runIdRow.all(
+    db
+      .query(`SELECT r.run_id FROM inbox_budget_reservations r
     JOIN inbox_items i ON i.id = r.item_id WHERE i.thread_id = ?
     AND r.status != 'active' AND r.runtime_acquired_at IS NOT NULL AND r.run_id IS NOT NULL`)
-    .all(threadId) as { run_id: string }[];
+      .all(threadId),
+  );
   for (const { run_id } of rows) {
     if (inboxRunIsLive(db, run_id)) continue;
     const path = guardPath(db, run_id);

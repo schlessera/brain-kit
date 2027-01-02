@@ -279,7 +279,7 @@ test("a stale Continue loses its retry and announces exhausted eligibility witho
   expect(host.textContent, "SCOPE_BROWSER_NO_STALE_CONTINUE_RETRY").not.toContain(
     "Try Continue again",
   );
-  const status = [...host.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+  const status = [...host.querySelectorAll<HTMLElement>('button, [role="button"]')].find((el) =>
     el.textContent?.includes("Check status"),
   );
   status?.click();
@@ -389,7 +389,7 @@ test("scope disconnected, manual readback/failure, answered elsewhere and sessio
   expect(host.textContent).toContain("Needs the host to answer");
   flushSync(() => ui.stores.connection.getState().setWsStatus("connected"));
   expect(f.socket.decisions()).toHaveLength(1);
-  const status = [...host.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+  const status = [...host.querySelectorAll<HTMLElement>('button, [role="button"]')].find((el) =>
     el.textContent?.includes("Check status"),
   )!;
   status.click();
@@ -749,9 +749,11 @@ test("a selected legacy observation keeps its released per-row conflict relation
   await mount(1280, "dark", changes);
   host.querySelector<HTMLElement>('[data-turn-journal] > div > [role="button"]')!.click();
   await expect
-    .poll(() => host.querySelector('[data-journal-review="1"] [role="button"]'))
+    .poll(() => host.querySelector('[data-journal-review="1"] :is(button, [role="button"])'))
     .not.toBeNull();
-  host.querySelector<HTMLElement>('[data-journal-review="1"] [role="button"]')!.click();
+  host
+    .querySelector<HTMLElement>('[data-journal-review="1"] :is(button, [role="button"])')!
+    .click();
   await expect
     .poll(() => document.querySelector('[aria-label="Observed conflict versions"]')?.textContent)
     .toContain("Review observation 2");

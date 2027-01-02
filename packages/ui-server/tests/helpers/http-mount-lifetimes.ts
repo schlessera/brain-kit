@@ -397,6 +397,10 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: true,
     effects: "Unknown attachment read only; no upload, sweep, reference change or file read.",
   },
+  "GET /api/attachments/:fileId/preview": {
+    shared: true,
+    effects: "Unknown attachment read only; no file read and no drawing process.",
+  },
   "POST /api/drafts/:draftId/photo-set": {
     shared: false,
     effects: "Photo-set creation: one unbound attachment record; fresh database.",

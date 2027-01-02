@@ -54,6 +54,9 @@ import {
   PI_PIPE_MAX_BYTES,
   SessionTooLargeError,
   checkSessionSize,
+  initLine,
+  type PiWorkerInitHead,
+  type PiWorkerInitState,
   sendPipe,
   snapshotFrameBytes,
 } from "../src/worker-protocol.js";
@@ -211,6 +214,9 @@ test("resumed turn emits transcript_append on first message and appends without 
         type: "init",
         backend: { brainPath: brain },
         env: { caps: {} },
+        governed: false,
+        dataTree: false,
+        sharedLock: false,
         sessionId: SESSION,
         resume: false,
         agentFiles: {},
@@ -429,7 +435,9 @@ test("resumed turn emits transcript_append on first message and appends without 
     turnContext: createTurnContext(),
     nativeVersions: { cancelPending() {} } as unknown as NativeFileVersions,
     receipts: boundReceipts,
-    snapshotBytes: checkSessionSize({ type: "init" }, resumed, { agentFiles: {} }).snapshotBytes,
+    snapshotBytes: checkSessionSize({ type: "init" } as PiWorkerInitHead, resumed, {
+      agentFiles: {},
+    } as PiWorkerInitState).snapshotBytes,
     resumedIds: new Set(resumed.map((entry) => (entry as { id?: unknown }).id)),
     listeners: new Set(),
     proof: { loaded: () => {}, started: () => {}, ended: () => undefined },
@@ -581,18 +589,18 @@ test("brain-tools static schema bounds stay identical to core and init serializa
     type: "init",
     sessionId: SESSION,
     resume: true,
-  };
+  } as PiWorkerInitHead;
   const entries = [
     { type: "session", version: 3, id: SESSION, cwd: brain },
     { type: "custom", data: 'Ἰθάκη\n"Voyage"' },
   ];
-  const state = { agentFiles: { "settings.json": "{}" } };
+  const state = { agentFiles: { "settings.json": "{}" } } as unknown as PiWorkerInitState;
   const sandboxNote = 'Writable scratch: "/tmp/brain-worker-scratch"\nLine 2.';
   const { json, observation, snapshotBytes } = checkSessionSize(init, entries, state);
   expect(snapshotBytes, "RESUMED_SEED_INCLUDES_UTF8_AND_FRAMING").toBe(
     Buffer.byteLength(JSON.stringify({ type: "snapshot", entries }) + "\n"),
   );
-  const assembled = `${json.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`;
+  const assembled = initLine(json, sandboxNote);
   expect(assembled, "INIT_SINGLE_SERIALIZATION_BYTE_IDENTICAL").toBe(
     JSON.stringify({ ...init, entries, ...state, sandboxNote }) + "\n",
   );

@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Callout } from "../primitives/Callout.js";
 import { color, font } from "../tokens.js";
 
@@ -58,7 +58,7 @@ export function LongChatNotice(p: LongChatNoticeProps) {
           <p style={paragraph}>Continue in a new conversation. This one stays available.</p>
           {p.age ? <p style={meta}>{p.age}</p> : null}
           <div style={actions}>
-            <Button
+            <OptionalActionButton
               label="Continue in a new conversation"
               tone="suggest"
               block={false}
@@ -67,7 +67,7 @@ export function LongChatNotice(p: LongChatNoticeProps) {
               style={{ maxWidth: "100%", fontSize: 14 }}
               onClick={p.onContinue}
             />
-            <Button
+            <OptionalActionButton
               label="Not now"
               tone="quiet"
               block={false}

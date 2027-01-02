@@ -21,8 +21,10 @@ import {
   handleReadAttachment,
   handleReferenceTool,
   handleRequestSecret,
+  handleScheduleTool,
   handleWebTool,
   REQUEST_SECRET_CONTRACT,
+  SCHEDULE_TOOL_CONTRACTS,
 } from "@schlessera/brain-ui-sdk/server";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -128,6 +130,8 @@ export interface PiBridgeToolOptions {
     calendarTools?: CalendarRoster;
     /** The secret capture card (#5703), in sessions opened with it. */
     secretTools?: boolean;
+    /** The schedule tools (#916), in sessions opened with them. */
+    schedules?: boolean;
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
@@ -164,6 +168,8 @@ export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabiliti
   if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
   for (const contract of googleContracts(capabilities)) names.add(contract.name);
   if (capabilities?.secretTools) names.add(REQUEST_SECRET_CONTRACT.name);
+  if (capabilities?.schedules)
+    for (const contract of SCHEDULE_TOOL_CONTRACTS) names.add(contract.name);
   return names;
 }
 
@@ -583,6 +589,23 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
         return textResult(result.text);
       },
     });
+  // The schedule tools (#916) run on the host, which takes the creator and time
+  // zone from the turn, asks the operator on its own card and answers from the
+  // one schedule store; a refusal is a tool error. All three, in the
+  // contract's fixed order.
+  if (capabilities?.schedules)
+    for (const contract of SCHEDULE_TOOL_CONTRACTS)
+      tools.push({
+        name: contract.name,
+        label: contract.name,
+        description: contract.description,
+        parameters: toPiParameters(contract),
+        async execute(_id: string, input: unknown) {
+          const result = await handleScheduleTool(contract.name, input, turn.bridge ?? {});
+          if (result.isError) throw new Error(result.text);
+          return textResult(result.text);
+        },
+      });
   return tools;
 }
 

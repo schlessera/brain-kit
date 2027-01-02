@@ -179,7 +179,7 @@ import { bootstrapReads } from "./routes/bootstrap.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
-import { createChatDeletion } from "./ws/chat-deletion.js";
+import { chatCleanupFailed, createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
@@ -217,6 +217,7 @@ import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
 import { createScheduleService, gitCheckIgnored } from "./schedules/service.js";
+import { createScheduleTools } from "./schedules/tools.js";
 import { createShareRoutes, shareTargetFallbackRoutes } from "./routes/share.js";
 import { createRenderRoutes, type AppRenderer } from "./routes/render.js";
 import { createProviderRoutes } from "./routes/providers.js";
@@ -349,7 +350,10 @@ import { createReferenceTools } from "./brain/reference-tools.js";
 import { createReferenceReads } from "./brain/reference-read.js";
 import { createComputeHost, readHostedComputeConfig } from "./brain/compute-host.js";
 import { createReferenceTransport } from "./brain/reference-transport.js";
-import { createReferenceWorktreeHygiene } from "./brain/reference-worktree-hygiene.js";
+import {
+  createReferenceWorktreeHygiene,
+  resolveWorktreeHygieneCore,
+} from "./brain/reference-worktree-hygiene.js";
 import {
   createReferenceWorktrees,
   forgetReferenceWorktreeCheckpoint,
@@ -1280,9 +1284,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     disposal.own("index-batch", () => indexBatch.idle());
     // Managed worktree findings (#2431) reuse core's hygiene rules; without core there is no review to join.
-    const hygieneCore = referenceWorktrees
-      ? await import("@schlessera/brain/internal").catch(() => undefined)
-      : undefined;
+    const hygieneCore = referenceWorktrees ? resolveWorktreeHygieneCore(brainLog) : undefined;
     const worktreeHygiene =
       referenceWorktrees && hygieneCore
         ? createReferenceWorktreeHygiene({
@@ -1296,6 +1298,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let declaredPrefixes = (): readonly (string | null)[] => [];
     const hygieneReview = createHygieneReview(db, {
       brain,
+      log: observability.logger("inbox"),
       timeZone: config.inbox?.budget?.timeZone,
       ...(worktreeHygiene ? { worktrees: worktreeHygiene } : {}),
       // Exact-operation approval stays fail-closed unless the gated engine runs.
@@ -1410,6 +1413,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       db,
       { attachmentPoolBytes: config.attachmentPoolBytes },
       writer,
+      observability.logger("attachments"),
     );
     // Composer originals (#3153): one instance id per process, so reservations
     // an earlier process left are discarded at boot. Reconciliation and sweep
@@ -2187,6 +2191,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         apifyToken: apifyToken(),
         githubToolsToken: githubToolsToken(),
         googleHome: googleEnv.home,
+        scheduleInferenceOrigins: config.schedules?.inferenceOrigins ?? null,
       }),
       identitySentinelDirectory,
       scope,
@@ -2245,7 +2250,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       catalog,
       // Exact-operation approvals remain fail-closed until the full-v1 engine
       // wires current server authority. Dismiss/cancel/snooze need no grant.
-      inboxTools: createInboxBridgeTools(db, intake, hygieneReview.resolver, config.brainPath),
+      inboxTools: createInboxBridgeTools(
+        db,
+        intake,
+        hygieneReview.resolver,
+        config.brainPath,
+        observability.logger("inbox"),
+      ),
       inbox: createInboxStream(
         createInboxStore(db),
         db,
@@ -2427,6 +2438,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       },
       writer,
     );
+    disposal.own("schedules", () => schedules.close());
     try {
       await schedules.ready;
     } catch {
@@ -2435,6 +2447,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         body: "schedule journal reconciliation failed; journals retained",
       });
     }
+    // Chats reach the same store through the schedule tools (#916).
+    host.scheduleTools = createScheduleTools(db, schedules);
     const wsUpgrade = createWsUpgrade(host);
     // One instrument for every way a login can fail — passkey ceremonies and
     // password logins land in the same series, split by attributes.
@@ -2710,11 +2724,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // The recorder and its recovery are the host's owner's, by the Google tools' rule (#5945).
         hostOwner: googleOwner,
         log: authLog,
-        getGoogle: async (principalId) => {
-          if (
-            googlePrincipalKind(resolvePrincipal(db, principalId), authMode, Date.now()) !== "owner"
-          )
-            return undefined;
+        getGoogle: async () => {
           const status = await google.status();
           return {
             state: status.state,
@@ -2936,6 +2946,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         backends: () => registry.getBackends(),
         busy: (identities) => host.chatBusy(identities),
         retired: (principalId, retirement) => host.chatRetired(principalId, retirement),
+        failed: (failure) => {
+          const event = chatCleanupFailed(failure);
+          const { lifecycleId, store, message } = event.payload;
+          const warn = (body: string, error: string) =>
+            brainLog.emit({
+              severityText: "WARN",
+              body,
+              attributes: {
+                ...(lifecycleId ? { "chat.lifecycle_id": lifecycleId } : {}),
+                ...(store ? { "chat.store": store } : {}),
+                error,
+              },
+            });
+          warn("a deleted chat's cleanup did not finish; it is retried at the next start", message);
+          // The log goes with the container; the event stays where the owner reads it (#6616).
+          void activity.governanceWrites
+            .record(event)
+            .catch((error) =>
+              warn("a deleted chat's cleanup failure was not kept", boundedCauseText(error)),
+            );
+        },
       }));
       app.route(
         "/api",
@@ -3215,6 +3246,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           gate: mediaGate,
           lock: host.workerLock,
           cli: (args) => hygieneCli(args),
+          log: observability.logger("inbox"),
           authorized(id) {
             const principal = resolvePrincipal(db, id);
             return (
@@ -3297,6 +3329,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: drafts,
         instanceId: attachmentInstanceId,
         waitForBoot: () => attachmentsReady,
+        principalValid: (principal) => host.isPrincipalValid(principal),
         readable: attachmentReadable,
         log: observability.logger("attachments"),
       }),

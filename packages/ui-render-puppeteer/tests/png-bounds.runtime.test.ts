@@ -1,4 +1,5 @@
 /** Actual PNG output proof for degenerate layouts; fixtures never load assets. */
+import { CHROME_PATHS } from "../../../tests/helpers/chrome-path";
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import puppeteer, { type Browser, type Page, type ScreenshotOptions } from "puppeteer-core";
@@ -8,10 +9,7 @@ import { createRenderer } from "../src/renderer";
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((path) => path && existsSync(path));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
   throw new Error(

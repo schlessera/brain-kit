@@ -1998,6 +1998,163 @@ test("an undo's own answer draws the reads it answered under its row, though the
   expect(view.container.querySelector("[data-google-undo-refusal]")?.textContent).toBe(refused);
 });
 
+/** One declined read of `target`, as an undo's answer and the listing name it, and the line it draws. */
+const declinedRead = (tool: "get_thread" | "get_message") =>
+  ({ tool, target: HALL, answer: "declined", reason: "not_undo_target" }) as const;
+const THREAD_LINE = "Google asked to read a thread: not allowed",
+  MESSAGE_LINE = "Google asked to read an email: not allowed";
+const refusedUndo = (inverseId: string, tool: "get_thread" | "get_message") =>
+  Response.json({
+    ok: false,
+    inverseId,
+    error: { code: "policy_denied", reason: "denied", message: "Nothing was changed." },
+    reads: [declinedRead(tool)],
+  } satisfies GoogleUndoResult);
+const oneModify = { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] };
+const linesIn = (view: Awaited<ReturnType<typeof openJournals>>) =>
+  readLinesBy(view, "Reversible Google calls")[0];
+
+test("a used inverse shows only the reads the listing names, never an earlier refused attempt's (#5968)", async () => {
+  for (const reason of [
+    "undone",
+    "undone_partly",
+    "undo_outcome_unknown",
+    "undo_running",
+  ] as const) {
+    let listed = listing([future("call-1", "inv-1")]);
+    const { routes } = undoHost([listed], (inverseId) => refusedUndo(inverseId, "get_thread"));
+    routes.list = () => Response.json(listed);
+    const root = journalRoot(oneModify, routes);
+    const first = await openJournals(root, [turnId]);
+    fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+    await waitFor(() => expect(linesIn(first), "OWN_ANSWER_READS").toEqual([THREAD_LINE]));
+    cleanup();
+    // Another tab's undo used it, and Google asked that one nothing: the listing leaves its reads out.
+    listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable(reason) }]);
+    const again = await openJournals(root, [turnId]);
+    await waitFor(() =>
+      expect(
+        again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+      ).toBe(reason),
+    );
+    expect(linesIn(again), `USED_READS_FROM_LISTING_ONLY ${reason}`).toEqual([]);
+    cleanup();
+  }
+});
+
+test("a change another tab undid drops this screen's earlier refusal, and any other row keeps it (#6840)", async () => {
+  const shown = (view: Awaited<ReturnType<typeof openJournals>>) =>
+    view.container.querySelector("[data-google-undo-refusal]")?.textContent;
+  for (const reason of ["undone", "undone_partly", "undo_outcome_unknown", null] as const) {
+    let listed = listing([future("call-1", "inv-1")]);
+    const { routes } = undoHost([listed], (inverseId) => refusedUndo(inverseId, "get_thread"));
+    routes.list = () => Response.json(listed);
+    const root = journalRoot(oneModify, routes);
+    const first = await openJournals(root, [turnId]);
+    fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+    await waitFor(() => expect(shown(first), "OWN_REFUSAL").toBe("Nothing was changed."));
+    cleanup();
+    if (reason) listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable(reason) }]);
+    const again = await openJournals(root, [turnId]);
+    await waitFor(() =>
+      expect(
+        again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+      ).toBe(reason ?? "available"),
+    );
+    expect(shown(again), `UNDONE_DROPS_REFUSAL ${reason}`).toBe(
+      reason === "undone" ? undefined : "Nothing was changed.",
+    );
+    cleanup();
+  }
+});
+
+test("a refused undo's reads survive a listing that settled its hold first (#5968)", async () => {
+  let listed = listing([future("call-1", "inv-1")]),
+    answer!: (response: Response) => void;
+  const { host, routes } = undoHost(
+    [listed],
+    () => new Promise<Response>((resolve) => (answer = resolve)),
+  );
+  routes.list = () => Response.json(listed);
+  const root = journalRoot(oneModify, routes);
+  const first = await openJournals(root, [turnId]);
+  fireEvent.click(await waitFor(() => button(first, "Undo this Gmail label change")));
+  await waitFor(() => expect(host.undos).toEqual(["inv-1"]));
+  cleanup();
+  // It expired while the undo read its precondition: the listing says so before the answer comes.
+  listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable("expired") }]);
+  const again = await openJournals(root, [turnId]);
+  await waitFor(() => expect(again.queryByText("Undo expired after seven days.")).not.toBeNull());
+  expect(linesIn(again), "NO_READS_BEFORE_ANSWER").toEqual([]);
+  answer(refusedUndo("inv-1", "get_thread"));
+  await waitFor(() => expect(linesIn(again), "LATE_ANSWER_KEEPS_READS").toEqual([THREAD_LINE]));
+  expect(
+    again.container.querySelector("[data-google-undo]")?.getAttribute("data-google-undo"),
+    "LISTING_WORD_STANDS",
+  ).toBe("expired");
+});
+
+test("an older undo's late answer never puts its reads under a newer one, and a new undo drops the earlier ones (#5968)", async () => {
+  let listed = listing([future("call-1", "inv-1")]);
+  const answers: Array<(response: Response) => void> = [];
+  const { host, routes } = undoHost(
+    [listed],
+    () => new Promise<Response>((resolve) => answers.push(resolve)),
+  );
+  routes.list = () => Response.json(listed);
+  const root = journalRoot(oneModify, routes);
+  const press = async (view: Awaited<ReturnType<typeof openJournals>>, undos: number) => {
+    fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
+    await waitFor(() => expect(host.undos).toHaveLength(undos));
+  };
+  await press(await openJournals(root, [turnId]), 1);
+  cleanup();
+  // A listing settles the first undo's hold, and the next offers the change again.
+  listed = listing([{ ...future("call-1", "inv-1"), undo: unavailable("expired") }]);
+  const expired = await openJournals(root, [turnId]);
+  await waitFor(() => expect(expired.queryByText("Undo expired after seven days.")).not.toBeNull());
+  cleanup();
+  listed = listing([future("call-1", "inv-1")]);
+  const view = await openJournals(root, [turnId]);
+  await press(view, 2);
+  answers[1]!(refusedUndo("inv-1", "get_message"));
+  await waitFor(() => expect(linesIn(view), "NEWER_ANSWER_READS").toEqual([MESSAGE_LINE]));
+  answers[0]!(refusedUndo("inv-1", "get_thread"));
+  await settle();
+  expect(linesIn(view), "OLDER_ANSWER_DROPPED").toEqual([MESSAGE_LINE]);
+  await press(view, 3);
+  await waitFor(() => expect(linesIn(view), "NEW_UNDO_DROPS_EARLIER_READS").toEqual([]));
+  answers[2]!(refusedUndo("inv-1", "get_thread"));
+  await waitFor(() => expect(linesIn(view)).toEqual([THREAD_LINE]));
+});
+
+test("the chat's list draws an unknown undo's reads, for a change no journal row reaches (#5968)", async () => {
+  const unknownUndo = { ...unknownWrite, cause: "undo" } as const;
+  const { routes } = undoHost([
+    listing(
+      [],
+      [
+        { ...unknownUndo, reads: [declinedRead("get_thread")] },
+        { ...unknownUndo, inverseId: "inv-2", callId: "call-2" },
+      ],
+    ),
+  ]);
+  const panel = render(
+    <BrainUiProvider root={withGoogleRow(journalRoot({}, routes))}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() =>
+    expect(panel.container.querySelectorAll("[data-google-unknown-change]")).toHaveLength(2),
+  );
+  expect(
+    [...panel.container.querySelectorAll("[data-google-unknown-change]")].map((el) =>
+      [...el.querySelectorAll("[data-google-answered-toggle]")].map((line) => line.textContent),
+    ),
+    "CHAT_UNKNOWN_READS",
+  ).toEqual([[THREAD_LINE], []]);
+});
+
 const approvalId = "00000000-0000-4000-8000-000000000001";
 function compensation(remove: boolean) {
   const card = calendarApproval(remove ? "delete" : "update");
@@ -2055,7 +2212,7 @@ for (const remove of [true, false]) {
     fireEvent.click(preview());
     const controls = () =>
       view.container.querySelectorAll(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       );
     await waitFor(() => expect(controls().length).toBe(2));
     expect(posts).toEqual([{ inverseId: "inv-1" }]);
@@ -2158,7 +2315,7 @@ test("Calendar submission is held across journal remounts until its outcome is c
   fireEvent.click(await view.findByRole("button", { name: /Review separate change/ }));
   const allow = await waitFor(() => {
     const button = view.container.querySelector(
-      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
     );
     expect(button).not.toBeNull();
     return button!;
@@ -2336,6 +2493,20 @@ test("a Calendar result refreshes the open chat and keeps uncertain Gmail change
   expect(heading()).toHaveLength(1);
   expect(heading()[0]?.closest("section")?.textContent).not.toContain("Calendar RSVP");
   expect(host.reads).toBe(2);
+});
+
+test("a Gmail trash result refreshes the open chat's undo list", async () => {
+  const { routes, host } = undoHost([
+    listing([], [unknownWrite]),
+    listing([], [unknownWrite, { ...unknownWrite, operation: "gmail.trash", callId: "call-2" }]),
+  ]);
+  const root = journalRoot({}, routes);
+  const { heading } = unknownChanges(root);
+  await waitFor(() => expect(heading()).toHaveLength(1));
+  const before = host.reads;
+  const result = { ...gmailWrite("{}"), name: "mcp__brain-ui__brain_google_gmail_trash" };
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(result)]));
+  await waitFor(() => expect(host.reads, "TRASH_RESULT_REREADS").toBe(before + 1));
 });
 
 test("Calendar journal identifies the separate permission and reports the result on its original entry", async () => {
@@ -2521,7 +2692,7 @@ test("an uncertain Calendar submission stays visible when disconnect purges the 
   await settle();
   fireEvent.click(
     view.container.querySelector(
-      "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+      "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
     )!,
   );
   await settle();
@@ -2561,7 +2732,7 @@ test.each([200, 400, 403])(
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();
@@ -2573,6 +2744,722 @@ test.each([200, 400, 403])(
     expect(posts).toHaveLength(2);
   },
 );
+
+test("a confirmed Calendar change stays confirmed while its review is held back, and the open journal offers the review again by itself (#5974)", async () => {
+  const clock = ownClock();
+  const operation = "calendar.event.create";
+  const inverse = { ...recorded(operation), expiresAt: Date.now() + 7 * 86_400_000 };
+  const held = {
+    ...listing([{ ...inverse, compensation: false }]),
+    withheld: true as const,
+  };
+  let reads = 0;
+  let connected = true;
+  const root = journalRoot(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    {
+      list: () => {
+        reads++;
+        return Response.json(connected ? listing([inverse]) : held);
+      },
+      undo: () => {
+        throw new Error("No write expected");
+      },
+      compensate: () => {
+        throw new Error("No review expected");
+      },
+    },
+  );
+  const open = await openOnClock(root);
+  expect(open.container.textContent, "CALENDAR_REVIEW_CONTROL").toContain("Review separate change");
+  open.unmount();
+  connected = false;
+  const view = await openOnClock(root);
+  const receipt = () => view.container.querySelector("[data-calendar-receipt]")!.textContent;
+  expect(receipt(), "CALENDAR_WITHHELD_STAYS_CONFIRMED").toBe(
+    "Calendar event creation · Irreversible · Approved · Confirmed.",
+  );
+  expect(view.queryByRole("button", { name: /Review|Undo/ }), "CALENDAR_WITHHELD_NO_REVIEW").toBe(
+    null,
+  );
+  const initial = reads;
+  await clock.pass(999);
+  expect(reads, "CALENDAR_WITHHELD_WAITS").toBe(initial);
+  await clock.pass(1);
+  expect(reads, "CALENDAR_WITHHELD_READS_AGAIN").toBe(initial + 1);
+  connected = true;
+  await clock.pass(2000);
+  expect(
+    view.queryByRole("button", { name: /Review separate change/ }),
+    "CALENDAR_RECOVERED",
+  ).not.toBeNull();
+  // Offered again, the listing is left alone until the review expires.
+  const recovered = reads;
+  await clock.pass(120_000);
+  expect(reads, "CALENDAR_RECOVERED_STOPS_READING").toBe(recovered);
+});
+
+test("an open journal offers a Gmail undo again by itself once the host no longer holds it back (#5974)", async () => {
+  const clock = ownClock();
+  let reads = 0;
+  let answer: GoogleUndoListing = { ...listing([]), withheld: true };
+  const view = await openOnClock(
+    journalRoot(
+      { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] },
+      {
+        list: () => {
+          reads++;
+          return Response.json(answer);
+        },
+        undo: () => {
+          throw new Error("no undo was pressed");
+        },
+      },
+    ),
+  );
+  expect(view.queryByRole("button", { name: /^Undo/ }), "GMAIL_WITHHELD_NOT_OFFERED").toBeNull();
+  answer = listing([future("call-1", "inv-1")]);
+  await clock.pass(1000);
+  expect(view.queryByRole("button", { name: /^Undo/ }), "GMAIL_RECOVERED").not.toBeNull();
+  expect(reads, "GMAIL_RECOVERED_READS").toBe(2);
+});
+
+/* An Undo pressed in a journal that was open before the host held the change back (#5974). */
+const DISCONNECTED_REFUSAL =
+  "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.";
+/** A row the listing leaves out says only that no undo runs now: not that the change survives, nor that it is gone. */
+const LEFT_OUT_WORDS = "No undo.";
+const LOST_WORDS =
+  "Brain lost this undo's answer, so it may have run. This row now shows where the host says it stands.";
+const heldListing = (...inverses: GoogleUndoEntry[]): GoogleUndoListing => ({
+  ...listing(inverses),
+  withheld: true,
+});
+const refusedAs = (message: string, reads: GoogleUndoResult["reads"] = []) =>
+  Response.json({
+    ok: false,
+    inverseId: "inv-1",
+    error: { code: "unavailable", reason: "disconnected", message },
+    reads,
+  } satisfies GoogleUndoResult);
+/** What a change's row says of its undo: its state, words, refusal and answered reads. */
+const undoOf = (scope: ParentNode, row = 0) => {
+  const li = [...scope.querySelectorAll("[data-google-row-words]")][row]?.closest("li");
+  const line = li?.querySelector("[data-google-undo]");
+  return {
+    state: line?.getAttribute("data-google-undo") ?? null,
+    words: line?.textContent ?? null,
+    refusal: li?.querySelector("[data-google-undo-refusal]")?.textContent ?? null,
+    reads: li?.querySelectorAll("[data-google-undo-reads] > *").length ?? 0,
+  };
+};
+const NOTHING = { state: null, words: null, refusal: null, reads: 0 };
+/** A host whose listing and undo answer the test changes as it goes. */
+function changingHost(first: GoogleUndoListing) {
+  const host = {
+    listed: first,
+    reads: 0,
+    undos: [] as string[],
+    answer: (): Response | Promise<Response> => refusedAs(DISCONNECTED_REFUSAL),
+  };
+  const routes: UndoRoutes = {
+    list: () => {
+      host.reads++;
+      return Response.json(host.listed);
+    },
+    undo: (inverseId) => {
+      host.undos.push(inverseId);
+      return host.answer();
+    },
+  };
+  return { host, routes };
+}
+/** `count` journals of the chat on the test's clock; `openNext` adds one more, which reads as it opens. */
+async function openEach(root: BrainUiRoot, count: number) {
+  const journals = (turns: number) => (
+    <BrainUiProvider root={root}>
+      {Array.from({ length: turns }, (_, turn) => (
+        <div key={turn} data-turn={turn}>
+          <TurnJournal turnId={`odysseus-${turn}`} summary={summary} />
+        </div>
+      ))}
+    </BrainUiProvider>
+  );
+  const view = render(journals(count));
+  const open = async (from: number) => {
+    for (const trigger of view.getAllByRole("button", { name: /changed file/ }).slice(from))
+      fireEvent.click(trigger);
+    await settle();
+  };
+  await open(0);
+  const openNext = async () => {
+    view.rerender(journals(count + 1));
+    await open(count);
+  };
+  return { container: view.container, openNext };
+}
+const twoModifies = {
+  googleActions: [
+    reversible(1, "gmail.modify", "allowed", "gmail.modify"),
+    reversible(2, "gmail.modify", "allowed", "gmail.modify"),
+  ],
+};
+const pressUndo = async (scope: ParentNode) => {
+  const undo = [...scope.querySelectorAll<HTMLButtonElement>("button")].find((el) =>
+    el.getAttribute("aria-label")?.startsWith("Undo this"),
+  )!;
+  undo.focus();
+  fireEvent.click(undo);
+  await settle();
+};
+
+test.each<[string, Partial<TurnJournalDetails>, string]>([
+  ["a label change", oneModify, "gmail.modify"],
+  [
+    "a move to trash",
+    { googleActions: [reversible(1, "gmail.trash", "allowed", "gmail.trash")] },
+    "gmail.trash",
+  ],
+  [
+    "a draft update's outward receipt",
+    { outwardActions: [outward(1, "approved", draft, "gmail.draft.save")] },
+    "gmail.draft.save",
+  ],
+])(
+  "an Undo of %s refused because Google was disconnected keeps the refusal on its row while the host holds the change back (#5974)",
+  async (_name, details, operation) => {
+    const clock = ownClock();
+    const live = future("call-1", "inv-1", operation);
+    const { host, routes } = changingHost(listing([live]));
+    const root = journalRoot({ ...details }, routes);
+    const view = await openOnClock(root);
+    expect(undoOf(view.container).state, "HELD_CONTROL").toBe("available");
+    // Disconnected in another tab: this journal still offers Undo.
+    host.listed = heldListing();
+    await pressUndo(view.container);
+    const held = {
+      state: "unavailable",
+      words: LEFT_OUT_WORDS,
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    };
+    expect(undoOf(view.container), "HELD_KEEPS_REFUSAL").toEqual(held);
+    expect(view.queryByRole("button", { name: /^Undo/ }), "HELD_OFFERS_NO_UNDO").toBeNull();
+    expect(document.activeElement?.textContent, "HELD_KEEPS_FOCUS").toBe(LEFT_OUT_WORDS);
+    // The open journal keeps asking for the listing, and only that.
+    const reads = host.reads;
+    await clock.pass(1_000);
+    expect(host.reads, "HELD_READS_AGAIN").toBe(reads + 1);
+    expect(undoOf(view.container), "HELD_SURVIVES_READS").toEqual(held);
+    // Closed and opened again, it still says so.
+    view.unmount();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "HELD_SURVIVES_REOPEN").toEqual(held);
+    // Reconnected: offered again by itself, as after any refused undo, and never posted again.
+    host.listed = listing([live]);
+    await clock.pass(5_000);
+    expect(undoOf(again.container), "HELD_RECONNECTS").toEqual({
+      state: "available",
+      words: "Undo",
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+    expect(host.undos, "HELD_POSTS_ONCE").toEqual(["inv-1"]);
+    // The next press is answered on its own.
+    host.answer = () => {
+      host.listed = listing([{ ...live, undo: unavailable("undone") }]);
+      return Response.json({ ok: true, inverseId: "inv-1", operation, restored: [] });
+    };
+    await pressUndo(again.container);
+    expect(undoOf(again.container), "HELD_THEN_UNDONE").toEqual({
+      ...NOTHING,
+      state: "undone",
+      words: "Undone",
+    });
+  },
+);
+
+test("only the change whose Undo was pressed says anything while the host holds changes back (#5974)", async () => {
+  ownClock();
+  const live = [future("call-1", "inv-1"), future("call-2", "inv-2")];
+  const { host, routes } = changingHost(listing(live));
+  const root = journalRoot(twoModifies, routes);
+  const { container } = await openEach(root, 2);
+  const [one, two] = [...container.querySelectorAll("[data-turn]")] as [Element, Element];
+  host.listed = heldListing();
+  await pressUndo(one);
+  expect(undoOf(one).refusal, "PRESSED_HERE").toBe(DISCONNECTED_REFUSAL);
+  expect(undoOf(two).refusal, "PRESSED_SEEN_BY_OTHER_JOURNAL").toBe(DISCONNECTED_REFUSAL);
+  expect(undoOf(one, 1), "NOT_PRESSED_STAYS_LEFT_OUT").toEqual(NOTHING);
+  expect(undoOf(two, 1), "NOT_PRESSED_STAYS_LEFT_OUT").toEqual(NOTHING);
+});
+
+test("a refusal and a lost answer stay while the listing leaves the change out, and the reads the answer named do not (#5974)", async () => {
+  for (const [answer, refusal] of [
+    [() => refusedAs("Nothing was changed.", [declinedRead("get_thread")]), "Nothing was changed."],
+    [() => Response.json({ error: "Unavailable" }, { status: 502 }), LOST_WORDS],
+    [() => Response.json({ error: "Too many" }, { status: 429 }), "Too many"],
+  ] as const) {
+    ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = answer;
+    const view = await openOnClock(journalRoot(oneModify, routes));
+    host.listed = heldListing();
+    await pressUndo(view.container);
+    expect(undoOf(view.container), `HELD_ANSWER ${refusal}`).toEqual({
+      state: "unavailable",
+      words: LEFT_OUT_WORDS,
+      refusal,
+      reads: 0,
+    });
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["at once", "after it was held back"])(
+  "a change deleted %s after its refused Undo says so without its reads, then nothing once listed again (#5974)",
+  async (when) => {
+    const clock = ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = () => refusedAs(DISCONNECTED_REFUSAL, [declinedRead("get_thread")]);
+    const root = journalRoot(oneModify, routes);
+    const view = await openOnClock(root);
+    if (when === "at once") host.listed = listing([]);
+    else host.listed = heldListing();
+    await pressUndo(view.container);
+    if (when !== "at once") {
+      expect(undoOf(view.container).refusal, "GONE_CONTROL").toBe(DISCONNECTED_REFUSAL);
+      host.listed = listing([]);
+      await clock.pass(1_000);
+    }
+    expect(undoOf(view.container), "GONE_KEEPS_REFUSAL_ONLY").toEqual({
+      state: "unavailable",
+      words: "No undo.",
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+    view.unmount();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "GONE_ENDS_AT_NEXT_LISTING").toEqual(NOTHING);
+    // Nothing kept in memory brings it back, whatever the host lists later.
+    again.unmount();
+    host.listed = heldListing();
+    const later = await openOnClock(root);
+    expect(undoOf(later.container), "GONE_STAYS_GONE").toEqual(NOTHING);
+    later.unmount();
+    host.listed = listing([future("call-1", "inv-1")]);
+    const listed = await openOnClock(root);
+    expect(undoOf(listed.container), "GONE_DROPS_REFUSAL").toEqual({
+      ...NOTHING,
+      state: "available",
+      words: "Undo",
+    });
+  },
+);
+
+test("a refusal the host's own listing already answered leaves with the change's record (#5974)", async () => {
+  ownClock();
+  const live = future("call-1", "inv-1");
+  const { host, routes } = changingHost(listing([live]));
+  host.answer = () => refusedAs("Nothing was changed.");
+  const root = journalRoot(oneModify, routes);
+  const first = await openOnClock(root);
+  await pressUndo(first.container);
+  expect(undoOf(first.container).refusal, "SETTLED_CONTROL").toBe("Nothing was changed.");
+  first.unmount();
+  host.listed = listing([]);
+  const again = await openOnClock(root);
+  expect(undoOf(again.container), "SETTLED_LEAVES_WITH_RECORD").toEqual(NOTHING);
+});
+
+test("an undo still running keeps its row when a listing leaves the change out, and is answered there (#5974)", async () => {
+  ownClock();
+  const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+  let answer!: (response: Response) => void;
+  host.answer = () => new Promise<Response>((resolve) => (answer = resolve));
+  const root = journalRoot(oneModify, routes);
+  const { container, openNext } = await openEach(root, 1);
+  const first = container.querySelector("[data-turn='0']")!;
+  await pressUndo(first);
+  host.listed = heldListing();
+  // Another journal of the chat opens and reads while the undo runs.
+  await openNext();
+  const second = container.querySelector("[data-turn='1']")!;
+  expect(host.reads, "RUNNING_READ_AGAIN").toBe(2);
+  expect(undoOf(first), "RUNNING_KEEPS_ITS_UNDOING").toEqual({
+    ...NOTHING,
+    state: "available",
+    words: "Undoing…",
+  });
+  expect(undoOf(second), "RUNNING_SEEN_ELSEWHERE").toEqual({
+    ...NOTHING,
+    state: "undo_running",
+    words: "Undo running…",
+  });
+  await pressUndo(first);
+  expect(host.undos, "RUNNING_POSTS_ONCE").toEqual(["inv-1"]);
+  answer(refusedAs(DISCONNECTED_REFUSAL));
+  await settle();
+  for (const row of [first, second])
+    expect(undoOf(row), "RUNNING_ANSWERED").toEqual({
+      state: "unavailable",
+      words: LEFT_OUT_WORDS,
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    });
+});
+
+test("an undo answered after its change's record is deleted still says how; one that ran says nothing (#5974)", async () => {
+  const ran = () =>
+    Response.json({ ok: true, inverseId: "inv-1", operation: "gmail.modify", restored: [] });
+  for (const [answer, expected, listed] of [
+    [
+      refusedAs(DISCONNECTED_REFUSAL),
+      { state: "unavailable", words: "No undo.", refusal: DISCONNECTED_REFUSAL, reads: 0 },
+      listing([]),
+    ],
+    [ran(), NOTHING, listing([])],
+    // The host holds another change back: this one, undone, is not among those.
+    [ran(), NOTHING, heldListing()],
+  ] as const) {
+    ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    let settleUndo!: (response: Response) => void;
+    host.answer = () => new Promise<Response>((resolve) => (settleUndo = resolve));
+    const { container, openNext } = await openEach(journalRoot(oneModify, routes), 1);
+    await pressUndo(container);
+    host.listed = listed;
+    await openNext();
+    expect(host.reads, "DELETED_WHILE_RUNNING_READ").toBe(2);
+    settleUndo(answer);
+    await settle();
+    for (const journal of container.querySelectorAll("[data-turn]"))
+      expect(undoOf(journal), "DELETED_WHILE_RUNNING").toEqual(expected);
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+test("an answer kept for a change held back is not drawn after the sign-in it was given under (#5974)", async () => {
+  ownClock();
+  const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+  const root = journalRoot(oneModify, routes);
+  root.localWork = {
+    snapshotNow: async () => {},
+    lock() {},
+    resume: async () => true,
+    dispose() {},
+  } as unknown as LocalWork;
+  root.stores.connection.getState().setVpnStatus("connected", "odysseus-key");
+  const first = await openOnClock(root);
+  host.listed = heldListing();
+  await pressUndo(first.container);
+  expect(undoOf(first.container).refusal, "SIGN_IN_CONTROL").toBe(DISCONNECTED_REFUSAL);
+  first.unmount();
+  await act(async () => {
+    await root.authLock.expire();
+  });
+  act(() => root.authLock.dropContext());
+  expect(await root.authLock.signedIn("odysseus-key"), "SIGNED_IN_AGAIN").toBe(true);
+  act(() => root.stores.chat.getState().setActiveSession(sessionId));
+  const again = await openOnClock(root);
+  expect(undoOf(again.container), "SIGN_IN_DROPS_ANSWER").toEqual(NOTHING);
+});
+
+test.each(["before the press", "while the undo runs", "after the refusal was listed"])(
+  "a purge of one account %s takes its change's reads at once, though another account's change keeps the listing withheld (#5974)",
+  async (when) => {
+    const clock = ownClock();
+    // Two accounts' changes in one chat. The purge deletes the first and keeps the second, which the disconnected host
+    // holds back: `withheld` is true, and it is not about the first.
+    const live = future("call-1", "inv-1");
+    const other = future("call-2", "inv-2");
+    const { host, routes } = changingHost(listing([live, other]));
+    let answer!: (response: Response) => void;
+    host.answer = () => new Promise<Response>((resolve) => (answer = resolve));
+    const root = journalRoot(twoModifies, routes);
+    const { container, openNext } = await openEach(root, 1);
+    if (when === "before the press") host.listed = heldListing();
+    await pressUndo(container);
+    if (when === "while the undo runs") {
+      host.listed = heldListing();
+      await openNext();
+      expect(host.reads, "PURGED_WHILE_RUNNING_READ").toBe(2);
+    }
+    answer(refusedAs(DISCONNECTED_REFUSAL, [declinedRead("get_thread")]));
+    await settle();
+    if (when === "after the refusal was listed") {
+      expect(undoOf(container), "PURGE_CONTROL").toEqual({
+        state: "available",
+        words: "Undo",
+        refusal: DISCONNECTED_REFUSAL,
+        reads: 1,
+      });
+      host.listed = heldListing();
+      await openNext();
+    }
+    const left = {
+      state: "unavailable",
+      words: LEFT_OUT_WORDS,
+      refusal: DISCONNECTED_REFUSAL,
+      reads: 0,
+    };
+    for (const pass of [0, 1_000, 5_000]) {
+      await clock.pass(pass);
+      for (const journal of container.querySelectorAll("[data-turn]")) {
+        expect(undoOf(journal), "PURGED_KEEPS_ONLY_REFUSAL").toEqual(left);
+        expect(undoOf(journal, 1), "OTHER_ACCOUNT_SAYS_NOTHING").toEqual(NOTHING);
+      }
+    }
+    // The other account is connected: its own change is offered again, and the purged one's refusal has had its listing.
+    host.listed = listing([other]);
+    await clock.pass(9_000);
+    expect(undoOf(container, 1), "OTHER_ACCOUNT_OFFERED").toEqual({
+      ...NOTHING,
+      state: "available",
+      words: "Undo",
+    });
+    expect(undoOf(container), "PURGED_KNOWN_KEEPS_ONLY_REFUSAL").toEqual(left);
+    cleanup();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "PURGED_THEN_NOTHING").toEqual(NOTHING);
+    expect(host.undos, "PURGED_POSTS_ONCE").toEqual(["inv-1"]);
+  },
+);
+
+test("a change listed again after it was left out offers Undo with its refusal, and none of the reads dropped meanwhile (#5974)", async () => {
+  const clock = ownClock();
+  const live = future("call-1", "inv-1");
+  const { host, routes } = changingHost(listing([live]));
+  host.answer = () => refusedAs("Nothing was changed.", [declinedRead("get_thread")]);
+  const view = await openOnClock(journalRoot(oneModify, routes));
+  host.listed = heldListing();
+  await pressUndo(view.container);
+  host.listed = listing([live]);
+  await clock.pass(1_000);
+  expect(undoOf(view.container), "LISTED_AGAIN_WITHOUT_READS").toEqual({
+    state: "available",
+    words: "Undo",
+    refusal: "Nothing was changed.",
+    reads: 0,
+  });
+});
+
+/* A change refused here and used since, by another tab's undo, then purged while another account keeps `withheld` (#6840). */
+const NO_CHANGE = "Nothing was changed.";
+const usedAs = (reason: NonNullable<GoogleUndoEntry["undo"]["reason"]>) => ({
+  ...future("call-1", "inv-1"),
+  undo: unavailable(reason),
+});
+const rowOf = (scope: ParentNode, row: number) =>
+  [...scope.querySelectorAll("[data-google-row-words]")][row]!.closest("li")!;
+const LEFT_OUT = { state: "unavailable", words: LEFT_OUT_WORDS, reads: 0 };
+
+test.each<[string, GoogleUndoEntry[], boolean]>([
+  ["undone", [usedAs("undone")], false],
+  ["partly undone", [usedAs("undone_partly")], false],
+  ["uncertain", [usedAs("undo_outcome_unknown")], false],
+  ["being undone", [usedAs("undo_running")], false],
+  ["being undone, then undone", [usedAs("undo_running"), usedAs("undone")], false],
+  ["undone, then unreadable", [usedAs("undone"), usedAs("record_unreadable")], false],
+  ["partly undone, then unreadable", [usedAs("undone_partly"), usedAs("record_unreadable")], false],
+  // No undo used it: this screen's refusal still says what became of its press.
+  ["being undone, then offered again", [usedAs("undo_running"), future("call-1", "inv-1")], true],
+  ["expired", [usedAs("expired")], true],
+  ["unreadable", [usedAs("record_unreadable")], true],
+])(
+  "a refusal kept here ends with a change listed as %s, unless no undo used it, though another change keeps the listing withheld (#6840)",
+  async (name, listed, kept) => {
+    const clock = ownClock();
+    const other = future("call-2", "inv-2");
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1"), other]));
+    const root = journalRoot(twoModifies, routes);
+    const { container, openNext } = await openEach(root, 1);
+    host.answer = () => refusedAs(NO_CHANGE, [declinedRead("get_thread")]);
+    await pressUndo(rowOf(container, 0));
+    // The other change's own refusal is independent of the first's.
+    host.answer = () => refusedAs(DISCONNECTED_REFUSAL);
+    await pressUndo(rowOf(container, 1));
+    expect(undoOf(container), "USED_CONTROL").toEqual({
+      state: "available",
+      words: "Undo",
+      refusal: NO_CHANGE,
+      reads: 1,
+    });
+    for (const [index, entry] of listed.entries()) {
+      host.listed = listing([entry, other]);
+      if (index === 0) await openNext();
+      else {
+        cleanup();
+        await openOnClock(root);
+      }
+      const shown = undoOf(document);
+      expect(shown.state, `USED_LISTED ${name}`).toBe(entry.undo.reason ?? "available");
+      expect(shown.refusal, `USED_LISTED_REFUSAL ${name}`).toBe(
+        name.startsWith("undone") || entry.undo.reason === "undone" ? null : NO_CHANGE,
+      );
+    }
+    cleanup();
+    host.listed = heldListing();
+    await openOnClock(root);
+    for (const pass of [0, 1_000, 5_000]) {
+      await clock.pass(pass);
+      expect(undoOf(document), `USED_THEN_PURGED ${name}`).toEqual(
+        kept ? { ...LEFT_OUT, refusal: NO_CHANGE } : NOTHING,
+      );
+      expect(undoOf(document, 1), `OTHER_KEEPS_ITS_REFUSAL ${name}`).toEqual({
+        ...LEFT_OUT,
+        refusal: DISCONNECTED_REFUSAL,
+      });
+    }
+    expect(host.undos, "USED_POSTS_NOTHING_MORE").toEqual(["inv-1", "inv-2"]);
+  },
+);
+
+test.each(["with the refusal", "while the listing is withheld"])(
+  "a change first listed as undone %s never shows that refusal again (#6840)",
+  async (when) => {
+    const clock = ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = () => refusedAs(NO_CHANGE);
+    const root = journalRoot(oneModify, routes);
+    const view = await openOnClock(root);
+    // Undone in another tab before the listing that follows the refusal, or disconnected first.
+    host.listed = when === "with the refusal" ? listing([usedAs("undone")]) : heldListing();
+    await pressUndo(view.container);
+    if (when !== "with the refusal") {
+      expect(undoOf(view.container).refusal, "FIRST_UNDONE_CONTROL").toBe(NO_CHANGE);
+      host.listed = heldListing(usedAs("undone"));
+      await clock.pass(1_000);
+    }
+    const undone = { ...NOTHING, state: "undone", words: "Undone" };
+    expect(undoOf(view.container), "FIRST_UNDONE_LISTED").toEqual(undone);
+    view.unmount();
+    host.listed = heldListing();
+    const again = await openOnClock(root);
+    expect(undoOf(again.container), "FIRST_UNDONE_THEN_PURGED").toEqual(NOTHING);
+  },
+);
+
+test("a lost answer outlives a running undo, which may be its own, and ends once the listing says how it went (#6840)", async () => {
+  for (const [seen, kept] of [
+    [["undo_running"], true],
+    [["undo_running", "undone"], false],
+    [["undo_running", "undone_partly"], false],
+    [["undo_outcome_unknown"], false],
+  ] as const) {
+    ownClock();
+    const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+    host.answer = () => Response.json({ error: "Unavailable" }, { status: 502 });
+    const root = journalRoot(oneModify, routes);
+    const view = await openOnClock(root);
+    host.listed = listing([usedAs(seen[0])]);
+    await pressUndo(view.container);
+    expect(undoOf(document).refusal, "LOST_CONTROL").toBe(LOST_WORDS);
+    for (const reason of [...seen.slice(1), null]) {
+      cleanup();
+      host.listed = reason ? listing([usedAs(reason)]) : heldListing();
+      await openOnClock(root);
+    }
+    expect(undoOf(document), `LOST_THEN_PURGED ${seen.join()}`).toEqual(
+      kept ? { ...LEFT_OUT, refusal: LOST_WORDS } : NOTHING,
+    );
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+test.each(["undone", "expired"] as const)(
+  "a refusal that arrives after the change was listed as %s and then purged adds nothing, whatever is listed later (#6840)",
+  async (reason) => {
+    for (const purged of ["before the answer", "after the answer"]) {
+      ownClock();
+      const { host, routes } = changingHost(listing([future("call-1", "inv-1")]));
+      let answer!: (response: Response) => void;
+      host.answer = () => new Promise<Response>((resolve) => (answer = resolve));
+      const root = journalRoot(oneModify, routes);
+      const { container, openNext } = await openEach(root, 1);
+      await pressUndo(container);
+      host.listed = listing([usedAs(reason)]);
+      await openNext();
+      expect(undoOf(container).state, "LATE_LISTED").toBe(reason);
+      const reopen = async (listed: GoogleUndoListing) => {
+        cleanup();
+        host.listed = listed;
+        await openOnClock(root);
+      };
+      if (purged === "before the answer") await reopen(heldListing());
+      answer(refusedAs(NO_CHANGE, [declinedRead("get_thread")]));
+      await settle();
+      if (purged === "after the answer") await reopen(heldListing());
+      expect(undoOf(document), `LATE_PURGED ${purged}`).toEqual(NOTHING);
+      // Nothing of the answer is left in memory to draw.
+      await reopen(listing([future("call-1", "inv-1")]));
+      expect(undoOf(document), `LATE_KEPT_NOTHING ${purged}`).toEqual({
+        ...NOTHING,
+        state: "available",
+        words: "Undo",
+      });
+      cleanup();
+      vi.useRealTimers();
+    }
+  },
+);
+
+test("a Calendar review open when its change is held back closes, and a submitted one stays uncertain (#5974)", async () => {
+  const operation = "calendar.event.update";
+  const clock = ownClock();
+  const inverse = { ...recorded(operation), expiresAt: Date.now() + 7 * 86_400_000 };
+  let connected = true;
+  let posts = 0;
+  const root = journalRoot(
+    { outwardActions: [outward(1, "approved", operation, operation)] },
+    {
+      list: () =>
+        Response.json(
+          connected
+            ? listing([inverse])
+            : { ...listing([{ ...inverse, compensation: false }]), withheld: true },
+        ),
+      undo: () => {
+        throw new Error("No direct undo expected");
+      },
+      compensate: () => {
+        posts++;
+        if (posts === 1 || posts === 2)
+          return Response.json({ ok: true, approvalId, card: compensation(false) });
+        connected = false;
+        throw new Error("The reply was lost.");
+      },
+    },
+  );
+  const view = await openOnClock(root);
+  const card = () => view.container.querySelector("[data-google-calendar-approval]");
+  const review = async () => {
+    fireEvent.click(view.getByRole("button", { name: /Review separate change/ }));
+    await settle();
+    expect(card(), "CALENDAR_OPEN_REVIEW").not.toBeNull();
+  };
+  await review();
+  // The chat's list of uncertain changes appears, which reads the listing again.
+  connected = false;
+  const { panel } = unknownChanges(root);
+  await settle();
+  expect(card(), "CALENDAR_WITHHELD_CLOSES_REVIEW").toBeNull();
+  expect(view.container.textContent).toContain("Confirmed.");
+  connected = true;
+  await clock.pass(1000);
+  await review();
+  fireEvent.click(card()!.querySelector<HTMLButtonElement>("[data-kit-approval-actions] button")!);
+  await settle();
+  await clock.pass(1000);
+  expect(posts).toBe(3);
+  expect(view.container.textContent, "CALENDAR_WITHHELD_KEEPS_UNCERTAIN").toContain(
+    "Separate change uncertain. Check Calendar.",
+  );
+  expect(panel.container.textContent).toBe("");
+});
 
 for (const uncertain of [true, false]) {
   test(`pending Calendar write refreshes until ${uncertain ? "unknown" : "confirmed"} without a second write`, async () => {
@@ -2721,7 +3608,7 @@ for (const evidence of [
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();
@@ -2782,7 +3669,7 @@ for (const outcome of ["busy", "success", "lost", "timeout"] as const) {
     await settle();
     fireEvent.click(
       view.container.querySelector(
-        "[data-google-calendar-approval] [data-kit-approval-actions] [role=button]",
+        "[data-google-calendar-approval] [data-kit-approval-actions] :is(button, [role=button])",
       )!,
     );
     await settle();

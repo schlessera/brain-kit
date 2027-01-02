@@ -1,3 +1,4 @@
+import { CHROME_PATHS } from "./helpers/chrome-path";
 import { trackDisplayFixture } from "../packages/ui-react/tests/track-fixtures.js";
 /**
  * A shared answer, end to end, in REAL Chrome (#46): the markdown the client
@@ -29,10 +30,7 @@ import { BLOCKS, type AnswerBlockKind } from "../packages/ui-react/tests/block-f
 const chromePath = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
+  ...CHROME_PATHS,
 ].find((p) => p && existsSync(p));
 if (!chromePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
   throw new Error("BRAIN_REQUIRE_CHROME=1, but no Chrome/Chromium executable was found.");

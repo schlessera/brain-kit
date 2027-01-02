@@ -42,14 +42,28 @@ interface Scene {
   page: Page;
   /** `METHOD path` of every call to the photo routes, in order. */
   calls: string[];
+  /** Every full photo GET, including repeats and requests outside image elements. */
+  downloads: { url: string; destination: string | null }[];
   /** Holds these calls before the host sees them, until `release`. Files of the app as well. */
   hold(call: RegExp): void;
   /** How many are held now. */
   waiting(): number;
   release(): void;
+  /** Marks this scene signed out so later API requests receive 401. */
+  signOut(): void;
 }
-/** The scene whose requests come in now: the tests of this file run one after another. */
-let current: { calls: string[]; held: RegExp | null; waiting: (() => void)[]; signedOut: boolean };
+/** Per-scene request state, bound to its browser context by a scene header so late requests cannot bleed across scenes. */
+const SCENE_HEADER = "x-photo-scene";
+let nextSceneId = 0;
+interface SceneState extends Pick<Scene, "calls" | "downloads"> {
+  held: RegExp | null;
+  waiting: (() => void)[];
+  signedOut: boolean;
+  closed: boolean;
+}
+const scenes = new Map<string, SceneState>();
+
+const isPhotoRead = (call: string) => /^GET .*\/photos\/\d+$/.test(call);
 
 beforeAll(async () => {
   if (!executablePath) return;
@@ -76,15 +90,27 @@ beforeAll(async () => {
       config: ({ brain, db }) => testServerConfig({ brain, db }),
       fetch: (app) => async (request: Request, server?: object) => {
         const { pathname } = new URL(request.url);
-        const { calls, held, waiting, signedOut } = current;
+        const sceneId = request.headers.get(SCENE_HEADER);
+        const scene = sceneId ? scenes.get(sceneId) : undefined;
+        if (!scene)
+          return sceneId ? new Response(null, { status: 503 }) : app.fetch(request, server);
+        if (scene.closed) return new Response(null, { status: 503 });
         const call = `${request.method} ${pathname}`;
         const photos = /\/photo-set$|^\/api\/attachments\/[^/]+\/(photos|finish|reopen)/.test(
           pathname,
         );
-        if (photos) calls.push(call);
-        if ((photos || pathname.endsWith(".js")) && held?.test(call))
-          await new Promise<void>((resolve) => waiting.push(resolve));
-        if (signedOut && pathname.startsWith("/api/"))
+        if (photos) {
+          scene.calls.push(call);
+          if (isPhotoRead(call))
+            scene.downloads.push({
+              url: request.url,
+              destination: request.headers.get("sec-fetch-dest"),
+            });
+        }
+        if ((photos || pathname.endsWith(".js")) && scene.held?.test(call))
+          await new Promise<void>((resolve) => scene.waiting.push(resolve));
+        if (scene.closed) return new Response(null, { status: 503 });
+        if (scene.signedOut && pathname.startsWith("/api/"))
           return Response.json({ error: "UNAUTHENTICATED" }, { status: 401 });
         return app.fetch(request, server);
       },
@@ -101,43 +127,71 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => host?.close());
 
-async function openPhone(browser = host.browser) {
+async function openPhone(browser = host.browser, sceneId?: string) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
+    ...(sceneId ? { extraHTTPHeaders: { [SCENE_HEADER]: sceneId } } : {}),
   });
-  const page = await context.newPage();
-  await page.goto(host.origin);
-  await page.waitForFunction(() => photosPage.ready());
-  return { context, page };
+  try {
+    const page = await context.newPage();
+    await page.goto(host.origin);
+    await page.waitForFunction(() => photosPage.ready());
+    return { context, page };
+  } catch (error) {
+    await context.close().catch(() => {});
+    throw error;
+  }
 }
 
 async function withPhone(
   run: (scene: Scene) => Promise<void>,
   browser = host.browser,
 ): Promise<void> {
-  const own = { calls: [], held: null, waiting: [], signedOut: false } as typeof current;
-  current = own;
-  const { context, page } = await openPhone(browser);
+  const sceneId = String(++nextSceneId);
+  const own: SceneState = {
+    calls: [],
+    downloads: [],
+    held: null,
+    waiting: [],
+    signedOut: false,
+    closed: false,
+  };
+  scenes.set(sceneId, own);
+  let context: BrowserContext | undefined;
+  const releaseWaiting = () => {
+    own.held = null;
+    for (const go of own.waiting.splice(0)) go();
+  };
   try {
+    const opened = await openPhone(browser, sceneId);
+    context = opened.context;
     await run({
       context,
-      page,
+      page: opened.page,
       calls: own.calls,
+      downloads: own.downloads,
       hold: (call) => {
         own.held = call;
       },
       waiting: () => own.waiting.length,
-      release: () => {
-        own.held = null;
-        for (const go of own.waiting.splice(0)) go();
+      release: releaseWaiting,
+      signOut: () => {
+        own.signedOut = true;
       },
     });
   } finally {
-    own.held = null;
-    for (const go of own.waiting) go();
-    await context.close();
+    // Mark closed and release held requests with 503 before closing the context so
+    // teardown cannot deadlock with a pending route/request or trigger finished-set reads.
+    own.closed = true;
+    releaseWaiting();
+    try {
+      await context?.close();
+    } finally {
+      releaseWaiting();
+      scenes.delete(sceneId);
+    }
   }
 }
 
@@ -179,7 +233,7 @@ const readBack = (scene: Scene, since = 0) => [
   ...new Set(
     scene.calls
       .slice(since)
-      .filter((call) => /^GET .*\/photos\/\d+$/.test(call))
+      .filter(isPhotoRead)
       .map((call) => Number(call.split("/").at(-1))),
   ),
 ];
@@ -833,33 +887,34 @@ describe.skipIf(!executablePath)("taking photos", () => {
     });
   }, 120_000);
 
-  test.each<[string, (page: Page) => Promise<unknown>]>([
+  test.each<[string, (scene: Scene) => Promise<unknown>]>([
     [
       "removes the set",
-      async (page) => {
+      async ({ page }) => {
         await item(page).getByRole("button", { name: "Remove 5 photos" }).click();
         await item(page).getByRole("button", { name: "Remove", exact: true }).click();
       },
     ],
-    ["sends the message", (page) => send(page, "Which jar is this?")],
+    ["sends the message", ({ page }) => send(page, "Which jar is this?")],
     [
       "is signed out elsewhere",
-      (page) => {
-        current.signedOut = true;
+      ({ page, signOut }) => {
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
-    ["ends the app", (page) => page.evaluate(() => photosPage.dispose())],
+    ["ends the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
   ])(
     "no copy of a photo is held once the owner %s",
     async (_way, leave) => {
-      await withPhone(async ({ page }) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
         await openCamera(page);
         await take(page, 1, 5);
         await finish(page).click();
         await page.waitForFunction(() => photosPage.set()?.state === "finished");
         expect(await page.evaluate(() => photosPage.heldCopies())).toHaveLength(5);
-        await leave(page);
+        await leave(scene);
         let held = 5;
         for (const end = performance.now() + watchdogMs(5_000); held && performance.now() < end;)
           held = (await page.evaluate(() => photosPage.heldCopies())).length;
@@ -878,8 +933,8 @@ describe.skipIf(!executablePath)("taking photos", () => {
     ["ending the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
     [
       "signing out elsewhere",
-      ({ page }) => {
-        current.signedOut = true;
+      ({ page, signOut }) => {
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
@@ -975,7 +1030,6 @@ describe.skipIf(!executablePath)("taking photos", () => {
           revocations: [1],
         });
         expect(readBack(scene)).toEqual([]);
-        scene.release();
       });
     },
     60_000,
@@ -1430,8 +1484,54 @@ const stagePhotos = (page: Page) =>
   page.locator(".bk-photo-stage").evaluate(async (el) => {
     const images = [...el.querySelectorAll("img")];
     await Promise.all(images.map((img) => img.decode()));
-    return images.map((img) => img.alt);
+    return images.map((img) => ({
+      photo: img.alt,
+      selected: !img.parentElement!.inert,
+      source: img.currentSrc.startsWith("blob:") ? "local" : img.currentSrc,
+    }));
   });
+
+/** Back may reuse each stored image or request it once when its slot mounts
+ * again. The strip and locally held photos never need a download here. */
+async function restoreReview(
+  scene: Scene,
+  selected: number,
+  numbers: number[],
+  local?: { number: number; url: string },
+) {
+  const { page } = scene;
+  const { fileId } = (await set(page))!;
+  const expected = numbers.map((number) => ({
+    photo: `Photo ${number}`,
+    selected: number === selected,
+    source:
+      number === local?.number
+        ? "local"
+        : `${host.origin}/api/attachments/${fileId}/photos/${number}`,
+  }));
+  expect(await stagePhotos(page), "STAGE_BEFORE_BACK").toEqual(expected);
+  await page.evaluate(() => photosPage.watchReview());
+  const start = scene.downloads.length;
+  const departure = await leaveAndReturn(scene, local?.url);
+  const restored = await stagePhotos(page);
+  const history = await page.evaluate(() => photosPage.reviewHistory());
+  // Match each host GET to a single decoded slot of this set. A duplicate,
+  // another set's photo with the same number, or a local preview has no match.
+  const available = new Set(expected.filter((p) => p.source !== "local").map((p) => p.source));
+  const reads = scene.downloads.slice(start);
+  const unexpected = reads.filter(
+    ({ url, destination }) => destination !== "image" || !available.delete(url),
+  );
+  expect(unexpected, "NO_OFFSCREEN_DOWNLOAD_ON_BACK").toEqual([]);
+  expect(restored, "STAGE_AFTER_BACK").toEqual(expected);
+  const labels = expected.map((p) => p.photo);
+  expect(history, "SAME_SELECTION_THROUGH_BACK").toEqual({
+    removed: labels,
+    mounted: labels,
+    changes: [],
+  });
+  return departure;
+}
 
 async function uploadElsewhere(page: Page, number: number) {
   const { fileId } = (await set(page))!;
@@ -1445,7 +1545,9 @@ async function uploadElsewhere(page: Page, number: number) {
   expect(remote.status()).toBe(201);
 }
 
-async function leaveAndReturn(page: Page, original?: string) {
+async function leaveAndReturn(scene: Scene, original?: string) {
+  const { page } = scene;
+  const start = scene.downloads.length;
   await page.evaluate(() => {
     sessionStorage.removeItem("departure");
     sessionStorage.removeItem("returned");
@@ -1483,6 +1585,12 @@ async function leaveAndReturn(page: Page, original?: string) {
     }),
     original,
   );
+  expect(departure, "SUSPENDED_ON_DEPARTURE").toMatchObject({
+    persisted: true,
+    urls: { now: 0 },
+    reviewImages: 0,
+  });
+  expect(scene.downloads.slice(start), "NO_DOWNLOAD_ON_DEPARTURE").toEqual([]);
   await page.goBack({ waitUntil: "commit" });
   await page.waitForFunction(() => sessionStorage.getItem("returned") !== null);
   expect(await page.evaluate(() => sessionStorage.getItem("returned"))).toBe("true");
@@ -1511,7 +1619,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const original = await last.locator("img").evaluate(decoded);
           expect(original).toStartWith("blob:");
           await keepDrawingHeld(thumbnail);
-          const departure = await leaveAndReturn(page, original);
+          const departure = await leaveAndReturn(scene, original);
           expect(departure, "REVOKE_ON_REAL_PAGEHIDE").toEqual({
             persisted: true,
             reviewImages: 0,
@@ -1587,7 +1695,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const third = await last.evaluate(decoded);
           expect(third).toStartWith("data:");
           expect(readBack(scene)).toEqual([]);
-          const departure = await leaveAndReturn(page, original);
+          const departure = await leaveAndReturn(scene, original);
           expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
           const restored = await preview.evaluate(decoded);
           expect(restored).toStartWith("blob:");
@@ -1659,8 +1767,6 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             });
           await stage.locator('img[alt="Photo 12"]').evaluate(decoded);
           await page.getByRole("radio", { name: "Photo 10", exact: true }).click();
-          const neighbours = ["Photo 9", "Photo 10", "Photo 11"];
-          expect(await stagePhotos(page)).toEqual(neighbours);
           expect(readBack(scene)).not.toContain(3);
           // First leave while drawing 13, then with the finished strip scrolled by hand.
           for (const url of [original, undefined]) {
@@ -1674,12 +1780,14 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             }
             const before = await shown();
             expect(before).toMatchObject({ numbers: upTo(13).slice(url ? 4 : 3), selected: "10" });
-            const start = scene.calls.length;
-            const departure = await leaveAndReturn(page, url);
-            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, reviewImages: 0 });
-            expect(await stagePhotos(page)).toEqual(neighbours);
+            const departure = await restoreReview(
+              scene,
+              10,
+              [9, 10, 11],
+              url ? { number: 13, url } : undefined,
+            );
+            const start = scene.downloads.length;
             const after = await shown();
-            expect(readBack(scene, start), "NO_OFFSCREEN_DOWNLOAD_ON_BACK").toEqual([]);
             expect(after).toEqual(before);
             if (url) {
               expect(departure.readable).toBe(false);
@@ -1689,7 +1797,9 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
               await page.evaluate(() => dispatchEvent(new Event("draw-thumbnail")));
               await page.waitForFunction(() => photosPage.thumbnails() === 12);
             }
+            expect(scene.downloads.slice(start), "NO_DOWNLOAD_AFTER_STAGE_DECODE").toEqual([]);
           }
+          expect(readBack(scene)).not.toContain(3);
           expect(scene.calls.filter((call) => call.endsWith("/finish"))).toEqual([]);
           expect(await cameras(page)).toEqual(["ended"]);
           expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
@@ -1735,8 +1845,8 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
         await page.mouse.up();
         const panned = await transform();
         expect(panned).not.toBe(zoom);
-        const start = scene.calls.length;
-        expect(await leaveAndReturn(page)).toMatchObject({ persisted: true, urls: { now: 0 } });
+        await restoreReview(scene, 3, [2, 3]);
+        const start = scene.downloads.length;
         await photo.evaluate(decoded);
         expect(await selected.getAttribute("aria-label")).toBe("Photo 3");
         expect(await transform(), "SAME_VIEW_ON_BACK").toBe(panned);
@@ -1744,7 +1854,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
         expect(await transform()).toBe(fit);
         await stage.dblclick();
         await page.locator(".bk-photo-stage[data-zoomed]").waitFor();
-        expect(readBack(scene, start)).toEqual([]);
+        expect(scene.downloads.slice(start), "NO_READ_BEFORE_SELECTION").toEqual([]);
         expect(await cameras(page)).toEqual(["ended"]);
         await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
         await page.getByRole("radio", { name: "Photo 3", exact: true }).click();
@@ -1788,24 +1898,35 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
           const selected = page.getByRole("radio", { checked: true });
           // Opening 3 mounts 2 and 3. Treating 3's temporary absence as deletion
           // would select 2 and fetch 1. Also return to an earlier selection.
+          let since = 0;
           for (const number of [3, 2]) {
-            if (number === 2)
+            if (number === 2) {
+              expect(scene.downloads.slice(since), "NO_READ_BEFORE_SELECTION").toEqual([]);
               await page.getByRole("radio", { name: "Photo 2", exact: true }).click();
-            const expected =
-              number === 3 ? ["Photo 2", "Photo 3"] : ["Photo 1", "Photo 2", "Photo 3"];
-            expect(await stagePhotos(page)).toEqual(expected);
+            }
             const original = await pending.evaluate(decoded);
-            if (number === 3) expect(readBack(scene)).toEqual([2]);
             expect(original).toStartWith("blob:");
-            const before = scene.calls.length;
-            const departure = await leaveAndReturn(page, original);
-            expect(departure).toMatchObject({ persisted: true, urls: { now: 0 }, readable: false });
-            expect(await stagePhotos(page)).toEqual(expected);
+            const next = number === 3 ? 2 : 1;
+            await stage.locator(`img[alt="Photo ${next}"]`).evaluate(decoded);
+            expect(scene.downloads.slice(since)).toEqual([
+              {
+                url: `${host.origin}/api/attachments/${(await set(page))!.fileId}/photos/${next}`,
+                destination: "image",
+              },
+            ]);
+            const departure = await restoreReview(
+              scene,
+              number,
+              number === 3 ? [2, 3] : [1, 2, 3],
+              { number: 3, url: original },
+            );
+            since = scene.downloads.length;
+            expect(departure.readable).toBe(false);
             expect(await selected.getAttribute("aria-label")).toBe(`Photo ${number}`);
             const restored = await pending.evaluate(decoded);
             expect(restored).toStartWith("blob:");
             expect(restored).not.toBe(original);
-            expect(readBack(scene, before), "NO_DOWNLOAD_ON_REVIEW_RETURN").toEqual([]);
+            expect(scene.downloads.slice(since), "NO_DOWNLOAD_AFTER_STAGE_DECODE").toEqual([]);
           }
           expect(await cameras(page)).toEqual(["ended"]);
           expect(await page.evaluate(() => photosPage.asked().length)).toBe(1);
@@ -1819,6 +1940,7 @@ describe.skipIf(!executablePath)("back-forward cache", () => {
             revocations: [1, 1, 1, 1, 1],
           });
           expect(stored(scene)).toEqual([1, 2, 3]);
+          expect(scene.downloads.slice(since)).toEqual([]);
           expect(readBack(scene)).toEqual([2, 1]);
         }, browser);
       } finally {
@@ -1938,31 +2060,32 @@ describe.skipIf(!executablePath)("the camera", () => {
       },
       { how, atAsk },
     );
-  test.each<[string, (page: Page) => Promise<unknown>]>([
-    ["Finish", (page) => finish(page).click()],
-    ["the X", (page) => screen(page).getByRole("button", { name: "Close" }).click()],
-    ["Escape", (page) => page.keyboard.press("Escape")],
-    ["another tab in front", (page) => hide(page, "tab")],
-    ["the page being put away", (page) => hide(page, "page")],
-    ["another page of the app", (page) => page.evaluate(() => photosPage.leaveChat())],
-    ["another chat", (page) => page.evaluate(() => photosPage.show(null))],
-    ["the end of the app", (page) => page.evaluate(() => photosPage.dispose())],
+  test.each<[string, (scene: Scene) => Promise<unknown>]>([
+    ["Finish", ({ page }) => finish(page).click()],
+    ["the X", ({ page }) => screen(page).getByRole("button", { name: "Close" }).click()],
+    ["Escape", ({ page }) => page.keyboard.press("Escape")],
+    ["another tab in front", ({ page }) => hide(page, "tab")],
+    ["the page being put away", ({ page }) => hide(page, "page")],
+    ["another page of the app", ({ page }) => page.evaluate(() => photosPage.leaveChat())],
+    ["another chat", ({ page }) => page.evaluate(() => photosPage.show(null))],
+    ["the end of the app", ({ page }) => page.evaluate(() => photosPage.dispose())],
     [
       "an ended sign-in",
-      (page) => {
+      ({ page, signOut }) => {
         // The next call of the app finds out, whichever that is.
-        current.signedOut = true;
+        signOut();
         return page.evaluate(() => photosPage.call());
       },
     ],
   ])(
     "is off after %s",
     async (_way, leave) => {
-      await withPhone(async ({ page }) => {
+      await withPhone(async (scene) => {
+        const { page } = scene;
         await openCamera(page);
         await take(page, 1);
         expect(await cameras(page)).toEqual(["live"]);
-        await leave(page);
+        await leave(scene);
         await page.waitForFunction(() => photosPage.cameras().every((state) => state === "ended"));
         expect(await cameras(page)).toEqual(["ended"]);
       });

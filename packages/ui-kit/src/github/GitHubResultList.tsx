@@ -225,6 +225,7 @@ export function GitHubResultList(p: GitHubResultListProps) {
                   label={`Show ${hidden} more · ${shown.length} of ${p.results.length} shown`}
                   tone="ghost"
                   size="md"
+                  reach
                   onClick={() => {
                     focusFrom.current = shown.length;
                     setAll(true);

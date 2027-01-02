@@ -20,6 +20,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { approvalSession, calendarCardCurrent } from "../../google/calendar-card.js";
+import { retainApprovalAnswer } from "../approval-answer.js";
 import { approvalRequestFrame, withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice } from "./context.js";
 import { createShellNetworkWindows, type ShellNetworkCardState } from "./shell-network.js";
@@ -294,6 +295,12 @@ export function createPermissions(
             );
           }
         }
+        // A host tool that needs the operator's own approval reads it here (#916).
+        if (response && !expired && decision.behavior === "allow")
+          retainApprovalAnswer(decision, {
+            principalId: response.principalId,
+            channel: response.channel,
+          });
         resolve(decision);
       };
       // A request raised after the turn's drain is expired the way the

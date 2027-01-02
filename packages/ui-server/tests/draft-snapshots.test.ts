@@ -359,6 +359,35 @@ test("a missing original leaves its id and the other snapshot records intact (#6
   expect(read()).toMatchObject({ fileIds: ids, files: [] });
 });
 
+test("a snapshot is read with the records of its own stored originals, and a save never names them (#3987)", () => {
+  const f = fixture();
+  const draftId = "draft-ithaca";
+  const store = (draft: string, name: string) =>
+    storeOriginal(f.dir, f.store, f.owner, draft, name, name);
+  const [oars, sails] = [store(draftId, "oars.txt"), store(draftId, "sails.txt")];
+  const ids = [sails!.fileId, oars!.fileId];
+  f.save(draftId, {
+    snapshots: [
+      { ...f.snapshot(1, "held", ids), files: [{ ...oars!, name: "wrong.txt" }] } as never,
+      f.snapshot(2, "held"),
+    ],
+  });
+  const read = () => draftSchema.parse(f.store.get(f.owner, draftId)).snapshots!;
+  expect(read()[0]).toMatchObject({ fileIds: ids, files: [sails, oars] });
+  expect(read()[1]!.files, "no files, no field").toBeUndefined();
+  // Another draft's original is never described here, whatever a stored list says.
+  const foreign = store("draft-troy", "horse.txt");
+  f.db
+    .query("UPDATE session_drafts SET outgoing_snapshots = replace(outgoing_snapshots, ?, ?)")
+    .run(oars!.fileId, foreign.fileId);
+  expect(read()[0]!.files, "SNAPSHOT_FOREIGN").toEqual([sails!]);
+  f.store.markMissing([sails!.fileId]);
+  expect(read()[0], "SNAPSHOT_MISSING").toMatchObject({
+    fileIds: [sails!.fileId, foreign.fileId],
+    files: [],
+  });
+});
+
 test("the single-slot field keeps working beside the list", () => {
   const f = fixture();
   f.save("draft-ithaca", { snapshots: [f.snapshot(1, "held")] });

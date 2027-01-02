@@ -1,5 +1,7 @@
 /** What the extractor parent and child exchange (#3154, #5702). Internal; never on the wire. */
 
+import type { SvgRasterRefusal } from "./svg-raster.js";
+
 /** A PDF read by page range; `format` is absent on requests made before the DOCX reader. */
 export interface PdfExtractRequest {
   format?: "pdf";
@@ -21,7 +23,22 @@ export interface DocxExtractRequest {
   maxBytes: number;
 }
 
-export type ExtractRequest = PdfExtractRequest | DocxExtractRequest;
+/** An SVG drawn as one PNG for the model and the page (#3986). */
+interface SvgExtractRequest {
+  format: "svg";
+}
+
+/** The most bytes of PNG a drawn SVG may have. 1568 pixels a side of plain colour stay far under it. */
+export const SVG_PREVIEW_MAX_BYTES = 8_000_000;
+
+/** What a reader asks for text with. */
+export type TextExtractRequest = PdfExtractRequest | DocxExtractRequest;
+export type ExtractRequest = TextExtractRequest | SvgExtractRequest;
+
+/** What an SVG request answers besides the failures every request shares. */
+export type SvgExtractResponse =
+  /** `png` is base64. */
+  { outcome: "image"; png: string } | { outcome: "not_drawn"; reason: SvgRasterRefusal };
 
 export type ExtractResponse =
   | {

@@ -278,7 +278,7 @@ export function ConversationTaskContext({
         <Button
           label={result ? "View request" : "View result"}
           tone="ghost"
-          block={false}
+          center
           reach
           onClick={() => onReveal(linked)}
         />

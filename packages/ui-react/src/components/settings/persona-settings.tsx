@@ -617,7 +617,7 @@ function PersonaList(p: {
               icon="retry"
               tone="ghost"
               size="sm"
-              block={false}
+              center
               reach
               onClick={p.onReload}
             />

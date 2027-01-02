@@ -1,6 +1,10 @@
 /** Host-owned append snapshots and exact user-message ownership. Never mounted into a worker. */
 import type { CalendarRoster } from "../tool-contracts/google.js";
-import { DEPLOYMENT_CAPABILITIES, type DeploymentCapability } from "./deployment-capabilities.js";
+import {
+  DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
+  type DeploymentCapability,
+} from "./deployment-capabilities.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -104,6 +108,8 @@ interface Snapshot {
   calendarWrites?: true;
   calendarInvitations?: true;
   calendarFreeBusyGuidance?: true;
+  /** The session opened with the trash description that says the policy decides (#6003). */
+  gmailTrashByPolicy?: true;
   /** The session opened with the secret capture card (#5703); one retained before it never gains it. */
   secretTools?: true;
   /**
@@ -138,6 +144,7 @@ const OWN_KEYS = new Set([
   "calendarWrites",
   "calendarInvitations",
   "calendarFreeBusyGuidance",
+  "gmailTrashByPolicy",
   "secretTools",
   "capabilities",
 ]);
@@ -245,7 +252,8 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       if (state.calendarTools !== true) return false;
       if (state.calendarWrites !== true) return "reads";
       if (state.calendarInvitations !== true) return "no-guests";
-      return state.calendarFreeBusyGuidance === true ? true : "invitations";
+      if (state.calendarFreeBusyGuidance !== true) return "invitations";
+      return state.gmailTrashByPolicy === true ? true : "trash-asks";
     },
     // Like the Calendar roster, kept beside the first append (#5703): a session
     // retained before the secret capture card keeps its roster and brief.
@@ -254,12 +262,13 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     },
     // Like the Calendar roster, kept beside the first append (#6503): which
     // per-deployment capabilities' tools and briefs the session carries. One
-    // retained before the choice existed carries every one, as it did then.
+    // retained before the choice existed carries the four of that time, and
+    // never one added since.
     capabilities(): readonly DeploymentCapability[] {
       const kept = read().capabilities;
       return Array.isArray(kept)
         ? DEPLOYMENT_CAPABILITIES.filter((capability) => kept.includes(capability))
-        : DEPLOYMENT_CAPABILITIES;
+        : UNNAMED_DEPLOYMENT_CAPABILITIES;
     },
     retainAppend(
       candidate: string,
@@ -280,6 +289,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
           state.calendarWrites = true;
           state.calendarInvitations = true;
           state.calendarFreeBusyGuidance = true;
+          state.gmailTrashByPolicy = true;
         }
         if (secretTools) state.secretTools = true;
         state.delivered = { ...initialFacts };

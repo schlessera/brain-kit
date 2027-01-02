@@ -66,7 +66,7 @@ const INTERSTITIAL = fixture("interstitial.html");
  *
  * `get` is what reaches robots.txt over the network before it has looked at
  * the URL, so it throws rather than being stubbed — the same seal, and the
- * same wording, as `board-fixtures.test.ts` and `jsonld-mapper.test.ts`.
+ * same wording, as `board-fixtures.test.ts`.
  */
 class StubClient extends ScrapeClient {
   readonly requests: string[] = [];
@@ -486,19 +486,30 @@ describe("a board that says it has no postings is believed", () => {
     expect(result.status).toBe("unparseable");
   });
 
-  test("weworkremotely: a full feed whose item tags grew an attribute is drift", async () => {
-    // `parseRssItems` matches `<item>` by bare tag, so this feed reads as no
-    // items at all — and it has a channel, so an empty check that stopped at
-    // the channel would call two live postings an empty board. It is the same
-    // defect #33 found in remotely.de's JSON-LD, one document type over.
+  test("weworkremotely: a feed whose item tags carry an attribute yields its postings (#2497)", async () => {
     const body = fixture("weworkremotely-attributed-items.rss");
     expect(body).toContain("<item xml:base=");
     expect(body).not.toContain("<item>");
 
     const result = await serve("weworkremotely", body);
 
+    expect(result.items.map((job) => [job.company, job.title])).toEqual([
+      ["Example Corp", "Staff Platform Engineer"],
+      ["Example Labs", "Backend Engineer"],
+    ]);
+    expect(result.status).toBe("ok");
+    expect(result.errors).toEqual([]);
+  });
+
+  test("weworkremotely: a feed with items and no usable posting is drift", async () => {
+    // It has a channel, so an empty check that stopped at the channel would
+    // call two live postings an empty board.
+    const body = fixture("weworkremotely-attributed-items.rss").replaceAll("title>", "headline>");
+    const result = await serve("weworkremotely", body);
+
     expect(result.items).toEqual([]);
     expect(result.status).toBe("unparseable");
+    expect(result.errors.join("\n")).toContain("2 posting(s) carried no title");
     expect(result.errors.join("\n")).toContain("parsed 0 jobs");
   });
 

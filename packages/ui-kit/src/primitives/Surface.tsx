@@ -1,5 +1,6 @@
-import type { CSSProperties, KeyboardEvent, ReactNode } from "react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactNode } from "react";
 
+import { fromNestedControl } from "../internal/nested-control.js";
 import { Icon, type IconName } from "./Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { Emphasis, Tone } from "../types.js";
@@ -160,8 +161,14 @@ export function Surface(p: SurfaceProps) {
 
   const act = Boolean(p.onClick);
 
+  function onClick(event: MouseEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || fromNestedControl(event)) return;
+    p.onClick?.();
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.defaultPrevented || fromNestedControl(event)) return;
     event.preventDefault();
     p.onClick?.();
   }
@@ -172,7 +179,7 @@ export function Surface(p: SurfaceProps) {
       className={act ? "bk-row" : undefined}
       role={act ? "button" : undefined}
       tabIndex={act ? 0 : undefined}
-      onClick={p.onClick}
+      onClick={act ? onClick : undefined}
       onKeyDown={act ? onKeyDown : undefined}
     >
       {p.label ? (

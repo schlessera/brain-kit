@@ -27,7 +27,7 @@ import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 
 import { applicationGrantNames } from "./application-tool-names.js";
 import { createHistory } from "./history.js";
-import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
+import type { BackendLogFn, ClaudeBackendOptions, TurnClocks } from "./options.js";
 import { resolveClaudeProfiles } from "./options.js";
 import {
   createSessionRetirement,
@@ -54,6 +54,14 @@ export type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
  * routes permission / ask-user / location round-trips through the host bridge.
  */
 export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend {
+  return createClaudeBackendWithTimers(options, {});
+}
+
+/** Internal construction for tests that own a turn timer. Neither package entry exports it. */
+export function createClaudeBackendWithTimers(
+  options: ClaudeBackendOptions,
+  timers: TurnClocks,
+): AgentBackend {
   options = {
     ...options,
     ...(options.exec !== undefined ? { exec: { ...options.exec } } : {}),
@@ -96,18 +104,20 @@ export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend
     directory: () => retiredDirectory(options.brainPath),
     validSessionId: isSessionId,
   });
-  const history = createHistory({
-    brainPath: options.brainPath,
-    retirement,
-    listSessionsFn: options.listSessionsFn ?? sdkListSessions,
-    getSessionMessagesFn: options.getSessionMessagesFn ?? sdkGetSessionMessages,
-  });
   const log: BackendLogFn =
     options.log ??
     ((level, message, attrs) =>
       console[level === "debug" ? "log" : level](`[claude-backend] ${message}`, attrs ?? ""));
+  const history = createHistory({
+    brainPath: options.brainPath,
+    retirement,
+    log,
+    listSessionsFn: options.listSessionsFn ?? sdkListSessions,
+    getSessionMessagesFn: options.getSessionMessagesFn ?? sdkGetSessionMessages,
+  });
   const writeLock = options.writeLock ?? createKeyedLock();
   const { startTurn, followUp, forget } = createClaudeTurnRunner({
+    timers,
     retirement,
     backend: options,
     resolveProfiles,

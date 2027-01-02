@@ -252,9 +252,8 @@ export function useTurnRevert(
             disabled={posting || pending(receipt)}
             onClick={() => {
               reviewTrigger.current =
-                controlsRef.current?.querySelector<HTMLElement>(
-                  "[data-revert-review] [role=button]",
-                ) ?? null;
+                controlsRef.current?.querySelector<HTMLElement>("[data-revert-review] button") ??
+                null;
               setReview(plan);
             }}
           />
@@ -296,9 +295,8 @@ export function useTurnRevert(
                 reach
                 onClick={() => {
                   reviewTrigger.current =
-                    controlsRef.current?.querySelector<HTMLElement>(
-                      "[data-revert-undo] [role=button]",
-                    ) ?? null;
+                    controlsRef.current?.querySelector<HTMLElement>("[data-revert-undo] button") ??
+                    null;
                   const ownKey = key;
                   root.api
                     .turnRevertPlan(sessionId!, receipt.journalTurnId)
@@ -333,6 +331,7 @@ export function useTurnRevert(
       initialFocus={heading}
       returnFocus={() =>
         reviewTrigger.current?.isConnected &&
+        !reviewTrigger.current.matches(":disabled") &&
         reviewTrigger.current.getAttribute("aria-disabled") !== "true"
           ? reviewTrigger.current
           : (controlsRef.current

@@ -519,6 +519,7 @@ describe("AskUserCard · grouped exchange", () => {
     );
     fireEvent.click(view.getByText("Alpha"));
     const primary = view.getByRole("button", { name: "Go to unanswered" });
+    expect(primary.hasAttribute("disabled")).toBe(false);
     expect(primary.hasAttribute("aria-disabled")).toBe(false);
     fireEvent.click(primary);
     expect(submitted).toEqual([]);

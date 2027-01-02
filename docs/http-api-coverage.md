@@ -63,6 +63,7 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/activity/stats` | `mounted supported handler: GET /api/activity/stats` | R |
 | `GET /api/activity/turn-timings/summary` | `mounted supported handler: GET /api/activity/turn-timings/summary` | R |
 | `GET /api/attachments/:fileId` | `mounted supported handler: GET /api/attachments/:fileId` | X |
+| `GET /api/attachments/:fileId/preview` | `mounted supported handler: GET /api/attachments/:fileId/preview` | X |
 | `GET /api/attachments/:setId/photos` | `mounted supported handler: GET /api/attachments/:setId/photos` | X |
 | `GET /api/attachments/:setId/photos/:number` | `mounted supported handler: GET /api/attachments/:setId/photos/:number` | X |
 | `PUT /api/attachments/:setId/photos/:number` | `mounted supported handler: PUT /api/attachments/:setId/photos/:number` | X |

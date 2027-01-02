@@ -1,6 +1,6 @@
 import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { DecorativeButtonVisual } from "../internal/button-visual.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Callout } from "../primitives/Callout.js";
 import { Icon } from "../primitives/Icon.js";
@@ -92,7 +92,7 @@ export interface GoogleApprovalListProps {
 
 const HEADING_TEXT = "Remembered Gmail approvals";
 const EXPLAINER_TEXT =
-  "These run without asking while a chat is normal. In a restricted chat every change asks again. Sending, trashing and deleting always ask. Revoke one to be asked again.";
+  "These run without asking while a chat is normal. In a restricted chat every change asks again. Sending, trashing and deleting are never remembered. Revoke one to be asked again.";
 const EMPTY_TEXT =
   "None yet. Every Gmail change asks first. Choose “Allow always” on a card to remember one.";
 const UNAVAILABLE_TEXT =
@@ -289,7 +289,12 @@ function ApprovalRow(p: ApprovalRowProps) {
         since {p.since.full}
       </span>
       <span className="bk-google-row-action">
-        <Button label={p.busy ? RUNNING : "Revoke"} tone="ghost" size="sm" block={false} />
+        <DecorativeButtonVisual
+          label={p.busy ? RUNNING : "Revoke"}
+          tone="ghost"
+          size="sm"
+          block={false}
+        />
       </span>
     </div>
   );

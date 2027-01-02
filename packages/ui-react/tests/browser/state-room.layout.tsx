@@ -184,12 +184,12 @@ for (const width of [320, 1280])
     expect(document.activeElement).toBe(composer);
     expect(notice()!.scrollWidth).toBeLessThanOrEqual(notice()!.clientWidth + 1);
     expect(
-      [...notice()!.querySelectorAll<HTMLElement>('[role="button"]')].map(
+      [...notice()!.querySelectorAll<HTMLElement>('button, [role="button"]')].map(
         (target) => target.textContent,
       ),
       "STATE_ROOM_NOTICE_ACTIONS",
     ).toEqual(["Continue in a new conversation", "Not now"]);
-    for (const target of notice()!.querySelectorAll<HTMLElement>('[role="button"]')) {
+    for (const target of notice()!.querySelectorAll<HTMLElement>('button, [role="button"]')) {
       const box = target.getBoundingClientRect();
       expect(touchFloor(target), "notice action meets the touch floor (#3252)").toBe("met");
       expect(box.right).toBeLessThanOrEqual(width + 1);
@@ -262,7 +262,7 @@ test("historical and offline numbers stay aged; unavailable continuation cannot 
   const entry = page
     .getByRole("button", { name: "Continue in a new conversation", exact: true })
     .element() as HTMLElement;
-  expect(entry.getAttribute("aria-disabled")).toBe("true");
+  expect(entry.hasAttribute("disabled")).toBe(true);
   entry.click();
   expect(socket.frames("handoff_prepare")).toEqual([]);
   expect(ui.stores.handoff.getState().sheet).toBeNull();
@@ -477,12 +477,12 @@ test("reflow at the 640 CSS pixels of a 1280px desktop at 200% zoom", async () =
   await expect.poll(notice).not.toBeNull();
   expect(notice()!.scrollWidth).toBeLessThanOrEqual(notice()!.clientWidth + 1);
   expect(
-    [...notice()!.querySelectorAll<HTMLElement>('[role="button"]')].map(
+    [...notice()!.querySelectorAll<HTMLElement>('button, [role="button"]')].map(
       (target) => target.textContent,
     ),
     "STATE_ROOM_REFLOW_ACTIONS",
   ).toEqual(["Continue in a new conversation", "Not now"]);
-  for (const target of notice()!.querySelectorAll<HTMLElement>('[role="button"]')) {
+  for (const target of notice()!.querySelectorAll<HTMLElement>('button, [role="button"]')) {
     expect(touchFloor(target), "notice action meets the touch floor (#3252)").toBe("met");
     expect(target.getBoundingClientRect().right).toBeLessThanOrEqual(641);
     expect(target.getBoundingClientRect().bottom).toBeLessThanOrEqual(401);

@@ -65,6 +65,10 @@ import { createInboxStore } from "../src/inbox/store";
 import { createInboxIntake } from "../src/inbox/intake";
 import { createInboxResolver } from "../src/inbox/resolve";
 import { createInboxBridgeTools } from "../src/inbox/bridge-tools";
+import { createScheduleService } from "../src/schedules/service";
+import { createScheduleTools } from "../src/schedules/tools";
+import { cronDefinition, POLICY } from "./helpers/schedule-fixture";
+import { SCHEDULE_TOOL_CALLERS } from "./helpers/schedule-tool-callers";
 
 const IDENTITY =
   "---\ntype: note\ntitle: Odysseus identity\n---\nOdysseus keeps the name Nobody for the Cyclops.\n";
@@ -162,6 +166,8 @@ async function maskedTurn(
       db: ReturnType<typeof createUiDb>,
     ) => Partial<ConstructorParameters<typeof WsHost>[0]> | void;
     host?: Partial<ConstructorParameters<typeof WsHost>[0]>;
+    /** Host state the app sets after it built the host. */
+    wire?: (host: WsHost, db: ReturnType<typeof createUiDb>, brain: string) => void;
     check?: (brain: string) => void;
   } = {},
 ) {
@@ -267,9 +273,25 @@ async function maskedTurn(
       planAdd: async (_root, input, read) => plan(input, read),
     },
   });
+  options.wire?.(host, db, brain);
   const ws = {
     send(data: string) {
       const frame = JSON.parse(data);
+      // The operator declines every card, so a call that raises one still settles.
+      if (frame.type === "tool_approval_request")
+        queueMicrotask(() =>
+          handleClientMessage(
+            host,
+            ws,
+            {
+              type: "tool_denial",
+              toolUseId: frame.toolUseId,
+              turnId: frame.turnId,
+              message: "Not this voyage.",
+            },
+            { principal, authorization, protocolRev: 3 },
+          ),
+        );
       if (frame.type === "mask_request")
         void handleClientMessage(
           host,
@@ -915,6 +937,9 @@ for (const kind of ["claude", "pi"] as const)
           expect(call.message, `RECORD_READ_NAMED_REFUSAL ${call.tool}`).toStartWith(
             `provider_masked: ${name(call.tool.split(" ")[0]!)} is unavailable to this turn`,
           );
+          expect(call.message, `RECORD_READ_NAMES_THE_APP ${call.tool}`).toEndWith(
+            "The user can still read it in the app.",
+          );
         }
         for (const result of direct) {
           expect(result, "DIRECT_BRIDGE_CALL_REFUSED").toBeInstanceOf(Error);
@@ -945,5 +970,123 @@ for (const kind of ["claude", "pi"] as const)
           "UNMASKED_DIRECT_CALLS_READ",
         ).toEqual([true, true, true]);
       }
+    }, 60_000);
+  }
+
+/**
+ * The schedule store is host record text too (#916): a task keeps the prompt an
+ * earlier chat wrote and the last run's result. Every schedule tool answers
+ * with stored tasks: a list, a create retry and a cancel, so all three refuse
+ * as the other record tools do.
+ */
+const SCHEDULED = { ...cronDefinition(), prompt: `Check the raft. ${RETAINED}` };
+for (const kind of ["claude", "pi"] as const)
+  for (const masked of [true, false]) {
+    test(`${kind} ${masked ? "masked" : "unmasked"} turn: every schedule tool ${masked ? "refuses before the stored tasks are reached" : "answers with the stored tasks"}`, async () => {
+      let db!: ReturnType<typeof createUiDb>;
+      let service!: ReturnType<typeof createScheduleService>;
+      let reached = 0;
+      const seen: { call: string; isError: boolean; body: any }[] = [];
+      const ledger = () =>
+        [
+          "schedule_proposals",
+          "schedule_approvals",
+          "schedule_tasks",
+          "schedule_cancel_receipts",
+        ].map((table) => db.query(`SELECT * FROM ${table}`).all());
+      let before: unknown, after: unknown;
+      await maskedTurn(
+        kind,
+        async (bridge) => {
+          try {
+            expect(typeof bridge.schedules, "SCHEDULE_TOOLS_STAY_REGISTERED").toBe("function");
+            // The turn's own principal made both tasks in an earlier chat.
+            const owner = resolvePrincipal(
+              db,
+              (
+                db.query("SELECT id FROM principals WHERE label = 'Odysseus'").get() as {
+                  id: string;
+                }
+              ).id,
+            )!;
+            const store = async (key: string) => {
+              const { proposal } = await service.propose(owner, { key, definition: SCHEDULED });
+              const { fingerprint } = proposal;
+              await service.approve(owner, proposal.id, { fingerprint, decision: "approve" });
+              return (await service.publish(owner, { proposalId: proposal.id })).task.id;
+            };
+            const live = await store("ithaca-live");
+            const ended = await store("ithaca-ended");
+            await service.cancel(owner, ended, { key: "cancel-ended" });
+            db.query(
+              `INSERT INTO schedule_occurrences (id, task_id, due_at, expires_at, state, max_operations,
+                 result_state, result_text, created_at, updated_at)
+               VALUES ('occ_ithaca', ?, 1000, 86401000, 'completed', 3, 'available', ?, 1000, 1000)`,
+            ).run(live, `The last run read: ${RETAINED}`);
+            before = ledger();
+            reached = 0;
+            const calls: [string, string, Record<string, unknown>][] = [
+              ["list", "list_scheduled_tasks", {}],
+              ["list one", "list_scheduled_tasks", { id: live }],
+              ["create retry", "schedule_task", { key: "ithaca-live", definition: SCHEDULED }],
+              ["cancel retry", "cancel_scheduled_task", { id: ended, key: "cancel-ended" }],
+              // Unmasked, these two would ask on a card.
+              ...(masked
+                ? ([
+                    ["new task", "schedule_task", { key: "new", definition: cronDefinition() }],
+                    ["cancel", "cancel_scheduled_task", { id: live, key: "cancel-live" }],
+                  ] as [string, string, Record<string, unknown>][])
+                : []),
+            ];
+            for (const [call, tool, input] of calls)
+              seen.push({ call, ...(await SCHEDULE_TOOL_CALLERS[kind](bridge, tool, input)) });
+            // A worker may call the bridge executor without the tool layer.
+            const direct = await bridge.schedules!({ tool: "list_scheduled_tasks", input: {} });
+            seen.push({ call: "direct list", isError: !direct.ok, body: direct });
+            after = ledger();
+          } finally {
+            await service.close();
+          }
+        },
+        {
+          folders: masked ? ["me"] : [],
+          wire: (host, opened, brain) => {
+            db = opened;
+            service = createScheduleService(db, {
+              brainRoot: brain,
+              executionPolicy: () => POLICY,
+              gitIgnored: () => false,
+            });
+            const tools = createScheduleTools(db, service);
+            host.scheduleTools = {
+              call: (...args) => {
+                reached++;
+                return tools.call(...args);
+              },
+            };
+          },
+        },
+      );
+      const leaked = seen
+        .filter((answer) => JSON.stringify(answer.body).includes("RETAINED_2698"))
+        .map((answer) => answer.call);
+      if (!masked) {
+        // The paired control: without masks every call returns the stored text.
+        expect(leaked, "UNMASKED_TURN_READS_STORED_TASKS").toEqual(seen.map(({ call }) => call));
+        expect(seen.filter((answer) => answer.isError)).toEqual([]);
+        return;
+      }
+      expect(leaked, "MASKED_TURN_GETS_NO_STORED_TASK").toEqual([]);
+      for (const { call, isError, body } of seen) {
+        expect(isError, call).toBe(true);
+        expect(body.error, `SCHEDULE_NAMED_REFUSAL ${call}`).toMatchObject({
+          code: "provider_masked",
+          message: expect.stringMatching(
+            /^provider_masked: \S+ is unavailable to this turn[^]*`me\/`[^]*with `brain schedule list`\.$/,
+          ),
+        });
+      }
+      expect(reached, "MASKED_CALL_STOPS_BEFORE_THE_STORE").toBe(0);
+      expect(after, "MASKED_CALL_CHANGES_NOTHING").toEqual(before);
     }, 60_000);
   }

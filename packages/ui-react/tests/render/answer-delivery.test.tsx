@@ -103,7 +103,7 @@ const SETTLED = new Date(2026, 6, 12, 9, 42).getTime();
 
 /** The §3 table, as rendered text. */
 const EXPECTED: Record<
-  Exclude<DeliveryState, "saving">,
+  Exclude<DeliveryState, "saving" | "tooLong">,
   { tag: string; body: string; actions: string[]; meta?: string; patch?: Partial<AnswerDelivery> }
 > = {
   queued: {
@@ -149,6 +149,12 @@ const EXPECTED: Record<
     actions: ["Reload app"],
     meta: "answers need receipt support",
   },
+  // The live count and removal on edit for tooLong require a real draft (#1051).
+  invalid: {
+    tag: "CAN'T SEND · INVALID ANSWER",
+    body: "The answer doesn't match the host's requirements, so nothing was sent.",
+    actions: [],
+  },
   full: {
     tag: "CAN'T SAVE MORE ANSWERS",
     body: "16 answers are already waiting to send. This one stays here, unsent.",
@@ -167,7 +173,15 @@ const EXPECTED: Record<
     actions: ["Copy answer"],
   },
 };
-const ANNOUNCED = new Set(["queued", "awaiting", "answered", "closed", "update", "full"]);
+const ANNOUNCED = new Set([
+  "queued",
+  "awaiting",
+  "answered",
+  "closed",
+  "update",
+  "full",
+  "invalid",
+]);
 const ALL_ACTIONS = [
   "Cancel sending",
   "Copy answer",
@@ -226,7 +240,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
         expect(status.querySelector("h4")!.getAttribute("tabindex")).toBe("-1");
         expect(status.textContent).toContain(expected.body);
         if (expected.meta) expect(status.textContent).toContain(expected.meta);
-        const buttons = [...status.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+        const buttons = [...status.querySelectorAll('button, [role="button"]')].map(
+          (b) => b.textContent,
+        );
         expect(buttons.filter((b) => ALL_ACTIONS.includes(b ?? ""))).toEqual(expected.actions);
         const live = status.querySelector('[aria-live="polite"]')!.textContent;
         expect(live).toBe(ANNOUNCED.has(state) ? `${expected.tag}. ${expected.body}` : "");
@@ -235,7 +251,7 @@ for (const kind of Object.keys(CASES) as Kind[]) {
             "Sends a new chat message; it doesn't answer this question.",
           );
         }
-        if (state === "full" || state === "notSaved") {
+        if (state === "full" || state === "notSaved" || state === "invalid") {
           // Nothing was admitted: the card is still the editable question,
           // holding whatever the user entered (the browser test proves the
           // draft survives); it does not turn into a read-only record.
@@ -270,7 +286,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
         });
         const status = view.container.querySelector("[data-answer-delivery]");
         expect(status).not.toBeNull();
-        const buttons = [...status!.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+        const buttons = [...status!.querySelectorAll('button, [role="button"]')].map(
+          (b) => b.textContent,
+        );
         expect(buttons).not.toContain("Edit");
       }
     });
@@ -286,7 +304,9 @@ for (const kind of Object.keys(CASES) as Kind[]) {
       });
       const status = view.container.querySelector("[data-answer-delivery]");
       expect(status).not.toBeNull();
-      const buttons = [...status!.querySelectorAll('[role="button"]')].map((b) => b.textContent);
+      const buttons = [...status!.querySelectorAll('button, [role="button"]')].map(
+        (b) => b.textContent,
+      );
       expect(buttons).not.toContain("Edit");
     });
 
@@ -302,7 +322,7 @@ for (const kind of Object.keys(CASES) as Kind[]) {
       });
       const status = view.container.querySelector('[data-answer-delivery="queued"]')!;
       expect(status.querySelector("h4")!.textContent).toBe(EXPECTED.queued.tag);
-      expect(status.querySelectorAll('[role="button"]')).toHaveLength(0);
+      expect(status.querySelectorAll('button, [role="button"]')).toHaveLength(0);
     });
   });
 }

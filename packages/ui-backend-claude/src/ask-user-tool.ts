@@ -8,6 +8,7 @@ import { registerApifyTools } from "./apify-tools.js";
 import { registerGithubTools } from "./github-tools.js";
 import { registerGoogleTools } from "./google-tools.js";
 import { registerReadAttachmentTool } from "./read-attachment-tool.js";
+import { registerScheduleTools } from "./schedule-tools.js";
 import { registerSecretTool } from "./secret-tool.js";
 import { registerBrainApplicationTools } from "./brain-application-tools.js";
 import type { AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -28,7 +29,11 @@ import {
   type DeploymentCapability,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
-import { BRIDGE_TOOL_POSTURE, handleAskUser } from "@schlessera/brain-ui-sdk/server";
+import {
+  BRIDGE_TOOL_POSTURE,
+  handleAskUser,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
+} from "@schlessera/brain-ui-sdk/server";
 import { createLocationTool, type LocationHandler } from "./location-tool.js";
 import { createActivityQueryTool, type ActivityQueryHandler } from "./activity-tool.js";
 import { createMaskTool, type MaskHandler } from "./mask-tool.js";
@@ -139,7 +144,8 @@ export function createBrainUiMcpServer(handlers: {
   compactSchemas?: boolean;
   /**
    * The per-deployment capabilities the session retained (#6503): the others'
-   * tools are not registered, handler or not. Omitted, every one is.
+   * tools are not registered, handler or not. Omitted, the four in
+   * `UNNAMED_DEPLOYMENT_CAPABILITIES` are.
    */
   capabilities?: readonly DeploymentCapability[];
   proposePolicyChange?: BackendBridge["proposePolicyChange"];
@@ -162,6 +168,8 @@ export function createBrainUiMcpServer(handlers: {
   attachments?: Pick<BackendBridge, "readAttachment">;
   /** The secret capture card (#5703); interactive sessions opened with it only. */
   secret?: Pick<BackendBridge, "requestSecret">;
+  /** The schedule tools (#916); interactive sessions opened with them only. */
+  schedules?: Pick<BackendBridge, "schedules">;
   application?: Pick<BackendBridge, "applyBrain" | "readBrainBase" | "applyImageMask">;
   askUser?: AskUserHandler;
   askUserList?: AskUserListHandler;
@@ -182,7 +190,7 @@ export function createBrainUiMcpServer(handlers: {
   // permission hook additionally refuses before SDK/settings auto-allow paths.
   // A capability the session did not retain is no member of its roster (#6503).
   const kept = (capability: DeploymentCapability) =>
-    !handlers.capabilities || handlers.capabilities.includes(capability);
+    (handlers.capabilities ?? UNNAMED_DEPLOYMENT_CAPABILITIES).includes(capability);
   if (handlers.stableRoster) {
     const unavailable = async () => {
       throw new Error("This tool has no available host handler in this turn.");
@@ -205,6 +213,7 @@ export function createBrainUiMcpServer(handlers: {
       apify: handlers.apify ?? {},
       github: handlers.github ?? {},
       google: handlers.google ?? {},
+      schedules: handlers.schedules ?? {},
       attachments: handlers.attachments ?? {},
       ...(handlers.secret ? { secret: handlers.secret } : {}),
     };
@@ -298,6 +307,8 @@ export function createBrainUiMcpServer(handlers: {
       observe,
     );
   if (handlers.secret) registerSecretTool(server.instance, handlers.secret, observe);
+  if (handlers.schedules && kept("schedules"))
+    registerScheduleTools(server.instance, handlers.schedules, observe);
   if (rosterComplete) {
     try {
       handlers.observeTools?.(roster);

@@ -275,6 +275,31 @@ describe("a missed scheduled job's inbox item", () => {
     expect(pushes).toHaveLength(1);
   });
 
+  test("missed items the current check does not confirm never shorten the list (#6883)", async () => {
+    const { db, notifier, tick } = setup();
+    emitted(
+      db,
+      [
+        ["argos-watch", "0 2 * * *"],
+        ["sync", "0 3 * * *"],
+      ],
+      at(1, 0),
+    );
+    await tick(at(3, 4));
+    const older = db.query(
+      `INSERT INTO notification_intents (run_id, kind, tag, title, body, created_at, updated_at)
+       VALUES (?1, 'completion', ?1, 'Voyage', 'Done.', ?2, ?2)`,
+    );
+    older.run("missed", at(1, 1)); // Tags either side of the missed jobs' own.
+    older.run("missed;", at(1, 2));
+    // The emit record is gone, so neither missed item is confirmed.
+    emitted(db, [], at(3, 5));
+    expect(
+      notifier.inbox(2).map((intent) => intent.tag),
+      "HIDDEN_ITEMS_LEAVE_ROOM",
+    ).toEqual(["missed;", "missed"]);
+  });
+
   test("a job whose own history cannot be read never hides another job's item", async () => {
     const { db, notifier, tick } = setup();
     emitted(

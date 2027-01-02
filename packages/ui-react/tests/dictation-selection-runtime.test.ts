@@ -9,7 +9,7 @@ import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 // 320px and 1280px. Nothing leaves loopback.
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { statSync } from "node:fs";
+import { chromePath } from "../../../tests/helpers/chrome-path";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -29,20 +29,7 @@ import { createPrincipal } from "../../ui-server/src/db/principals.js";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.ts";
 import { seedServingDb } from "../../ui-server/tests/helpers/serving-seed.js";
 
-const executablePath = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  process.env.BRAIN_UI_CHROME_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-].find((path) => path && statSync(path, { throwIfNoEntry: false })?.isFile());
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Dictation selection runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING dictation selection runtime proof: no Chrome; Settings › Voice and take binding are unverified locally.",
-  );
+const executablePath = chromePath("dictation-selection-runtime.test.ts");
 
 const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "dictation-selection-runtime-secret-0123456789";

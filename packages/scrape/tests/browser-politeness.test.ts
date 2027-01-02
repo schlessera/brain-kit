@@ -1,3 +1,4 @@
+import { CHROME_PATHS } from "../../../tests/helpers/chrome-path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import puppeteer, { type Browser, type Page, type HTTPRequest, type Target } from "puppeteer-core";
@@ -12,14 +13,7 @@ import { NonPublicAddressError } from "../src/politeness/address.js";
 import { DEFAULT_USER_AGENT } from "../src/config/env.js";
 import { runAdapters } from "../src/adapter/runner.js";
 
-const executablePath =
-  process.env.PUPPETEER_EXECUTABLE_PATH ??
-  [
-    "/usr/bin/google-chrome-stable",
-    "/usr/bin/google-chrome",
-    "/usr/bin/chromium",
-    "/usr/bin/chromium-browser",
-  ].find(existsSync);
+const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH ?? CHROME_PATHS.find(existsSync);
 if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1") {
   throw new Error("Browser politeness tests require real Chrome");
 }

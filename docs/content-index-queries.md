@@ -6,7 +6,7 @@ and `default` conditions resolve the same build's declarations and JavaScript.
 The entry does not initialize config, modules, providers, vectors, agents or the
 CLI. It is a concrete core implementation, with no SQL/handle/provider escape.
 See the [integration contract](integration-contract/package-api.md#content-index-query-api)
-and [boundary decision](decisions/index-query-api.md).
+and [SQL retirement decision](decisions/index-sql-retirement.md).
 
 ```ts
 import { readGraphNeighborhood } from "@schlessera/brain/queries";
@@ -256,10 +256,11 @@ separate snapshots, which the stale-cursor warning reports.
 
 ## Compatibility, snapshots and failures
 
-Core accepts base layouts 3 through its current written schema (15), checking
-metadata and every table/column needed for the requested feature inside its
-read transaction. A pre-8 index may provide raw graph meta/neighborhood and link
-walks; derived graph modes require layout 8 or later. Claimed graph layouts must
+Core checks indexes from version 3 through the writer version reported by
+[`SCHEMA_VERSION`](integration-contract/frontmatter.md#braindb-direct-sql-reads).
+It verifies the structures needed by each feature inside its read transaction.
+A pre-8 index may provide raw graph meta, neighborhood and link walks.
+Derived graph modes require layout 8 or later. Claimed graph layouts must
 actually contain all graph projections, including layout/root/community columns.
 Other features need only their own metadata/document/link/tag projections. A
 version number cannot authorize an absent required structure. No compatibility
@@ -285,7 +286,7 @@ outside this read API.
 | --- | --- | --- |
 | `missing_index` | `brain.db` does not exist. No file is created. | false |
 | `incompatible_index` | Missing/malformed version, unsupported old/new version, or requested derived feature predates graph support. | false |
-| `corrupt_index` | Non-SQLite/corrupt file, required structure absent, or structural SQL failure. | false |
+| `corrupt_index` | Non-SQLite/corrupt file, required structure absent, structural SQL failure, or an [invalid stored value](#invalid-stored-values) in a column the operation checks. | false |
 | `busy_index` | Native busy/locked wait exhausted. No automatic retry. | true |
 | `unavailable_index` | Other I/O/open/connection failure, including a directory at the index path. | false |
 | `not_computed` | Compatible derived graph feature has no computation provenance. | false |
@@ -303,5 +304,110 @@ failures become sanitized thrown tool errors, with rebuild/retry instructions
 where applicable. Its search, document parts and context briefing go through
 the `brain` CLI and `brain mcp`, and its writes through the server's
 application route; none of them opens a native handle.
-The [direct-SQL guarantees](integration-contract.md#braindb-direct-sql-reads)
-remain binding until the separately tracked consumer transition and retirement.
+
+### Invalid stored values
+
+An operation checks the storage type of the columns it takes from the rows its
+queries return. It fails with `corrupt_index` when one holds a blob instead of
+text or a number, text instead of a number, or NULL in a column that must have
+a value. A failed operation returns no partial result.
+
+This is not a check of the whole index. It does not cover a column the
+operation does not read, a value used only to filter, join or sort, a value SQL
+computes from others (such as a count or the joined `tags`), or a wrong value
+of the right type. An operation can therefore succeed on an index where another
+fails. `brain index --force` rebuilds the index.
+
+NULL is not damage in a column that may be empty. For example, a listed
+document's `status` and `relevance` are returned as `null`.
+
+The version is checked before the other metadata. A missing or malformed
+`schema_version`, including one stored as a blob, is `incompatible_index`.
+
+## Migrate a direct reader
+
+Install `@schlessera/brain` in the calling application and import the public
+`@schlessera/brain/queries` entry. Use a release that exports the operations you
+need. A CLI elsewhere on the machine cannot supply a missing package entry.
+Pass the brain **root**. Use 0.44.0 or newer, at least as new as the CLI that
+writes the index. Earlier releases open a root-level `brain.db` and miss the
+current index in `.brain-index/`. Rebuild a root-level legacy index with the
+installed CLI (`brain index --force`) before querying it.
+
+The [breaking change](decisions/index-sql-retirement.md) removes four
+exports from `@schlessera/brain-ui-server`. Migrate each caller as follows.
+
+| Removed export | Replacement |
+| --- | --- |
+| `openBrainDb` | Choose a query below. Pass `brainPath` and the operation options. Read `result.value` on success. There is no handle to close. |
+| `withBrainDb` | Move the callback's processing to the detached result. One call owns one snapshot. Separate calls cannot share a transaction. |
+| `BrainDbUnavailableError` | Branch on `!result.ok` and `result.error.code`. The old `missing` case maps to `missing_index`. Handle `incompatible_index` separately from `corrupt_index`, `unavailable_index` and `busy_index`. |
+| `MIN_BRAIN_SCHEMA_VERSION` | Drop caller-side floors, including `minSchemaVersion`. Let the query check compatibility. For diagnostics use `result.snapshot.schemaVersion` on success and the error code on failure. |
+
+For example, replace a project query and a join on link IDs with paths.
+Here `brainPath` is the application's trusted root. Each call returns a
+detached value or a typed failure.
+
+```ts
+import {
+  findIndexDocuments, listIndexDocuments, readGraphMeta, readGraphNeighborhood,
+  readLinkWalk, readVoiceVocabulary, type QueryResult,
+} from "@schlessera/brain/queries";
+
+function value<T>(result: QueryResult<T>): T {
+  if (!result.ok) throw new Error(result.error.code);
+  return result.value;
+}
+
+function projectLinks(brainPath: string) {
+  const projects = value(findIndexDocuments({
+    brainPath, type: "project", excludeStatus: "archived", pathSuffix: "/status.md",
+  }));
+  return projects.map(({ path }) => ({
+    path, links: value(readLinkWalk({ brainPath, path, direction: "outgoing" })).edges,
+  }));
+}
+```
+
+The suffix is literal and case-sensitive. `excludeStatus` also excludes
+null status. Use `findIndexDocuments` for complete candidate selection,
+`listIndexDocuments` for a bounded list like pi's, or `pageIndexDocuments`
+for a paged inventory. For example, a pi-style listing and link walk use
+`value(listIndexDocuments({ brainPath, type: "project", limit: 20 }))` and
+`value(readLinkWalk({ brainPath, path, depth: 2 }))`. Keep the tool's own
+handling of `not_found` separate from failures to read the index.
+
+For graph and voice readers, use the same imports and error handling:
+
+```ts
+function neighborhood(brainPath: string, center: string) {
+  const meta = value(readGraphMeta({ brainPath }));
+  if (!meta.available) return { unavailable: meta.reason };
+  if (meta.stale) return { stale: true };
+  return value(readGraphNeighborhood({ brainPath, center, depth: 1 }));
+}
+
+function vocabulary(brainPath: string) {
+  return value(readVoiceVocabulary({ brainPath, limit: 200 })).terms;
+}
+```
+
+A stale graph can still be readable. Show its age or request a rebuild.
+The metadata check and neighborhood can observe different commits, so handle
+failures from **both**. A keyterm client can keep pronunciation overrides
+when the index cannot supply terms. Never cache that fallback as a successful
+extraction. A module hygiene callback already has a root-bound reader.
+Use `ctx.queries.findIndexDocuments({ type: "project" })` and propagate
+failures as in the [module example](modules.md#hygiene-checks-read-the-index-through-ctxqueries).
+
+Let core check support for each feature. Treat `schemaVersion` as diagnostic.
+An unknown newer layout requires a compatible reader. For an absent or old
+index, rebuild from Markdown with compatible tooling. Report corrupt or
+unavailable storage separately from an empty successful selection. Only
+`busy_index` advertises a retry. Each call closes its own snapshot and the
+next sees a checkpointed replacement. Never carry numeric node IDs across
+calls or assume a transaction spans several operations.
+
+Arbitrary SQL, table layouts, column names and metadata keys have no
+compatibility guarantee. For information beyond the supported results,
+read the authoritative Markdown or use the documented CLI or MCP output.

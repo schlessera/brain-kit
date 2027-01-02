@@ -5,11 +5,15 @@ import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
 import { isHumanOwner } from "../db/principals.js";
 
+/** `requireOwner`'s answer. */
+export const ownerRefusal = (c: Context<AppEnv>): Response =>
+  c.json({ error: "Owner access required" }, 403);
+
 /** Require the authenticated request principal to be the owner. */
 export function requireOwner(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (c.get("principal")?.kind !== "owner") {
-      return c.json({ error: "Owner access required" }, 403);
+      return ownerRefusal(c);
     }
     await next();
   };
@@ -18,18 +22,20 @@ export function requireOwner(): MiddlewareHandler<AppEnv> {
 /**
  * Whether the request's principal is the host's owner (#5945), by the host's
  * owner rule `hostOwner` (`googleOwner` in `createApp`): no principal is
- * nobody. A rule that cannot be read answers no for this request alone and is
- * logged by its error class, never its text; the next request asks again.
+ * nobody. A rule that cannot be read is `unreadable` for this request alone
+ * and is logged by its error class, never its text; the next request asks
+ * again. A route that answers other principals too asks this (#5972), so it
+ * refuses an owner it cannot prove instead of telling them there is nothing.
  */
-export function isHostOwnerRequest(
+export function hostOwnerOfRequest(
   c: Context<AppEnv>,
   hostOwner: HostOwner | undefined,
   log?: Logger,
-): boolean {
+): "owner" | "other" | "unreadable" {
   const principal = c.get("principal");
-  if (!principal || !hostOwner) return false;
+  if (!principal || !hostOwner) return "other";
   try {
-    return hostOwner(principal);
+    return hostOwner(principal) ? "owner" : "other";
   } catch (error) {
     log?.emit({
       severityText: "WARN",
@@ -40,9 +46,16 @@ export function isHostOwnerRequest(
         "url.path": c.req.path,
       },
     });
-    return false;
+    return "unreadable";
   }
 }
+
+/** Whether the request is the host's owner's; an unreadable rule answers no (`hostOwnerOfRequest`). */
+export const isHostOwnerRequest = (
+  c: Context<AppEnv>,
+  hostOwner: HostOwner | undefined,
+  log?: Logger,
+): boolean => hostOwnerOfRequest(c, hostOwner, log) === "owner";
 
 /**
  * Require the request principal to be the host's owner (#5945): an owner
@@ -57,7 +70,7 @@ export function requireHostOwner(
 ): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (!isHostOwnerRequest(c, hostOwner, log)) {
-      return c.json({ error: "Owner access required" }, 403);
+      return ownerRefusal(c);
     }
     await next();
   };
