@@ -566,6 +566,11 @@ export "./internal/taint-trust" (./src/taint-trust.ts)
   parseTrustOrigin
   parseTrustTunnel
 
+export "./internal/tool-result-pairing" (./src/tool-result-pairing.ts)
+  type ToolResult
+  type ToolResultPairing
+  pairToolResults
+
 export "./internal/worker-areas" (./src/worker-areas.ts)
   BRAIN_SCRATCH_DIR
   BRAIN_WORKSPACES_DIR

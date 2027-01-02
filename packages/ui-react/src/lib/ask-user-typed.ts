@@ -13,7 +13,7 @@
 import type { AskUserQuestion } from "@schlessera/brain-ui-sdk/protocol";
 import type { AskUserExchange, ChatKey, ChatState } from "../stores/chat-state.js";
 import type { SubmitAnswer } from "./answer-delivery/manager.js";
-import { isRefusedAdmission } from "./answer-delivery/types.js";
+import { deliveryFor, isRefusedAdmission } from "./answer-delivery/types.js";
 
 /** A request the user has neither answered nor dismissed. */
 export function isPendingExchange(
@@ -59,7 +59,11 @@ export function takeComposerTextAsAnswer(
   if (exchange.deferred || exchange.terminal) return false;
   // Already submitted and on its way (still being saved, say): this text is
   // not a second answer to it.
-  const delivery = chat.deliveries[exchange.requestId];
+  const delivery = deliveryFor(chat.deliveries, {
+    requestId: exchange.requestId,
+    sessionId: key,
+    turnId: exchange.turnId,
+  });
   if (delivery && !isRefusedAdmission(delivery.state)) return false;
   const question = questionForTypedAnswer(exchange);
   if (!question) return false;

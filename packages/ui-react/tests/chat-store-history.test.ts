@@ -140,16 +140,16 @@ describe("a chunked replay over a transcript already drawn (#4747)", () => {
   const drawn = () => useChatStore.getState().buffers[KEY]!;
   /**
    * The history copy of a message, counting the reconciliations it takes
-   * part in: reconciling a received message filters its parts once, while
+   * part in: reconciling a received message maps its parts once, while
    * the spreads that copy the replay never call a method on them.
    */
   function counted(m: ChatMessage, log: string[]): ChatMessage {
     const parts = [...m.parts];
-    Object.defineProperty(parts, "filter", {
+    Object.defineProperty(parts, "map", {
       enumerable: false,
-      value(this: ChatMessage["parts"], ...args: Parameters<ChatMessage["parts"]["filter"]>) {
+      value(this: ChatMessage["parts"], ...args: Parameters<ChatMessage["parts"]["map"]>) {
         log.push(m.id);
-        return Array.prototype.filter.apply(this, args);
+        return Array.prototype.map.apply(this, args);
       },
     });
     return { ...m, id: `history-${m.id}`, timestamp: 0, parts };
