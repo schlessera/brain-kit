@@ -90,6 +90,25 @@ export function shareReviewPartition(root: BrainUiRoot): PartitionHandle {
   return root.partitions.openAccount();
 }
 
+/**
+ * Resolves once the host has said whose account this login is. Until then
+ * `accountKey` is the earlier login's, and a new share is not theirs.
+ */
+export function accountSettled(root: BrainUiRoot, signal: AbortSignal): Promise<void> {
+  const { drafts } = root.stores;
+  return new Promise((resolve) => {
+    const settle = () => {
+      if (drafts.getState().unverified && !signal.aborted) return;
+      unsubscribe();
+      signal.removeEventListener("abort", settle);
+      resolve();
+    };
+    const unsubscribe = drafts.subscribe(settle);
+    signal.addEventListener("abort", settle);
+    settle();
+  });
+}
+
 /** Copy/commit before removing the worker original; the journal fences crashes. */
 export async function recoverShareReview(
   root: BrainUiRoot,
@@ -103,12 +122,15 @@ export async function recoverShareReview(
   let review = (await partition.get(key)) as ShareReview | undefined;
   const claimed = !review;
   if (!review) {
-    if (root.stores.connection.getState().accountKey !== account) return;
+    const current = () =>
+      root.stores.connection.getState().accountKey === account &&
+      !root.stores.drafts.getState().unverified;
+    if (!current()) return;
     const record = await bindStoredShare(
       id,
       { account, generation },
       () =>
-        root.stores.connection.getState().accountKey === account &&
+        current() &&
         root.authLock.epoch() === epoch &&
         root.partitions!.writerGeneration(accountPartition(account)) === generation,
     );

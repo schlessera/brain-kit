@@ -38,6 +38,7 @@ import { latestActivityDigest } from "./digest.js";
 import { isHostMaintenanceReceipt } from "./host-receipt-spans.js";
 import type { ActivityNotifier } from "./notify.js";
 import {
+  readRollupPage,
   ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   summarizeRollups,
@@ -45,7 +46,7 @@ import {
   type SpanRow,
 } from "./store.js";
 import { runRollupRow } from "./rollup-helpers.js";
-import { readablePage, skippedRows } from "../db/skipped-rows.js";
+import { skippedRows } from "../db/skipped-rows.js";
 
 /**
  * The turn that calls `query_activity` (#5942): the principal that started
@@ -120,17 +121,10 @@ export function runActivityQuery(
     case "recent": {
       // Chosen before the limit, so another account's runs never crowd the
       // reader's out; each row by its own records, as the REST history list.
-      const visible = visibleRows(
-        ROLLUP_ROW_PRINCIPAL,
-        visiblePrincipals(viewer, store, "rollups"),
-      );
-      const rows = readablePage(db, runRollupRow, limit, skipped, (size, offset) =>
-        db
-          .query(
-            `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
-             ORDER BY started_at DESC, rowid LIMIT ? OFFSET ?`,
-          )
-          .all(since, ...visible.params, size, offset),
+      const rows = readRollupPage(
+        db,
+        { visible: visiblePrincipals(viewer, store, "rollups"), since, limit },
+        skipped,
       ).map(rowToRunRollup);
       return {
         windowHours: hoursBack,

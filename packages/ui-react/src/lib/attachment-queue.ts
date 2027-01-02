@@ -59,6 +59,8 @@ export interface QueuedFile {
    * result goes to that snapshot.
    */
   snapshotId?: string;
+  /** The host answered that this draft is gone, and its successor may still be to come (#6810). */
+  goneDraft?: string;
 }
 
 /** Pending items hold Send; failed and refused ones block it until removed or retried. */
@@ -241,6 +243,12 @@ interface AttachmentQueueOptions {
   changed: () => void;
   /** Resolve a draft id that was rotated since the file was picked. */
   resolveDraft?: (draftId: string) => string;
+  /**
+   * The draft may be gone only because this page's own message consumed it,
+   * and the page has not been told yet (#6810). A file for it then waits for
+   * that answer. Call `recheck` when this may have changed.
+   */
+  mayBeConsumed?: (draftId: string) => boolean;
 }
 
 export function createAttachmentQueue(options: AttachmentQueueOptions) {
@@ -253,6 +261,12 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
   const notify = () => {
     if (!disposed) options.changed();
   };
+  const target = (item: QueuedFile) => options.resolveDraft?.(item.draftId) ?? item.draftId;
+  /** Uploading now would only be refused again: its draft's successor is not known yet. */
+  const awaitsSuccessor = (item: QueuedFile) =>
+    item.goneDraft !== undefined &&
+    target(item) === item.goneDraft &&
+    options.mayBeConsumed?.(item.goneDraft) === true;
   const has = (id: string) => items.some((item) => item.id === id);
   function update(id: string, patch: Partial<QueuedFile>) {
     items = items.map((item) => (item.id === id ? { ...item, ...patch } : item));
@@ -264,7 +278,7 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
 
   async function upload(item: QueuedFile, controller: AbortController) {
     // A rotated draft's successor is where the binding goes; the host checks lineage.
-    const draftId = options.resolveDraft?.(item.draftId) ?? item.draftId;
+    const draftId = target(item);
     update(item.id, {
       state: "uploading",
       draftId,
@@ -303,6 +317,15 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
         );
         return;
       }
+      if (response.status === 410) {
+        // Gone with this page's own message, not deleted: the file is for the
+        // draft that comes after it, on the same chat (#6810).
+        const refused = { ...item, draftId, goneDraft: draftId };
+        if (target(refused) !== draftId || awaitsSuccessor(refused)) {
+          update(item.id, { state: "waiting", goneDraft: draftId });
+          return;
+        }
+      }
       if (!response.ok) {
         const refused = refusal(
           response.status,
@@ -340,6 +363,7 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
     for (const item of items) {
       if (running.size >= PARALLEL) break;
       if (item.state !== "waiting" || running.has(item.id) || busyTimers.has(item.id)) continue;
+      if (awaitsSuccessor(item)) continue;
       const controller = new AbortController();
       running.set(item.id, controller);
       void upload(item, controller);
@@ -415,6 +439,10 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
       pump();
       return notices;
     },
+    /** Another queue of the same view came back: its items go first. `setOnline` starts them. */
+    adopt(back: readonly QueuedFile[]) {
+      items = [...back, ...items];
+    },
     /** Send moved these items into a held snapshot: their results are its. */
     assign(ids: readonly string[], snapshotId: string) {
       items = items.map((item) => (ids.includes(item.id) ? { ...item, snapshotId } : item));
@@ -452,6 +480,11 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
         refusal: undefined,
       });
       pump();
+    },
+    /** The answer a file waits for may be in: see `mayBeConsumed`. */
+    recheck() {
+      // Once the change is whole: an acceptance is recorded before the draft gets its next id.
+      if (items.some((item) => item.goneDraft !== undefined)) queueMicrotask(pump);
     },
     setOnline(value: boolean) {
       online = value;

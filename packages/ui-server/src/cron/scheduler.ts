@@ -123,15 +123,21 @@ export function createCronScheduler(deps: { db: Database; now?: () => number }):
     // Every job name that ever recorded a run: module jobs and the
     // maintain/digest crontab entries land in cron_runs through the same
     // recorder as sync and validate. Those two are unioned in so a fresh
-    // deployment still lists them before their first run. One window query
-    // yields each job's latest run.
+    // deployment still lists them before their first run. Each job takes one
+    // index seek to its name and one to its latest run, never a step per run
+    // it ever recorded (#6946); of two started at once, the first recorded.
     const lastRuns = db
       .query(
-        `SELECT job_name, started_at, status, duration_ms, error_message FROM (
-             SELECT *, ROW_NUMBER() OVER (
-               PARTITION BY job_name ORDER BY started_at DESC
-             ) AS rn FROM cron_runs
-           ) WHERE rn = 1 ORDER BY job_name`,
+        `WITH RECURSIVE jobs(name) AS (
+           SELECT MIN(job_name) FROM cron_runs
+           UNION ALL
+           SELECT (SELECT MIN(job_name) FROM cron_runs WHERE job_name > jobs.name)
+           FROM jobs WHERE jobs.name IS NOT NULL
+         )
+         SELECT r.job_name, r.started_at, r.status, r.duration_ms, r.error_message
+         FROM jobs JOIN cron_runs r ON r.id = (
+           SELECT id FROM cron_runs WHERE job_name = jobs.name ORDER BY started_at DESC, id LIMIT 1
+         ) ORDER BY r.job_name`,
       )
       .all() as Array<{
       job_name: string;

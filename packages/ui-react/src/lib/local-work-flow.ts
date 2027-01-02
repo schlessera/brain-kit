@@ -1,10 +1,14 @@
 import { createStore } from "zustand/vanilla";
 import type { BrainUiRoot } from "../root.js";
-import { hasContent } from "../stores/draft-state.js";
 import { unstoredCount } from "./draft-photos.js";
-import { stagedTrackViews } from "./draft-tracks.js";
+import { stagedTrackCount } from "./draft-tracks.js";
 import { registerUpdateHold } from "./update-holds.js";
-import { computeSignOutLoss, performSignOut, type PeerWork } from "./local-work-flow-signout.js";
+import {
+  computeSignOutLoss,
+  heldDraftIds,
+  performSignOut,
+  type PeerWork,
+} from "./local-work-flow-signout.js";
 
 export interface SignOutLoss {
   account: string | null;
@@ -132,10 +136,8 @@ export function createLocalWorkFlow(root: BrainUiRoot, prefix: string) {
           account: presenceKey,
           owner: presenceId,
           work: {
-            drafts: Object.values(root.stores.drafts.getState().drafts)
-              .filter(hasContent)
-              .map((draft) => draft.draftId),
-            tracks: stagedTrackViews(root).reduce((count, view) => count + view.count, 0),
+            drafts: heldDraftIds(root),
+            tracks: stagedTrackCount(root),
             photos: unstoredCount(root),
             review: [
               root.stores.voice.getState().reviewText,

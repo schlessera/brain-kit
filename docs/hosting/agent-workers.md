@@ -927,7 +927,10 @@ the stage's own Activity run (`native-stage:` and the stage's id), and each
 failure also becomes the historical `journalCleanup.lastFailure` of
 authenticated status, which a later recovery leaves in place
 (`nativeStageDeletionRecorder`,
-`packages/ui-server/src/brain/host-maintenance-receipts.ts`). Neither
+`packages/ui-server/src/brain/host-maintenance-receipts.ts`). That record
+outlasts the receipts, which
+[Activity retention](../configuration.md#activity-chat-ui-observability)
+removes. Neither
 carries the failure's message or a path. A write of them that fails is one
 `worker_cleanup_unrecorded` line on the host's log, holds up neither the
 retries nor the deletion, and is made again at that cause's next failure,

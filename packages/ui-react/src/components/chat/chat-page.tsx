@@ -1,4 +1,5 @@
 import { TurnPhaseAnnouncer } from "./turn-phase.js";
+import { ChatLifetime, RetirementNotice } from "./chat-lifetime.js";
 import {
   transcriptMessage,
   transcriptTimelineFor,
@@ -1927,7 +1928,7 @@ export function ChatPage() {
                   onOpenTracker={openTracker}
                 />
               )}
-              <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+              <ChatLifetime>
                 {/* Message area. A size container, so the transcript can tell whether
               its reading column clears the New chat disc (below). */}
                 <div ref={areaRef} className="@container relative flex-1 overflow-hidden">
@@ -2350,8 +2351,9 @@ export function ChatPage() {
                 <ChatComposerRow wide={wide} onOpenTracker={openTracker} />
                 <StateRoomNotice onDismissFocus={focusComposerEnd} />
                 <ChatApprovalStackGate send={send} />
+                <RetirementNotice />
                 <Composer send={send} handle={composerRef} onSendIntent={cancelRestore} />
-              </div>
+              </ChatLifetime>
             </div>
           </div>
         </ChatProfileSlotProvider>

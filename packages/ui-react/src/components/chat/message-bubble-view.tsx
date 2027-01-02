@@ -38,7 +38,7 @@ import { clockTime } from "../../lib/format-time.js";
 import type { ChatSlots } from "./chat-slots.js";
 import type { NetworkTurnScroll } from "./network-turns.js";
 
-import { SentFiles, SentTrackFiles } from "./message-attachments.js";
+import { pairPreviews, SentFiles, SentTrackFiles } from "./message-attachments.js";
 
 const LazyMessageShareMenuInner = eagerLazyChunk(() =>
   import("./message-share-menu.js").then((m) => ({ default: m.MessageShareMenu })),
@@ -272,8 +272,6 @@ export const MessageBubbleView = memo(function MessageBubbleView({
             </span>
           )}
           <UserAttachments message={message} />
-          {!!message.files?.length && <SentTrackFiles files={message.files} />}
-          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
           {!spoken && message.content && (
             <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
               {linkifyPaths(message.content)}
@@ -347,8 +345,6 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
       <div className="flex flex-col">
         <UserTurn spoken={false}>
           <UserAttachments message={message} />
-          {!!message.files?.length && <SentTrackFiles files={message.files} />}
-          {!!message.attachmentFiles?.length && <SentFiles files={message.attachmentFiles} />}
           {request ? (
             <div className="chat-message-body text-sm leading-relaxed text-foreground whitespace-pre-wrap">
               {linkifyPaths(request)}
@@ -364,33 +360,37 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
 }
 
 /**
- * User-message image attachments. Live messages render real thumbnails from
- * their local object URLs; resumed-from-history messages carry only a count,
- * so they get a neutral "N image(s)" chip instead. A photo set's contact
- * sheets are in neither: the set has its own row.
+ * What the user attached. An image whose original is known is one row with its
+ * preview (#3988). Other images render as thumbnails from their local URLs;
+ * resumed-from-history messages carry only a count, so they get a neutral
+ * "N image(s)" chip instead. A photo set's contact sheets are in neither: the
+ * set has its own row.
  */
 function UserAttachments({ message }: { message: ChatMessage }) {
-  if (message.attachments && message.attachments.length > 0) {
-    return (
-      <div className="flex flex-wrap gap-2">
-        {message.attachments.map((a, i) => (
-          <ZoomableImage
-            key={i}
-            src={a.previewUrl}
-            alt="Attached image"
-            toolbar={false}
-            className="h-20 w-20 cursor-zoom-in rounded-lg border border-border/60 object-cover"
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (message.attachmentCount && message.attachmentCount > 0) {
-    return <AttachmentCount count={message.attachmentCount} />;
-  }
-
-  return null;
+  const { paired, loose } = pairPreviews(message.attachments, message.attachmentFiles);
+  return (
+    <>
+      {loose.length > 0 ? (
+        <div className="flex flex-wrap gap-2">
+          {loose.map((a, i) => (
+            <ZoomableImage
+              key={i}
+              src={a.previewUrl}
+              alt="Attached image"
+              toolbar={false}
+              className="h-20 w-20 cursor-zoom-in rounded-lg border border-border/60 object-cover"
+            />
+          ))}
+        </div>
+      ) : !paired.size && message.attachmentCount && message.attachmentCount > 0 ? (
+        <AttachmentCount count={message.attachmentCount} />
+      ) : null}
+      {!!message.files?.length && <SentTrackFiles files={message.files} />}
+      {!!message.attachmentFiles?.length && (
+        <SentFiles files={message.attachmentFiles} previews={paired} />
+      )}
+    </>
+  );
 }
 
 type PartGroup =

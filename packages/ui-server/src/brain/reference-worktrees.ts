@@ -21,6 +21,7 @@
  */
 import type { Database } from "bun:sqlite";
 import { referenceWrites } from "./reference-writes.js";
+import { REFERENCE_WORKTREE_RECORD_MS, settledWorktreeIds } from "./reference-worktree-writes.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -1231,6 +1232,9 @@ export function createReferenceWorktrees(options: {
           await removeClean(row, signal);
       });
     await settleAll(signal);
+    const before = now() - REFERENCE_WORKTREE_RECORD_MS;
+    for (const id of settledWorktreeIds(db, before))
+      await serial(id, () => write("forgetSettled", id, before));
     return result;
   }
 

@@ -671,6 +671,7 @@ signatures (every public export and the types it is made of)
     export interface MessageAttachment {
         previewUrl: string;
         mediaType: string;
+        fileId?: string;
     }
   MintedAgent (packages/ui-react/src/lib/api-client.ts)
     export interface MintedAgent {
@@ -1239,12 +1240,13 @@ signatures (every public export and the types it is made of)
         blurb: string;
     }
   ZoomViewer (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
-    export function ZoomViewer({ children, onClose, actions, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
+    export function ZoomViewer({ children, onClose, actions, detail, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
   ZoomViewerProps (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
     export interface ZoomViewerProps {
         children: React.ReactNode;
         onClose: () => void;
         actions?: React.ReactNode;
+        detail?: React.ReactNode;
         refitKey?: unknown;
         maxFitScale?: number;
         minScale?: number;
@@ -1491,7 +1493,7 @@ signatures (every public export and the types it is made of)
         principalRevoke: (id: string) => Promise<{
             ok: true;
         }>;
-        principals: () => Promise<{
+        principals: (signal?: AbortSignal) => Promise<{
             principals: PrincipalSummary[];
         }>;
         providers: () => Promise<{
@@ -3101,15 +3103,17 @@ signatures (every public export and the types it is made of)
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<SessionRecoveryResult>;
-        sessions: (retainedAfter?: string) => Promise<{
+        sessions: (retainedAfter?: string, signal?: AbortSignal) => Promise<{
             retainedAfter?: string;
             retainedConversations?: {
                 created_at: number;
+                generation?: number;
                 id: string;
             }[];
             sessions: Array<{
                 backendId?: string;
                 createdAt: number;
+                generation?: number;
                 handoffFrom?: {
                     afterTurns?: number;
                     backendId?: string;
@@ -3248,9 +3252,11 @@ signatures (every public export and the types it is made of)
             }[];
             logout: (device?: boolean, login?: string) => Promise<void>;
             receipt: (frame: import("@schlessera/brain-ui-sdk").ServerAskAnswerReceipt) => void;
+            retire(sessionId: string): void;
             retry: (requestId: string) => Promise<void>;
             start: () => Promise<void>;
             submit: (input: import("./lib/answer-delivery/manager.js").SubmitAnswer) => Promise<"admitted" | "ignored" | "refused">;
+            validated(key: string): void;
         };
         checkRetryDelivery: (sessionId: string) => boolean;
         connect: () => () => void;
@@ -3272,6 +3278,7 @@ signatures (every public export and the types it is made of)
             };
             loadDialogue: (key: string, older?: boolean) => void;
             mute(): void;
+            ownsNewChat(key: string): boolean;
             permissions: {
                 clear(): void;
                 dispose(): void;
@@ -3285,6 +3292,7 @@ signatures (every public export and the types it is made of)
                 resolution: (message: Extract<ServerMessage, {
                     type: "tool_resolution";
                 }>) => void;
+                retire(sessionId: string): void;
                 state: import("zustand").StoreApi<{
                     line: string;
                     records: import("./voice/conversation-permissions.js").VoicePermissionReceipt[];
@@ -3292,7 +3300,9 @@ signatures (every public export and the types it is made of)
             };
             receive: (message: import("./hooks/websocket-handlers/types.js").ConversationFrame) => void;
             recoverOutput(): void;
+            restored(key: string): void;
             resume(): void;
+            retire(key: string, confirmed: boolean): void;
             reviewUnassigned(): boolean;
             start(): void;
             state: import("zustand").StoreApi<import("./voice/conversation-client.js").ConversationClientState>;
@@ -3630,7 +3640,7 @@ signatures (every public export and the types it is made of)
         principalRevoke: (id: string) => Promise<{
             ok: true;
         }>;
-        principals: () => Promise<{
+        principals: (signal?: AbortSignal) => Promise<{
             principals: import("./lib/api-client.js").PrincipalSummary[];
         }>;
         providers: () => Promise<{
@@ -5240,15 +5250,17 @@ signatures (every public export and the types it is made of)
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<import("@schlessera/brain-ui-sdk").SessionRecoveryResult>;
-        sessions: (retainedAfter?: string) => Promise<{
+        sessions: (retainedAfter?: string, signal?: AbortSignal) => Promise<{
             retainedAfter?: string;
             retainedConversations?: {
                 created_at: number;
+                generation?: number;
                 id: string;
             }[];
             sessions: Array<{
                 backendId?: string;
                 createdAt: number;
+                generation?: number;
                 handoffFrom?: {
                     afterTurns?: number;
                     backendId?: string;

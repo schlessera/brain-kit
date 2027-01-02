@@ -11,7 +11,7 @@ import {
 import { missingNumbers, numberRuns } from "../src/attachments/photo-sets";
 
 // The <brain-attachments> block's guidance is fixed per message by when it was
-// recorded (#3153, #3154, #5702, #6584): each recorded wording replays byte for byte,
+// recorded (#3153, #3154, #5702, #6584, #3986): each recorded wording replays byte for byte,
 // and a new message carries the newest one. Provider history stays append-only.
 
 const LEDGER: AttachmentFile = {
@@ -32,6 +32,9 @@ const block = (guidance: string) =>
 const DOCX =
   "Contents have not been read. Call read_attachment with an id to read PDF, text or Word documents (body, tables and comments; footnotes, text boxes, headers and link targets are not read); other kinds have no reader here.";
 
+const SVG_SOURCE =
+  "Contents have not been read. Call read_attachment with an id to read PDF, text or Word documents (body, tables and comments; footnotes, text boxes, headers and link targets are not read), or the source of an SVG image as text; other kinds have no reader here.";
+
 /** Each wording exactly as messages recorded under it were sent. */
 const RECORDED: Record<AttachmentGuidance, string> = {
   "before-reader": block(
@@ -42,10 +45,13 @@ const RECORDED: Record<AttachmentGuidance, string> = {
   ),
   docx: block(DOCX),
   "photo-set": block(DOCX),
+  "svg-source": block(SVG_SOURCE),
 };
 
-test("a new message carries the Word-reader guidance", () => {
-  expect(withChatFiles(TEXT, undefined, [LEDGER]), "CONTEXT_NEW_GUIDANCE").toBe(RECORDED.docx);
+test("a new message says that the source of an SVG can be read", () => {
+  expect(withChatFiles(TEXT, undefined, [LEDGER]), "CONTEXT_NEW_GUIDANCE").toBe(
+    RECORDED["svg-source"],
+  );
 });
 
 test("messages recorded under each wording replay byte for byte and are recognised", () => {
@@ -67,6 +73,32 @@ test("messages recorded under each wording replay byte for byte and are recognis
   expect(includesAttachments(RECORDED.reader, [{ ...LEDGER, bytes: 1 }])).toBe(false);
   // Without attachments there is no block, so no wording applies.
   expect(isChatFilesPrompt(TEXT, TEXT, undefined, [])).toBe(true);
+});
+
+test("an SVG's message recorded before its source was named replays byte for byte and is recognised", () => {
+  // As #3986 first sent it: an image, sent with its preview or without.
+  const id = "00000000-0000-4000-8000-000000000007";
+  const mast: AttachmentFile = {
+    fileId: id,
+    name: "mast.svg",
+    path: `.brain-ui/attachments/${id}/mast.svg`,
+    mediaType: "image/svg+xml",
+    bytes: 2_048,
+    sha256: "d".repeat(64),
+    kind: "image",
+    reader: "image",
+  };
+  for (const inline of [true, false]) {
+    const recorded = RECORDED["photo-set"].replace(
+      /^\[\{.*\}\]$/m,
+      `[{"id":"${id}","name":"mast.svg","path":"${mast.path}","kind":"image","bytes":2048,"sha256":"${mast.sha256}","inline":${inline}}]`,
+    );
+    const sent = [{ ...mast, inline }];
+    expect(withChatFiles(TEXT, undefined, sent, "photo-set"), "CONTEXT_REPLAY_SVG").toBe(recorded);
+    expect(isChatFilesPrompt(recorded, TEXT, undefined, sent), "CONTEXT_RECOGNISED_SVG").toBe(true);
+    expect(includesAttachments(recorded, sent), "CONTEXT_INCLUDES_SVG").toBe(true);
+    expect(withChatFiles(TEXT, undefined, sent)).toContain("the source of an SVG image as text");
+  }
 });
 
 // A photo set (#6584): one entry whose length does not depend on how many photos it has.

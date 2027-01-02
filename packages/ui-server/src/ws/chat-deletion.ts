@@ -8,6 +8,7 @@
  * categories only: no text, title, raw path or free-form error.
  * Policy: docs/decisions/chat-history-deletion.md.
  */
+import { createHash } from "node:crypto";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type { ChatDeletionReceipt, ChatDeletionRetained } from "@schlessera/brain-ui-sdk/protocol";
 import type {
@@ -16,7 +17,9 @@ import type {
   RetireRefusal,
   RetiredChatIdentities,
 } from "./chat-lifecycle.js";
-import { HOST_CHAT_STORES } from "./chat-store-cleanup.js";
+import type { GovernanceEventInput } from "../governance/events.js";
+import { boundedCauseText } from "../governance/safety-store.js";
+import { HOST_CHAT_STORES, type HostChatStore } from "./chat-store-cleanup.js";
 import { removableBackendIds, removeRetiredNativeHistory } from "./native-history-removal.js";
 import type { SessionCatalog } from "./session-catalog.js";
 
@@ -36,6 +39,44 @@ const CHAT_DELETION_RETAINED: readonly ChatDeletionRetained[] = [
   "offline_devices",
 ];
 
+/** Why a cleanup could not finish, and the deletion and store it was at where they are known. */
+interface ChatCleanupFailure {
+  error: unknown;
+  lifecycleId?: string;
+  store?: HostChatStore;
+}
+
+/**
+ * The governance event that keeps a cleanup's failure where the owner reads it (`GET /api/governance/events`, #6616).
+ * The host tries again at each start, so the same failure of the same cleanup keeps one row, not one per start.
+ */
+export function chatCleanupFailed(
+  failure: ChatCleanupFailure,
+): GovernanceEventInput<"chat_cleanup_failed"> {
+  const { error } = failure;
+  const code = (error as { code?: unknown } | null)?.code;
+  const payload = {
+    lifecycleId: failure.lifecycleId ?? null,
+    store: failure.store ?? null,
+    errorClass:
+      `${(error instanceof Error && error.name) || typeof error}${typeof code === "string" ? `:${code}` : ""}`.slice(
+        0,
+        64,
+      ),
+    message: boundedCauseText(error),
+  };
+  return {
+    kind: "chat_cleanup_failed",
+    payload,
+    sessionId: null,
+    turnId: null,
+    actor: "server",
+    model: null,
+    profile: null,
+    dedupeKey: createHash("sha256").update(JSON.stringify(payload)).digest("hex"),
+  };
+}
+
 export interface ChatDeletionDeps {
   catalog: Pick<
     SessionCatalog,
@@ -44,6 +85,7 @@ export interface ChatDeletionDeps {
     | "recordChatCleanup"
     | "cleanChatStore"
     | "unfinishedChatRetirements"
+    | "chatsWithDraftLeftovers"
   >;
   /** The installed backends; only those advertising and implementing removal are eligible. */
   backends(): Promise<AgentBackend[]>;
@@ -51,6 +93,8 @@ export interface ChatDeletionDeps {
   busy(identities: RetiredChatIdentities): boolean;
   /** Retire live holders and tell the owner's clients. Runs on every retired outcome; idempotent. */
   retired(principalId: string, retirement: Retired): void;
+  /** Told why a cleanup could not finish; the host logs it and keeps it. What is left is found again at the next start. */
+  failed?(cause: ChatCleanupFailure): void;
 }
 
 export type ChatDeletionResult =
@@ -89,10 +133,22 @@ export function createChatDeletion(deps: ChatDeletionDeps) {
       if (retirement.stores[store] === undefined || retirement.stores[store] === "removed")
         continue;
       // A store that cannot run stays partial: content may remain until the retry.
-      await catalog
-        .cleanChatStore(retirement.lifecycleId, store)
-        .catch(() => catalog.recordChatCleanup!(retirement.lifecycleId, store, "partial"));
+      await catalog.cleanChatStore(retirement.lifecycleId, store).catch((error) => {
+        deps.failed?.({ error, lifecycleId: retirement.lifecycleId, store });
+        return catalog.recordChatCleanup!(retirement.lifecycleId, store, "partial");
+      });
     }
+  }
+
+  /**
+   * Finish the chats an earlier version deleted without releasing their attachments and unsent text (#6616), with the
+   * cleanup a new deletion runs. One that fails stops no other, and is found again at the next start.
+   */
+  async function cleanDraftLeftovers(): Promise<void> {
+    for (const lifecycleId of (await deps.catalog.chatsWithDraftLeftovers?.()) ?? [])
+      await deps.catalog
+        .cleanChatStore?.(lifecycleId, "drafts")
+        .catch((error) => deps.failed?.({ error, lifecycleId, store: "drafts" }));
   }
 
   function complete(retirement: Retired, backends: readonly AgentBackend[]): Promise<void> {
@@ -161,12 +217,15 @@ export function createChatDeletion(deps: ChatDeletionDeps) {
      * live holders of an earlier process are gone with it.
      */
     async reconcile(): Promise<void> {
+      await cleanDraftLeftovers().catch((error) => deps.failed?.({ error, store: "drafts" }));
       const pending = (await deps.catalog.unfinishedChatRetirements?.()) ?? [];
       if (!pending.length) return;
       const backends = await deps.backends();
       for (const retirement of pending) {
         deps.retired(retirement.principalId, retirement);
-        await complete(retirement, backends).catch(() => {});
+        await complete(retirement, backends).catch((error) =>
+          deps.failed?.({ error, lifecycleId: retirement.lifecycleId }),
+        );
       }
     },
   };

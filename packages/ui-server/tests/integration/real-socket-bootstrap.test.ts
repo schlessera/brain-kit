@@ -16,7 +16,8 @@ import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../../src/
 import { createInboxStore } from "../../src/inbox/store.js";
 import { createInboxStream } from "../../src/inbox/stream.js";
 import { createRecordingObservability } from "../../src/observability/index";
-import { answerQueueKey, createWsHandlers } from "../../src/ws/connection.js";
+import { createWsHandlers } from "../../src/ws/connection.js";
+import { principalKey as answerQueueKey } from "../../src/principal-key.js";
 import { WsHost } from "../../src/ws/host.js";
 import { createSessionCatalog } from "../../src/ws/session-catalog.js";
 import { makeFakeBackend, resultFrame } from "../helpers/fake-backend";

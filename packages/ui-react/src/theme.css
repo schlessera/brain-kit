@@ -837,3 +837,19 @@ a.bk-plink:focus-visible {
 @media print {
   :root, :root[data-theme] { color-scheme: light; }
 }
+
+/* The exact-target review remains a sheet until Sessions becomes a pane. */
+.bk-overlay[data-delete-review][data-bk-overlay="dialog"] { --overlay-width: 440px; }
+.bk-overlay[data-delete-review] .bk-overlay-surface { max-height: calc(100dvh - 48px - env(safe-area-inset-top)); }
+.bk-overlay[data-delete-review] [data-bk-button] { min-height: 44px; }
+/* Sessions remains a drawer beyond the kit's default dialog breakpoint. */
+@media (min-width: 900px) and (max-width: 1279px) {
+  .bk-overlay[data-status-details][data-placement="center"] .bk-overlay-surface:has([data-chat-deletion-action]) {
+    top: auto;
+    bottom: 0;
+    transform: none;
+    border-radius: 26px 26px 0 0;
+    animation: none;
+  }
+  .bk-overlay[data-status-details]:has([data-chat-deletion-action]) [data-bk-grabber] { display: block; }
+}

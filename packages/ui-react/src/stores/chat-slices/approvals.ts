@@ -214,13 +214,18 @@ const NO_GOOGLE_READ_GRANTS = {
   ended: [],
 } as const satisfies ChatState["googleReadGrants"][string];
 
-export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice {
+export function createApprovalsSlice(
+  ctx: ChatSliceContext,
+  blocked?: (key: string) => boolean,
+): ApprovalsSliceSlice {
   const { set, get, nextId, mutateBuffer, mutateToolHolder } = ctx;
   return {
     networkGrants: {},
     setNetworkGrants: (sessionId, grants) =>
       set((state) => ({
-        networkGrants: { ...state.networkGrants, [sessionId]: grants },
+        networkGrants: blocked?.(sessionId)
+          ? state.networkGrants
+          : { ...state.networkGrants, [sessionId]: grants },
       })),
     setNetworkTurns: (sessionId, tallies) =>
       mutateBuffer(sessionId, (chat) => {
@@ -268,6 +273,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
     googleReadGrants: {},
     setGoogleReadGrants: (sessionId, grants) =>
       set((state) => {
+        if (blocked?.(sessionId)) return state;
         const current = state.googleReadGrants[sessionId] ?? NO_GOOGLE_READ_GRANTS;
         // An ended grant is never listed live again, even by a list that was on its way before the end.
         const ended = new Set(current.ended.map((row) => row.id));
@@ -306,6 +312,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
       }),
     markGoogleReadGrantsUnverified: (sessionId) =>
       set((state) => {
+        if (blocked?.(sessionId)) return state;
         const current = state.googleReadGrants[sessionId] ?? NO_GOOGLE_READ_GRANTS;
         if (!current.verified) return state;
         return {
@@ -317,6 +324,8 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
       }),
     markGoogleReadGrant: (sessionId, grantId, mark) =>
       set((state) => {
+        if (mark === "unsettled" ? !state.googleReadGrants[sessionId] : blocked?.(sessionId))
+          return state;
         const current = state.googleReadGrants[sessionId] ?? NO_GOOGLE_READ_GRANTS;
         const ending = current.ending.filter((id) => id !== grantId);
         if (mark === "ending") ending.push(grantId);
@@ -341,7 +350,13 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         return {
           googleReadGrants: {
             ...state.googleReadGrants,
-            [sessionId]: { ...current, grants, ending, ended },
+            [sessionId]: {
+              ...current,
+              grants,
+              ending,
+              ended,
+              ...(mark === "unsettled" ? { verified: false } : {}),
+            },
           },
         };
       }),

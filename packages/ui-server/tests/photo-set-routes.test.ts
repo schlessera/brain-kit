@@ -14,6 +14,7 @@ import { ATTACHMENT_DIR, ATTACHMENT_POOL_DEFAULT_BYTES } from "@schlessera/brain
 import * as files from "../src/attachments/files";
 import * as routes from "../src/attachments/routes";
 import { createPrincipal } from "../src/db/principals";
+import type { AwaitableDraftStore } from "../src/drafts/store";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { CAPTURED_AT, digestOf, jpeg, sheetJpeg } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -499,4 +500,153 @@ test("of two sets' contact sheets that arrive together, the one without room lea
   expect(listed).toMatchObject({ sheets: [], file: { photoSet: { state: "open", count: 5 } } });
   expect(readdirSync(dir(sets[refused]!)).filter((name) => name.startsWith("sheet"))).toEqual([]);
   expect(readdirSync(dir(sets[1 - refused]!))).toContain("sheet-001.jpg");
+});
+
+test("reading a set whose pool total is lost repairs it once and answers as before (#6886)", async () => {
+  const { t, call, setOf } = await boot();
+  const setId = await setOf(1, 2);
+  const read = async () => {
+    const response = await call(`/attachments/${setId}/photos`);
+    return { status: response.status, body: await response.json() };
+  };
+  const before = await read();
+  expect(before.status).toBe(200);
+  const total = () =>
+    t.app.db.query("SELECT bytes, corrected_at, corrected_bytes FROM attachment_pool").get() as {
+      bytes: number;
+      corrected_at: number | null;
+      corrected_bytes: number | null;
+    } | null;
+  const { bytes } = total()!;
+  seedServingDb(t.app.db, (seeding) => seeding.run("DELETE FROM attachment_pool"));
+  // Two reads that find it missing together: the second repair finds nothing left to correct.
+  expect(await Promise.all([read(), read()]), "READ_ANSWERS_AS_BEFORE").toEqual([before, before]);
+  const repaired = total();
+  expect(repaired, "CORRECTION_RECORDED_ONCE").toEqual({
+    bytes,
+    corrected_at: expect.any(Number),
+    corrected_bytes: bytes,
+  });
+  expect(await read()).toEqual(before);
+  expect(total(), "READ_REPAIRS_ONCE").toEqual(repaired);
+});
+
+// The write worker's repair commits each change with it, so it lands exactly while the read waits.
+test.each([
+  ["the set left its draft", "DELETE FROM attachment_refs", 404],
+  ["the set is being deleted", "UPDATE attachment_files SET state = 'deleting'", 404],
+  ["the login was revoked", "UPDATE principals SET revoked_at = 1", 401],
+])(
+  "a read that waited for a lost total's repair is refused when meanwhile %s (#6886)",
+  async (_name, change, status) => {
+    const { t, call, setOf } = await boot();
+    const setId = await setOf(1);
+    const read = async () => {
+      const response = await call(`/attachments/${setId}/photos`);
+      return { status: response.status, body: await response.json() };
+    };
+    expect((await read()).status).toBe(200);
+    seedServingDb(t.app.db, (seeding) => {
+      seeding.run("DELETE FROM attachment_pool");
+      seeding.run(
+        `CREATE TRIGGER while_waiting AFTER INSERT ON attachment_pool BEGIN ${change}; END`,
+      );
+    });
+    const waited = await read();
+    expect(waited.status, "WAITED_READ_IS_ASKED_AGAIN").toBe(status);
+    expect(waited, "REFUSED_AS_THE_NEXT_READ_IS").toEqual(await read());
+    expect(t.app.db.query("SELECT COUNT(*) AS n FROM attachment_pool").get()).toEqual({ n: 1 });
+  },
+);
+
+/** Boots with photos stored and the pool's total lost; `reports` is what the app logged about it. */
+async function bootWithLostTotal(whileRepairing?: string) {
+  const booted = await boot();
+  const { t, setOf } = booted;
+  const setId = await setOf(1, 2);
+  const reports = () =>
+    t.observability.logs.records().filter(({ body }) => /stored total/.test(body));
+  expect(reports()).toEqual([]);
+  const { bytes } = t.app.db.query("SELECT bytes FROM attachment_pool").get() as { bytes: number };
+  seedServingDb(t.app.db, (seeding) => {
+    seeding.run("DELETE FROM attachment_pool");
+    if (whileRepairing)
+      seeding.run(
+        `CREATE TRIGGER while_waiting AFTER INSERT ON attachment_pool BEGIN ${whileRepairing}; END`,
+      );
+  });
+  const report = (callSite: "read" | "write") => ({
+    scope: "attachments",
+    severity: "WARN",
+    attributes: {
+      "attachment_pool.missing": true,
+      "attachment_pool.stored_bytes": 0,
+      "attachment_pool.actual_bytes": bytes,
+      "attachment_pool.call_site": callSite,
+    },
+  });
+  return { ...booted, setId, reports, report };
+}
+
+/** Holds the repairs that reads ask for until `ready` settles; `asked` counts them. Each then runs as it would have. */
+function holdRepairs(drafts: AwaitableDraftStore, ready: (asked: number) => Promise<void>) {
+  const correct = drafts.correctPoolTotal;
+  let asked = 0;
+  const spy = spyOn(drafts, "correctPoolTotal").mockImplementation(async () => {
+    await ready(++asked);
+    return correct();
+  });
+  cleanups.push(() => spy.mockRestore());
+  return () => asked;
+}
+
+test("reads that find the pool total lost together report its repair once, and later reads nothing (#6886)", async () => {
+  const { t, call, setId, reports, report } = await bootWithLostTotal();
+  const both = Promise.withResolvers<void>();
+  const asked = holdRepairs(t.app.wsHost.drafts!, (n) => {
+    if (n === 2) both.resolve();
+    return both.promise;
+  });
+  const read = async () => (await call(`/attachments/${setId}/photos`)).status;
+  expect(await Promise.all([read(), read()])).toEqual([200, 200]);
+  expect(asked(), "BOTH_READS_FOUND_IT_MISSING").toBe(2);
+  expect(reports(), "READ_REPORTS_ITS_REPAIR").toEqual([expect.objectContaining(report("read"))]);
+  expect(await read()).toBe(200);
+  expect(reports(), "ROUTINE_READ_IS_SILENT").toHaveLength(1);
+});
+
+test("a read refused after its repair still reports it (#6886)", async () => {
+  const { call, setId, reports, report } = await bootWithLostTotal(
+    "UPDATE principals SET revoked_at = 1",
+  );
+  expect((await call(`/attachments/${setId}/photos`)).status).toBe(401);
+  expect(reports(), "REFUSED_READ_REPORTS_ITS_REPAIR").toEqual([
+    expect.objectContaining(report("read")),
+  ]);
+});
+
+test("an upload that finds the pool total lost reports its repair once (#6886)", async () => {
+  const { put, setId, reports, report } = await bootWithLostTotal();
+  expect((await put(setId, 3)).status).toBe(201);
+  expect(reports(), "UPLOAD_REPORTS_ITS_REPAIR").toEqual([
+    expect.objectContaining(report("write")),
+  ]);
+  expect((await put(setId, 4)).status).toBe(201);
+  expect(reports(), "ROUTINE_UPLOAD_IS_SILENT").toHaveLength(1);
+});
+
+test("a read whose repair an upload made first leaves the report to the upload (#6886)", async () => {
+  const { t, call, put, setId, reports, report } = await bootWithLostTotal();
+  const found = Promise.withResolvers<void>();
+  const uploaded = Promise.withResolvers<void>();
+  holdRepairs(t.app.wsHost.drafts!, () => {
+    found.resolve();
+    return uploaded.promise;
+  });
+  const read = call(`/attachments/${setId}/photos`);
+  await found.promise;
+  expect((await put(setId, 3)).status).toBe(201);
+  uploaded.resolve();
+  expect((await read).status).toBe(200);
+  expect(reports(), "ONE_REPAIR_ONE_REPORT").toEqual([expect.objectContaining(report("write"))]);
 });

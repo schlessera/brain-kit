@@ -9,9 +9,10 @@ import {
   VoiceText,
   type IconName,
 } from "@schlessera/brain-ui-kit";
-import { useBrainUiRoot } from "../../root-context.js";
+import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
   conversationService,
+  HELD_ANNOUNCEMENTS,
   MUTED_NOTICE,
   READINESS_NOTICES,
   REVIEW_BOUNDED_NOTICE,
@@ -84,6 +85,8 @@ const LOOKS: Record<Exclude<LiveFieldState, "L9">, Look> = {
   L7: { tone: "idle", icon: "mic-off", word: "Muted", meter: "flat" },
   L8: { tone: "idle", icon: "loading", word: "Reconnecting…", meter: "hatch" },
 };
+/** L8 on a connected host that has not confirmed the chat: nothing is on its way back (#3231). */
+const HELD_LOOK: Look = { tone: "idle", icon: "pause", word: "Paused", meter: "flat" };
 
 /* The signed-off copy for the field's body and meta (#3699). */
 const DRAFT_META = "Draft · not sent yet";
@@ -92,6 +95,7 @@ const REFUSAL_LINE =
 const OUTPUT_MUTED_LINE = "Brain’s voice was paused after a dropout. Replies still arrive as text.";
 const OUTPUT_MUTED_NOTICE =
   "Reply audio is muted. Recover reply audio to listen; the microphone is unchanged.";
+const HELD_LINE = "The brain hasn’t confirmed this chat yet. Nothing is heard.";
 const READINESS_LINE = "Waiting for voice to be ready. Nothing is heard until then.";
 
 function clock(seconds: number) {
@@ -207,10 +211,21 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
     streaming ||
     Object.values(s.work).some((work) => work.state === "queued" || work.state === "running");
   const state = liveFieldState(s, { speaking: replyVisible, hostWork, approval });
+  // A lost socket reads "Speech lost", so this is a host that is connected.
+  const unconfirmed = useRootStore(
+    "deletions",
+    () =>
+      !!root.stores.deletions.validatingFrame({
+        sessionId: s.sessionId ?? undefined,
+        historyOwnerId: s.profile?.historyOwnerId,
+      }),
+  );
+  const waiting = state === "L8" && s.connection === "Reconnecting" && unconfirmed;
+  const look = waiting ? HELD_LOOK : state && state !== "L9" ? LOOKS[state] : null;
   const seconds = useConnectedSeconds(
     s.connection === "Connected" && (s.capture === "listening" || s.capture === "muted"),
   );
-  const meter = state && state !== "L9" ? LOOKS[state].meter : "none";
+  const meter = look?.meter ?? "none";
   const [readInput] = useState(() => () => client.levels().input);
   const [readOutput] = useState(() => () => client.levels().output);
   const level = useLevel(meter !== "level" ? null : state === "L4" ? readOutput : readInput);
@@ -274,6 +289,7 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
   const draft = !!s.text;
   const outputMuted = s.outputRecovery === "muted";
   const readiness =
+    !waiting &&
     (state === "S5" || state === "L8") &&
     (Object.values(READINESS_NOTICES) as string[]).includes(s.notice);
   // The pending line is the field's own refusal copy; any other line (the request limit) is the client's.
@@ -296,6 +312,8 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
     <VoiceText>{refusal}</VoiceText>
   ) : outputMuted ? (
     <VoiceText>{OUTPUT_MUTED_LINE}</VoiceText>
+  ) : waiting ? (
+    <VoiceText>{HELD_LINE}</VoiceText>
   ) : readiness ? (
     <VoiceText>{READINESS_LINE}</VoiceText>
   ) : s.notice && !repeated ? (
@@ -345,18 +363,18 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
           />
         </div>
       ) : (
-        state && (
+        look && (
           <div className="pb-2">
             <VoiceField
               controlsRef={controls}
               shape="tall"
               name="Live conversation"
-              tone={LOOKS[state].tone}
-              outline={LOOKS[state].outline}
+              tone={look.tone}
+              outline={look.outline}
               label={{
-                icon: LOOKS[state].icon,
-                word: LOOKS[state].word,
-                spin: LOOKS[state].spin,
+                icon: look.icon,
+                word: look.word,
+                spin: look.spin,
                 meta,
                 live: "polite",
               }}
@@ -378,6 +396,17 @@ export function ConversationField({ backend, onLeave }: { backend: string; onLea
                       icon="speaker"
                       tone="brain"
                       onClick={client.recoverOutput}
+                    />
+                  ) : waiting ? (
+                    // The read that Chat's own cover offers; it starts nothing by itself.
+                    <VoiceControlButton
+                      name="Check again"
+                      icon="retry"
+                      tone="brain"
+                      onClick={() => {
+                        client.state.setState({ announcement: HELD_ANNOUNCEMENTS.checking });
+                        void root.stores.deletions.recheck();
+                      }}
                     />
                   ) : (
                     // R1: a held draft takes Interrupt's place unless brain is speaking.

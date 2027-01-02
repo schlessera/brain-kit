@@ -129,6 +129,37 @@ test("no member other than the main part and its comments is ever started", () =
   expect(text).toBe(LEDGER_TEXT);
 });
 
+test("a nested table and a literal | stay inside their own cell (#6492)", () => {
+  const cell = (...content: string[]) => `<w:tc><w:tcPr/>${content.join("")}</w:tc>`;
+  const says = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+  const table = (...rows: string[][]) =>
+    `<w:tbl>${rows.map((cells) => `<w:tr>${cells.join("")}</w:tr>`).join("")}</w:tbl>`;
+  const read = (body: string) => docxText(zip(docxMembers(body))).text;
+  /** The cells of a row, as a reader splits it: at each `|` that is not escaped. */
+  const cells = (row: string) =>
+    row
+      .replace(/^\| | \|$/g, "")
+      .split(/(?<!\\)(?:\\\\)*\|/)
+      .map((text) => text.trim());
+
+  const inner = table([cell(says("in1")), cell(says("in2"))]);
+  const nested = read(table([cell(says("outer"), inner, says("")), cell(says("B"))]));
+  expect(cells(nested), "NESTED_ROW_HAS_TWO_CELLS").toHaveLength(2);
+  expect(nested).toBe("| outer [in1; in2] | B |");
+
+  const literal = read(table([cell(says("oars | sails")), cell(says("C:\\ship\\|mast"))]));
+  expect(literal, "LITERAL_PIPE_ESCAPED").toBe("| oars \\| sails | C:\\ship\\\\\\|mast |");
+  expect(cells(literal)).toHaveLength(2);
+
+  // Two levels down, with two rows, and the table after it is an ordinary one again.
+  const deep = table([cell(inner)], [cell(says("last | row"))]);
+  expect(read(table([cell(deep), cell(says("B"))]) + table([cell(says("next"))]))).toBe(
+    "| [[in1; in2]] [last \\| row] | B |\n| next |",
+  );
+  // Outside a table a | is text.
+  expect(read(says("either | or"))).toBe("either | or");
+});
+
 test("a part written in UTF-16 with its byte-order mark is read like a UTF-8 one", () => {
   const xml = documentXml(LEDGER_BODY).replace('encoding="UTF-8"', 'encoding="UTF-16"');
   const le = new Uint8Array(Buffer.from(`\ufeff${xml}`, "utf16le"));

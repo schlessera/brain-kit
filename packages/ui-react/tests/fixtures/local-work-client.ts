@@ -19,6 +19,14 @@ const outcome = (p: Promise<unknown>) => p.then((value) => ({ ok: true as const,
 Object.assign(window, {
   __local: {
     connected: () => root.stores.connection.getState().wsStatus === "connected",
+    /** The host greeted this page's socket. */
+    greeted: () => root.stores.deletions.getState().principal !== null,
+    /** That, and no list of chats and no check of one is still on its way. */
+    chatsSettled: () => {
+      const { deletions, sessions } = root.stores;
+      const { principal, validating } = deletions.getState();
+      return principal !== null && !validating.size && !sessions.getState().loading;
+    },
     accountKey: () => root.stores.connection.getState().accountKey,
     vpn: () => root.stores.connection.getState().vpnStatus,
     /** A probe that names another account, as a proxy's upstream user changing would. */

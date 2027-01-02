@@ -32,6 +32,7 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "read-only-notice",
     "replay-faults",
     "scratch-links",
+    "split-origin",
     "start-card",
     "tracker",
     "turn-journal",

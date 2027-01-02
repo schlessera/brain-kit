@@ -11,7 +11,8 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../app-env.js";
-import type { DraftError } from "../drafts/errors.js";
+import type { Principal } from "../db/principals.js";
+import { DraftAuthError, type DraftError } from "../drafts/errors.js";
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import { readBodyBytes } from "../middleware/body-limit.js";
 import {
@@ -43,7 +44,7 @@ import {
   toPhoto,
   toSheet,
 } from "./photo-sets.js";
-import { FILE_ID, type AttachmentRow } from "./store.js";
+import { FILE_ID, logPoolCorrection, PoolTotalMissing, type AttachmentRow } from "./store.js";
 
 /**
  * Photo-set routes (#6581, docs/decisions/photo-capture.md): a set for a
@@ -70,6 +71,8 @@ interface PhotoSetRoutesDeps {
   ): (c: Context<AppEnv>) => Promise<Response>;
   /** The stored original `fileId` the caller may read, or the refusal an unknown id gets. */
   readableRow(fileId: string, principalId: string): Promise<AttachmentRow>;
+  /** Whether the login the request came with is still valid now. */
+  principalValid(principal: Principal): boolean;
 }
 
 function setIdOf(c: Context): string {
@@ -250,7 +253,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         try {
           await unlinkInSet(await attachmentRoot(brainRoot), setId, photoName(number));
         } catch (error) {
-          // The record says deleted: the next boot removes the file.
+          // The record says deleted: the next sweep or boot removes the file.
           deps.log?.emit({
             severityText: "WARN",
             body: "a deleted photo's file could not be removed",
@@ -340,15 +343,28 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
     run(async (c, principalId) => {
       const setId = setIdOf(c);
       await deps.readableRow(setId, principalId);
-      const set = store.photoSet(setId);
-      if (!set) throw attachmentNotFound();
-      const photos = store.photos(setId);
-      return c.json({
-        ...set,
-        photos: photos.filter((photo) => !photo.deleted).map(toPhoto),
-        deleted: photos.filter((photo) => photo.deleted).map((photo) => photo.number),
-        sheets: store.sheets(setId).map(toSheet),
-      } satisfies PhotoSetPhotosResponse);
+      const read = (): PhotoSetPhotosResponse => {
+        const set = store.photoSet(setId);
+        if (!set) throw attachmentNotFound();
+        const photos = store.photos(setId);
+        return {
+          ...set,
+          photos: photos.filter((photo) => !photo.deleted).map(toPhoto),
+          deleted: photos.filter((photo) => photo.deleted).map((photo) => photo.number),
+          sheets: store.sheets(setId).map(toSheet),
+        };
+      };
+      try {
+        return c.json(read());
+      } catch (error) {
+        if (!(error instanceof PoolTotalMissing)) throw error;
+        const corrected = await store.correctPoolTotal();
+        if (corrected) logPoolCorrection(deps.log, corrected, "read");
+        // The repair waited for the write worker: the set and the login are asked again, as for a new read.
+        await deps.readableRow(setId, principalId);
+        if (!deps.principalValid(c.get("principal")!)) throw new DraftAuthError();
+        return c.json(read());
+      }
     }),
   );
 

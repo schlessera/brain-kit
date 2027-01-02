@@ -179,7 +179,7 @@ import { bootstrapReads } from "./routes/bootstrap.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
-import { createChatDeletion } from "./ws/chat-deletion.js";
+import { chatCleanupFailed, createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
@@ -331,7 +331,8 @@ import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
 import { WsHost } from "./ws/host.js";
 import { handoffInherits } from "./ws/handoff-links.js";
-import { answerQueueKey, createWsUpgrade, websocket } from "./ws/connection.js";
+import { createWsUpgrade, websocket } from "./ws/connection.js";
+import { principalKey } from "./principal-key.js";
 import { createSessionCatalog } from "./ws/session-catalog.js";
 import { createJevClient, createTurnClassifier } from "./classification/index.js";
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
@@ -1415,6 +1416,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       db,
       { attachmentPoolBytes: config.attachmentPoolBytes },
       writer,
+      observability.logger("attachments"),
     );
     // Composer originals (#3153): one instance id per process, so reservations
     // an earlier process left are discarded at boot. Reconciliation and sweep
@@ -2571,6 +2573,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             "Idempotency-Key",
             "Content-SHA256",
             "Speech-Provider",
+            // Every custom header the client sends belongs here: a deletion names
+            // its login, and an upload its file (#3231).
+            "X-Brain-Principal-Key",
+            "X-File-Name",
           ],
           credentials: true,
         }),
@@ -2619,7 +2625,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const refresh = path === "/api/sessions" && c.req.header("X-Brain-Login") === "1";
         if (principal && c.req.method === "GET" && (startup || refresh)) {
           if (startup) c.header("Cache-Control", "private, no-store");
-          c.header("X-Brain-Principal", answerQueueKey(principal.id));
+          c.header("X-Brain-Principal", principalKey(principal.id));
         }
         await next();
       });
@@ -2947,6 +2953,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         backends: () => registry.getBackends(),
         busy: (identities) => host.chatBusy(identities),
         retired: (principalId, retirement) => host.chatRetired(principalId, retirement),
+        failed: (failure) => {
+          const event = chatCleanupFailed(failure);
+          const { lifecycleId, store, message } = event.payload;
+          const warn = (body: string, error: string) =>
+            brainLog.emit({
+              severityText: "WARN",
+              body,
+              attributes: {
+                ...(lifecycleId ? { "chat.lifecycle_id": lifecycleId } : {}),
+                ...(store ? { "chat.store": store } : {}),
+                error,
+              },
+            });
+          warn("a deleted chat's cleanup did not finish; it is retried at the next start", message);
+          // The log goes with the container; the event stays where the owner reads it (#6616).
+          void activity.governanceWrites
+            .record(event)
+            .catch((error) =>
+              warn("a deleted chat's cleanup failure was not kept", boundedCauseText(error)),
+            );
+        },
       }));
       app.route(
         "/api",
@@ -3309,6 +3336,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: drafts,
         instanceId: attachmentInstanceId,
         waitForBoot: () => attachmentsReady,
+        principalValid: (principal) => host.isPrincipalValid(principal),
         readable: attachmentReadable,
         log: observability.logger("attachments"),
       }),

@@ -219,3 +219,44 @@ test("tool positions reach only clients that can read their dialogue evidence", 
   expect(legacy.sent).toEqual([]);
   expect(current.sent).toHaveLength(1);
 });
+
+describe("frames held for a client_hello", () => {
+  const retired = (n: number): ServerMessage => ({
+    type: "chat_retired",
+    sessionId: `odysseus-${n}`,
+    historyOwnerIds: [],
+    generation: 2,
+  });
+  const hold = (msg: ServerMessage) =>
+    clients.broadcast(msg, "test-principal", {
+      requiredCapability: "chatDeletion",
+      holdUntilDeclared: true,
+    });
+
+  test("arrive in order with the declaration, and other frames are not held", () => {
+    const ws = fakeSocket();
+    addClient(ws);
+    clients.broadcast(IDLE, "test-principal", { requiredCapability: "chatDeletion" });
+    hold(retired(1));
+    hold(retired(2));
+    expect(ws.sent).toEqual([]);
+    clients.setCapabilities(ws, { chatDeletion: true });
+    hold(retired(3));
+    expect(ws.sent.map((data) => JSON.parse(data))).toEqual([retired(1), retired(2), retired(3)]);
+  });
+
+  test("a socket that never declares is closed at the limit instead of missing one", () => {
+    const closed: (number | undefined)[] = [];
+    const quiet = { ...fakeSocket(), close: (code?: number) => closed.push(code) };
+    const ready = fakeSocket();
+    addClient(quiet);
+    addClient(ready);
+    clients.setCapabilities(ready, { chatDeletion: true });
+    for (let n = 0; n < 100; n++) hold(retired(n));
+    expect(closed, "KEPT_UP_TO_THE_LIMIT").toEqual([]);
+    hold(retired(100));
+    expect(closed, "RECONNECTS_FOR_A_FRESH_LIST").toEqual([1013]);
+    expect(clientCount()).toBe(1);
+    expect(ready.sent, "OTHERS_UNAFFECTED").toHaveLength(101);
+  });
+});

@@ -899,6 +899,26 @@ cursor. With `retainedOnly=true`, the server skips native discovery and returns
 first page’s sessions and warnings even if an older server repeats them
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
 
+### Current generation in the opted-in session list (additive, #3231)
+
+With `includeRetainedConversations=true`, both native sessions and retained
+conversations can include `generation`, the current positive integer used
+by deletion review. A native session without a dialogue owner starts at 1.
+Restore advances existing generations. Refresh the list for review and again
+before submission. A change requires new consent. Older hosts may omit the
+field. The unqualified list is unchanged.
+
+The browser client accepts an optional abort signal as the second argument
+to `sessions(retainedAfter?, signal?)`. Revalidation bounds a complete list
+read, including its cursor pages, to ten seconds. The first check after the
+host names the login, and Check again, each start one fresh read for every
+pending chat and ignore superseded replies. A list the page read earlier
+answers neither, however recent it is. A missing row or a
+timeout alone proves neither retirement nor ownership. The browser client
+also accepts `principals(signal?)`. Each deletion review, including the final
+check before submission, allows ten seconds for both reads together. An
+expired or dismissed review cannot submit a deletion.
+
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
 
 ### Session reads answer only the chat's account (additive, #5939)
@@ -1820,7 +1840,8 @@ no access. The client matches each pending read and socket against the probe
 in the same root and authentication epoch. Only the probe's `accountKey`
 can open the partition. Hosts without login evidence on the probe keep
 ordinary startup. After a probe establishes a login, the session list checks
-it again for each refresh and retained page with `X-Brain-Login: 1`. That
+it again for each refresh, each check of whether kept chats still exist, and
+each retained page with `X-Brain-Login: 1`. That
 opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
 but keeps the list's `private, no-cache` revalidation, and the weak validator
 then covers the login too, so a 304 never confirms a list stored for another
@@ -2336,6 +2357,20 @@ See [host turn lifecycle](wire.md#host-turn-lifecycle-additive) for timestamp,
 terminal, missing-phase and historical semantics. No inference aggregation
 includes envelope records.
 
+What `GET /api/activity/runs/:runId` answers for a run the caller may read
+depends on the records the host still holds
+([retention](../configuration.md#activity-chat-ui-observability)). A `compute:`
+run also needs `activityCompute=1`.
+
+- Spans: the retained detail, with `detailPruned: false`.
+- No spans, but a rollup: `200` with `detailPruned: true` and the `rollup`.
+  Pruned detail is not a missing run.
+- No spans and no rollup, but a lifecycle: the envelope-only answer above.
+- None of the three: `404 { error: "Unknown run" }`, as for a run that never
+  existed. A run of maintenance receipts that belong to no turn, such as
+  `native-stage:<stage>`, has neither a rollup nor a lifecycle, so its id
+  answers this once retention removes its receipts (#5924).
+
 ### Prompt-cache diagnostics (additive, #2050)
 
 With `include=payloads`, `GET /api/activity/runs/:runId` accepts an optional
@@ -2600,7 +2635,9 @@ deletion that succeeds after one, is also a `native_stage_deletion` Activity
 event in the run `native-stage:<stage>` with `stage`, `checkpointId`,
 `attempt`, `outcome` (`retry` or `deleted`), `at`, `durationMs`, `errorClass`
 and `errorCode` where known, `keeps` and `outputStagingBytes`. A recovery never
-clears `lastFailure`.
+clears `lastFailure`, which also outlasts the receipts: once Activity retention
+removes them, `lastFailure` can still name a stage whose run id
+[answers `404`](#activity-host-timing-envelopes-additive) (#5924).
 
 
 ### Prospective origin enforcement (breaking before 1.0, #3609)

@@ -11,6 +11,8 @@ for (const scenario of [
   "race",
   "idle-and-handover",
   "safety",
+  "another-login",
+  "same-person-again",
   "unmount",
   "shared-consumers",
   "multiple-confirmed",
