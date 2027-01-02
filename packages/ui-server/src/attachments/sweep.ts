@@ -14,7 +14,7 @@ import {
   unlinkKeepingSet,
 } from "./files.js";
 import { photoNumber, sheetNumber } from "./photo-sets.js";
-import type { NewAttachment } from "./store.js";
+import { logPoolCorrection, type NewAttachment } from "./store.js";
 
 /** How often the sweep runs while the server is up (§6.7). */
 export const ATTACHMENT_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
@@ -103,13 +103,14 @@ type ReconcileStore = Pick<
   | "markMissing"
   | "adoptOrphan"
   | "discardReservations"
+  | "correctPoolTotal"
   | "photos"
   | "sheets"
 >;
 
 /**
  * Boot reconciliation (§6.6, §6.7): discard reservations and partial uploads
- * of earlier instances, record a row whose directory is gone as `missing`,
+ * of earlier instances, correct a pool total that drifted, record a row whose directory is gone as `missing`,
  * and adopt a directory with no row as formerly referenced, charged, with a
  * fresh seven-day clock. Neither drift is deleted outright.
  *
@@ -126,6 +127,8 @@ export async function reconcileAttachments(
   log?: Logger,
 ): Promise<{ adopted: string[]; missing: string[] }> {
   await store.discardReservations(instanceId);
+  const corrected = await store.correctPoolTotal();
+  if (corrected) logPoolCorrection(log, corrected, "startup");
   const { published, partials } = await listAttachmentDirs(brainRoot);
   for (const name of partials) await removePartial(brainRoot, name);
   const inventory = new Map(store.attachmentInventory().map((r) => [r.fileId, r]));

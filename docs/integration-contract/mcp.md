@@ -754,6 +754,13 @@ remain on the owner-facing Activity API and stream. A lifecycle-only run query
 returns its `runId` without the envelope. This also removes the pre-existing
 admission/journal lifecycle fields from recent, full and pruned run queries;
 already recorded provider messages are never rewritten.
+Host maintenance receipt spans are left out of a `run` result too, so a retained
+run of nothing but receipts, such as `native-stage:<stage>`, answers with
+`spans: []`. Once retention has removed a run's spans and it has neither a
+rollup nor a lifecycle, `run` answers `{ error: "unknown run <id>" }`, as for a
+run nobody recorded (#5924); one with only a lifecycle left still answers its
+`runId`. [The REST read](http.md#activity-host-timing-envelopes-additive)
+answers `404` for the same missing record.
 A turn's `query_activity` reads only what the principal that started the turn
 may read, by the rule the Activity stream and REST reads follow
 ([the run's account](http.md#activity-reads-reach-the-runs-account-5933)): the

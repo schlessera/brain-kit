@@ -29,6 +29,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import {
+  readRollupPage,
   ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   type AwaitableActivityStore,
@@ -40,7 +41,7 @@ import { noticeClientId } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
 import { runRollupRow, spanOutcome } from "../activity/rollup-helpers.js";
 import type { AppEnv } from "../app-env.js";
-import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { digestDismissedAt, latestActivityDigest } from "../activity/digest.js";
 import { createSettingsWrites, type SettingsWrites } from "../db/settings-writes.js";
 import { getSetting } from "../db/settings.js";
@@ -62,10 +63,12 @@ import {
  * cannot be filtered out of (the stored digest, runtime stats, the
  * notification inbox, the turn timing summary) answer the host's owner only.
  *
- * Resolution rules (origin R26): a run id that ever existed resolves — to
- * the full span tree while detail is retained, to its rollup ("detail
- * pruned") afterwards; only never-existed ids 404. Cost/token aggregates
- * read per-run rollups, which carry ROOT-span accounting only.
+ * Resolution rules (origin R26): a run id resolves to the full span tree
+ * while detail is retained, to its rollup ("detail pruned") afterwards, and
+ * without a rollup to its turn's lifecycle alone. An id with none of the
+ * three 404s: one that never existed, and a pruned run that never had a rollup
+ * or a lifecycle, such as a maintenance receipt of no turn (#5924). Cost/token
+ * aggregates read per-run rollups, which carry ROOT-span accounting only.
  */
 /**
  * A request that parses `compute`-origin runs (#3108) declares it as the live
@@ -262,6 +265,8 @@ export function createActivityRoutes(deps: {
     .get("/activity/inbox", ownerOnly, (c) => {
       // The inbox is the host's notification ledger: one acknowledgement per
       // intent, shared with push delivery. It is the host owner's (#5933).
+      // Newest first by creation or latest push; equal times list the newer
+      // row first (#6883).
       try {
         return c.json({ intents: notifier?.inbox() ?? [] });
       } catch (err) {
@@ -380,42 +385,20 @@ export function createActivityRoutes(deps: {
             detailPruned: false,
           }));
 
-        const rows = visibleRows(ROLLUP_ROW_PRINCIPAL, visiblePrincipals(viewer, store, "rollups"));
-        const filters: string[] = ["started_at < ?", rows.sql];
-        const params: unknown[] = [before, ...rows.params];
-        if (origin) {
-          filters.push("origin = ?");
-          params.push(origin);
-        }
-        if (!compute) filters.push("origin != 'compute'");
-        if (job) {
-          filters.push("job_name = ?");
-          params.push(job);
-        }
-        if (session) {
-          filters.push("session_id = ?");
-          params.push(session);
-        }
-        if (status) {
-          filters.push("outcome = ?");
-          params.push(status);
-        }
-        if (live.length > 0) {
-          filters.push(`run_id NOT IN (${live.map(() => "?").join(", ")})`);
-          params.push(...live.map((r) => r.runId));
-        }
-        const history: ActivityRunSummary[] = readablePage(
+        const history: ActivityRunSummary[] = readRollupPage(
           db,
-          runRollupRow,
-          limit,
+          {
+            visible: visiblePrincipals(viewer, store, "rollups"),
+            before,
+            ...(origin ? { origin } : {}),
+            withoutCompute: !compute,
+            ...(job ? { job } : {}),
+            ...(session ? { session } : {}),
+            ...(status ? { outcome: status } : {}),
+            exclude: live.map((run) => run.runId),
+            limit,
+          },
           skipped,
-          (size, offset) =>
-            db
-              .query(
-                `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
-               ORDER BY started_at DESC, rowid LIMIT ? OFFSET ?`,
-              )
-              .all(...(params as never[]), size, offset),
         )
           .map(rowToRunRollup)
           // The wire mapping (explicit-null vs omit) lives in toWireRollup;

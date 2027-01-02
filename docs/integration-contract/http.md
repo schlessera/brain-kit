@@ -2312,6 +2312,20 @@ See [host turn lifecycle](wire.md#host-turn-lifecycle-additive) for timestamp,
 terminal, missing-phase and historical semantics. No inference aggregation
 includes envelope records.
 
+What `GET /api/activity/runs/:runId` answers for a run the caller may read
+depends on the records the host still holds
+([retention](../configuration.md#activity-chat-ui-observability)). A `compute:`
+run also needs `activityCompute=1`.
+
+- Spans: the retained detail, with `detailPruned: false`.
+- No spans, but a rollup: `200` with `detailPruned: true` and the `rollup`.
+  Pruned detail is not a missing run.
+- No spans and no rollup, but a lifecycle: the envelope-only answer above.
+- None of the three: `404 { error: "Unknown run" }`, as for a run that never
+  existed. A run of maintenance receipts that belong to no turn, such as
+  `native-stage:<stage>`, has neither a rollup nor a lifecycle, so its id
+  answers this once retention removes its receipts (#5924).
+
 ### Prompt-cache diagnostics (additive, #2050)
 
 With `include=payloads`, `GET /api/activity/runs/:runId` accepts an optional
@@ -2573,7 +2587,9 @@ deletion that succeeds after one, is also a `native_stage_deletion` Activity
 event in the run `native-stage:<stage>` with `stage`, `checkpointId`,
 `attempt`, `outcome` (`retry` or `deleted`), `at`, `durationMs`, `errorClass`
 and `errorCode` where known, `keeps` and `outputStagingBytes`. A recovery never
-clears `lastFailure`.
+clears `lastFailure`, which also outlasts the receipts: once Activity retention
+removes them, `lastFailure` can still name a stage whose run id
+[answers `404`](#activity-host-timing-envelopes-additive) (#5924).
 
 
 ### Prospective origin enforcement (breaking before 1.0, #3609)
