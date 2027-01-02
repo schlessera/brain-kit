@@ -140,6 +140,18 @@ describe("AttachmentRow with a picture", () => {
     expect(gone).toContain("bk-preview-thumb-none");
   });
 
+  test("a row without its own state draws what it is given, and one that loads or failed no picture", () => {
+    const state = (state: "loading" | "ready" | "failed") =>
+      renderToStaticMarkup(
+        <AttachmentRow kind="image" label="raft.jpg" preview={{ src: "/raft.jpg", state }} />,
+      );
+    expect(state("ready")).toContain('src="/raft.jpg"');
+    expect(state("loading")).not.toContain("<img");
+    expect(state("loading")).toContain("bk-preview-thumb-ring");
+    expect(state("failed")).not.toContain("<img");
+    expect(state("failed")).not.toContain("bk-preview-thumb-ring");
+  });
+
   test("a row without a preview has neither a picture nor a name of its own", () => {
     const plain = row();
     expect(plain).not.toContain("bk-preview-thumb");

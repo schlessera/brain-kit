@@ -36,6 +36,8 @@ export interface ZoomViewerProps {
    * menu. Rendered inside the header, above the stage.
    */
   actions?: React.ReactNode;
+  /** A line between the toolbar and the stage, such as what the content is of. */
+  detail?: React.ReactNode;
   /**
    * Changes when the content's natural size may have changed (a streaming
    * diagram growing, an image finishing its decode). Re-fits, but only while
@@ -59,6 +61,7 @@ export function ZoomViewer({
   children,
   onClose,
   actions,
+  detail,
   refitKey,
   maxFitScale = 2.5,
   minScale = MIN_SCALE,
@@ -321,6 +324,8 @@ export function ZoomViewer({
             <span aria-hidden="true" style={{ width: 44, height: 44 }} />
           </div>
         </div>
+
+        {detail ? <div className="border-b border-border/60">{detail}</div> : null}
 
         <div
           ref={stageRef}

@@ -50,6 +50,9 @@ type BubbleKind =
   | "sending"
   | "unconfirmed";
 
+/** What was last seen of a snapshot: `stopped` is one whose tapped Send ended before anything was sent (#3987). */
+type SeenKind = BubbleKind | "pending" | "stopped";
+
 interface Bubble {
   draftId: string;
   s: ComposerSnapshot;
@@ -203,11 +206,14 @@ export function OutgoingSnapshots() {
   // Every snapshot of this chat with what it is now, drawn or not: a send
   // waiting on its answer is not drawn, and its move to unconfirmed is news.
   const kinds = useMemo(() => {
-    const map = new Map<string, BubbleKind | "pending">();
+    const map = new Map<string, SeenKind>();
     if (!on) return map;
     for (const list of snapshotLists) {
-      for (const s of list)
-        map.set(s.snapshotId, kindOf(s, sends[s.requestId], drawn) ?? "pending");
+      for (const s of list) {
+        const kind = kindOf(s, sends[s.requestId], drawn) ?? "pending";
+        const stopped = s.why?.kind === "failed" && (kind === "paused" || kind === "unconfirmed");
+        map.set(s.snapshotId, stopped ? "stopped" : kind);
+      }
     }
     return map;
   }, [on, snapshotLists, sends, drawn]);
@@ -231,7 +237,7 @@ export function OutgoingSnapshots() {
   // Background changes, announced once each; the first look at a chat says nothing.
   const [announceState, setAnnounceState] = useState<{
     sessionId: string | null;
-    seenKinds: Map<string, BubbleKind | "pending">;
+    seenKinds: Map<string, SeenKind>;
     userActions: ReadonlySet<string>;
     announcement: string;
   }>(() => ({
@@ -251,9 +257,14 @@ export function OutgoingSnapshots() {
   } else if (announceState.seenKinds !== kinds) {
     const before = announceState.seenKinds;
     const notStored: string[] = [];
+    const stopped: string[] = [];
     let unconfirmed = 0;
     for (const b of bubbles) {
       const was = before.get(b.s.snapshotId);
+      if (kinds.get(b.s.snapshotId) === "stopped") {
+        if (was !== "stopped" && b.s.why?.kind === "failed") stopped.push(b.s.why.reason);
+        continue;
+      }
       if (was === b.kind || announceState.userActions.has(b.s.snapshotId)) continue;
       if (
         (b.kind === "failed" || b.kind === "refused") &&
@@ -262,7 +273,7 @@ export function OutgoingSnapshots() {
         notStored.push(b.s.why && "file" in b.s.why && b.s.why.file ? b.s.why.file : "");
       if (b.kind === "unconfirmed" && (was === "pending" || was === "sending")) unconfirmed++;
     }
-    const parts: string[] = [];
+    const parts: string[] = [...new Set(stopped)];
     if (notStored.length) {
       const named = notStored.filter(Boolean);
       parts.push(
@@ -542,10 +553,14 @@ function SnapshotBubble({
             size="md"
             block={false}
             reach
-            ariaDisabled={!connected}
-            {...(!connected ? { subtitle: "needs the host" } : {})}
+            ariaDisabled={!connected || s.preparing === true}
+            {...(!connected
+              ? { subtitle: "needs the host" }
+              : s.preparing
+                ? { subtitle: "reading its files" }
+                : {})}
             onClick={() => {
-              if (connected) {
+              if (connected && !s.preparing) {
                 onUserAction(s.snapshotId);
                 root.connection.drafts.sendPaused(draftId, s.snapshotId);
               }

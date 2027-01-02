@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { ConnectionReport } from "../../lib/connection-report.js";
-import { downloadFile } from "../../lib/share.js";
+import { triggerDownload } from "../../lib/share.js";
 
 type Outcome = "copied" | "saved" | "copy-failed" | "save-failed";
 
@@ -39,7 +39,7 @@ export function ConnectionReportReview({
   function download() {
     setOutcome(null);
     try {
-      downloadFile(new File([text], filename, { type: "text/plain;charset=utf-8" }));
+      triggerDownload(new File([text], filename, { type: "text/plain;charset=utf-8" }));
       setOutcome("saved");
     } catch {
       setOutcome("save-failed");
