@@ -2,21 +2,36 @@ import { isValidElement, useEffect, type RefObject } from "react";
 
 import { warnOnceDevelopment } from "./dev.js";
 
-const INTERACTIVE_TAGS = new Set(["a", "button", "input", "select", "textarea", "summary"]);
+const INTERACTIVE_TAGS = new Set([
+  "a",
+  "button",
+  "input",
+  "select",
+  "textarea",
+  "label",
+  "summary",
+]);
 const INTERACTIVE_ROLES = new Set([
   "button",
   "link",
   "switch",
   "checkbox",
   "radio",
+  "slider",
+  "spinbutton",
+  "textbox",
+  "combobox",
+  "listbox",
   "menuitem",
   "menuitemcheckbox",
   "menuitemradio",
+  "option",
   "tab",
+  "treeitem",
 ]);
 
 const INTERACTIVE_SELECTOR =
-  'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="tab"], [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+  'a[href], button, input, select, textarea, label, summary, [role="button"], [role="link"], [role="switch"], [role="checkbox"], [role="radio"], [role="slider"], [role="spinbutton"], [role="textbox"], [role="combobox"], [role="listbox"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"], [role="tab"], [role="treeitem"], [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
 
 const FLOW_TAGS = new Set([
   "ADDRESS",

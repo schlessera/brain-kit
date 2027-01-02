@@ -265,7 +265,7 @@ export function ActionCard(p: ActionCardProps) {
     color: p.rightMetaTone === "red" ? accent.red.ink : color.inkMute,
   };
   const titleStyle: CSSProperties = {
-    ...(loading || arriving ? { position: "relative" as const } : {}),
+    ...(!act && (loading || arriving) ? { position: "relative" as const } : {}),
     font: `400 13px/1.55 ${font.body}`,
     color: p.struck ? color.inkMute : color.ink,
     textDecoration: p.struck ? "line-through" : "none",
@@ -365,13 +365,15 @@ export function ActionCard(p: ActionCardProps) {
       <div style={titleStyle}>
         {act ? (
           <button type="button" className="bk-stretched-trigger" onClick={p.onClick}>
-            <Ghosted
-              loading={loading}
-              arriving={arriving}
-              ghost={ghost("title", "sans", 13, lengths.title, 1)}
-            >
-              {title}
-            </Ghosted>
+            <span style={arriving ? { position: "relative", display: "block" } : undefined}>
+              <Ghosted
+                loading={loading}
+                arriving={arriving}
+                ghost={ghost("title", "sans", 13, lengths.title, 1)}
+              >
+                {title}
+              </Ghosted>
+            </span>
           </button>
         ) : (
           <Ghosted

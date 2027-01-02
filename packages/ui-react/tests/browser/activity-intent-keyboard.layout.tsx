@@ -107,6 +107,56 @@ for (const theme of ["dark", "light"] as const) {
     expect(onDismiss, "INTENT_CARD_POINTER_NO_DISMISS").toHaveBeenCalledTimes(3);
   });
 
+  test(`${theme}: IntentCard Latest error <pre> stays scrollable and selectable`, async () => {
+    await page.viewport(1280, 900);
+    const onOpen = vi.fn();
+    const onDismiss = vi.fn();
+    const longError = Array.from(
+      { length: 24 },
+      (_, i) => `frame ${i + 1}: beacon script exited at harbour-watch.ts`,
+    ).join("\n");
+    const host = mountHost(
+      <IntentCard
+        intent={{ ...SAMPLE_INTENT, lastError: longError }}
+        when="2m ago"
+        onOpen={onOpen}
+        onDismiss={onDismiss}
+      />,
+      theme,
+    );
+
+    const pre = host.querySelector<HTMLPreElement>('pre[aria-label="Latest error"]')!;
+    expect(pre, "Latest error <pre> renders").not.toBeNull();
+    expect(pre.scrollHeight, "Latest error <pre> overflows max-h-32").toBeGreaterThan(
+      pre.clientHeight,
+    );
+
+    const rect = pre.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    expect(hit, "pointer hits <pre> above stretched trigger overlay").toBe(pre);
+
+    // Clicking and selecting inside <pre> never activates the outer ActionCard.
+    await userEvent.click(pre);
+    expect(onOpen, "INTENT_PRE_CLICK_NO_OPEN").toHaveBeenCalledTimes(0);
+
+    const range = document.createRange();
+    range.selectNodeContents(pre);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(selection.toString(), "Latest error text is selectable").toContain("frame 1:");
+    selection.removeAllRanges();
+
+    pre.scrollTop = 48;
+    expect(pre.scrollTop, "Latest error <pre> scrolls").toBeGreaterThan(0);
+
+    // Clicking the card body outside <pre> still opens the card once.
+    const body = page.getByText("The harbour beacon script exited before writing the note.");
+    await userEvent.click(body, { force: true });
+    expect(onOpen, "INTENT_BODY_CLICK_OPENS_ONCE").toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledTimes(0);
+  });
+
   test(`${theme}: ActionCard and Surface ignore nested interactive controls on Enter, Space, and click while activating directly`, async () => {
     await page.viewport(1280, 900);
     const onCardOpen = vi.fn();

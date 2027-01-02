@@ -615,6 +615,21 @@ describe("Card native buttons (#2762)", () => {
     expectNativeButton(trigger, "ActionCard title button");
     expect(trigger!.textContent).toBe("Write the seat count into voyage/log.md?");
 
+    // Clicking the body (outside the title) hits the stretched ::after overlay and fires once.
+    const bodyEl = [...card.querySelectorAll<HTMLElement>("div")].find((el) =>
+      el.textContent?.includes("Updates the manifest before departure."),
+    )!;
+    const bodyRect = bodyEl.getBoundingClientRect();
+    expect(
+      document.elementFromPoint(bodyRect.left + 8, bodyRect.top + 8),
+      "ActionCard body point is covered by stretched trigger",
+    ).toBe(trigger);
+    await userEvent.click(bodyEl, {
+      position: { x: 8, y: 8 },
+      force: true,
+    });
+    expect(onCard, "ActionCard body click activates stretched card once").toHaveBeenCalledTimes(1);
+
     await expectSingleActivation(trigger!, onCard, "ActionCard title button");
 
     onCard.mockClear();
@@ -629,6 +644,246 @@ describe("Card native buttons (#2762)", () => {
     await userEvent.click(innerLink);
     expect(onInnerLink).toHaveBeenCalledTimes(1);
     expect(onCard, "inner link click does not activate card").not.toHaveBeenCalled();
+  });
+
+  test("ActionCard keeps full-card stretched overlay during loading->ready arrival", async () => {
+    const onCard = vi.fn();
+    const stage = mount(
+      <ActionCard
+        state="loading"
+        title="Sail past the sirens?"
+        body="Wax for the crew."
+        footMeta="run 7f2"
+        onClick={onCard}
+      />,
+    );
+
+    flushSync(() =>
+      root!.render(
+        <ActionCard
+          state="ready"
+          title="Sail past the sirens?"
+          body="Wax for the crew."
+          footMeta="run 7f2"
+          onClick={onCard}
+        />,
+      ),
+    );
+
+    const card = stage.firstElementChild as HTMLElement;
+    const trigger = card.querySelector<HTMLElement>("button.bk-stretched-trigger");
+    expectNativeButton(trigger, "arriving ActionCard title button");
+    expect(
+      trigger!.querySelector(".bk-ghost-out"),
+      "title ghost crossfade stays mounted during arrival",
+    ).not.toBeNull();
+    expect(
+      getComputedStyle(trigger!.parentElement!).position,
+      "title container does not trap stretched ::after while arriving",
+    ).toBe("static");
+
+    const bodyEl = [...card.querySelectorAll<HTMLElement>("div")].find((el) =>
+      el.textContent?.includes("Wax for the crew."),
+    )!;
+    const bodyRect = bodyEl.getBoundingClientRect();
+    expect(
+      document.elementFromPoint(bodyRect.left + 8, bodyRect.top + 8),
+      "arriving ActionCard body is covered by stretched trigger",
+    ).toBe(trigger);
+    await userEvent.click(bodyEl, {
+      position: { x: 8, y: 8 },
+      force: true,
+    });
+    expect(onCard, "arriving ActionCard body click fires once").toHaveBeenCalledTimes(1);
+  });
+
+  test("stretched cards raise non-button interactive controls and <pre>", async () => {
+    const onCard = vi.fn();
+    const onCheckbox = vi.fn();
+    const onRadio = vi.fn();
+    const onTab = vi.fn();
+    const onTabbable = vi.fn();
+
+    const stage = mount(
+      <Surface label="Harbour inspection" onClick={onCard}>
+        <div data-plain-body="" style={{ padding: "4px 0" }}>
+          Plain summary line
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+          <label data-inner-label="">
+            <input type="checkbox" data-inner-checkbox="" /> Confirm manifest
+          </label>
+          <details data-inner-details="">
+            <summary data-inner-summary="">Cargo breakdown</summary>
+            <span>Twelve jars of oil</span>
+          </details>
+          <span
+            role="checkbox"
+            aria-checked="false"
+            tabIndex={0}
+            data-role-checkbox=""
+            onClick={onCheckbox}
+          >
+            Role checkbox
+          </span>
+          <span
+            role="radio"
+            aria-checked="false"
+            tabIndex={0}
+            data-role-radio=""
+            onClick={onRadio}
+          >
+            Role radio
+          </span>
+          <span role="tab" aria-selected="false" tabIndex={0} data-role-tab="" onClick={onTab}>
+            Role tab
+          </span>
+          <div contentEditable suppressContentEditableWarning data-inner-editable="">
+            Editable note
+          </div>
+          <span tabIndex={0} data-inner-tabbable="" onClick={onTabbable}>
+            Focusable span
+          </span>
+          <pre
+            data-inner-pre=""
+            style={{ maxHeight: 48, overflowY: "auto", margin: 0, fontSize: 11, lineHeight: 1.4 }}
+          >
+            {Array.from({ length: 12 }, (_, i) => `error line ${i + 1}: timeout`).join("\n")}
+          </pre>
+        </div>
+      </Surface>,
+    );
+
+    const trigger = stage.querySelector<HTMLElement>("button.bk-stretched-trigger")!;
+    const hitCenter = (el: HTMLElement) => {
+      const r = el.getBoundingClientRect();
+      return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    };
+
+    const label = stage.querySelector<HTMLLabelElement>("[data-inner-label]")!;
+    const checkbox = stage.querySelector<HTMLInputElement>("[data-inner-checkbox]")!;
+    await userEvent.click(label);
+    expect(checkbox.checked, "clicking label toggles checkbox").toBe(true);
+    expect(onCard, "label click does not activate card").not.toHaveBeenCalled();
+
+    const details = stage.querySelector<HTMLDetailsElement>("[data-inner-details]")!;
+    const summary = stage.querySelector<HTMLElement>("[data-inner-summary]")!;
+    await userEvent.click(summary);
+    expect(details.open, "clicking summary opens details").toBe(true);
+    expect(onCard, "summary click does not activate card").not.toHaveBeenCalled();
+
+    await userEvent.click(stage.querySelector<HTMLElement>("[data-role-checkbox]")!);
+    expect(onCheckbox).toHaveBeenCalledTimes(1);
+    await userEvent.click(stage.querySelector<HTMLElement>("[data-role-radio]")!);
+    expect(onRadio).toHaveBeenCalledTimes(1);
+    await userEvent.click(stage.querySelector<HTMLElement>("[data-role-tab]")!);
+    expect(onTab).toHaveBeenCalledTimes(1);
+    await userEvent.click(stage.querySelector<HTMLElement>("[data-inner-tabbable]")!);
+    expect(onTabbable).toHaveBeenCalledTimes(1);
+
+    const editable = stage.querySelector<HTMLElement>("[data-inner-editable]")!;
+    expect(hitCenter(editable), "contenteditable sits above overlay").toBe(editable);
+    await userEvent.click(editable);
+
+    const pre = stage.querySelector<HTMLPreElement>("[data-inner-pre]")!;
+    expect(pre.scrollHeight, "pre overflows vertically").toBeGreaterThan(pre.clientHeight);
+    expect(hitCenter(pre), "<pre> sits above overlay").toBe(pre);
+    await userEvent.click(pre);
+    pre.scrollTop = 24;
+    expect(pre.scrollTop, "<pre> scrolls above overlay").toBeGreaterThan(0);
+    expect(onCard, "raised controls and <pre> never activate card").not.toHaveBeenCalled();
+
+    // Plain body text still hits the stretched trigger and opens the card once.
+    const plain = stage.querySelector<HTMLElement>("[data-plain-body]")!;
+    const plainRect = plain.getBoundingClientRect();
+    expect(document.elementFromPoint(plainRect.left + 8, plainRect.top + 8)).toBe(trigger);
+    await userEvent.click(plain, { position: { x: 8, y: 8 }, force: true });
+    expect(onCard, "plain body click activates stretched card once").toHaveBeenCalledTimes(1);
+  });
+
+  test(".bk-focus-clip rounds edge rows across mixed div/button stacks", async () => {
+    const stage = mount(
+      <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+        <button type="button" data-tab-start="">
+          Start
+        </button>
+        <div data-mixed-top="">
+          <Surface pad={0} radius={12}>
+            <ListRow title="Busy first row" />
+            <ListRow title="Middle action" onClick={() => {}} />
+            <ListRow title="Last action" onClick={() => {}} last />
+          </Surface>
+        </div>
+        <div data-mixed-bottom="">
+          <Surface pad={0} radius={12}>
+            <ListRow title="First action" onClick={() => {}} />
+            <ListRow title="Middle action" onClick={() => {}} />
+            <ListRow title="Busy last row" last />
+          </Surface>
+        </div>
+        <div
+          data-status-first=""
+          className="bk-focus-clip"
+          style={{ borderRadius: 12, overflow: "hidden" }}
+        >
+          <span role="status" className="bk-sr">
+            1 of 2
+          </span>
+          <button type="button" className="bk-row" style={{ display: "block", width: "100%" }}>
+            Command one
+          </button>
+          <button type="button" className="bk-row" style={{ display: "block", width: "100%" }}>
+            Command two
+          </button>
+        </div>
+      </div>,
+    );
+
+    const mixedTopButtons = [
+      ...stage.querySelectorAll<HTMLButtonElement>("[data-mixed-top] button.bk-row"),
+    ];
+    const mixedBottomButtons = [
+      ...stage.querySelectorAll<HTMLButtonElement>("[data-mixed-bottom] button.bk-row"),
+    ];
+    const statusButtons = [
+      ...stage.querySelectorAll<HTMLButtonElement>("[data-status-first] button.bk-row"),
+    ];
+
+    // Tab through from an explicit start control so :focus-visible applies in Chromium.
+    stage.querySelector<HTMLButtonElement>("[data-tab-start]")!.focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(mixedTopButtons[0]);
+    expect(
+      getComputedStyle(mixedTopButtons[0]!).borderTopLeftRadius,
+      "middle button after inert div does not inherit top-left radius",
+    ).toBe("0px");
+    expect(getComputedStyle(mixedTopButtons[0]!).borderTopRightRadius).toBe("0px");
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(mixedTopButtons[1]);
+    expect(
+      getComputedStyle(mixedTopButtons[1]!).borderBottomLeftRadius,
+      "true last button inherits bottom-left radius",
+    ).toBe("12px");
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(mixedBottomButtons[0]);
+    expect(getComputedStyle(mixedBottomButtons[0]!).borderTopLeftRadius).toBe("12px");
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(mixedBottomButtons[1]);
+    expect(
+      getComputedStyle(mixedBottomButtons[1]!).borderBottomLeftRadius,
+      "middle button before inert div does not inherit bottom-left radius",
+    ).toBe("0px");
+    expect(getComputedStyle(mixedBottomButtons[1]!).borderBottomRightRadius).toBe("0px");
+
+    await userEvent.tab();
+    expect(document.activeElement).toBe(statusButtons[0]);
+    expect(
+      getComputedStyle(statusButtons[0]!).borderTopLeftRadius,
+      "first button after role=status still inherits top-left radius",
+    ).toBe("12px");
   });
 
   test("LinkPreviewCard and SearchResultCard render whole-button cards with single activation and diagnostics", async () => {

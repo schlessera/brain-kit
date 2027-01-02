@@ -777,6 +777,65 @@ describe("the five components", () => {
     });
   }
 
+  for (const [name, render] of [
+    [
+      "QueueItemRow",
+      (l: boolean, onClick: () => void) => (
+        <QueueItemRow
+          view={l ? "loading" : "ready"}
+          state="blocked"
+          subject="index · omens/"
+          onClick={onClick}
+        />
+      ),
+    ],
+    [
+      "SearchResultCard",
+      (l: boolean, onClick: () => void) => (
+        <SearchResultCard
+          view={l ? "loading" : "ready"}
+          path="knowledge/scylla.md"
+          onClick={onClick}
+        />
+      ),
+    ],
+  ] as const) {
+    test(`${name} with onClick keeps GhostBand copies across div->button handoff`, async () => {
+      const warnings: unknown[][] = [];
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+      };
+      try {
+        const m = await mount((loading) => render(loading, () => {}));
+        expect((m.host.firstElementChild as HTMLElement).tagName).toBe("DIV");
+        const loadingCopies = [...m.host.querySelectorAll(".bk-ghost-copy")];
+        expect(loadingCopies).toHaveLength(3);
+        for (const copy of loadingCopies) {
+          expect(copy.querySelectorAll(".bk-ghost-copy-glyph").length).toBeGreaterThan(0);
+        }
+
+        await m.land();
+        const ready = m.host.firstElementChild as HTMLElement;
+        expect(ready.tagName).toBe("BUTTON");
+        expect(ready.querySelector(".bk-ghost-track.bk-ghost-out")).not.toBeNull();
+        const arrivingCopies = [...ready.querySelectorAll(".bk-ghost-copy")];
+        expect(arrivingCopies).toHaveLength(3);
+        for (const copy of arrivingCopies) {
+          expect(copy.childNodes.length).toBeGreaterThan(0);
+          expect(copy.querySelectorAll(".bk-ghost-copy-glyph").length).toBeGreaterThan(0);
+        }
+        expect(warnings).toHaveLength(0);
+
+        await m.settle();
+        expect(ready.querySelector(".bk-ghost-track")).toBeNull();
+        await m.unmount();
+      } finally {
+        console.warn = origWarn;
+      }
+    });
+  }
+
   test("a re-fetch that starts mid-handoff sizes from the newest value", async () => {
     const m = await mount((loading, n) => (
       <FileRow

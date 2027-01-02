@@ -76,6 +76,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
   const view = p.view || "ready";
   const loading = view === "loading";
   const frame = useRef<HTMLElement>(null);
+  const ghostSnapshot = useRef<HTMLElement | null>(null);
   const arriving = useArrival(loading, frame);
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
@@ -260,7 +261,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
           )}
         </Ghosted>
       </span>
-      <GhostBand loading={loading} arriving={arriving} />
+      <GhostBand loading={loading} arriving={arriving} snapshot={ghostSnapshot} />
     </>
   );
 

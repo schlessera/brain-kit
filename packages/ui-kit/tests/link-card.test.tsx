@@ -127,7 +127,9 @@ describe("LinkPreviewCard: destination", () => {
 
   test("15. the card itself is not a target: no card role, no tab stop, onClick ignored", () => {
     const doc = draw({ url: URL_, title: "T", onClick: () => undefined });
+    expect(doc.body.firstElementChild?.tagName).toBe("SECTION");
     expect(doc.querySelector('[role="button"]')).toBeNull();
+    expect(doc.querySelector("button.bk-row")).toBeNull();
     expect(doc.querySelector("section")!.getAttribute("tabindex")).toBeNull();
     expect(doc.querySelector(".bk-row")).toBeNull();
   });
