@@ -5,6 +5,7 @@ import {
   splitAnswer,
   withPublishedSteps,
 } from "./published-steps.js";
+import { isEmptyReply } from "./turn-reply.js";
 
 /**
  * A turn that failed on this page can be missing from the host's history: one
@@ -22,6 +23,12 @@ interface Unsaved {
 export const turnOf = (row: ChatMessage) => row.turnId ?? row.streamTurnId;
 export const failedHere = (row: ChatMessage | undefined) =>
   row?.role === "assistant" && !!row.failure && row.failureReceived === true;
+/**
+ * The turn of a row that shows something of it. An ended one that shows nothing
+ * says only that the turn began, and no answer of another turn is apart for it.
+ */
+const shownTurnOf = (row: ChatMessage) =>
+  row.isStreaming || row.fromHistory || !isEmptyReply(row) ? turnOf(row) : undefined;
 /** A row that only holds an approval or a question, drawn before its turn said anything here. */
 export const onlyCards = (row: ChatMessage) => !!row.turnShell && !row.failure;
 
@@ -164,7 +171,7 @@ export function turnsIn(rows: ChatMessage[], saved: Turn[] = []): Turn[] {
       at,
       end: at + 1 + answer.length,
       rows: answer,
-      turn: answer.map(turnOf).find(Boolean),
+      turn: answer.map(shownTurnOf).find(Boolean),
       text: answerText(ownText(answer)),
       tools: toolsOf(answer),
     };
@@ -182,7 +189,7 @@ function answersAlone(rows: ChatMessage[], turns: Turn[]): Turn[] {
     const next = turns[n]?.at ?? rows.length;
     for (let at = end; at < next;) {
       const answer = ownRows(rows.slice(at, next));
-      const turn = answer.map(turnOf).find(Boolean);
+      const turn = answer.map(shownTurnOf).find(Boolean);
       if (turn)
         found.push({
           prompt: rows[at]!,
@@ -212,7 +219,7 @@ function ownRows(answer: ChatMessage[]): ChatMessage[] {
   let turn: string | undefined;
   let failed = false;
   const other = answer.findIndex((row) => {
-    const name = turnOf(row);
+    const name = shownTurnOf(row);
     if (name && name !== turn && (turn || failed)) return true;
     turn ??= name;
     failed ||= failedHere(row);
@@ -227,7 +234,7 @@ function ownRows(answer: ChatMessage[]): ChatMessage[] {
  * steps, and another turn's answer is drawn just so until its message comes.
  */
 function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]): ChatMessage[] {
-  const live = answer.findIndex((row) => turnOf(row));
+  const live = answer.findIndex((row) => shownTurnOf(row));
   const above = answerText(answer.slice(0, Math.max(live, 0)));
   // The host's own rows are below their message.
   if (!above || answer[live]!.fromHistory) return answer;
@@ -891,7 +898,10 @@ const answerRows = (rows: ChatMessage[], asked: number, i: number) =>
   );
 
 /** The row, when it only holds cards of the turn that failed right below it. */
-const cardsOf = (row: ChatMessage | undefined, below: ChatMessage | undefined): ChatMessage[] =>
+export const cardsOf = (
+  row: ChatMessage | undefined,
+  below: ChatMessage | undefined,
+): ChatMessage[] =>
   row && onlyCards(row) && failedHere(below) && turnOf(row) === turnOf(below!) ? [row] : [];
 
 /**

@@ -1,5 +1,6 @@
 import { dropReplay } from "../stores/chat-slices/transcript.js";
 import { separateOpenApprovals } from "../stores/chat-slices/turn-reply.js";
+import { failedHere } from "../stores/chat-slices/unsaved-failures.js";
 import type {
   ClientMessage,
   ConsumerServerMessage,
@@ -102,6 +103,37 @@ const CONVERSATION_OWNED = new Set<ServerMessage["type"]>([
   "conversation_permission",
 ]);
 
+/** What a resume sends again of finished turns. None of it says which turn is running. */
+const SAYS_NO_TURN = new Set<ServerMessage["type"]>([
+  "message_blocks",
+  "message_links",
+  "turn_journal",
+  "usage",
+  "google_calendar_answered",
+  "google_read_answered",
+  "tool_resolution",
+]);
+
+const WRITES = new Set<ServerMessage["type"]>(["text_delta", "thinking_delta", "tool_use_start"]);
+
+type Question = Extract<
+  ConsumerServerMessage,
+  {
+    type:
+      | "ask_user_request"
+      | "ask_user_list_request"
+      | "ask_user_rank_request"
+      | "ask_user_form_request";
+  }
+>;
+
+const isAwaitingQuestion = (msg: ConsumerServerMessage): msg is Question =>
+  (msg.type === "ask_user_request" ||
+    msg.type === "ask_user_list_request" ||
+    msg.type === "ask_user_rank_request" ||
+    msg.type === "ask_user_form_request") &&
+  msg.awaiting === true;
+
 /**
  * Every inbound frame, in order: the voice conversation's prefilter (its own
  * frames go from there straight to the map), the restoration and
@@ -114,6 +146,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   const endedTurns = new Map<string, Set<string>>();
   /** The turn each session is running, as this socket's own frames say. */
   const runningTurns = new Map<string, string>();
+  /** Questions that wait for the frame that says which turn is running. */
+  const heldQuestions = new Map<string, ConsumerServerMessage[]>();
 
   /**
    * Lazily open a session-scoped activity subscription (live subagent rows,
@@ -345,7 +379,10 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     if (deps.services.safety.frame(msg)) return;
     if (!prefilter(msg)) return;
     noteRunningTurn(msg);
-    handleFrame(msg);
+    if (!holdQuestion(msg)) {
+      releaseQuestions(msg);
+      handleFrame(msg);
+    }
     // A lagging snapshot can also reconstruct an open tool without a
     // request frame. Apply the same terminal evidence to its saved reply.
     if (msg.type === "session_history" && msg.sessionId) {
@@ -401,6 +438,33 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     // The host holds one request under an ID across its chats. An open card
     // of another chat is not that request.
     if (msg.type === "tool_approval_request") separateApprovals(msg.toolUseId, sessionId);
+  }
+
+  /**
+   * The host sends a question whose turn ended before the status that names the
+   * running turn, and the history is settled before its card is drawn. A failure
+   * that only this page has can be in the running turn's words, and nothing but
+   * that name tells the two apart (#577). Keep the question until it is here.
+   */
+  function holdQuestion(msg: ConsumerServerMessage): boolean {
+    if (!isAwaitingQuestion(msg) || !msg.sessionId || runningTurns.has(msg.sessionId)) return false;
+    const chat = root.stores.chat.getState().buffers[msg.sessionId];
+    if (!chat?.replay || chat.replay.requests) return false;
+    if (![...chat.messages, ...chat.replay.base.messages].some(failedHere)) return false;
+    heldQuestions.set(msg.sessionId, [...(heldQuestions.get(msg.sessionId) ?? []), msg]);
+    return true;
+  }
+
+  /** Draws the questions that waited for `msg`, in their order, before it is handled. */
+  function releaseQuestions(msg: ConsumerServerMessage): void {
+    const { sessionId, turnId } = msg as { sessionId?: string; turnId?: string };
+    const held = sessionId && heldQuestions.get(sessionId);
+    if (!held || CONNECTION_WIDE.has(msg.type) || SAYS_NO_TURN.has(msg.type)) return;
+    if (msg.type === "status" && msg.status === "queued") return;
+    heldQuestions.delete(sessionId);
+    // Only the running turn writes.
+    if (turnId && WRITES.has(msg.type)) runningTurns.set(sessionId, turnId);
+    for (const question of held) handleFrame(question);
   }
 
   /** Keep the open cards under `toolUseId`, except those of the chat the
@@ -679,6 +743,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     resetTurns(): void {
       endedTurns.clear();
       runningTurns.clear();
+      // The next socket sends them again.
+      heldQuestions.clear();
       // A connect greeting may send status before re-announcing cards.
       // It cannot settle an interrupted replay from the previous socket,
       // whose drafts and closures the next one still has to give back.

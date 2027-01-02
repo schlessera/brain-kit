@@ -12,8 +12,10 @@ import {
   type ClientSessionResume,
   type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { approvalRequestFrame, withTurnScope } from "../../ui-server/src/ws/frames.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
+import { draftOwner } from "../src/lib/ask-exchanges.js";
 import { sentBelow } from "../src/lib/send-order.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import type { MessageAttachment } from "../src/stores/chat-state.js";
@@ -4329,7 +4331,8 @@ describe("a failed message when the next one waits for an approval", () => {
           page.send(ROW, "first");
           page.starts("one", "first");
           const host = [row("user", ROW, name)];
-          await returns(page, host, []);
+          // The host names the turn that runs: the second one is not sent yet.
+          await returns(page, host, [], "one");
           page.says("one", "We row.");
           Socket.last.deliver({ ...idle, turnId: "one" });
           // The host's copy and the page's own are both there (#6836).
@@ -4498,4 +4501,319 @@ describe("a failed message when the next one waits for an approval", () => {
           alone[3] = [...shown(LOG), ...lost(ASK), said(ASK)];
         expect(asked).toEqual(alone);
       });
+
+  const LAND = "Where do we land?";
+  const CHOICE = "Ithaca or Pylos?";
+  const QUESTIONS = [
+    {
+      question: "Which harbour first?",
+      header: "Harbour",
+      multiSelect: false,
+      options: [
+        { label: "Ithaca", description: "Home" },
+        { label: "Pylos", description: "Nestor's court" },
+      ],
+    },
+  ];
+  const ASK_TOOL = "mcp__brain-ui__ask_user";
+  const DEFERRED = JSON.stringify(ASK_DEFERRED_PAYLOAD);
+  /** The host's frame for a question whose turn ended, and that still takes an answer. */
+  const question = (turnId = "zero") => ({
+    type: "ask_user_request",
+    requestId: "harbour",
+    questions: QUESTIONS,
+    sessionId: VOYAGE,
+    turnId,
+    awaiting: true,
+  });
+  /** What the host sends between the questions and the status: it does not say what runs. */
+  const queue = { type: "session_queue", sessionId: VOYAGE, followUps: [] };
+  const landed: SessionHistoryMessage[] = [
+    row("user", LAND, "zero"),
+    {
+      ...row("assistant", CHOICE, "zero"),
+      parts: [
+        { kind: "text", text: CHOICE },
+        { kind: "tool", toolIndex: 0 },
+      ],
+      toolCalls: [
+        { id: "harbour", name: ASK_TOOL, input: { questions: QUESTIONS }, output: DEFERRED },
+      ] as never,
+    },
+  ];
+  const questions = (page: Page) => messages(page).flatMap((m) => m.askUserExchanges ?? []);
+  const calls = (page: Page) => messages(page).flatMap((m) => m.toolCalls.map(({ id }) => id));
+  const succeeds = (turnId: string) =>
+    Socket.last.deliver(
+      { type: "result", sessionId: VOYAGE, turnId, outcome: "success" },
+      { ...idle, turnId },
+    );
+  const runs = (turnId: string, id: string, name: string, input: object) => [
+    { type: "tool_use_start", sessionId: VOYAGE, turnId, toolUseId: id, toolName: name },
+    { type: "tool_use_complete", sessionId: VOYAGE, turnId, toolUseId: id, toolName: name, input },
+  ];
+  const gave = (turnId: string, id: string, output = "ok") => ({
+    type: "tool_result",
+    sessionId: VOYAGE,
+    turnId,
+    toolUseId: id,
+    output,
+    isError: false,
+  });
+  /** A page that saw a turn ask its question, and end without the answer. */
+  async function asking(incremental = false) {
+    const page = await sending(incremental);
+    page.send(LAND, "zero");
+    page.starts("zero", "zero");
+    page.says("zero", CHOICE);
+    const { awaiting: _later, ...open } = question();
+    Socket.last.deliver(
+      ...runs("zero", "harbour", ASK_TOOL, { questions: QUESTIONS }),
+      open,
+      gave("zero", "harbour", DEFERRED),
+    );
+    succeeds("zero");
+    return page;
+  }
+  /** The host's history in these frames, and the socket that gets them. */
+  async function inChunks(page: Page, parts: SessionHistoryMessage[][]) {
+    const next = await page.reconnect();
+    const frames = parts.map((part, n) => ({
+      ...JSON.parse(reply(next, part)[0]!),
+      ...(n ? { append: true } : {}),
+    }));
+    next.deliver(info);
+    return { next, frames };
+  }
+  /** Every way to send `rows` in two frames, or in one. */
+  const splits = (rows: SessionHistoryMessage[]) =>
+    rows.map((_, n) => (n ? [rows.slice(0, n), rows.slice(n)] : [rows]));
+  /** Each row, call and question is there once. */
+  const expectOnce = (page: Page, when: string) => {
+    const ids = messages(page).map((m) => m.id);
+    expect(new Set(ids).size, `one of each row, ${when}`).toBe(ids.length);
+    expect(calls(page), `one of each call, ${when}`).toEqual([...new Set(calls(page))]);
+    const asked = questions(page).map((e) => e.requestId);
+    expect(asked, `one of each question, ${when}`).toEqual([...new Set(asked)]);
+  };
+
+  // The host sends an open question of an ended turn before it names the running one.
+  for (const [name, send] of Object.entries(waits))
+    for (const [what, more] of Object.entries(held))
+      for (const times of [1, 2])
+        test(`draws what the status alone does after a question of an ended turn (${name}; the host has ${what}; sent ${times}x)`, async () => {
+          const ran = async (cards: object[]) => {
+            const page = await sending(false);
+            send(page);
+            const seen: Shown[][] = [];
+            for (let n = 0; n < 3; n++) {
+              await returns(page, [...LOG, ...more], cards);
+              seen.push(words(page));
+              expect(questions(page).map((e) => [e.requestId, e.turnId, e.awaiting])).toEqual(
+                cards.length ? [["harbour", "t2", true]] : [],
+              );
+            }
+            respond(await page.reconnect(), [...LOG, ...more]);
+            return [...seen, words(page)];
+          };
+          const asks = [...Array.from({ length: times }, () => question("t2")), queue];
+          expect(await ran(asks)).toEqual(await ran([]));
+        });
+
+  for (const incremental of [true, false])
+    for (const partial of ["", "The oars"])
+      for (const times of [1, 2])
+        test(`is not the running one in the same words when a question comes first (${partial || "no text"}, sent ${times}x, ${incremental ? "partial" : "whole"})`, async () => {
+          const page = await asking(incremental);
+          const draft = draftOwner(questions(page)[0]!);
+          page.turn(ASK, "first", { partial });
+          const top = [...shown([...LOG, ...landed]), ...lost(ASK, partial)];
+          expect(words(page)).toEqual(top);
+          // Another client sends the same words, and that turn runs.
+          const host = [...LOG, ...landed, row("user", ASK)];
+          for (let n = 0; n < 3; n++) {
+            await returns(page, host, [...Array.from({ length: times }, () => question()), queue]);
+            expect(words(page), `return ${n + 1}`).toEqual([...top, said(ASK)]);
+            expectOnce(page, `return ${n + 1}`);
+            const [card] = questions(page);
+            expect(card).toMatchObject({ requestId: "harbour", turnId: "zero", awaiting: true });
+            expect(draftOwner(card!), "the same draft").toBe(draft);
+          }
+          page.says("two", "We row.");
+          succeeds("two");
+          const all = [...top, said(ASK), said("We row.")];
+          expect(words(page)).toEqual(all);
+          for (let n = 0; n < 3; n++) {
+            respond(await page.reconnect(), [...host, row("assistant", "We row.", "two")]);
+            expect(words(page), `replay ${n + 1}`).toEqual(all);
+            expectOnce(page, `replay ${n + 1}`);
+          }
+        });
+
+  test("shows the question once the running turn writes, before any status", async () => {
+    const page = await asking();
+    page.turn(ASK, "first", {});
+    const host = [...LOG, ...landed, row("user", ASK)];
+    const { next, frames } = await inChunks(page, [host]);
+    next.deliver(...frames, question());
+    page.says("two", "We row.");
+    next.deliver(thinking("two"));
+    expect(words(page)).toEqual([
+      ...shown([...LOG, ...landed]),
+      ...lost(ASK),
+      said(ASK),
+      said("We row."),
+    ]);
+    expect(questions(page).map((e) => [e.turnId, e.awaiting])).toEqual([["zero", true]]);
+  });
+
+  // The page draws the running turn's approval apart from what the turn says next.
+  const ROWING = {
+    ...row("assistant", ""),
+    toolCalls: [{ id: "row", name: "Bash", input: { command: "row" }, output: "ok" }] as never,
+  };
+  const rowed = [...LOG, row("user", TIDE), ROWING, row("assistant", "Heave ")];
+  for (const [n, parts] of splits(rowed).entries())
+    test(`stays above a reply that history joins to its approval (first frame: ${n || "all"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      // The connection is lost before the receipt of the next one.
+      page.send(TIDE, "second");
+      await returns(page, [...LOG, row("user", TIDE)], [card("row")]);
+      expect(pending(page)).toEqual([["row", "two"]]);
+      Socket.last.deliver(gave("two", "row"));
+      page.says("two", "Heave ");
+      const top = [...shown(LOG), ...lost(ASK), said(TIDE)];
+      for (let again = 0; again < 3; again++) {
+        const { next, frames } = await inChunks(page, parts);
+        next.deliver(...frames, thinking("two"));
+        expect(words(page), `return ${again + 1}`).toEqual([...top, said("Heave ")]);
+        expect(calls(page)).toEqual(["row"]);
+        expectOnce(page, `return ${again + 1}`);
+      }
+      page.says("two", "ho.");
+      succeeds("two");
+      const all = [...top, said("Heave ho.")];
+      expect(words(page)).toEqual(all);
+      const host = [...rowed.slice(0, -1), row("assistant", "Heave ho.", "two")];
+      for (let again = 0; again < 3; again++) {
+        respond(await page.reconnect(), host);
+        expect(words(page), `replay ${again + 1}`).toEqual(all);
+        expectOnce(page, `replay ${again + 1}`);
+      }
+    });
+
+  // The page missed the end of a turn, and gets the next one's words before the history.
+  const OARS = "Are the oars out?";
+  const ended = [
+    ...LOG,
+    row("user", TIDE),
+    row("assistant", "Heave ho.", "two"),
+    row("user", OARS),
+  ];
+  for (const [n, parts] of splits(ended).entries())
+    test(`stays above a reply that history parts from the next one (first frame: ${n || "all"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      page.send(TIDE, "second");
+      page.starts("two", "second");
+      page.says("two", "Heave ");
+      const { next, frames } = await inChunks(page, parts);
+      page.says("three", "Row");
+      next.deliver(...frames, thinking("three"));
+      const top = [...shown(LOG), ...lost(ASK), said(TIDE), said("Heave ho."), said(OARS)];
+      expect(words(page)).toEqual([...top, said("Row")]);
+      expectOnce(page, "after the return");
+      page.says("three", " on.");
+      succeeds("three");
+      const all = [...top, said("Row on.")];
+      expect(words(page)).toEqual(all);
+      for (let again = 0; again < 3; again++) {
+        respond(await page.reconnect(), [...ended, row("assistant", "Row on.", "three")]);
+        expect(words(page), `replay ${again + 1}`).toEqual(all);
+      }
+    });
+
+  // A failed turn is out of the transcript while a replay runs, and the draft waits for its card.
+  const before = [...LOG, ...landed];
+  for (const [n, parts] of splits(before).entries())
+    for (const drops of [1, 2])
+      test(`is there again, with the draft of a question, when the connection is lost in a replay (first frame: ${n || "all"}, ${drops} drops)`, async () => {
+        const page = await asking();
+        const draft = draftOwner(questions(page)[0]!);
+        page.turn(ASK, "first", { partial: "The oars" });
+        const all = [...shown(before), ...lost(ASK, "The oars")];
+        for (let drop = 0; drop < drops; drop++) {
+          const { next, frames } = await inChunks(page, parts);
+          next.deliver(frames[0]);
+        }
+        for (let again = 0; again < 3; again++) {
+          const { next, frames } = await inChunks(page, parts);
+          next.deliver(...frames, question(), queue, idle);
+          expect(words(page), `return ${again + 1}`).toEqual(all);
+          expectOnce(page, `return ${again + 1}`);
+          const [card] = questions(page);
+          expect(card).toMatchObject({ requestId: "harbour", turnId: "zero", awaiting: true });
+          expect(draftOwner(card!), "the same draft").toBe(draft);
+        }
+      });
+
+  // The host leaves calls out of a long answer, and says how many.
+  const OARSMEN = Array.from({ length: 80 }, (_, n) => `oar-${n}`);
+  const stowed: SessionHistoryMessage[] = [
+    row("user", LAND, "zero"),
+    {
+      ...row("assistant", "All stowed.", "zero"),
+      parts: [
+        ...OARSMEN.map((_, toolIndex) => ({ kind: "tool", toolIndex }) as const),
+        { kind: "text", text: "All stowed." },
+      ],
+      toolCalls: OARSMEN.map((id) => ({
+        id,
+        name: "Bash",
+        input: { command: id },
+        output: "ok",
+      })) as never,
+    },
+  ];
+  for (const watched of [true, false])
+    for (const partial of ["", "The oars"])
+      for (const count of [1, 2])
+        test(`stays below an answer that the host cut (${watched ? "seen live" : "read from history"}, ${partial || "no text"}, ${count} failed)`, async () => {
+          const page = await sending(false, watched ? LOG : [...LOG, ...stowed]);
+          if (watched) {
+            page.send(LAND, "zero");
+            page.starts("zero", "zero");
+            for (const id of OARSMEN)
+              Socket.last.deliver(...runs("zero", id, "Bash", { command: id }), gave("zero", id));
+            page.says("zero", "All stowed.");
+            succeeds("zero");
+          }
+          for (let n = 0; n < count; n++) page.turn(ASK, `try-${n}`, { partial });
+          const failures = Array.from({ length: count }, () => lost(ASK, partial)).flat();
+          const host = [...LOG, ...stowed];
+          const check = (rows: SessionHistoryMessage[], when: string) => {
+            const drawn = words(page);
+            const [answer] = drawn.splice(LOG.length + 1, 1);
+            expect(drawn, when).toEqual([
+              ...shown([...LOG, stowed[0]!]),
+              ...failures,
+              ...shown(rows),
+            ]);
+            // The page still has the calls that it saw. Else the count is there, once.
+            const cut = answer![0].match(/\n…\[\d+ tool calls elided\]/g) ?? [];
+            expect(cut, when).toEqual(watched ? [] : ["\n…[16 tool calls elided]"]);
+            expect(answer![0].startsWith("All stowed."), when).toBe(true);
+            expect(calls(page), when).toEqual(watched ? OARSMEN : OARSMEN.slice(0, 64));
+            expectOnce(page, when);
+          };
+          check([], "before the replays");
+          for (const parts of [[host], [host.slice(0, 5), host.slice(5)], [LOG, stowed]]) {
+            const { next, frames } = await inChunks(page, parts);
+            next.deliver(...frames, idle);
+            check([], `in ${parts.length} frames`);
+          }
+          respond(await page.reconnect(), [...host, ...LATER]);
+          check(LATER, "with a later turn");
+        });
 });

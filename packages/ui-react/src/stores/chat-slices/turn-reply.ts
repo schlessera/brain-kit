@@ -211,6 +211,22 @@ export function raiseEndedQuestions(rows: ChatMessage[], turnId: string): ChatMe
   return [...rows.slice(0, to), ...turn.filter(older), ...turn.filter((m) => !older(m))];
 }
 
+/** How the turn of a row stopped here, if it did. */
+const endOf = (m: ChatMessage): Partial<ChatMessage> => ({
+  ...(m.failure && {
+    failure: m.failure,
+    failureLive: m.failureLive,
+    failureReceived: m.failureReceived,
+    retryOfTurnId: m.retryOfTurnId,
+    retrySentAt: m.retrySentAt,
+    retryText: m.retryText,
+  }),
+  ...(m.runtimeNotice && {
+    runtimeNotice: m.runtimeNotice,
+    runtimeNoticeLive: m.runtimeNoticeLive,
+  }),
+});
+
 /** A reply and its request shell as one row, in the order they are drawn:
  * the shell first, or `below` the reply. What the reply holds itself wins. */
 export function joinShell(shell: ChatMessage, reply: ChatMessage, below = false): ChatMessage {
@@ -230,6 +246,7 @@ export function joinShell(shell: ChatMessage, reply: ChatMessage, below = false)
   const exchanges = order(asks ?? [], reply.askUserExchanges ?? []);
   return {
     ...reply,
+    ...(reply.failure || reply.runtimeNotice ? {} : endOf(shell)),
     content: order([shell.content], [reply.content]).join(""),
     toolCalls,
     parts: order(place(shell), place(reply)),
