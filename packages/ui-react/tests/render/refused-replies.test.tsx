@@ -23,6 +23,7 @@ import {
   type ClientMessage,
   type ServerLocationRequest,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { KINDS, type Kind, requestFrame } from "../ask-request-fixtures.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
@@ -80,8 +81,11 @@ function holdGeolocation() {
   return { calls, restore };
 }
 
-/** The chat page on a root whose socket is open to a current host, which may offer `capabilities`. */
-async function page(capabilities: Record<string, boolean> = {}) {
+/**
+ * The chat page on a root whose socket is open to a current host, which may offer `capabilities` and name who is
+ * signed in: an answer is kept and sent only for a named login.
+ */
+async function page(capabilities: Record<string, boolean> = {}, principalKey?: string) {
   globalThis.fetch = (async () =>
     Response.json({
       entries: [],
@@ -99,7 +103,7 @@ async function page(capabilities: Record<string, boolean> = {}) {
   const deliver = (frame: Frame) => act(() => socket.deliver(frame));
   act(() => {
     socket.open();
-    socket.deliver({ ...ECHO_HOST_HELLO, capabilities });
+    socket.deliver({ ...ECHO_HOST_HELLO, capabilities, ...(principalKey ? { principalKey } : {}) });
     socket.deliver({ type: "text_delta", text: "Charting the course home." });
     root.connection.flushChatDeltas();
   });
@@ -209,6 +213,36 @@ const ASK_REQUEST = {
   ],
 };
 
+/** For each kind of question: what the reader chooses, the button that sends it, and what it sends. */
+const CHOICES: Record<
+  Kind,
+  { choose(view: ReturnType<typeof render>): void; submit: string; sends: Frame }
+> = {
+  ask_user: {
+    choose: (view) => fireEvent.click(view.getByText("Pylos")),
+    submit: "Submit",
+    sends: { answers: { "Which harbour first?": "Pylos" } },
+  },
+  ask_user_list: {
+    choose: (view) => fireEvent.click(view.getByRole("radio", { name: "Aboard, Spare oars" })),
+    submit: "Submit 1 \u00b7 skip 1",
+    sends: { answers: { oars: "Aboard" } },
+  },
+  ask_user_rank: {
+    choose: (view) => {
+      fireEvent.click(view.getByRole("button", { name: /^Scheria.*position 2 of 2$/ }));
+      fireEvent.click(view.getByRole("button", { name: "Aeolia, position 1 of 2" }));
+    },
+    submit: "Submit order",
+    sends: { order: ["scheria", "aeolia"], unchanged: false },
+  },
+  ask_user_form: {
+    choose: (view) => fireEvent.click(view.getByRole("radio", { name: "Coast" })),
+    submit: "Submit",
+    sends: { answers: { course: { value: "Coast" } } },
+  },
+};
+
 describe("ask cancel (#5421)", () => {
   const exchange = (root: ReturnType<typeof createBrainUiRoot>) =>
     activeChat(root.stores.chat.getState())
@@ -266,6 +300,47 @@ describe("ask cancel (#5421)", () => {
       p.done();
     }
   });
+
+  for (const kind of KINDS) {
+    test(`#3136 ${kind}: a dismissal the server refuses gives the card back, and it takes an answer`, async () => {
+      const p = await page({ [ASK_RECEIPTS_CAPABILITY]: true }, "odysseus");
+      try {
+        // This page is a new conversation, whose frames name no session yet.
+        const asked = { ...requestFrame(kind, ASK_REQUEST.requestId, TURN), sessionId: undefined };
+        const { choose, submit, sends } = CHOICES[kind];
+        p.deliver(asked);
+        await findDismiss(p.view);
+        choose(p.view);
+        for (let sent = 1; sent <= 2; sent++) {
+          fireEvent.click(await findDismiss(p.view));
+          expect(p.frames("ask_user_cancel"), "DISMISSAL_SENT").toHaveLength(sent);
+          expect(exchange(p.root)?.cancelled, "DISMISSED").toBe(true);
+          expect(dismiss(p.view), "DISMISSED_CARD_CLOSED").toBeUndefined();
+          p.deliver({
+            type: "error",
+            code: "CAPABILITY_UNAVAILABLE",
+            message: "The brain folder was replaced",
+            requestId: ASK_REQUEST.requestId,
+          });
+          expect(dismiss(p.view), "ERROR_ALONE_OPENS_NOTHING").toBeUndefined();
+          p.deliver(asked);
+          await findDismiss(p.view);
+          expect(exchange(p.root)?.cancelled, "REFUSED_DISMISSAL_RESTORED").toBeUndefined();
+        }
+        // What was chosen before the dismissal is still chosen.
+        fireEvent.click(p.view.getByRole("button", { name: submit }));
+        const reply = `${kind}_response`;
+        await waitFor(() => expect(p.frames(reply), "RESTORED_ANSWER_SENT").toHaveLength(1));
+        expect(p.frames(reply)[0], "RESTORED_ANSWER").toMatchObject({
+          requestId: ASK_REQUEST.requestId,
+          turnId: TURN,
+          ...sends,
+        });
+      } finally {
+        p.done();
+      }
+    });
+  }
 
   test("a cancel the client does not send keeps an answer this device could not save", async () => {
     // A host that sends answer receipts: an answer it cannot take now is kept as not saved, not as needing an update.

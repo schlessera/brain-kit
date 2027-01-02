@@ -983,6 +983,13 @@ export interface ChatState {
   ) => void;
   cancelAskUser: (key: ChatKey, requestId: string) => void;
   /**
+   * @internal The question whose dismissal the host refused (#3136), until
+   * the host asks it again. Only that request opens its dismissed card.
+   */
+  refusedDismissal: string | null;
+  /** @internal The host refused the dismissal of `requestId` (#3136). */
+  dismissalRefused: (requestId: string) => void;
+  /**
    * Make a submitted exchange editable again: its answer is cleared and it is
    * the buffer's pending exchange once more. Only for an answer the host has
    * confirmed it did not take (#910).
