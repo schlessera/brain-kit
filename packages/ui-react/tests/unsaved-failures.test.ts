@@ -1255,6 +1255,54 @@ test("a card names no message for a late receipt, and a failure on its row does"
   expect(claims({ failure: NO_CREW, failureReceived: true })?.[0]).toBe("second");
 });
 
+describe("the row that a late receipt takes among those with its words", () => {
+  const originals = (...ids: string[]): object => ({
+    attachmentFiles: ids.map((fileId) => ({ fileId })),
+  });
+  const tracks = (...paths: string[]) => ({ files: paths.map((path) => ({ path })) });
+  const picture = (fileId: string) => ({ attachments: [{ previewUrl: "data:,", fileId }] });
+  const cases: [name: string, rows: object[], shown: object, taken: number][] = [
+    ["not one with another original", [originals("b")], originals("a"), -1],
+    ["not one with more originals", [originals("a", "b")], originals("a"), -1],
+    ["not one with fewer originals", [originals("a")], originals("a", "b"), -1],
+    ["the one with its originals", [originals("a", "b")], originals("b", "a"), 0],
+    ["its own above a newer one", [originals("a"), originals("b")], originals("a"), 0],
+    ["its own below an older one", [originals("b"), originals("a")], originals("a"), 1],
+    ["not one without its picture's original", [originals("b")], picture("a"), -1],
+    ["the one with its picture's original", [originals("a")], picture("a"), 0],
+    ["not one with another track", [tracks("b")], tracks("a"), -1],
+    ["the one with its track", [tracks("a")], tracks("a"), 0],
+    ["its own above one without known files", [originals("a"), {}], originals("a"), 0],
+    ["one whose files are not known", [{}], originals("a"), 0],
+    ["one with files when its own are not known", [originals("b")], {}, 0],
+  ];
+  for (const turnId of [undefined, "two"])
+    for (const [name, files, shown, taken] of cases)
+      test(`is ${name} (${turnId ? "the turn is named" : "no turn is named"})`, () => {
+        const rows = files.map((more) => you(ASK, more));
+        const claim = {
+          requestId: "second",
+          text: ASK,
+          below: [],
+          shown: shown as Partial<ChatMessage>,
+          ...(turnId ? { turnId } : {}),
+        };
+        const messages = claimPrompt(rows, claim, () => it(""))?.messages ?? rows;
+        const asked = messages.filter((m) => m.role === "user");
+        expect(asked.findIndex((m) => m.requestId === "second")).toBe(taken);
+        expect(asked.map((m) => m.id)).toEqual(rows.map((m) => m.id));
+        for (const [n, row] of rows.entries()) if (n !== taken) expect(asked[n]).toBe(row);
+      });
+
+  test("is not that of the turn it names when that has another original", () => {
+    const rows = [you(ASK, originals("b")), it("Aye.", { turnId: "two" })];
+    const shown = originals("a") as Partial<ChatMessage>;
+    const claim = { requestId: "second", text: ASK, turnId: "two", shown };
+    expect(claimPrompt(rows, claim, () => it(""))).toBeUndefined();
+    expect(claimPrompt(rows, { ...claim, shown: {} }, () => it(""))).toBeDefined();
+  });
+});
+
 describe("the answer that a failure without its message goes to", () => {
   const TIDE = "And the tide?";
   const here = { fromHistory: false };

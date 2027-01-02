@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
-import type { AttachmentFile, ClientMessage, Draft } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AttachmentFile,
+  ClientMessage,
+  Draft,
+  SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
 import { draftHold } from "../src/lib/composer-send.ts";
 import {
@@ -9,7 +14,14 @@ import {
   snapshotSaveList,
   type ComposerSnapshot,
 } from "../src/stores/draft-state.ts";
-import { permitImage, photoSetFile, SET_ID } from "./photo-set-fixtures.ts";
+import {
+  ASK,
+  mastImage,
+  permitImage,
+  photoSetFile,
+  recorded,
+  SET_ID,
+} from "./photo-set-fixtures.ts";
 import { SESSION, snapshotHost, type SnapshotHost } from "./snapshot-host.ts";
 
 // Outgoing snapshots (#3155, design brief rev 5 §2): the draft store's list
@@ -432,6 +444,84 @@ describe("the draft client", () => {
         mediaType: "image/jpeg",
       },
     ]);
+  });
+
+  describe("a receipt that comes after the history (#577)", () => {
+    const picture = {
+      previewUrl: "data:image/jpeg;base64,BBBB",
+      mediaType: "image/jpeg",
+      fileId: permitImage.fileId,
+    };
+    /** The user's rows before and after the receipt of a message with these files. */
+    function late(files: AttachmentFile[], history: SessionHistoryMessage[]) {
+      vi.useFakeTimers();
+      const { ui, drafts, socket, id } = boot(snapshotHost());
+      const frame = (fileId: string, data: string) => ({
+        mediaType: "image/jpeg" as const,
+        data,
+        fileId,
+      });
+      drafts().beginSnapshotSend({
+        requestId: "r1",
+        draftId: id(),
+        sessionId: SESSION,
+        text: ASK,
+        attachments: [],
+        attachmentFiles: files.map((file) => ({ file, lineage: id() })),
+        draftRef: null,
+        message: {
+          type: "chat_message",
+          text: ASK,
+          attachments: files.flatMap(({ fileId }) =>
+            fileId === SET_ID
+              ? [frame(SET_ID, "AAAA"), frame(SET_ID, "CCCC")]
+              : [frame(fileId, "BBBB")],
+          ),
+        },
+        unconfirmedAs: "disconnected",
+      });
+      socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false });
+      socket.deliver({ type: "session_history", sessionId: SESSION, messages: history });
+      socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+      const rows = () =>
+        ui.stores.chat.getState().buffers[SESSION]!.messages.filter((m) => m.role === "user");
+      const before = rows();
+      expect(before, "the history is drawn").toHaveLength(history.length);
+      socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+      return { before, after: rows() };
+    }
+
+    test("does not take a row in the same words that has another file", () => {
+      const { before, after } = late([permitImage], [recorded([mastImage], 0, 1)]);
+      expect(after).toHaveLength(2);
+      expect(after[0], "the host's row is as it was").toEqual(before[0]!);
+      expect(after[0]!.attachmentFiles).toEqual([mastImage]);
+      expect(after[1]!.requestId).toBe("r1");
+      expect(after[1]!.fromHistory).toBeUndefined();
+      expect(after[1]!.attachmentFiles).toEqual([permitImage]);
+      expect(after[1]!.attachments).toEqual([picture]);
+    });
+
+    test("takes the row that has its files, with its own picture and no contact sheet", () => {
+      const files = [permitImage, photoSetFile(37)];
+      const { before, after } = late(files, [recorded(files, 2, 1)]);
+      expect(after).toHaveLength(1);
+      expect(after[0]!.id).toBe(before[0]!.id);
+      expect(after[0]!.fromHistory).toBe(true);
+      expect(after[0]!.requestId).toBe("r1");
+      expect(after[0]!.attachments).toEqual([picture]);
+      expect(after[0]!.attachmentCount).toBe(1);
+      // The host's own records, which also name the sheets.
+      expect(after[0]!.attachmentFiles).toEqual(before[0]!.attachmentFiles!);
+    });
+
+    test("takes a row whose files the host does not tell, and keeps its own", () => {
+      const { before, after } = late([permitImage], [recorded([], 0, 1)]);
+      expect(before[0]!.attachmentFiles).toBeUndefined();
+      expect(after.map((m) => [m.id, m.requestId])).toEqual([[before[0]!.id, "r1"]]);
+      expect(after[0]!.attachmentFiles).toEqual([permitImage]);
+      expect(after[0]!.attachments).toEqual([picture]);
+    });
   });
 
   test("a held snapshot grows as its uploads store, then dispatches once with all of them", async () => {

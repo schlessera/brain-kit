@@ -22,6 +22,7 @@ import type { MessageAttachment } from "../src/stores/chat-state.js";
 import type { DraftSend } from "../src/stores/draft-state.js";
 import { connectionLogOf } from "../src/ws-client/connection-log.js";
 import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
+import { mastImage, permitImage } from "./photo-set-fixtures.js";
 
 const VOYAGE = "odysseus-voyage";
 type Resume = ClientSessionResume & { type: string };
@@ -1203,6 +1204,36 @@ for (const [clockName, by] of [
         const own = page.chat().buffers[VOYAGE]!.messages.find((m) => m.requestId === "queued");
         expect(own?.attachments).toEqual(attachments);
         await page.replays(rows, all);
+      });
+
+    for (const [what, stored, taken] of [
+      ["its own", permitImage, true],
+      ["another", mastImage, false],
+    ] as const)
+      test(`a queued one that started meanwhile ${taken ? "takes" : "leaves"} the row that has ${what} file`, async () => {
+        const page = await sending(false);
+        const { fileId } = permitImage;
+        const picture = { previewUrl: "data:image/png;base64,1", mediaType: "image/png", fileId };
+        page.root.stores.followUp.getState().addLocal(VOYAGE, {
+          requestId: "queued",
+          text: ASK,
+          source: "typed",
+          attachments: [picture],
+          attachmentFiles: [permitImage],
+          queuedAt: Date.now(),
+        });
+        const saved = { ...unnamed, attachmentCount: 1, attachmentFiles: [stored] };
+        respond(Socket.last, [...LOG, saved]);
+        page.starts("mine", "queued");
+        const { messages } = page.chat().buffers[VOYAGE]!;
+        const asked = messages.filter((m) => m.role === "user" && m.content === ASK);
+        const own = ["queued", fileId, picture.previewUrl];
+        const drawn = asked.map((m) => [
+          m.requestId,
+          m.attachmentFiles?.[0]?.fileId,
+          m.attachments?.[0]?.previewUrl,
+        ]);
+        expect(drawn).toEqual(taken ? [own] : [[undefined, mastImage.fileId, undefined], own]);
       });
 
     test("sent again on purpose is a message of its own", async () => {

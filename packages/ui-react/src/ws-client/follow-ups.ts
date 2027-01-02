@@ -56,7 +56,11 @@ export function createFollowUpPlacement(
         below,
         turnId: started.turnId,
         failed,
-        shown: started.attachments?.length ? { attachments: started.attachments } : {},
+        shown: {
+          ...(started.attachments?.length ? { attachments: started.attachments } : {}),
+          ...(started.files?.length ? { files: started.files } : {}),
+          ...(started.attachmentFiles?.length ? { attachmentFiles: started.attachmentFiles } : {}),
+        },
       })
     )
       return;

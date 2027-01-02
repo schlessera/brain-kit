@@ -31,12 +31,39 @@ function earlier(turns: Turn[], below: readonly ChatMessage[]): number | undefin
   return turns[start]?.at ?? Infinity;
 }
 
+/**
+ * Whether the host's row has the files of the page's message. Equal words do
+ * not make one of two messages with other files. Undefined when the files of
+ * either are not known.
+ */
+function sameFiles(host: ChatMessage, own: Partial<ChatMessage> = {}): boolean | undefined {
+  const originals = (row: Partial<ChatMessage>) => row.attachmentFiles?.map((f) => f.fileId);
+  const tracks = (row: Partial<ChatMessage>) => row.files?.map((f) => f.path);
+  const same = (theirs?: string[], mine?: string[]) => {
+    if (!theirs || !mine) return undefined;
+    return theirs.length === mine.length && mine.every((one) => theirs.includes(one));
+  };
+  const known = originals(host);
+  // A picture names its original, also where the page has no record of that.
+  const pictured = own.attachments?.flatMap(({ fileId }) => fileId ?? []);
+  const says = [
+    same(known, originals(own)),
+    same(tracks(host), tracks(own)),
+    known && pictured?.length ? pictured.every((id) => known.includes(id)) : undefined,
+  ];
+  return says.includes(false) ? false : says.find(Boolean);
+}
+
 /** The host's turn that is this page's message, whose receipt came only after a replay, if one is. */
 function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
   const [own] = turnsIn([{ role: "user", content: claim.text } as ChatMessage]);
   const turns = turnsIn(rows);
   const free = turns.filter(
-    (turn) => turn.prompt.fromHistory && !turn.prompt.requestId && samePrompt(turn, own!),
+    (turn) =>
+      turn.prompt.fromHistory &&
+      !turn.prompt.requestId &&
+      samePrompt(turn, own!) &&
+      sameFiles(turn.prompt, claim.shown) !== false,
   );
   // An answer drawn without its message can be below a row that was there when this was sent.
   const before = new Set(claim.below?.map(({ id }) => id));
@@ -57,7 +84,10 @@ function claimed(rows: ChatMessage[], claim: MessageClaim): Turn | undefined {
       // Without an order, one that has an answer can just as well be an older one.
       (start === undefined ? one === turns.at(-1) && !one.rows.length : one.at >= start),
   );
-  return found.at(-1 - (claim.later ?? 0)) ?? found[0];
+  // One that has its files is sooner it than one whose files are not known.
+  const sure = found.filter(({ prompt }) => sameFiles(prompt, claim.shown));
+  const best = sure.length ? sure : found;
+  return best.at(-1 - (claim.later ?? 0)) ?? best[0];
 }
 
 /**
@@ -72,7 +102,15 @@ export function claimPrompt(rows: ChatMessage[], claim: MessageClaim, open: () =
   const turn = prompt && turnsIn(rows).find((one) => one.prompt === prompt);
   if (!turn) return undefined;
   const messages = [...rows];
-  messages[turn.at] = { ...turn.prompt, ...claim.shown, requestId: claim.requestId };
+  const { files, attachmentFiles } = turn.prompt;
+  messages[turn.at] = {
+    ...turn.prompt,
+    ...claim.shown,
+    // The host's own records of the files stay.
+    ...(files && { files }),
+    ...(attachmentFiles && { attachmentFiles }),
+    requestId: claim.requestId,
+  };
   // Its answer is over, or goes on below what the turn took meanwhile.
   if (!claim.failed && (turn.turn || turn.end < rows.length))
     return { messages, isStreaming: rows.some((row) => row.isStreaming) };
