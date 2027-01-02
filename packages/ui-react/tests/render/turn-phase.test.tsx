@@ -6,7 +6,11 @@ import { registerDom, unregisterDom } from "./dom.js";
 
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  HOST_TIMEOUT_OUTCOME_DETAIL,
+  hostStopOutcomeDetail,
+  type ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import { PhaseRow, TurnPhaseAnnouncer } from "../../src/components/chat/turn-phase.js";
@@ -380,7 +384,7 @@ function reopened(): Chat {
     type: "session_history",
     requestId: undefined,
     turnId: undefined,
-    messages: [{ role: "user", content: "Check the raft lashings.", toolCalls: [] }],
+    messages: saved(),
   });
   return t;
 }
@@ -527,3 +531,277 @@ for (const [place, arrange, order] of PLACES) {
     expect(t.reply().hostPhase?.name, "LATER_REPLY_HAS_ITS_OWN_PHASE").toBe("preparing");
   });
 }
+
+const saved = () => [{ role: "user", content: "Check the raft lashings.", toolCalls: [] }];
+/** The next message leaves the composer once the backend is idle. The host has neither started nor queued it. */
+function sendNext(t: Chat) {
+  const text = "Then set the sail.";
+  const { requestId } = FOLLOW_UP;
+  const drafts = t.root.stores.drafts.getState();
+  act(() =>
+    drafts.beginSnapshotSend({
+      requestId,
+      draftId: drafts.idFor(SESSION),
+      sessionId: SESSION,
+      text,
+      attachments: [],
+      draftRef: null,
+      message: { type: "chat_message", sessionId: SESSION, text, requestId },
+    }),
+  );
+  t.send(text, requestId);
+  const own = t.reply();
+  expect(own, "FOLLOW_UP_OPENS_ITS_OWN_REPLY").toMatchObject({ requestId, isStreaming: true });
+  expect(own.turnId, "the host has not named its turn").toBeUndefined();
+  return own;
+}
+/** Nothing the host said of the turn before reached the message sent since. */
+function expectWaiting(t: Chat, own: ReturnType<typeof sendNext>, when: string) {
+  expect(t.rows().at(-1), `FOLLOW_UP_REPLY_IS_UNTOUCHED ${when}`).toEqual(own);
+  expect(t.chat().buffers[SESSION]!.isStreaming, `CHAT_STILL_STREAMS ${when}`).toBe(true);
+  expect(t.root.stores.drafts.getState().sends[FOLLOW_UP.requestId]?.state).toBe("pending");
+  expect(t.said(), `NOTHING_IS_COMPLETE ${when}`).not.toBe("Answer complete");
+}
+/** The host then runs the message's own turn: only that turn's end ends its reply. */
+function runNext(t: Chat, own: ReturnType<typeof sendNext>) {
+  const { turnId } = FOLLOW_UP;
+  t.deliver({ type: "session_info", isNew: false, ...FOLLOW_UP });
+  t.phase("preparing", FOLLOW_UP);
+  t.deliver({ type: "text_delta", text: "The sail is set.", ...FOLLOW_UP });
+  t.deliver({ type: "status", status: "idle", requestId: undefined, turnId });
+  expect(t.said(), "not complete before its own result").toBe("Brain is working");
+  expect(t.reply().answered, "NOT_ANSWERED_BEFORE_ITS_OWN_RESULT").toBeUndefined();
+  t.result({ turnId });
+  t.deliver({ type: "status", status: "idle", hostTurnComplete: true, ...FOLLOW_UP });
+  expect(t.reply(), "FOLLOW_UP_ENDS_ON_ITS_OWN_ROW").toMatchObject({
+    id: own.id,
+    turnId,
+    content: "The sail is set.",
+    isStreaming: false,
+    answered: true,
+  });
+  expect(t.chat().buffers[SESSION]!.isStreaming).toBe(false);
+  expect(t.said(), "FOLLOW_UP_IS_ANNOUNCED").toBe("Answer complete");
+}
+
+for (const [place, arrange] of PLACES)
+  test(`a message sent before the result of the turn before keeps its own reply, ${place}`, () => {
+    const t = arrange();
+    const { id } = answerOf(t);
+    const own = sendNext(t);
+    t.phase("finishing");
+    expectWaiting(t, own, "while the host finishes");
+    t.result({ costUsd: 0.42 });
+    expectWaiting(t, own, "after that turn's result");
+    expect(
+      t.rows().flatMap((m) => (m.answered ? [m.id] : [])),
+      "THE_ANSWER_BEFORE_IS_ANSWERED",
+    ).toEqual([id]);
+    t.deliver({
+      type: "turn_journal",
+      journal: { state: "complete", costUsd: 0.42, costIsEstimate: false },
+    });
+    t.idle();
+    expectWaiting(t, own, "after the host's idle");
+    const { journals } = t.chat().buffers[SESSION]!;
+    expect(journals?.[TURN]?.costUsd, "COST_STAYS_WITH_ITS_TURN").toBe(0.42);
+    expect(journals?.[FOLLOW_UP.turnId]).toBeUndefined();
+    runNext(t, own);
+    expect(t.rows().find((m) => m.id === id)).toMatchObject({
+      content: "The lashings hold.",
+      turnId: TURN,
+      answered: true,
+    });
+  });
+
+test("a message sent before the result of a turn that only asked leaves the question its end", () => {
+  const t = reopened();
+  t.deliver(requestFrame("ask_user", "ask-knots", TURN, SESSION));
+  t.phase("model");
+  t.deliver({
+    type: "tool_result",
+    toolUseId: "ask-knots",
+    output: JSON.stringify(ASK_DEFERRED_PAYLOAD),
+    isError: false,
+  });
+  t.deliver({ type: "status", status: "idle", requestId: undefined });
+  const own = sendNext(t);
+  t.phase("finishing");
+  t.result();
+  expectWaiting(t, own, "after that turn's result");
+  expect(turnsOf(t)).toEqual(["prompt", TURN, "prompt", undefined]);
+  expect(t.rows()[1], "THE_QUESTION_IS_ITS_TURNS_REPLY").toMatchObject({
+    answered: true,
+    askUserExchanges: [{ requestId: "ask-knots", turnId: TURN, awaiting: true }],
+  });
+  t.idle();
+  expectWaiting(t, own, "after the host's idle");
+  runNext(t, own);
+});
+
+const FAILURE = { errorClass: "overloaded", message: "The winds are against us." };
+/** What the page holds of the turn that ends. Its row, if it gets one, stands right below its prompt. */
+const BEFORE: [string, () => Chat][] = [
+  ["with an answer", PLACES[0]![1]],
+  [
+    "with an empty reply that names no turn",
+    () => {
+      const t = open();
+      t.phase("model");
+      t.deliver({ type: "status", status: "idle", requestId: undefined });
+      expect(turnsOf(t), "ROWS_AS_ARRANGED").toEqual(["prompt", undefined]);
+      return t;
+    },
+  ],
+  [
+    "with no reply on this page",
+    () => {
+      const t = reopened();
+      t.phase("model");
+      t.deliver({ type: "status", status: "idle", requestId: undefined });
+      expect(turnsOf(t), "ROWS_AS_ARRANGED").toEqual(["prompt"]);
+      return t;
+    },
+  ],
+];
+/** How that turn can end, and what its own row then says. */
+const ENDS: [string, object, object | null][] = [
+  ["is cancelled", { outcome: "cancelled" }, null],
+  [
+    "times out",
+    { outcome: "cancelled", outcomeDetail: HOST_TIMEOUT_OUTCOME_DETAIL },
+    { runtimeNotice: { cause: "timeout" } },
+  ],
+  [
+    "is stopped by the host",
+    { outcome: "cancelled", outcomeDetail: hostStopOutcomeDetail("change_journal") },
+    { runtimeNotice: { cause: "host_stop", hostStop: "change_journal" } },
+  ],
+  [
+    "fails",
+    {
+      outcome: "error",
+      isError: true,
+      failure: FAILURE,
+      retryOfTurnId: TURN,
+      retrySentAt: 59_000_000,
+    },
+    { turnId: TURN, failure: FAILURE, retryOfTurnId: TURN, retrySentAt: 59_000_000 },
+  ],
+  [
+    "fails on a host that names no outcome",
+    { isError: true, failure: FAILURE },
+    { turnId: TURN, failure: FAILURE },
+  ],
+];
+for (const [held, arrange] of BEFORE)
+  for (const [ends, over, says] of ENDS)
+    test(`a turn ${held} that ${ends} says so above the message sent since`, () => {
+      const t = arrange();
+      const own = sendNext(t);
+      t.phase("finishing");
+      t.result(over);
+      expectWaiting(t, own, "after that turn's result");
+      t.idle();
+      expectWaiting(t, own, "after the host's idle");
+      if (says) expect(t.rows()[1], "THE_TURN_SAYS_HOW_IT_ENDED").toMatchObject(says);
+      const contents = t.rows().flatMap((m) => (m.role === "user" ? [m.content] : []));
+      expect(contents).toEqual(["Check the raft lashings.", "Then set the sail."]);
+      expect(t.rows().at(-2)!.role, "THE_MESSAGE_STANDS_ABOVE_ITS_REPLY").toBe("user");
+      expect(t.rows().some((m) => m.answered)).toBe(false);
+      runNext(t, own);
+    });
+
+for (const [held, arrange] of BEFORE)
+  test(`an error of a turn ${held} is not the message's sent since`, () => {
+    const t = arrange();
+    const own = sendNext(t);
+    t.phase("finishing");
+    t.deliver({ type: "error", code: "BACKEND_ERROR", message: FAILURE.message });
+    expectWaiting(t, own, "after that turn's error");
+    expect(t.rows()[1], "THE_ERROR_STANDS_WITH_ITS_TURN").toMatchObject({
+      turnId: TURN,
+      failure: { message: FAILURE.message },
+    });
+    t.result({ outcome: "error", isError: true });
+    t.idle();
+    expectWaiting(t, own, "after that turn's end");
+    expect(t.rows().filter((m) => m.failure)).toHaveLength(1);
+    runNext(t, own);
+  });
+
+test("a history read after that result keeps the message sent since and its reply", () => {
+  const t = reopened();
+  t.phase("model");
+  t.answer();
+  const own = sendNext(t);
+  t.phase("finishing");
+  t.result();
+  t.idle();
+  const contents = () => t.rows().map((m) => [m.role, m.content]);
+  const before = [
+    ["user", "Check the raft lashings."],
+    ["assistant", "The lashings hold."],
+    ["user", "Then set the sail."],
+  ];
+  for (const frame of [
+    {
+      type: "session_history",
+      messages: [
+        ...saved(),
+        { role: "assistant", content: "The lashings hold.", toolCalls: [], turnId: TURN },
+      ],
+    },
+    { type: "status", status: "idle", detail: "Session loaded" },
+  ])
+    t.deliver({ ...frame, requestId: undefined, turnId: undefined });
+  expect(contents(), "REPLAY_KEEPS_THE_MESSAGE").toEqual([...before, ["assistant", ""]]);
+  expect(t.reply(), "REPLAY_KEEPS_ITS_REPLY_OPEN").toMatchObject({
+    requestId: FOLLOW_UP.requestId,
+    isStreaming: true,
+  });
+  runNext(t, { ...own, id: t.reply().id });
+  expect(contents()).toEqual([...before, ["assistant", "The sail is set."]]);
+});
+
+/** Ends that are the sent message's own, or that name no turn: each still closes its reply. */
+const OWN_ENDS: [string, object[], object][] = [
+  [
+    "of the turn the host named for it",
+    [{ type: "session_info", isNew: false, ...FOLLOW_UP }],
+    { turnId: FOLLOW_UP.turnId, outcome: "success" },
+  ],
+  [
+    "of the turn that writes it, its receipt unseen",
+    [{ type: "text_delta", text: "The sail is set.", ...FOLLOW_UP }],
+    { turnId: FOLLOW_UP.turnId, outcome: "success" },
+  ],
+  ["on a host that names no turns", [], { turnId: undefined }],
+];
+for (const [name, frames, over] of OWN_ENDS)
+  test(`a result ${name} ends the sent message's reply`, () => {
+    const t = PLACES[0]![1]();
+    const own = sendNext(t);
+    for (const frame of frames) t.deliver(frame);
+    t.result(over);
+    expect(t.reply(), "OWN_RESULT_ENDS_THE_REPLY").toMatchObject({
+      id: own.id,
+      isStreaming: false,
+      answered: true,
+    });
+    expect(t.chat().buffers[SESSION]!.isStreaming).toBe(false);
+    expect(t.said()).toBe("Answer complete");
+  });
+
+test("a failed result on a host that names no turns fails the sent message's reply", () => {
+  const t = PLACES[0]![1]();
+  const own = sendNext(t);
+  t.result({ turnId: undefined, isError: true, failure: FAILURE });
+  expect(t.reply(), "OWN_FAILURE_ENDS_THE_REPLY").toMatchObject({
+    id: own.id,
+    isStreaming: false,
+    failure: FAILURE,
+  });
+  expect(t.reply().answered).toBeUndefined();
+  expect(t.chat().buffers[SESSION]!.isStreaming).toBe(false);
+});
