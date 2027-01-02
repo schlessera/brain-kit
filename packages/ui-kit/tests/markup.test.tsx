@@ -238,11 +238,11 @@ describe("markup toolbar", () => {
     const empty = renderToStaticMarkup(<MarkupToolbar {...props} layout="compact" />);
     expect(empty).toContain(MARKUP_EMPTY_HINT);
     const send = (html: string) =>
-      /<div data-bk-button=""[^>]*>(?:(?!<\/div>).)*Send markup/s.exec(html)?.[0] ?? "";
-    expect(send(empty)).toMatch(/aria-disabled="true" aria-describedby="[^"]+"/);
+      /<button[^>]*data-bk-button=""[^>]*>(?:(?!<\/button>).)*Send markup/s.exec(html)?.[0] ?? "";
+    expect(send(empty)).toMatch(/disabled="" aria-describedby="[^"]+"/);
     const ready = renderToStaticMarkup(<MarkupToolbar {...props} layout="compact" canSubmit />);
     expect(ready).not.toContain(MARKUP_EMPTY_HINT);
     expect(send(ready)).toContain("Send markup");
-    expect(send(ready)).not.toContain("aria-disabled");
+    expect(send(ready)).not.toContain("disabled=");
   });
 });

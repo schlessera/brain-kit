@@ -1,7 +1,7 @@
 import { useEffect, useRef, type CSSProperties } from "react";
 
 import { BrandMark } from "../primitives/BrandMark.js";
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { ButtonTone, EmptyTone, EmptyVariant } from "../types.js";
@@ -195,7 +195,7 @@ export function EmptyState(p: EmptyStateProps) {
             justifyContent: "center",
           }}
         >
-          <Button
+          <OptionalActionButton
             label={p.primaryLabel}
             tone={p.primaryTone || "ghost"}
             size="md"
@@ -205,7 +205,7 @@ export function EmptyState(p: EmptyStateProps) {
             onClick={p.onPrimary}
           />
           {p.secondaryLabel ? (
-            <Button
+            <OptionalActionButton
               label={p.secondaryLabel}
               tone="quiet"
               size="md"

@@ -184,7 +184,7 @@ for (const theme of ["light", "dark"] as const)
         trigger.scrollIntoView({ block: "center" });
         // The kit's 300 ms hover delay runs on a fake clock, so "every pending
         // timer has run" is a step, not a window.
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         ctx.onTestFinished(() => {
           vi.useRealTimers();
         });
@@ -289,7 +289,7 @@ test("pointer reveals the Details pill after hovering, then a tap opens details;
   const turn = trigger.closest<HTMLElement>(".bk-spoken-turn")!;
   expect(turn, "the stop belongs to brain's spoken turn").not.toBeNull();
   // The kit's 300 ms hover delay runs on a fake clock.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   ctx.onTestFinished(() => {
     vi.useRealTimers();
   });

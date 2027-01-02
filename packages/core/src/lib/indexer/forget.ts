@@ -16,6 +16,22 @@ import { placeholderFor } from "./assets.js";
 import { chunkContextKey, forgetAssetEntries, forgetContextEntries } from "./caches.js";
 import { acquireEmbeddingLock } from "./embedding-lock.js";
 import { dropVectorsForDocuments } from "./vectors.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const forgottenRow = rowShape("forgotten document", {
+  id: number,
+  title: text,
+  asset_type: text,
+  content_hash: nullable(text),
+});
+const chunkRow = rowShape("chunk", { heading: text, content: text });
+const idRow = rowShape("id", { id: number });
+const sharedAssetRow = rowShape("shared asset", {
+  id: number,
+  path: text,
+  title: text,
+  asset_type: text,
+});
 
 /**
  * Forget the cached contexts of a markdown document, or the cached
@@ -32,14 +48,11 @@ export async function forgetCachedEnrichment(
   root: string,
   path: string,
 ): Promise<number | null> {
-  const doc = db
-    .prepare("SELECT id, title, asset_type, content_hash FROM documents WHERE path = ?")
-    .get(path) as {
-    id: number;
-    title: string;
-    asset_type: string;
-    content_hash: string | null;
-  } | null;
+  const doc = forgottenRow.maybe(
+    db
+      .prepare("SELECT id, title, asset_type, content_hash FROM documents WHERE path = ?")
+      .get(path),
+  );
   if (!doc) return null;
 
   // A vector left behind would keep the chunk out of the next run's work, so
@@ -68,9 +81,9 @@ function forgetDocument(
   doc: { id: number; title: string },
   hasVectors: boolean,
 ): number {
-  const chunks = db
-    .prepare("SELECT heading, content FROM chunks WHERE document_id = ?")
-    .all(doc.id) as { heading: string; content: string }[];
+  const chunks = chunkRow.all(
+    db.prepare("SELECT heading, content FROM chunks WHERE document_id = ?").all(doc.id),
+  );
   const keys = new Set(chunks.map((c) => chunkContextKey(doc.title, c.heading, c.content)));
   // A context key carries no path: another document with the same title and
   // chunk text shares it, and its stored context would be appended straight
@@ -83,9 +96,7 @@ function forgetDocument(
   const dropVector = hasVectors ? db.prepare("DELETE FROM vec_chunks WHERE chunk_id = ?") : null;
   db.transaction(() => {
     for (const chunk of chunks) {
-      for (const { id } of sharing.all(doc.title, chunk.heading, chunk.content) as {
-        id: number;
-      }[]) {
+      for (const { id } of idRow.all(sharing.all(doc.title, chunk.heading, chunk.content))) {
         clearContext.run(id);
         dropVector?.run(id);
       }
@@ -101,12 +112,14 @@ function forgetAsset(
   hasVectors: boolean,
 ): number {
   if (!contentHash) return 0;
-  const twins = db
-    .prepare(
-      `SELECT id, path, title, asset_type FROM documents
+  const twins = sharedAssetRow.all(
+    db
+      .prepare(
+        `SELECT id, path, title, asset_type FROM documents
        WHERE asset_type != 'markdown' AND content_hash = ?`,
-    )
-    .all(contentHash) as { id: number; path: string; title: string; asset_type: string }[];
+      )
+      .all(contentHash),
+  );
   const updateDoc = db.prepare("UPDATE documents SET content = ? WHERE id = ?");
   const updateChunk = db.prepare(
     "UPDATE chunks SET content = ? WHERE document_id = ? AND chunk_index = 0",

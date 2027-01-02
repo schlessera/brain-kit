@@ -13,6 +13,7 @@
  * never persisted and the sidecar cache filters placeholders out, so a failed
  * vision call is always revisited rather than silently accepted.
  */
+import type { Database } from "bun:sqlite";
 import { createHash } from "crypto";
 import { unaliasedEmbeddingSource } from "../embedding-policy.js";
 import { providerAllows } from "@schlessera/brain-common/internal/governance-policy";
@@ -20,8 +21,83 @@ import { readFileSync, statSync } from "fs";
 import { resolve } from "path";
 
 import type { Asset, DocumentType } from "../types.js";
+import { asText } from "../mtime-operations.js";
 import { assetDescriptionLookup, loadAssetCache } from "./caches.js";
-import type { AssetEmbedTask, AssetTask, ExistingDoc, IndexRun } from "./types.js";
+import type {
+  AssetEmbedTask,
+  AssetRewrite,
+  AssetTask,
+  DamagedDocs,
+  ExistingDoc,
+  IndexRun,
+} from "./types.js";
+import {
+  nullable,
+  number,
+  RowShapeError,
+  rowShape,
+  text,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const idRow = rowShape("id", { id: number });
+const undescribedAssetRow = rowShape("undescribed asset", {
+  docId: number,
+  path: text,
+  title: text,
+  docType: text,
+  mimeType: text,
+  hash: text,
+});
+const documentIdRow = rowShape("document id", { document_id: number });
+const descriptionRow = rowShape("asset description", { content: text, content_hash: text });
+/**
+ * Every column of an asset's document and of its chunk, as `assetRowWriter` leaves them:
+ * a row that differs is written again. It never leaves `status` or `relevance` NULL,
+ * which readers accept.
+ */
+const storedAssetRow = rowShape("asset", {
+  path: text,
+  title: text,
+  type: text,
+  status: text,
+  relevance: text,
+  summary: nullable(text),
+  created: text,
+  updated: text,
+  content: text,
+  indexed_at: text,
+  content_hash: nullable(text),
+  asset_type: text,
+  file_mtime: nullable(text),
+  deadline: nullable(text),
+  next_review: nullable(text),
+  accepted_mtime: nullable(text),
+  stat_fingerprint: nullable(text),
+  generated_from: nullable(text),
+  verification: nullable(text),
+  chunker_version: nullable(number),
+});
+const storedChunkRow = rowShape("asset chunk", {
+  chunk_index: number,
+  heading: text,
+  content: text,
+  token_estimate: number,
+  context: nullable(text),
+  start_line: nullable(number),
+  end_line: nullable(number),
+});
+const contentHashRow = rowShape("content hash", { content_hash: text });
+const assetFingerprintRow = rowShape("asset fingerprint", {
+  path: text,
+  stat_fingerprint: nullable(text),
+});
+const unembeddedAssetRow = rowShape("unembedded asset", {
+  docId: number,
+  path: text,
+  mimeType: text,
+  docType: text,
+  description: text,
+});
 
 /** How many vision calls are in flight at once. */
 const DESCRIBE_CONCURRENCY = 10;
@@ -38,13 +114,6 @@ export function placeholderFor(asset: Pick<Asset, "path" | "mimeType">): string 
 function prepareStatements(run: IndexRun) {
   const db = run.db;
   return {
-    insertDoc: db.prepare(`INSERT OR REPLACE INTO documents
-      (path, title, type, status, relevance, summary, created, updated, content, content_hash, asset_type, stat_fingerprint, indexed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-    insertChunk: db.prepare(
-      `INSERT INTO chunks (document_id, chunk_index, heading, content, token_estimate)
-       VALUES (?, ?, ?, ?, ?)`,
-    ),
     updateChunkContent: db.prepare(
       "UPDATE chunks SET content = ? WHERE document_id = ? AND chunk_index = 0",
     ),
@@ -54,12 +123,127 @@ function prepareStatements(run: IndexRun) {
     ),
     deleteFts: db.prepare("DELETE FROM documents_fts WHERE rowid = ?"),
     deleteChunks: db.prepare("DELETE FROM chunks WHERE document_id = ?"),
-    getDocId: db.prepare("SELECT id FROM documents WHERE path = ?"),
     updateFingerprint: db.prepare("UPDATE documents SET stat_fingerprint = ? WHERE id = ?"),
   };
 }
 
 type Statements = ReturnType<typeof prepareStatements>;
+
+/** Writes one asset's document, chunk and full-text row, and returns its id. */
+export function assetRowWriter(db: Database, now: string): (row: AssetRewrite) => number {
+  const insertDoc = db.prepare(`INSERT OR REPLACE INTO documents
+    (path, title, type, status, relevance, summary, created, updated, content, content_hash, asset_type, stat_fingerprint, indexed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const getDocId = db.prepare("SELECT id FROM documents WHERE path = ?");
+  const insertChunk = db.prepare(
+    `INSERT INTO chunks (document_id, chunk_index, heading, content, token_estimate)
+     VALUES (?, ?, ?, ?, ?)`,
+  );
+  const deleteFts = db.prepare("DELETE FROM documents_fts WHERE rowid = ?");
+  const insertFts = db.prepare(
+    "INSERT INTO documents_fts(rowid, title, summary, content, tags) VALUES (?, ?, '', ?, '')",
+  );
+  return ({ asset, hash, fingerprint, content }) => {
+    insertDoc.run(
+      asset.path,
+      asset.title,
+      asset.type,
+      "active",
+      "primary",
+      null,
+      now,
+      now,
+      content,
+      hash,
+      asset.mimeType,
+      fingerprint,
+      now,
+    );
+    const { id } = idRow.one(getDocId.get(asset.path));
+    insertChunk.run(id, 0, asset.title, content, 0);
+    deleteFts.run(id);
+    insertFts.run(id, asset.title, content);
+    return id;
+  };
+}
+
+/**
+ * The damaged rows of a `--force` run (`docs/decisions/sqlite-row-reads.md`).
+ *
+ * A rebuild keeps asset rows, because their descriptions are paid for, so a
+ * damaged one would outlive every rebuild. It is written again from its file
+ * instead. A description that can still be read stays while the file has the
+ * bytes it describes; otherwise the asset waits on its placeholder, and the
+ * next embeddings run takes the description from the cache or asks again. A row
+ * of any kind whose path or type is damaged is removed by id, since no
+ * statement that looks for either finds it.
+ */
+export function planDamaged(
+  run: IndexRun,
+  assets: Asset[],
+  existingDocs: Map<string, ExistingDoc>,
+): DamagedDocs {
+  const unreadable = new Set<number>();
+  const mark = (rows: Iterable<unknown>, shape: { one(row: unknown): unknown }) => {
+    for (const row of rows) {
+      try {
+        shape.one(row);
+      } catch (error) {
+        if (!(error instanceof RowShapeError)) throw error;
+        unreadable.add(documentIdRow.one(row).document_id);
+      }
+    }
+  };
+  mark(
+    run.db
+      .prepare("SELECT id AS document_id, * FROM documents WHERE asset_type IS NOT 'markdown'")
+      .iterate(),
+    storedAssetRow,
+  );
+  mark(
+    run.db
+      .prepare(
+        "SELECT c.* FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.asset_type IS NOT 'markdown'",
+      )
+      .iterate(),
+    storedChunkRow,
+  );
+
+  const stored = run.db.query<{ content: unknown; content_hash: unknown }, [number]>(
+    "SELECT content, content_hash FROM documents WHERE id = ?",
+  );
+  const rewrites: AssetRewrite[] = [];
+  for (const asset of assets) {
+    const existing = existingDocs.get(asset.path);
+    if (!existing || !unreadable.has(existing.id)) continue;
+    let file: { hash: string; fingerprint: string };
+    try {
+      const stat = statSync(resolve(run.root, asset.path));
+      file = {
+        fingerprint: `${stat.mtimeMs}-${stat.size}`,
+        hash: createHash("sha256")
+          .update(readFileSync(resolve(run.root, asset.path)))
+          .digest("hex"),
+      };
+    } catch {
+      // Unreadable since the scan: its row goes, and the next embeddings run adds it.
+      existingDocs.delete(asset.path);
+      continue;
+    }
+    const row = stored.get(existing.id);
+    const [description] = descriptionRow.readable(
+      [{ content: asText(row?.content), content_hash: asText(row?.content_hash) }],
+      () => {},
+    );
+    rewrites.push({
+      asset,
+      ...file,
+      content:
+        description?.content_hash === file.hash ? description.content : placeholderFor(asset),
+    });
+  }
+  return { ids: [...unreadable], assets: rewrites };
+}
 
 /**
  * Insert or refresh the index rows for every asset whose bytes changed.
@@ -113,6 +297,7 @@ function persistChangedAssets(
     });
   }
 
+  const writeRow = assetRowWriter(run.db, run.now);
   const changed: AssetTask[] = [];
   const write = run.db.transaction(() => {
     for (const { asset, existing, fingerprint, hash } of decided) {
@@ -126,39 +311,16 @@ function persistChangedAssets(
         continue;
       }
 
-      const placeholder = placeholderFor(asset);
-
       if (isChanged && existing) {
         st.deleteChunks.run(existing.id);
         st.deleteFts.run(existing.id);
       }
 
-      st.insertDoc.run(
-        asset.path,
-        asset.title,
-        asset.type,
-        "active",
-        "primary",
-        null,
-        run.now,
-        run.now,
-        placeholder,
-        hash,
-        asset.mimeType,
-        fingerprint,
-        run.now,
-      );
-
-      const docRow = st.getDocId.get(asset.path) as { id: number } | null;
-      if (!docRow) continue;
-
-      st.insertChunk.run(docRow.id, 0, asset.title, placeholder, 0);
-      st.deleteFts.run(docRow.id);
-      st.insertFts.run(docRow.id, asset.title, placeholder);
+      const docId = writeRow({ asset, hash, fingerprint, content: placeholderFor(asset) });
       run.stats.assets++;
       run.stats.chunks++;
 
-      changed.push({ asset, docId: docRow.id, hash });
+      changed.push({ asset, docId, hash });
     }
   });
   write.immediate();
@@ -177,22 +339,17 @@ function queuePlaceholderRetries(
   assetsOnDisk: Set<string>,
 ): AssetTask[] {
   const already = new Set(queued.map((t) => t.docId));
-  const rows = run.db
-    .prepare(
-      `SELECT d.id AS docId, d.path, d.title, d.type AS docType,
+  const rows = undescribedAssetRow.all(
+    run.db
+      .prepare(
+        `SELECT d.id AS docId, d.path, d.title, d.type AS docType,
               d.asset_type AS mimeType, d.content_hash AS hash
        FROM documents d
        WHERE d.asset_type != 'markdown'
          AND (d.content LIKE '[Image:%' OR d.content LIKE '[PDF:%')`,
-    )
-    .all() as {
-    docId: number;
-    path: string;
-    title: string;
-    docType: string;
-    mimeType: string;
-    hash: string;
-  }[];
+      )
+      .all(),
+  );
 
   const retries: AssetTask[] = [];
   for (const row of rows) {
@@ -221,7 +378,7 @@ function makeFinisher(run: IndexRun, st: Statements, embedQueue: AssetEmbedTask[
   const finish = (task: AssetTask, description: string) => {
     // A plain index run can delete this asset while the vision call is away.
     // Do not resurrect its FTS row or enqueue an embedding for a missing doc.
-    const row = current.get(task.docId) as { content_hash: string } | null;
+    const row = contentHashRow.maybe(current.get(task.docId));
     if (!row || row.content_hash !== task.hash) return;
     st.updateChunkContent.run(description, task.docId);
     st.updateDocContent.run(description, task.docId);
@@ -385,12 +542,14 @@ export async function indexAssets(
  */
 export function indexCoversAssets(run: IndexRun, assets: Asset[]): boolean {
   if (assets.length === 0) return true;
-  const rows = run.db
-    .prepare(
-      `SELECT path, stat_fingerprint FROM documents
+  const rows = assetFingerprintRow.all(
+    run.db
+      .prepare(
+        `SELECT path, stat_fingerprint FROM documents
        WHERE asset_type != 'markdown' AND content_hash IS NOT NULL`,
-    )
-    .all() as { path: string; stat_fingerprint: string | null }[];
+      )
+      .all(),
+  );
   const indexed = new Map(rows.map((r) => [r.path, r.stat_fingerprint]));
   for (const asset of assets) {
     const fingerprint = indexed.get(asset.path);
@@ -419,9 +578,10 @@ export function queueAssetsMissingVectors(
   assetsOnDisk: Set<string>,
 ): AssetEmbedTask[] {
   const already = new Set(queued.map((a) => a.docId));
-  const rows = run.db
-    .prepare(
-      `SELECT d.id AS docId, d.path AS path, d.asset_type AS mimeType, d.type AS docType,
+  const rows = unembeddedAssetRow.all(
+    run.db
+      .prepare(
+        `SELECT d.id AS docId, d.path AS path, d.asset_type AS mimeType, d.type AS docType,
               c.content AS description
        FROM documents d
        JOIN chunks c ON c.document_id = d.id AND c.chunk_index = 0
@@ -429,14 +589,9 @@ export function queueAssetsMissingVectors(
          AND c.content NOT LIKE '[Image:%' AND c.content NOT LIKE '[PDF:%'
          AND c.id NOT IN (SELECT chunk_id FROM vec_chunks)
        ORDER BY d.id`,
-    )
-    .all() as {
-    docId: number;
-    path: string;
-    mimeType: string;
-    docType: string;
-    description: string;
-  }[];
+      )
+      .all(),
+  );
 
   const missing: AssetEmbedTask[] = [];
   for (const row of rows) {

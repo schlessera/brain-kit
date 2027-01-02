@@ -964,9 +964,9 @@ function ListField({
       card(target.actions)?.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.focus();
     else if (target.confirm !== undefined)
       card(target.confirm)
-        ?.querySelector<HTMLElement>('[data-remove-confirm] [role="button"]:last-of-type')
+        ?.querySelector<HTMLElement>("[data-remove-confirm] button:last-of-type")
         ?.focus();
-    else if (target.add) addRow.current?.querySelector<HTMLElement>('[role="button"]')?.focus();
+    else if (target.add) addRow.current?.querySelector<HTMLElement>("button")?.focus();
     else if (target.heading) {
       const doc = list.current?.ownerDocument ?? document;
       if (!doc.activeElement || doc.activeElement === doc.body)

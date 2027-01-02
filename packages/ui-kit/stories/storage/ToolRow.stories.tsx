@@ -275,6 +275,7 @@ export const RefusedNoSpace = meta.story({
       /Needs headroom/,
     );
     const retry = await quietWithChip(canvasElement, /^Try again Pack Git objects$/);
+    await expect(retry).toBeEnabled();
     await expect(retry).not.toHaveAttribute("aria-disabled");
   },
 });
@@ -474,6 +475,7 @@ export const HeadroomShort = meta.story({
       "short is hatched",
     ).toMatch(/^repeating-linear-gradient\(/);
     const run = await quietWithChip(canvasElement, /^Run Pack Git objects$/);
+    await expect(run, "short headroom never disables Run").toBeEnabled();
     await expect(run, "short headroom never disables Run").not.toHaveAttribute("aria-disabled");
   },
 });

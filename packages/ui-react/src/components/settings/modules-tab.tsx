@@ -519,7 +519,7 @@ export function ModulesTab({
               label="Retry"
               icon="retry"
               tone="quiet"
-              block={false}
+              center
               reach
               onClick={() => void retry()}
             />

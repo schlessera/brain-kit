@@ -584,7 +584,7 @@ const modifySuccess = /* @__PURE__ */ lazySchema(() =>
 /**
  * A modify or trash that stopped at its first failed call (#4213, #4214): one
  * `update_message_labels` or `trash_message` call per message, so the messages
- * before it changed (a modify's keep their inverses; a trash records none).
+ * before it changed (each keeps its inverse, except an irreversible trash's).
  * `unknown_message_ids` holds the failed call's message when it may have run.
  */
 export const GMAIL_MODIFY_PARTIAL_SCHEMA = /* @__PURE__ */ lazySchema(() =>
@@ -595,11 +595,10 @@ export const GMAIL_MODIFY_PARTIAL_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   }),
 );
 export type GmailModifyPartial = z.infer<typeof GMAIL_MODIFY_PARTIAL_SCHEMA>;
-/** A trash moved exactly these messages, one `trash_message` call each (#4214). */
+/** A trash moved exactly these messages, one `trash_message` call each (#4214); `effect` says whether it has an undo (#6003). */
 const trashSuccess = /* @__PURE__ */ lazySchema(() =>
   z.strictObject({
     ...writeBase,
-    effect: z.literal("irreversible"),
     tool: z.literal(GMAIL_TOOL_NAMES.trash),
     operation: z.literal("gmail.trash"),
     result: z.strictObject({ message_ids: changedMessages }),
@@ -783,12 +782,13 @@ export const GMAIL_MODIFY_CONTRACT = /* @__PURE__ */ defineToolContract({
   brief: (name) => `- Archive, mark, star or label Gmail messages with \`${name}\`.`,
 });
 
+const gmailTrashDescription = (approval: string) =>
+  `Move Gmail messages or threads to the trash, by id. ${perCall} ${approval} ${idsWriteRefusals}`;
 export const GMAIL_TRASH_CONTRACT = /* @__PURE__ */ defineToolContract({
   name: GMAIL_TOOL_NAMES.trash,
   input: GMAIL_TRASH_INPUT,
-  description: `Move Gmail messages or threads to the trash, by id. ${perCall} The owner approves each call. ${idsWriteRefusals}`,
-  brief: (name) =>
-    `- Move Gmail messages to the trash with \`${name}\`; the owner approves each call.`,
+  description: gmailTrashDescription(asks),
+  brief: (name) => `- Move Gmail messages to the trash with \`${name}\`.`,
 });
 
 export const GMAIL_DRAFT_CONTRACT = /* @__PURE__ */ defineToolContract({
@@ -837,16 +837,31 @@ export const GOOGLE_TOOL_CONTRACTS = [
   CALENDAR_RESPOND_CONTRACT,
 ] as const satisfies readonly ToolContract<GoogleToolName>[];
 
-export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations";
+/**
+ * Which tool descriptions a session opened with, newest `true`. `trash-asks`
+ * is today's Calendar tools beside the trash description from before a trash
+ * could run without a card (#6003); every older roster has that one too.
+ */
+export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations" | "trash-asks";
 
-/** The Calendar description is part of the session's immutable provider history. */
+/** A session's Google descriptions are part of its immutable provider history. */
 export function googleSessionContracts(
   calendar: CalendarRoster = true,
 ): readonly ToolContract<GoogleToolName>[] {
-  if (!calendar)
-    return GOOGLE_TOOL_CONTRACTS.filter((tool) => !tool.name.startsWith("brain_google_calendar_"));
   if (calendar === true) return GOOGLE_TOOL_CONTRACTS;
-  return GOOGLE_TOOL_CONTRACTS.map((tool) => {
+  const contracts = GOOGLE_TOOL_CONTRACTS.map((tool) =>
+    tool.name === GMAIL_TOOL_NAMES.trash
+      ? {
+          ...tool,
+          description: gmailTrashDescription("The owner approves each call."),
+          brief: (name: string) =>
+            `- Move Gmail messages to the trash with \`${name}\`; the owner approves each call.`,
+        }
+      : tool,
+  );
+  if (!calendar) return contracts.filter((tool) => !tool.name.startsWith("brain_google_calendar_"));
+  if (calendar === "trash-asks") return contracts;
+  return contracts.map((tool) => {
     if (tool.name === CALENDAR_TOOL_NAMES.read)
       return {
         ...tool,

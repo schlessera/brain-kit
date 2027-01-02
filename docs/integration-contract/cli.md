@@ -22,7 +22,8 @@ U+2028/U+2029 as JSON-compatible Unicode escapes, preserving parsed values.
 
 `gmail modify` and `gmail draft create` run over the MCP write tools under
 `google.standalone.reversible: allow` (#4213, [below](#gmail-write-command-availability-4213-4214)).
-Send and trash are irreversible and refuse with
+A send is irreversible, and so is a trash from a terminal, where nothing
+proves its undo (#6003). Both refuse with
 `policy_denied/standalone_irreversible` before credential access or storage
 (#4214); `gmail draft delete` is no command.
 
@@ -59,7 +60,7 @@ disconnect, policy }`:
   host and the CLI read the same one. A restricted account reports reason
   `revoked`, and reads refuse `unavailable` / `revoked` before any request.
   Connect removes the record; a record for another grant restricts nothing.
-- `disconnect`: `{ phase, cause, at }` while a disconnect is kept in the home
+- `disconnect`: `{ phase, cause, at, purge }` while a disconnect is kept in the home
   (since 0.46.0, #5571), else `null`. Disconnect, the CLI's or the server's,
   writes it before it revokes anything (`disconnect.json`, which holds no
   token; since #5775 it also names the account its purge is for and whether
@@ -70,7 +71,17 @@ disconnect, policy }`:
   holds. `phase` is `started` (the disconnect did not reach its end) or
   `ended`; `cause` names a step that did not finish (`revocation_failed`,
   `token_not_removed`) or is `null`. A record that cannot be read is `{ phase:
-  null, cause: "record_unreadable", at: null }`.
+  null, cause: "record_unreadable", at: null, purge }`. `null` while the home
+  fails its placement check says nothing: the record was not read. `purge` (additive,
+  0.47.0, #5974) is `{ state, confirm, message }`: `state` is `complete` only
+  when every disconnect that ran on the home recorded its purge complete,
+  `unfinished` when one recorded it unfinished, and `unknown` when the record
+  cannot be read or records no purge. `confirm` lists where to confirm the
+  disconnect again (`host`, the server's; `cli`, `brain google disconnect`):
+  the unfinished ones, both when `unknown`, none when `complete`. `message` is
+  the same in words, naming the ledger to set when the CLI's purge waits for
+  one, or `null` when `complete`. `phase` `ended` alone never means the purge
+  finished.
 - `policy`: `{ status, enabled, account, services, read, standalone_reversible }`.
 
 An identity different from `policy.account` reports `account_mismatch` and
@@ -365,7 +376,14 @@ and stores are out of the CLI's reach, and the server's
   stay, and so do the host's remembered approvals and sent digests, which the
   server's disconnect purges. A ledger still missing under the lock holds
   none; the lock's file beside it, and their directory, are created if
-  missing. Without `BRAIN_GOOGLE_LEDGER` it is
+  missing. The setting is resolved once, before the confirmation, so the
+  ledger emptied is the one the disconnect's record names, even when a link in
+  it is repointed meanwhile; a resolved path that itself leads elsewhere by
+  then is `failed` (since #5989). A setting that cannot be resolved (a
+  relative path, or one inside the brain) refuses
+  `unavailable/ledger_unavailable` before anything is asked, recorded, revoked
+  or removed (additive, 0.47.0, #5989), and an unfinished purge kept there
+  stays. Without `BRAIN_GOOGLE_LEDGER` it is
   empty: a ledger it does not name is out of its reach. The confirmation lists
   the same stores.
 - `pendingLedger` (since #5775, [below](#google-disconnect-completion-5775)):
@@ -430,7 +448,10 @@ in `pendingLedger` which ledger to set. A record without the field (one kept
 before it, or rewritten over a record that could not be read) does not say
 which ledger: an `unfinished` CLI purge then completes only in a run with
 `BRAIN_GOOGLE_LEDGER` set whose purge reads back empty, and the answer's
-`pendingLedger.path` is `null`. A purge started without a ledger completes on
+`pendingLedger.path` is `null`. The record names one ledger: when a second
+one's purge also fails while the first's is unfinished, only that run's
+`stores` says so (`failed`), so disconnect again with the second set before
+the first completes. A purge started without a ledger completes on
 an empty `stores`, so a home whose disconnects never used one is never held.
 Each disconnect writes the record over what it holds when it writes, re-read
 just before, and changes only its own fields: its own purge state, the end of
@@ -1048,7 +1069,7 @@ unless the file enables it), `account` (`null` unless named), `services`,
 `standalone` and `limits`, every field present with its default filled in and
 list entries in their order and spelling. An invalid `google` block makes the
 policy invalid like any other key; its errors name their path, such as
-`google.modes.irreversible`, `google.operations["gmail.trash"]`,
+`google.modes.irreversible`, `google.operations["gmail.draft.send"]`,
 `google.gmail.send_to[1]`, `google.calendar.invite[0]` or `google.account`.
 Valid and missing inputs exit 0 with `ok: true`, and invalid inputs exit 1 with
 `ok: false`. Missing inputs have a null hash, no errors and built-in defaults.
@@ -2494,7 +2515,8 @@ write is always declined (`approval_denied/confirmation_not_shown`).
 `policy_denied/standalone_irreversible` before any credential, ledger or
 request; `gmail draft reply` refuses `policy_denied/standalone_reply_unsupported`
 (reply from a hosted conversation). `gmail send <draft-id>` and `gmail trash
-<message-id…>` are irreversible, so they require a hosted owner card: the
+<message-id…>` are irreversible here, whatever `standalone.reversible` or an
+`operations` override allows (a trash is reversible only on a host, #6003): the
 decision refuses them with `{ ok: false, operation, error: { code:
 "policy_denied", reason: "standalone_irreversible", message } }`, exit 1,
 before any credential, inverse, lock or digest store is opened (#4214); a

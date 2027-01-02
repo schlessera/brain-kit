@@ -17,6 +17,8 @@ import {
   RateLimiter,
   RobotsCache,
   ScrapeClient,
+  extractJsonLd,
+  jsonLdByType,
   type FetchOptions,
   type FetchedPage,
   type RateLimiterClock,
@@ -26,8 +28,8 @@ import { BuiltInAdapter } from "../src/adapters/builtin";
 import type { BrowserJobRecord } from "../src/adapters/browser-base";
 import { openDatabase } from "../src/db";
 import { DEFAULT_DETAIL_DELAY_MS, createEnricher, type BoardEnrichment } from "../src/enrich";
-import { jobsFromJsonLd } from "../src/jsonld";
 import { setReviewStatus } from "../src/review";
+import { htmlToText } from "../src/html-text";
 import { getAdapter, ingestJobs } from "../src/scrape";
 import { autoClassify, loadScoringConfig, scoreNewJobs } from "../src/score";
 import type { RawJob, Source } from "../src/types";
@@ -121,10 +123,14 @@ describe("each board's stored rows carry the description its detail page has", (
   for (const capture of captures) {
     test(`${capture.source}: ${capture.fixture}`, async () => {
       const html = read("jsonld", capture.fixture);
-      const expected = jobsFromJsonLd(html, {
-        source: capture.source,
-        pageUrl: capture.url,
-      }).jobs.find((posting) => posting.description)?.description;
+      const { documents, errors } = extractJsonLd(html);
+      expect(errors).toEqual([]);
+      const rawDescription = jsonLdByType(documents, "JobPosting")
+        .map((posting) => posting.description)
+        .find((value): value is string => typeof value === "string" && value.trim().length > 0);
+      const expected = rawDescription ? htmlToText(rawDescription) : undefined;
+      // No recorded page writes an entity as text, so none may be left (#6911).
+      expect(expected).not.toMatch(/&#?\w+;/);
       expect(expected?.length).toBeGreaterThan(100);
 
       const http = stubHttp((url) => (url === capture.url ? html : new Error(`unexpected ${url}`)));

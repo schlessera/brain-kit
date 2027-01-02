@@ -43,6 +43,7 @@ export function createGoogleUnknownChangesInner(
           ...(change.setAside
             ? { setAside: { reason: change.setAside.reason, at: when(change.setAside.at) } }
             : {}),
+          ...(change.reads ? { reads: change.reads } : {}),
         })),
       [view.listing],
     );

@@ -723,9 +723,9 @@ describe("network approval stack (#4967, #3595)", () => {
       );
       const sendingAllow = activityView.getByRole("button", { name: "Sending…" });
       expect(
-        sendingAllow.getAttribute("aria-disabled"),
+        sendingAllow.hasAttribute("disabled"),
         "UNSCOPED_ACTIVITY_ALLOW_DISABLED_WHEN_SENDING",
-      ).toBe("true");
+      ).toBe(true);
       fireEvent.click(sendingAllow);
       expect(activityDecided, "UNSCOPED_ACTIVITY_SENDING_CLICK_INERT").toBe(0);
 
@@ -1125,12 +1125,23 @@ describe("the chat's network cards answer only the request they drew (#5560)", (
   test("Enter held down, or pressed inside a composition, on a network card answers nothing; a fresh Enter answers once", () => {
     const { root, sent, button } = stacked();
     try {
+      const pressButtonKey = (target: HTMLElement, init: KeyboardEventInit) => {
+        const allowed = fireEvent.keyDown(target, init);
+        if (
+          allowed &&
+          (init.key === "Enter" || init.key === " ") &&
+          target.tagName === "BUTTON" &&
+          !(target as HTMLButtonElement).disabled
+        ) {
+          fireEvent.click(target);
+        }
+      };
       const allowOnce = button("Allow once");
       act(() => allowOnce.focus());
-      fireEvent.keyDown(allowOnce, { key: "Enter", repeat: true });
-      fireEvent.keyDown(allowOnce, { key: "Enter", isComposing: true });
+      pressButtonKey(allowOnce, { key: "Enter", repeat: true });
+      pressButtonKey(allowOnce, { key: "Enter", isComposing: true });
       expect(sent, "NETWORK_STACK_HELD_OR_COMPOSING_ENTER_NOTHING").toEqual([]);
-      fireEvent.keyDown(allowOnce, { key: "Enter" });
+      pressButtonKey(allowOnce, { key: "Enter" });
       expect(sent, "NETWORK_STACK_FRESH_ENTER_ONCE").toEqual([
         {
           type: "tool_approval",
@@ -1338,14 +1349,25 @@ describe("#5579: the network stack prints the allow `a` makes, and a grant's Rev
         const revoke = view.getByRole("button", {
           name: "Revoke network grant for ithaca.example",
         });
+        const pressButtonKey = (target: HTMLElement, init: KeyboardEventInit) => {
+          const allowed = fireEvent.keyDown(target, init);
+          if (
+            allowed &&
+            (init.key === "Enter" || init.key === " ") &&
+            target.tagName === "BUTTON" &&
+            !(target as HTMLButtonElement).disabled
+          ) {
+            fireEvent.click(target);
+          }
+        };
         act(() => revoke.focus());
-        fireEvent.keyDown(revoke, { key, repeat: true });
-        fireEvent.keyDown(revoke, { key, isComposing: true });
+        pressButtonKey(revoke, { key, repeat: true });
+        pressButtonKey(revoke, { key, isComposing: true });
         await act(async () => {
           await Bun.sleep(20);
         });
         expect(revokes, "GRANTS_BAR_HELD_OR_COMPOSING_REVOKES_NOTHING").toEqual([]);
-        fireEvent.keyDown(revoke, { key });
+        pressButtonKey(revoke, { key });
         await act(async () => {
           await Bun.sleep(20);
         });

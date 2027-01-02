@@ -703,7 +703,7 @@ test("details stay inside a 320px viewport at 200% text, with wrapping facts and
   const body = dialog()!.querySelector<HTMLElement>(".bk-overlay-body")!;
   expect(body.scrollWidth, "no horizontal overflow").toBeLessThanOrEqual(body.clientWidth + 1);
   for (const button of dialog()!.querySelectorAll<HTMLElement>(
-    '.bk-status-actions [role="button"]',
+    '.bk-status-actions :is(button, [role="button"])',
   )) {
     button.scrollIntoView({ block: "nearest" });
     const b = button.getBoundingClientRect();
@@ -711,7 +711,7 @@ test("details stay inside a 320px viewport at 200% text, with wrapping facts and
     expect(
       document
         .elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)
-        ?.closest('[role="button"]'),
+        ?.closest('button, [role="button"]'),
     ).toBe(button);
   }
   await closeWithEscape();

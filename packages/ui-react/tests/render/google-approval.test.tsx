@@ -230,7 +230,7 @@ test.each(["gmail.draft.send", "gmail.trash"] as const)(
   (operation) => {
     const s = scene(googleApproval(operation));
     const allow = s.view.container.querySelector<HTMLElement>(
-      "[data-kit-approval-actions] [role=button]",
+      "[data-kit-approval-actions] :is(button, [role=button])",
     )!;
     fireEvent.click(allow);
     expect(s.sent).toEqual([
@@ -377,6 +377,48 @@ test("a reversible card with no offer has no standing choice", () => {
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ]);
 });
+/** A trash the host can undo (#6003). */
+const restorableTrash = (tainted = false) =>
+  ({ ...googleApproval("gmail.trash", tainted), effect: "reversible" }) as GoogleMailApproval;
+test.each([false, true])(
+  "a trash the host can undo has no allow key in the chat (tainted %p): a sends nothing, d denies, its button allows",
+  (tainted) => {
+    pointer(true);
+    const s = scene(restorableTrash(tainted));
+    const labels = approvalButtons(s.card()).map(
+      (button) => button.querySelector("span")?.textContent ?? "",
+    );
+    expect(labels.slice(0, 2), "CHAT_TRASH_PRINTS_D_ONLY").toEqual([
+      "Move 1 to Trash",
+      "Don't trash d",
+    ]);
+    fireEvent.keyDown(s.card(), { key: "a" });
+    expect(s.sent, "CHAT_TRASH_A_UNBOUND").toEqual([]);
+    fireEvent.keyDown(s.card(), { key: "d" });
+    expect(s.sent, "CHAT_TRASH_D_DENIES").toMatchObject([{ type: "tool_denial" }]);
+    const other = scene(restorableTrash(tainted));
+    fireEvent.click(approvalButtons(other.card())[0]!);
+    expect(other.sent, "CHAT_TRASH_BUTTON_ALLOWS").toEqual([
+      { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
+    ]);
+  },
+);
+test("a trash the host can undo shows as reversible, says how, and still has no standing choice", () => {
+  const input = { ...googleApproval("gmail.trash"), effect: "reversible" } as GoogleMailApproval;
+  expect(GOOGLE_MAIL_APPROVAL_SCHEMA.safeParse(input).success).toBe(true);
+  expect(googleMailApprovalProps(input).effect, "MAPPER_TRASH_EFFECT").toBe("reversible");
+  const s = scene(input);
+  expect(s.view.container.textContent, "RENDER_TRASH_RESTORABLE").toContain(
+    "Brain records how to put them back.",
+  );
+  expect(s.view.queryByRole("button", { name: /Always allow|for this chat/ })).toBeNull();
+  act(() => {
+    s.decide("google-card", true, true, true);
+  });
+  expect(s.sent, "TRASH_NO_STANDING_REPLY").toEqual([
+    { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
+  ]);
+});
 test.each(["double press", "key plus press"])(
   "local answer-once guard: %s before the store settles",
   (gesture) => {
@@ -404,7 +446,7 @@ test.each(["double press", "key plus press"])(
     );
     const card = view.container.querySelector<HTMLElement>("[data-approval-card]")!;
     const allow = view.container.querySelector<HTMLElement>(
-      "[data-kit-approval-actions] [role=button]",
+      "[data-kit-approval-actions] :is(button, [role=button])",
     )!;
     if (gesture === "double press") fireEvent.click(allow);
     else fireEvent.keyDown(card, { key: "a" });
@@ -416,7 +458,7 @@ test("reversible a plus a press sends exactly one frame", () => {
   const s = scene();
   const card = s.card();
   const allow = s.view.container.querySelector<HTMLElement>(
-    "[data-kit-approval-actions] [role=button]",
+    "[data-kit-approval-actions] :is(button, [role=button])",
   )!;
   fireEvent.keyDown(card, { key: "a" });
   fireEvent.click(allow);
@@ -683,7 +725,7 @@ test.each([
 test("a readable mail card on the same socket still offers Allow and sends one approval", () => {
   const s = socketScene(googleApproval(), "card");
   fireEvent.click(
-    s.card()!.querySelector<HTMLElement>("[data-kit-approval-actions] [role=button]")!,
+    s.card()!.querySelector<HTMLElement>("[data-kit-approval-actions] :is(button, [role=button])")!,
   );
   expect(s.answers(), "READABLE_MAIL_ALLOW_SENDS").toEqual([
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
@@ -718,7 +760,10 @@ test("an unreadable Google approval with no turn says why its answer did not go,
     "Your answer wasn't sent: this request came without the turn it belongs to, so the host could not take it. Brain asked the host to send the request again. Press Don't allow again.",
   );
   expect(unsent()?.getAttribute("role"), "UNBOUND_SAID_AS_AN_ALERT").toBe("alert");
-  expect(deny().getAttribute("aria-disabled"), "UNBOUND_CARD_STAYS_ANSWERABLE").toBeNull();
+  expect(
+    deny().hasAttribute("disabled") || deny().getAttribute("aria-disabled") === "true",
+    "UNBOUND_CARD_STAYS_ANSWERABLE",
+  ).toBe(false);
   await act(async () => {});
   expect(resumes().slice(before), "UNBOUND_ASKS_HOST_AGAIN").toEqual([
     { type: "session_resume", sessionId: "ithaca" },
@@ -1232,7 +1277,7 @@ test.each([false, true])(
 test("a failed send leaves the card answerable for a later press", () => {
   const s = scene();
   const allow = s.view.container.querySelector<HTMLElement>(
-    "[data-kit-approval-actions] [role=button]",
+    "[data-kit-approval-actions] :is(button, [role=button])",
   )!;
   s.root.connection.send = () => false;
   fireEvent.click(allow);
@@ -1314,14 +1359,14 @@ test.each([
     act(() => s.root.stores.ui.getState().setSingleKeyShortcuts(enabled));
     const actions = s.view.container.querySelector("[data-kit-approval-actions]")!;
     expect(
-      [...actions.querySelectorAll("[role=button]")].map((button) =>
+      [...actions.querySelectorAll("button, [role=button]")].map((button) =>
         / [ad]$/.test(button.querySelector("span")?.textContent ?? ""),
       ),
     ).toEqual([fine && enabled, fine && enabled]);
     if (!enabled) {
       fireEvent.keyDown(s.card(), { key: "a" });
       expect(s.sent).toEqual([]);
-      fireEvent.click(actions.querySelector<HTMLElement>("[role=button]")!);
+      fireEvent.click(actions.querySelector<HTMLElement>("button, [role=button]")!);
     } else fireEvent.keyDown(s.card(), { key: "a" });
     expect(s.sent).toEqual([
       { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
@@ -1587,7 +1632,7 @@ test.each([
     googleApproval(),
     "[data-google-mail-approval]",
     (card: HTMLElement) =>
-      card.querySelector<HTMLElement>("[data-kit-approval-actions] [role=button]")!,
+      card.querySelector<HTMLElement>("[data-kit-approval-actions] :is(button, [role=button])")!,
     { type: "tool_approval", toolUseId: "google-card", channel: "card", turnId: "turn-ithaca" },
   ],
 ] as const)(
@@ -1856,16 +1901,18 @@ test.each(["cards", "actions"] as const)(
 );
 
 test.each([
-  ["gmail.modify", true, true],
-  ["gmail.modify", false, true],
-  ["gmail.modify", true, false],
-  ["gmail.trash", true, true],
-  ["gmail.trash", false, true],
+  ["gmail.modify", true, true, null],
+  ["gmail.modify", false, true, null],
+  ["gmail.modify", true, false, null],
+  ["gmail.trash", true, true, null],
+  ["gmail.trash", false, true, null],
+  ["gmail.trash", true, true, "reversible"],
+  ["gmail.trash", false, true, "reversible"],
 ] as const)(
-  "the Actions pane's %s card prints only keys it binds, only with a fine pointer (%p) and setting (%p) (#5560)",
-  async (operation, fine, enabled) => {
+  "the Actions pane's %s card prints only keys it binds, only with a fine pointer (%p) and setting (%p), restorable: %p (#5560)",
+  async (operation, fine, enabled, effect) => {
     pointer(fine);
-    const s = socketScene(googleApproval(operation), "actions");
+    const s = socketScene(effect ? restorableTrash() : googleApproval(operation), "actions");
     act(() => s.root.stores.ui.getState().setSingleKeyShortcuts(enabled));
     await settle();
     const card = s.card()!;
@@ -1874,7 +1921,7 @@ test.each([
       .filter(Boolean);
     const bound = operation === "gmail.modify" ? ["a", "d"] : ["d"];
     expect(printed, "PANE_MAIL_PRINTS_ONLY_BOUND_KEYS").toEqual(fine && enabled ? bound : []);
-    // An irreversible card has no allow key, printed or bound (M4).
+    // An irreversible card, and any trash, has no allow key, printed or bound (M4, #6003).
     fireEvent.keyDown(card, { key: "a" });
     const allowed: Extract<ClientMessage, { type: "tool_approval" }>[] =
       operation === "gmail.modify" && enabled
@@ -2828,20 +2875,31 @@ test.each([
   async (_where, surface, input, control, answer) => {
     const s = socketScene(input, surface);
     await settle();
+    const pressButtonKey = (target: HTMLElement, init: KeyboardEventInit) => {
+      const allowed = fireEvent.keyDown(target, init);
+      if (
+        allowed &&
+        (init.key === "Enter" || init.key === " ") &&
+        target.tagName === "BUTTON" &&
+        !(target as HTMLButtonElement).disabled
+      ) {
+        fireEvent.click(target);
+      }
+    };
     const button = control(s.card()!);
     act(() => button.focus());
     for (const key of ["Enter", " "]) {
-      fireEvent.keyDown(button, { key, repeat: true });
+      pressButtonKey(button, { key, repeat: true });
       expect(s.answers(), `HELD_${key === "Enter" ? "ENTER" : "SPACE"}_ANSWERS_NOTHING`).toEqual(
         [],
       );
-      fireEvent.keyDown(button, { key, isComposing: true });
+      pressButtonKey(button, { key, isComposing: true });
       expect(
         s.answers(),
         `COMPOSING_${key === "Enter" ? "ENTER" : "SPACE"}_ANSWERS_NOTHING`,
       ).toEqual([]);
     }
-    fireEvent.keyDown(button, { key: "Enter" });
+    pressButtonKey(button, { key: "Enter" });
     await settle();
     expect(s.answers(), "FRESH_ENTER_ANSWERS_ONCE").toEqual([answer]);
   },
@@ -2870,12 +2928,23 @@ test("the pane's network card Allow once ignores a held or composing Enter, and 
     }),
   );
   await settle();
+  const pressButtonKey = (target: HTMLElement, init: KeyboardEventInit) => {
+    const allowed = fireEvent.keyDown(target, init);
+    if (
+      allowed &&
+      (init.key === "Enter" || init.key === " ") &&
+      target.tagName === "BUTTON" &&
+      !(target as HTMLButtonElement).disabled
+    ) {
+      fireEvent.click(target);
+    }
+  };
   const allowOnce = s.view.getByRole("button", { name: "Allow once" });
   act(() => allowOnce.focus());
-  fireEvent.keyDown(allowOnce, { key: "Enter", repeat: true });
-  fireEvent.keyDown(allowOnce, { key: "Enter", isComposing: true });
+  pressButtonKey(allowOnce, { key: "Enter", repeat: true });
+  pressButtonKey(allowOnce, { key: "Enter", isComposing: true });
   expect(s.answers(), "PANE_NETWORK_HELD_OR_COMPOSING_ENTER_NOTHING").toEqual([]);
-  fireEvent.keyDown(allowOnce, { key: "Enter" });
+  pressButtonKey(allowOnce, { key: "Enter" });
   await settle();
   expect(s.answers(), "PANE_NETWORK_FRESH_ENTER_ONCE").toEqual([
     {

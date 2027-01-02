@@ -1,10 +1,11 @@
 /**
- * The irreversible Gmail writes over the MCP write tools (#4214): the strict
+ * Gmail's send and trash over the MCP write tools (#4214): the strict
  * codecs of `send_message` and `trash_message`, a send bound to exactly the
  * explicit fields its card shows (never a `draftId`, never a
  * `replyToMessageId`, always `includeSignature: false`), the refusals before
  * any card, the recipients the decision checks, and a trash that runs one call
- * per message, stops at the first failed one and records no inverse.
+ * per message, stops at the first failed one, and has an inverse, recorded per
+ * message, only while an undo can restore every label its messages held (#6003).
  * Offline: the fake MCP server and a hand-written mailbox.
  */
 import { afterEach, expect, test } from "bun:test";
@@ -13,11 +14,13 @@ import {
   createGoogleMcpClient,
   prepareGmailSend,
   prepareGmailTrash,
+  prepareGmailUndo,
   type GmailWriteHooks,
   type GoogleMcpOptions,
   type McpDraft,
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
+  classifyGoogleCall,
   decideGoogleCall,
   GMAIL_LIMITS,
   type GoogleDecisionFacts,
@@ -39,6 +42,7 @@ const WRITES = [
   "update_draft",
   "send_message",
   "trash_message",
+  "untrash_message",
 ];
 function setup(
   scenario: Scenario = {},
@@ -74,16 +78,17 @@ const DENIED: GoogleError = {
 };
 /** Hooks that admit every call and confirm nothing unless told to. */
 function hooks(over: Partial<GmailWriteHooks> = {}) {
-  const seen = { admits: 0, answers: 0 };
+  const seen = { admits: 0, answers: 0, changed: [] as string[] };
   const value: GmailWriteHooks = {
     admit: (credential) => {
       seen.admits++;
       return over.admit ? over.admit(credential) : null;
     },
     check: () => (over.check ? over.check() : null),
-    // Send and trash keep no inverse, so nothing records a changed message.
-    changed: async () => {
-      throw new Error("Send and trash record no changed message");
+    // A send has no inverse and never calls this; a trash calls it for each message it moved, when it has one.
+    changed: async (messageId) => {
+      seen.changed.push(messageId);
+      await over.changed?.(messageId);
     },
     confirm: (request) => (over.confirm ? over.confirm(request) : DENIED),
     answer: () => {
@@ -523,7 +528,16 @@ test("a send's outcome: refused before the request, refused by Google's confirma
 
 // ------------------------------------------------------------------ trash
 
-test("a trash makes one trash_message call per message, after a pre-read of each, and records no inverse", async () => {
+/** The inverse of a trash of these messages of the mailbox, as it stood before. */
+const HELD: Record<string, string[]> = {
+  [HALL]: ["INBOX", "UNREAD"],
+  [LOOM]: ["INBOX", "Label_12"],
+  [SWINE]: ["INBOX", "STARRED"],
+  [BOW]: ["INBOX"],
+};
+const held = (...ids: string[]) => ids.map((id) => ({ message_id: id, label_ids: HELD[id]! }));
+
+test("a trash makes one trash_message call per message, after a pre-read of each, and its inverse holds the labels each carried (#6003)", async () => {
   const s = setup();
   const prepared = await prepareGmailTrash(s.ctx, { message_ids: [HALL, SWINE, BOW] });
   expect(prepared.payload, "TRASH_PAYLOAD").toEqual({ message_ids: [HALL, SWINE, BOW] });
@@ -531,7 +545,17 @@ test("a trash makes one trash_message call per message, after a pre-read of each
     3,
     { items: 3, target_label_ids: ["INBOX", "STARRED", "UNREAD"] },
   ]);
-  expect("inverse" in prepared, "TRASH_NO_INVERSE").toBe(false);
+  expect(prepared.inverse, "TRASH_INVERSE").toEqual({
+    inverse: { kind: "gmail.trash", changes: held(HALL, SWINE, BOW) },
+    snapshot: null,
+    precondition: { before: held(HALL, SWINE, BOW), after: { label_ids: ["TRASH"] } },
+  });
+  expect(prepared.classificationFacts, "TRASH_CLASS_FACTS").toEqual({
+    gmail: {
+      trash: held(HALL, SWINE, BOW).map((item) => ({ ...item, thread_id: item.message_id })),
+    },
+  });
+  expect(s.writes(), "TRASH_INVERSE_BEFORE_ANY_CALL").toHaveLength(0);
   const h = hooks();
   expect(await prepared.execute(h.value), "TRASH_RESULT").toEqual({
     ok: true,
@@ -542,11 +566,12 @@ test("a trash makes one trash_message call per message, after a pre-read of each
     "TRASH_ONE_CALL_PER_MESSAGE",
   ).toEqual([HALL, SWINE, BOW].map((id) => ["trash_message", { messageId: id }]));
   expect(h.seen.admits, "TRASH_ONE_ADMISSION_PER_CALL").toBe(3);
+  expect(h.seen.changed, "TRASH_RECORDS_EACH_MOVED").toEqual([HALL, SWINE, BOW]);
   for (const id of [HALL, SWINE, BOW])
     expect(s.mailbox.messages.get(id)!.labelIds).toContain("TRASH");
 });
 
-test("a trash whose second call fails stops there: the first is changed, the rest unchanged, and there is no inverse", async () => {
+test("a trash whose second call fails stops there: the first is changed, the rest unchanged, and the inverse is of the first", async () => {
   const s = setup();
   s.mailbox.script(`trash_message ${SWINE}`, { status: 403 });
   const outcome = await (
@@ -561,6 +586,7 @@ test("a trash whose second call fails stops there: the first is changed, the res
         unchanged_message_ids: [SWINE, BOW],
         unknown_message_ids: [],
       },
+      inverse: { kind: "gmail.trash", changes: held(HALL), unknown_message_ids: [] },
     },
   });
   expect(
@@ -587,6 +613,7 @@ test("a trash call that may have run reports its message unknown, and one never 
         unchanged_message_ids: [BOW],
         unknown_message_ids: [SWINE],
       },
+      inverse: { kind: "gmail.trash", changes: held(HALL), unknown_message_ids: [SWINE] },
     },
   });
   s = setup();
@@ -672,8 +699,381 @@ test("a trash refused after an earlier call moved a message says no further chan
         unchanged_message_ids: [HALL, SWINE],
         unknown_message_ids: [],
       },
+      inverse: { kind: "gmail.trash", changes: [], unknown_message_ids: [] },
     },
   });
+});
+
+/** A trash of these messages, prepared; their labels set first. */
+const trashing = async (labels: Record<string, string[]>, ...ids: string[]) => {
+  const s = setup();
+  for (const [id, own] of Object.entries(labels)) s.mailbox.messages.get(id)!.labelIds = own;
+  return { ...s, prepared: await prepareGmailTrash(s.ctx, { message_ids: ids }) };
+};
+
+test("a trash holding a label no undo can put back has no inverse, records no change, and still trashes (#6003)", async () => {
+  for (const [name, labels] of [
+    ["spam", ["SPAM"]],
+    ["unknown system label", ["INBOX", "MYSTERY_LABEL"]],
+    ["superstar", ["INBOX", "YELLOW_STAR"]],
+    ["already in Trash", ["TRASH"]],
+    ["eleven user labels", Array.from({ length: 11 }, (_, i) => `Label_${i + 20}`)],
+  ] as const) {
+    const s = await trashing({ [HALL]: [...labels] }, HALL, SWINE);
+    expect(s.prepared.inverse, `TRASH_NOT_RESTORABLE ${name}`).toBeNull();
+    const h = hooks();
+    s.mailbox.script(`trash_message ${SWINE}`, { status: 503 });
+    const outcome = await s.prepared.execute(h.value);
+    expect(outcome, `TRASH_NOT_RESTORABLE_RUNS ${name}`).toMatchObject({
+      ok: false,
+      partial: { result: { changed_message_ids: [HALL], unknown_message_ids: [SWINE] } },
+    });
+    expect(
+      [h.seen.changed, "inverse" in (outcome as { partial: object }).partial],
+      `TRASH_NOT_RESTORABLE_KEEPS_NOTHING ${name}`,
+    ).toEqual([[], false]);
+  }
+  // Control: SENT stays on a message an untrash takes out, so ten labels beside it fit.
+  const ten = await trashing(
+    { [HALL]: ["SENT", "INBOX", ...Array.from({ length: 9 }, (_, i) => `Label_${i + 20}`)] },
+    HALL,
+  );
+  expect(ten.prepared.inverse, "TRASH_TEN_AND_SENT_RESTORABLE").not.toBeNull();
+});
+
+test("a thread trash's inverse and the changes it records follow its class, and it still trashes every message (#6003)", async () => {
+  const input = { thread_ids: [HALL] };
+  for (const [name, first, second, effect] of [
+    ["named", HALL, HALL, "reversible"],
+    ["not named", undefined, undefined, "irreversible"],
+    ["not named by the first", undefined, HALL, "irreversible"],
+    ["not named by the last", HALL, undefined, "irreversible"],
+    ["named otherwise", HALL, LOOM, "irreversible"],
+  ] as const) {
+    const s = setup();
+    s.mailbox.messages.get(SWINE)!.threadId = HALL;
+    for (const [id, threadId] of [
+      [HALL, first],
+      [SWINE, second],
+    ] as const) {
+      const { threadId: _own, ...rest } = structuredClone(s.mailbox.messages.get(id)!);
+      s.mailbox.script(`get_message ${id}`, {
+        data: { ...rest, ...(threadId === undefined ? {} : { threadId }) },
+      });
+    }
+    const prepared = await prepareGmailTrash(s.ctx, input);
+    expect(
+      classifyGoogleCall("gmail.trash", input, prepared.classificationFacts),
+      `THREAD_TRASH_CLASS ${name}`,
+    ).toBe(effect);
+    expect(prepared.inverse !== null, `THREAD_TRASH_INVERSE ${name}`).toBe(effect === "reversible");
+    // A caller with no inverse to record a change in fails every record.
+    const h = hooks({
+      changed: async () => {
+        if (!prepared.inverse) throw new Error("no inverse");
+      },
+    });
+    expect(await prepared.execute(h.value), `THREAD_TRASH_RUNS ${name}`).toEqual({
+      ok: true,
+      result: { message_ids: [HALL, SWINE] },
+    });
+    expect(h.seen.changed, `THREAD_TRASH_CHANGES ${name}`).toEqual(
+      effect === "reversible" ? [HALL, SWINE] : [],
+    );
+  }
+});
+
+test("a trash whose moved message could not be recorded stops before its next call, with the inverse of what moved (#6003)", async () => {
+  const s = await trashing({}, HALL, SWINE, BOW);
+  const h = hooks({
+    changed: async (id) => {
+      if (id === SWINE) throw new Error("store gone");
+    },
+  });
+  expect(await s.prepared.execute(h.value), "TRASH_UNRECORDED_STOPS").toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "unavailable", reason: "state_unavailable" }),
+    partial: {
+      result: {
+        changed_message_ids: [HALL, SWINE],
+        unchanged_message_ids: [BOW],
+        unknown_message_ids: [],
+      },
+      inverse: { kind: "gmail.trash", changes: held(HALL, SWINE), unknown_message_ids: [] },
+    },
+  });
+  expect(s.writes(), "TRASH_UNRECORDED_NO_MORE_CALLS").toHaveLength(2);
+  // Each is recorded before the next goes.
+  const t = await trashing({}, HALL, SWINE);
+  const order: string[] = [];
+  await t.prepared.execute(
+    hooks({ changed: async (id) => void order.push(`${id} after ${t.writes().length}`) }).value,
+  );
+  expect(order, "TRASH_RECORDED_BEFORE_NEXT").toEqual([`${HALL} after 1`, `${SWINE} after 2`]);
+});
+
+test("a trash of a draft's message refuses before any call, whatever its labels (#4214, #6003)", async () => {
+  const s = setup();
+  s.mailbox.messages.get(HALL)!.labelIds = ["DRAFT", "INBOX"];
+  await expect(
+    prepareGmailTrash(s.ctx, { message_ids: [HALL] }),
+    "TRASH_DRAFT_REFUSED",
+  ).rejects.toMatchObject({ error: { code: "policy_denied", reason: "draft_message" } });
+  expect(s.writes()).toHaveLength(0);
+});
+
+// ------------------------------------------------------------------ the undo of a trash (#6003)
+
+/** Trashes these messages, then prepares the undo of the inverse the trash recorded. */
+async function undoing(
+  labels: Record<string, string[]>,
+  between: (s: ReturnType<typeof setup>) => void = () => {},
+  hiddenLabels: string[] = [],
+  ...ids: string[]
+) {
+  const targets = ids.length ? ids : Object.keys(labels);
+  const s = await trashing(labels, ...targets);
+  const result = await s.prepared.execute(hooks().value);
+  if (!result.ok) throw new Error("the trash did not run");
+  const { changes } = s.prepared.inverse!.inverse as {
+    changes: { message_id: string; label_ids: string[] }[];
+  };
+  const trashed = s.fake.requests.length;
+  between(s);
+  return {
+    ...s,
+    /** The tool calls after the trash, in order. */
+    calls: () =>
+      s.fake.requests
+        .slice(trashed)
+        .filter((request) => request.method === "tools/call")
+        .map((request) => [request.params.name, request.params.arguments]),
+    undo: () => prepareGmailUndo({ ...s.ctx, hiddenLabels }, { kind: "gmail.trash", changes }),
+  };
+}
+const labelsOf = (s: ReturnType<typeof setup>, id: string) =>
+  [...s.mailbox.messages.get(id)!.labelIds!].sort();
+
+test("the undo of a trash restores each message's exact labels: untrash, a re-read, then one call adding only what is missing (#6003)", async () => {
+  const labels: Record<string, string[]> = {
+    [HALL]: ["INBOX", "UNREAD", "IMPORTANT", "CATEGORY_UPDATES", "Label_12", "Label_13"],
+    [SWINE]: ["INBOX", "SENT"],
+    // Archived before the trash: the untrash alone puts it back.
+    [BOW]: ["STARRED"],
+  };
+  const s = await undoing(labels, (s) => {
+    // Read while it was in Trash: the undo puts UNREAD back too.
+    const hall = s.mailbox.messages.get(HALL)!;
+    hall.labelIds = hall.labelIds!.filter((id) => id !== "UNREAD");
+  });
+  const prepared = await s.undo();
+  expect([prepared.targets, prepared.requests.length], "UNDO_TRASH_TARGETS").toEqual([
+    [HALL, SWINE, BOW],
+    0,
+  ]);
+  expect(prepared.classificationFacts.gmail!.trash, "UNDO_TRASH_FACTS").toEqual(
+    [HALL, SWINE, BOW].map((id) => ({
+      message_id: id,
+      thread_id: id,
+      label_ids: [...labels[id]!].sort(),
+    })),
+  );
+  const h = hooks();
+  expect(await prepared.execute(h.value), "UNDO_TRASH_RESTORED").toEqual({
+    ok: true,
+    restored: [HALL, SWINE, BOW],
+  });
+  for (const id of [HALL, SWINE, BOW])
+    expect(labelsOf(s, id), `UNDO_TRASH_EXACT_LABELS ${id}`).toEqual([...labels[id]!].sort());
+  const read = (id: string) => ["get_message", { messageId: id, messageFormat: "MINIMAL" }];
+  expect(s.calls(), "UNDO_TRASH_CALLS").toEqual([
+    read(HALL),
+    read(SWINE),
+    read(BOW),
+    ["untrash_message", { messageId: HALL }],
+    read(HALL),
+    ["update_message_labels", { messageId: HALL, addLabelIds: ["INBOX", "UNREAD"] }],
+    ["untrash_message", { messageId: SWINE }],
+    read(SWINE),
+    ["update_message_labels", { messageId: SWINE, addLabelIds: ["INBOX"] }],
+    ["untrash_message", { messageId: BOW }],
+    read(BOW),
+  ]);
+  // Each write passes the final admission, and is named as it goes, for Google's confirmation to be matched to.
+  expect([h.seen.admits, prepared.dispatches], "UNDO_TRASH_ADMISSIONS").toEqual([5, 5]);
+  expect(prepared.requests, "UNDO_TRASH_REQUESTS").toEqual(
+    s
+      .calls()
+      .filter(([name]) => name !== "get_message")
+      .map(([tool, args]) => ({ tool, arguments: args })) as never,
+  );
+});
+
+test("the undo of a trash refuses, naming why, and never untrashes when a message left Trash, is in Spam, is gone, is hidden or already holds its labels (#6003)", async () => {
+  const set = (id: string, labels: string[]) => (s: ReturnType<typeof setup>) => {
+    s.mailbox.messages.get(id)!.labelIds = labels;
+  };
+  const cases: Array<
+    [string, (s: ReturnType<typeof setup>) => void, string[], Record<string, unknown>]
+  > = [
+    [
+      "left Trash",
+      set(SWINE, ["STARRED"]),
+      [],
+      {
+        code: "invalid_input",
+        reason: "precondition_failed",
+        message: expect.stringContaining(`message ${SWINE} left Trash`),
+      },
+    ],
+    [
+      "in Spam",
+      set(SWINE, ["TRASH", "SPAM"]),
+      [],
+      {
+        code: "invalid_input",
+        reason: "precondition_failed",
+        message: expect.stringContaining(`message ${SWINE} is in Spam`),
+      },
+    ],
+    [
+      "gone",
+      (s) => void s.mailbox.messages.delete(SWINE),
+      [],
+      { reason: "undo_target_unreadable" },
+    ],
+    // The label is not on the message in Trash any more; the undo would still put it back.
+    [
+      "a label it restores is hidden now",
+      set(SWINE, ["TRASH"]),
+      ["Label_13"],
+      { code: "policy_denied" },
+    ],
+    [
+      "already restored",
+      (s) => {
+        set(HALL, ["INBOX", "UNREAD"])(s);
+        set(SWINE, ["INBOX", "Label_13"])(s);
+      },
+      [],
+      { code: "invalid_input", reason: "already_restored" },
+    ],
+  ];
+  for (const [name, between, hidden, error] of cases) {
+    const s = await undoing(
+      { [HALL]: ["INBOX", "UNREAD"], [SWINE]: ["INBOX", "Label_13"] },
+      between,
+      hidden,
+    );
+    const refused = await s.undo().then(
+      // A hidden label is decided from the facts, as every other write's is.
+      (prepared) =>
+        prepared.facts.target_label_ids!.some((id) => hidden.includes(id))
+          ? { code: "policy_denied" }
+          : null,
+      (thrown) => (thrown as { error: GoogleError }).error,
+    );
+    expect(refused, `UNDO_TRASH_REFUSED ${name}`).toMatchObject(error);
+    expect(
+      s.calls().filter(([tool]) => tool !== "get_message" && tool !== "get_thread"),
+      `UNDO_TRASH_NEVER_UNTRASHES ${name}`,
+    ).toEqual([]);
+  }
+});
+
+test("the undo of a trash refuses a record whose labels no call can restore, before any request (#6003)", async () => {
+  const s = setup();
+  for (const changes of [
+    [],
+    [{ message_id: "not an id", label_ids: ["INBOX"] }],
+    [{ message_id: HALL, label_ids: ["SPAM"] }],
+    [{ message_id: HALL, label_ids: ["TRASH"] }],
+    [{ message_id: HALL, label_ids: Array.from({ length: 11 }, (_, i) => `Label_${i + 1}`) }],
+  ])
+    await expect(
+      prepareGmailUndo(s.ctx, { kind: "gmail.trash", changes }),
+      `UNDO_TRASH_RECORD ${JSON.stringify(changes).slice(0, 60)}`,
+    ).rejects.toMatchObject({ error: { reason: "undo_record_unreadable" } });
+  expect(s.fake.requests.filter((request) => request.method === "tools/call")).toEqual([]);
+});
+
+test("once its untrash went, an undo of a trash that cannot confirm the labels is unknown, never unchanged; before it, nothing changed (#6003)", async () => {
+  type Undone = Awaited<ReturnType<typeof undoing>>;
+  const cases: Array<[string, (s: Undone) => void, Record<string, unknown>, number]> = [
+    [
+      "the untrash is refused",
+      (s) => s.mailbox.script(`untrash_message ${SWINE}`, { status: 403 }),
+      { state: "partial", restored: [HALL], unchanged: [SWINE], unknown: [] },
+      3,
+    ],
+    [
+      "the untrash may have run",
+      (s) => s.mailbox.script(`untrash_message ${SWINE}`, { status: 503 }),
+      { state: "unknown", restored: [HALL], unchanged: [], unknown: [SWINE] },
+      3,
+    ],
+    [
+      "the re-read fails",
+      (s) =>
+        s.mailbox.script(
+          `get_message ${SWINE}`,
+          { data: structuredClone(s.mailbox.messages.get(SWINE)!) },
+          { result: { isError: true } },
+        ),
+      { state: "unknown", restored: [HALL], unchanged: [], unknown: [SWINE] },
+      3,
+    ],
+    [
+      "the re-label is refused",
+      (s) => s.mailbox.script(`update_message_labels ${SWINE}`, { status: 403 }),
+      { state: "unknown", restored: [HALL], unchanged: [], unknown: [SWINE] },
+      4,
+    ],
+    [
+      "the re-label answers without the label",
+      (s) =>
+        s.mailbox.script(`update_message_labels ${SWINE}`, {
+          data: { messageId: SWINE, labelIds: ["STARRED"] },
+        }),
+      { state: "unknown", restored: [HALL], unchanged: [], unknown: [SWINE] },
+      4,
+    ],
+    [
+      "the untrash took nothing out of Trash",
+      (s) => s.mailbox.script(`untrash_message ${SWINE}`, { data: {} }),
+      { state: "unknown", restored: [HALL], unchanged: [], unknown: [SWINE] },
+      3,
+    ],
+  ];
+  for (const [name, arrange, expected, writes] of cases) {
+    const s = await undoing({ [HALL]: ["INBOX"], [SWINE]: ["INBOX", "STARRED"] });
+    arrange(s);
+    const outcome = await (await s.undo()).execute(hooks().value);
+    expect(outcome, `UNDO_TRASH_OUTCOME ${name}`).toMatchObject({ ok: false, ...expected });
+    expect(
+      s.calls().filter(([tool]) => tool !== "get_message"),
+      `UNDO_TRASH_STOPS ${name}`,
+    ).toHaveLength(writes);
+  }
+  // The first message's untrash refused by the host's own checks: nothing ran at all.
+  const s = await undoing({ [HALL]: ["INBOX"], [SWINE]: ["INBOX"] });
+  expect(
+    await (await s.undo()).execute(hooks({ admit: () => DENIED }).value),
+    "UNDO_TRASH_UNCHANGED",
+  ).toMatchObject({ ok: false, state: "unchanged", restored: [], unchanged: [HALL, SWINE] });
+  // SENT is one no call can add: an untrash that lost it is not followed by a call Google would refuse.
+  const lost = await undoing({ [HALL]: ["INBOX", "SENT"] });
+  const prepared = await lost.undo();
+  lost.mailbox.messages.get(HALL)!.labelIds = ["TRASH"];
+  expect(await prepared.execute(hooks().value), "UNDO_TRASH_SENT_LOST").toMatchObject({
+    ok: false,
+    state: "unknown",
+    unknown: [HALL],
+  });
+  expect(
+    lost.calls().filter(([tool]) => tool === "update_message_labels"),
+    "UNDO_TRASH_SENT_NEVER_ADDED",
+  ).toEqual([]);
 });
 
 test("a trash refuses a hidden target or a target in a hidden thread as missing, and a thread target past 25 messages, before any call", async () => {

@@ -17,6 +17,28 @@ import { statSync } from "fs";
 import { safeResolve } from "./safe-path.js";
 
 import { DOCUMENT_PAGE_MAX_BYTES } from "./read-schemas.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const countRow = rowShape("count", { total: number });
+const listedColumns = {
+  path: text,
+  title: text,
+  type: text,
+  relevance: nullable(text),
+  status: nullable(text),
+  tags: nullable(text),
+  updated: text,
+};
+const listedRow = rowShape("listed document", listedColumns);
+const overviewRow = rowShape("document overview", {
+  ...listedColumns,
+  summary: nullable(text),
+  deadline: nullable(text),
+  indexed_at: text,
+  asset_type: nullable(text),
+  indexed_body_bytes: nullable(number),
+});
+const newestRow = rowShape("newest", { newest: nullable(text) });
 
 export { DOCUMENT_PAGE_MAX_BYTES };
 
@@ -179,7 +201,7 @@ function decodeCursor(cursor: unknown): CursorState {
 /** What a page's selection read from one index snapshot, before it is bounded. */
 interface DocumentPageSelection {
   /** Up to `limit` rows in page order. */
-  rows: Array<PagedDocument & { updated: string; asset_type: string | null }>;
+  rows: Array<PagedDocument & { updated: string; asset_type?: string | null }>;
   /** Whether rows beyond `limit` exist. */
   more: boolean;
   total: number;
@@ -248,11 +270,13 @@ export function selectDocumentPage(db: Database, input: DocumentPageInput): Docu
     // Two statements, not one: `indexed_at` is stored behind the body, so a
     // combined COUNT/MAX read every body in the scope. Apart, the count can
     // come from a covering index and the newest value from its own index.
-    const total = db
-      .query<{ total: number }, (string | number)[]>(
-        `SELECT COUNT(*) AS total FROM documents d WHERE ${scoped}`,
-      )
-      .get(...params)!.total;
+    const total = countRow.one(
+      db
+        .query<unknown, (string | number)[]>(
+          `SELECT COUNT(*) AS total FROM documents d WHERE ${scoped}`,
+        )
+        .get(...params),
+    ).total;
     // Unfiltered, the newest value searches idx_documents_indexed_at down to
     // the first row in scope. A type, status, relevance or tag filter makes
     // SQLite drive from that filter's index instead and read `indexed_at`
@@ -270,9 +294,9 @@ export function selectDocumentPage(db: Database, input: DocumentPageInput): Docu
         .get() !== null
         ? `SELECT MAX(x.indexed_at) AS newest FROM documents x WHERE +x.id IN (SELECT d.id FROM documents d WHERE ${scoped})`
         : `SELECT MAX(d.indexed_at) AS newest FROM documents d WHERE ${scoped}`;
-    const newest = db
-      .query<{ newest: string | null }, (string | number)[]>(newestSql)
-      .get(...params)!.newest;
+    const newest = newestRow.one(
+      db.query<unknown, (string | number)[]>(newestSql).get(...params),
+    ).newest;
     const fingerprint = hash16(`${total}|${newest ?? ""}`);
     // `updated <= ?` first, so SQLite searches idx_documents_updated for the
     // range and sorts only within one `updated` value; the equivalent
@@ -280,15 +304,17 @@ export function selectDocumentPage(db: Database, input: DocumentPageInput): Docu
     // older row for each page.
     const keyset = cursor ? " AND d.updated <= ? AND (d.updated < ? OR d.path > ?)" : "";
     const keyParams = cursor ? [cursor.u, cursor.u, cursor.p] : [];
-    const rows = db
-      .query<DocumentPageSelection["rows"][number], (string | number)[]>(
-        `SELECT d.path, d.title, d.type, d.relevance, d.status,
+    const rows: DocumentPageSelection["rows"] = (overview ? overviewRow : listedRow).all(
+      db
+        .query<unknown, (string | number)[]>(
+          `SELECT d.path, d.title, d.type, d.relevance, d.status,
           (SELECT GROUP_CONCAT(t.name, ', ') FROM document_tags dt JOIN tags t ON t.id = dt.tag_id WHERE dt.document_id = d.id) AS tags,
           d.updated${columns}
         FROM documents d WHERE ${scoped}${keyset}
         ORDER BY d.updated DESC, d.path ASC LIMIT ?`,
-      )
-      .all(...params, ...keyParams, input.limit + 1);
+        )
+        .all(...params, ...keyParams, input.limit + 1),
+    );
     const more = rows.length > input.limit;
     return {
       rows: rows.slice(0, input.limit),

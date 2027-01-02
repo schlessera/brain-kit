@@ -10,6 +10,18 @@
  * Evidence disclosures in app screens (#3253) take the same 44px row: the kit
  * summary paints no box, so the row adds reach without a visible inflation. */
 [data-turn-journal] [role="button"][aria-expanded],
-[data-evidence-disclosure] > div > [role="button"][aria-expanded] { min-height: 44px; }
+[data-evidence-disclosure] > div > [role="button"][aria-expanded] {
+  min-height: 44px;
+}
 
-.brain-scope-card [role="radio"] { min-height: 44px; overflow-wrap: anywhere; }
+.brain-scope-card [role="radio"] {
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
+/* Discovery rail Expand stays focusable via ariaDisabled while matching its dimmed disabled state (#1474). */
+[data-discovery-node-details][data-discovery-expand-disabled]
+  [data-bk-button][aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed !important;
+}

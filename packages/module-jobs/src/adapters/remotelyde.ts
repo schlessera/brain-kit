@@ -146,7 +146,10 @@ export class RemotelyDeAdapter extends BaseAdapter {
         ...metaParts.filter(Boolean),
         ...badgeParts.filter((part) => !REMOTE_BADGE.test(part)),
       ];
-      const description = card.find("p.line-clamp-5").first().text().trim();
+      // A description is HTML until ingestion strips it, so text goes back as
+      // HTML text. The paragraph's own markup would put a space inside a word.
+      const teaser = card.find("p.line-clamp-5").first().text().trim();
+      const description = $("<p>").text(teaser).html();
       const url = `${ORIGIN}${href}`;
 
       jobs.push({

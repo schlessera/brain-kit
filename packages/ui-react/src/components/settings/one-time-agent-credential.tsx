@@ -83,7 +83,7 @@ function OneTimeCredential({
         <div
           className="mt-3"
           ref={(node) => {
-            copyRef.current = node?.querySelector<HTMLElement>('[role="button"]') ?? null;
+            copyRef.current = node?.querySelector<HTMLElement>('button, [role="button"]') ?? null;
           }}
         >
           <Button

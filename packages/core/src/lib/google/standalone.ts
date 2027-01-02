@@ -49,7 +49,7 @@ import {
   googleBrainId,
   googleLedgerPath,
   openGoogleLedger,
-  unknownGmailModifyInverse,
+  unknownGmailMessagesInverse,
 } from "@schlessera/brain-common/internal/google-ledger";
 import { acquireLock } from "../compute/lock.js";
 import {
@@ -62,6 +62,7 @@ import {
   GOOGLE_MANUAL_REVOKE_URL,
   GOOGLE_TOKEN_FILE,
   completeGoogleDisconnectPurge,
+  googleDisconnectPurge,
   googleTokenKeyProblem,
   purgeGoogleHome,
   readGoogleDisconnectIntent,
@@ -73,6 +74,8 @@ import {
   startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
+  type GoogleDisconnectIntentRead,
+  type GoogleDisconnectPurge,
   type GoogleTokenFetch,
   type GoogleTokenReader,
   type GoogleTokenRecord,
@@ -85,6 +88,7 @@ import {
   connectGoogleOAuth,
   GoogleConnectError,
   googleConnectScopes,
+  googleConfirmDisconnectAgain,
   googleLedgerRun,
   googleReadScopes,
   googleScopeDifference,
@@ -191,12 +195,15 @@ interface GoogleStatus {
    * The owner's disconnect kept in the home (#5571), or null. While it is
    * there, readable or not, the reason is `disconnected` and no command
    * reaches Google; connect clears it. `cause` names a step the disconnect
-   * did not finish, or `record_unreadable`.
+   * did not finish, or `record_unreadable`. `purge` says whether its purge
+   * finished and where to confirm it again when it did not, or when that is
+   * unknown (#5974); `message` says so in words, null once complete.
    */
   disconnect: {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    purge: GoogleDisconnectPurge & { message: string | null };
   } | null;
   policy: {
     status: GovernancePolicyCheck["status"];
@@ -395,6 +402,21 @@ const connectionOf = (record: GoogleTokenRecord) =>
     record.account.subject ?? null,
     record.connectedAt,
   ]);
+/** The kept disconnect's purge as `status` reports it, with where to confirm it again in words (#5974). */
+function purgeStatus(
+  kept: Exclude<GoogleDisconnectIntentRead, { state: "none" }>,
+): NonNullable<GoogleStatus["disconnect"]>["purge"] {
+  const purge = googleDisconnectPurge(kept),
+    where = googleConfirmDisconnectAgain(kept);
+  const message =
+    where === null
+      ? null
+      : purge.state === "unfinished"
+        ? `The disconnect's purge did not finish, so some of what Google gave may still be stored. Confirm the disconnect again ${where}.`
+        : `Whether the disconnect's purge finished is unknown. Confirm the disconnect again ${where}.`;
+  return { ...purge, message };
+}
+
 /**
  * Disconnect's purge of the account's standalone inverses (#5128), every one when the account is unknown, under
  * the write mutex, so a write that holds it finishes before its row goes. The mutex comes first: the ledger's first
@@ -402,18 +424,20 @@ const connectionOf = (record: GoogleTokenRecord) =>
  * write that takes the mutex after the disconnect was kept refuses before it opens the ledger. `failed` when the
  * ledger or its mutex is refused or busy, or a row it selects remains. A purge that committed before the ledger
  * failed to close keeps its own outcome, and `report` is told of the close (#5604 item 34).
+ * `path` is the ledger as disconnect resolved it, the one its record names: it is never resolved from the setting
+ * again, and one that now leads elsewhere through a link is `failed` (#5989).
  */
 async function purgeStandaloneInverses(
-  name: string,
+  path: string,
   root: string,
   account: string | null,
   report: (message: string) => void,
 ): Promise<"purged" | "failed"> {
   try {
-    const path = googleLedgerPath(name, root);
     const lock = await writeLock(`${path}.write-lock.sqlite`);
     if (!lock) return "failed";
     try {
+      if (googleLedgerPath(path, root) !== path) return "failed";
       if (!existsSync(path)) return "purged";
       const ledger = openGoogleLedger(path, report);
       try {
@@ -523,11 +547,14 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     // The owner's disconnect, kept in the home: it closes Google whatever the token file holds (#5571).
     const intent = home.ok ? readGoogleDisconnectIntent(home.path) : null;
     const disconnect: GoogleStatus["disconnect"] =
-      intent?.state === "kept"
-        ? { phase: intent.intent.phase, cause: intent.intent.cause, at: intent.intent.at }
-        : intent?.state === "unknown"
-          ? { phase: null, cause: "record_unreadable", at: null }
-          : null;
+      intent === null || intent.state === "none"
+        ? null
+        : {
+            ...(intent.state === "kept"
+              ? { phase: intent.intent.phase, cause: intent.intent.cause, at: intent.intent.at }
+              : { phase: null, cause: "record_unreadable" as const, at: null }),
+            purge: purgeStatus(intent),
+          };
     // A connect that has not published its connection (#5594), or not for this token (#5612): its token, or the one
     // before it, is not used yet. Neither is any token while the marker that would say so cannot be read (#5612).
     const connection = home.ok ? googleConnectionProblem(home.path, record ?? undefined) : null;
@@ -706,7 +733,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
      * changed recorded before its next call (#5520). A terminal shows no card, so a
      * draft update, which escalates without the host's snapshot store, refuses
      * (plan §10), and Google's confirmation of a write is always declined. A
-     * send and a trash are irreversible, so the decision refuses them
+     * send is irreversible, and so is a trash here, where nothing proves its
+     * undo (#6003), so the decision refuses them
      * (`policy_denied/standalone_irreversible`) before any credential, ledger
      * or request (#4214). The server's home refuses `host_home`, as
      * disconnect does, before the credential, the ledger or any request: an
@@ -1075,7 +1103,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           const draftId = result.inverseResult?.id;
           const earned =
             "message_ids" in result.result
-              ? (unknownGmailModifyInverse(prepared.inverse.inverse, result.result.message_ids) ??
+              ? (unknownGmailMessagesInverse(prepared.inverse.inverse, result.result.message_ids) ??
                 undefined)
               : undefined;
           try {
@@ -1228,6 +1256,20 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           check.reason,
           `${check.detail} Fix the home's placement or permissions, then disconnect again.`,
         );
+      // The ledger this command's writes keep their inverses in, resolved once (#5989): the one its record names is
+      // the one it purges, wherever the setting leads later. Null without one. One that cannot be resolved is refused
+      // here, before a record is kept whose purge no run without the setting could finish.
+      let ledger: string | null = null;
+      if (env.googleLedger)
+        try {
+          ledger = googleLedgerPath(env.googleLedger, options.root);
+        } catch {
+          return refusal(
+            "disconnect",
+            "ledger_unavailable",
+            "BRAIN_GOOGLE_LEDGER does not name a ledger disconnect can empty: it must be an absolute path outside the brain that can be resolved. Correct it, then disconnect again. Nothing was changed.",
+          );
+        }
       const problem = googleTokenKeyProblem(key);
       // No token file means nothing to revoke, whatever the key: only a file that does not open is a failure.
       const stored = check.exists && existsSync(join(check.path, GOOGLE_TOKEN_FILE));
@@ -1249,14 +1291,13 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                   ? "no token is stored"
                   : `the token cannot be opened: ${problem ?? (read && !read.ok ? read.reason : "unknown")}`,
             };
-      // The ledger this command's writes keep their inverses in: its store for the account goes too (#5128).
-      const ledgerName = env.googleLedger;
       const plan: GoogleDisconnectPlan = {
         account: record?.account.email ?? null,
         home: check.path,
         files,
         revoke,
-        stores: ledgerName ? ["google_standalone_inverses"] : [],
+        // The ledger's store for the account goes too (#5128).
+        stores: ledger ? ["google_standalone_inverses"] : [],
         unreachable: [...GOOGLE_STANDALONE_UNREACHABLE],
       };
       if (!yes) {
@@ -1293,15 +1334,6 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const generation = check.exists ? readGoogleGeneration(check.path) : null;
       const connection =
         generation !== null && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
-      // The ledger this run purges, resolved, as the record names it (#5775): null without one, undefined when it
-      // cannot be resolved (its purge then fails).
-      let ledger: string | null | undefined = null;
-      if (ledgerName)
-        try {
-          ledger = googleLedgerPath(ledgerName, options.root);
-        } catch {
-          ledger = undefined;
-        }
       // The account the purge is for (#5775): the one an earlier disconnect kept in the home recorded, never the token
       // this one reads; the token's, taken before the token is removed, only when none was kept. The ledger: the one an
       // unfinished purge kept there waits for, else this run's.
@@ -1375,12 +1407,12 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         }
       }
       // The recorded account's standalone inverses, as its writes keyed them; every one when it is unknown (#5128, #5775).
-      const stores: GoogleDisconnectData["stores"] = ledgerName
+      const stores: GoogleDisconnectData["stores"] = ledger
         ? [
             {
               store: "google_standalone_inverses",
               outcome: await purgeStandaloneInverses(
-                ledgerName,
+                ledger,
                 options.root,
                 disconnect.account?.toLowerCase() ?? null,
                 stderr,
@@ -1395,12 +1427,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         pendingLedger: GoogleDisconnectData["pendingLedger"] = null;
       if (intent === "kept" && still.ok && stores.every((store) => store.outcome === "purged"))
         try {
-          const pending = completeGoogleDisconnectPurge(
-            still.path,
-            "cli",
-            new Date(),
-            ledger ?? null,
-          );
+          const pending = completeGoogleDisconnectPurge(still.path, "cli", new Date(), ledger);
           recorded = pending === null;
           if (pending)
             pendingLedger = {

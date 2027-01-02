@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
@@ -369,7 +369,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
             {networkRuleConfirmText(rule.authority).slice(`Always allow ${rule.authority}`.length)}
           </p>
           <div style={actionsRow}>
-            <Button
+            <OptionalActionButton
               label={sending ? "Saving…" : "Save rule and allow"}
               ariaLabel={`Save a rule always allowing ${rule.authority} and allow this connection`}
               tone="primary"
@@ -379,9 +379,15 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
               disabled={sending}
               ariaDisabled={armed}
               style={allowMount}
-              onClick={p.onConfirmRule && !buttonsLocked ? () => p.onConfirmRule?.() : undefined}
+              onClick={
+                p.onConfirmRule
+                  ? () => {
+                      if (!buttonsLocked) p.onConfirmRule?.();
+                    }
+                  : undefined
+              }
             />
-            <Button
+            <OptionalActionButton
               label="Cancel"
               ariaLabel="Cancel saving a rule"
               tone="quiet"
@@ -390,7 +396,13 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
               block={false}
               disabled={sending}
               style={denyMount}
-              onClick={p.onCancelRule && !sending ? () => p.onCancelRule?.() : undefined}
+              onClick={
+                p.onCancelRule
+                  ? () => {
+                      if (!sending) p.onCancelRule?.();
+                    }
+                  : undefined
+              }
             />
           </div>
         </div>
@@ -399,7 +411,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
       {confirming ? null : (
         <div style={actionsRow} data-kit-network-actions="">
           {offersOnce ? (
-            <Button
+            <OptionalActionButton
               label={sending ? "Sending…" : `Allow once${keyOn("once")}`}
               ariaLabel={
                 sending
@@ -416,7 +428,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
               onClick={p.onSelectScope ? () => fireScope("once") : undefined}
             />
           ) : legacyUnscoped ? (
-            <Button
+            <OptionalActionButton
               label={sending ? "Sending…" : `Allow${keyOn("legacy")}`}
               ariaLabel={
                 sending ? `Sending approval for ${p.originLabel}` : `Allow ${p.originLabel}`
@@ -431,7 +443,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
               onClick={p.onAllow ? fireAllow : undefined}
             />
           ) : null}
-          <Button
+          <OptionalActionButton
             label={`Deny${p.shortcuts ? ` ${p.shortcuts.deny}` : ""}`}
             ariaLabel={`Deny ${p.originLabel}`}
             tone="danger"
@@ -449,7 +461,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
       {!confirming && (offersOrigin || offersSession) ? (
         <div style={scopeRow} data-kit-network-scope-actions="">
           {offersOrigin ? (
-            <Button
+            <OptionalActionButton
               label={`Allow ${p.originLabel} for this chat${keyOn("origin")}`}
               ariaLabel={`Allow ${p.originLabel} for this chat`}
               tone="quiet"
@@ -463,7 +475,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
             />
           ) : null}
           {offersSession ? (
-            <Button
+            <OptionalActionButton
               label={`Allow all sites for this chat${keyOn("session")}`}
               ariaLabel="Allow all sites for this chat"
               tone="quiet"
@@ -481,7 +493,7 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
 
       {rule && !confirming ? (
         <div style={scopeRow} data-kit-network-rule="">
-          <Button
+          <OptionalActionButton
             label={rule.state === "preparing" ? "Preparing rule…" : "Always allow this host"}
             ariaLabel={`Always allow ${p.originLabel}: review a standing rule`}
             tone="quiet"
@@ -492,9 +504,9 @@ export function NetworkApprovalCard(p: NetworkApprovalCardProps) {
             ariaDisabled={armed}
             style={secondaryMount}
             onClick={
-              p.onRequestRule && rule.state !== "preparing"
+              p.onRequestRule
                 ? () => {
-                    if (!buttonsLocked) p.onRequestRule?.();
+                    if (!buttonsLocked && rule.state !== "preparing") p.onRequestRule?.();
                   }
                 : undefined
             }

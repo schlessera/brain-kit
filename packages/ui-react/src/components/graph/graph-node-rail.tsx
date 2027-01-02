@@ -85,9 +85,10 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
       label: actions.expandLabel,
       icon: "expand",
       tone: "ghost",
-      onClick: actions.expand,
-      disabled: actions.expandDisabled,
-      ariaDisabled: actions.expandLoading,
+      onClick: () => {
+        if (!actions.expandDisabled && !actions.expandLoading) actions.expand();
+      },
+      ariaDisabled: actions.expandDisabled || actions.expandLoading,
       loading: actions.expandLoading,
       ariaLabel: actions.expandName,
       ariaDescribedBy: actions.expandReason ? expansionReasonId : undefined,
@@ -113,7 +114,13 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
 
   return (
     <>
-      <div ref={detailsHost} data-discovery-node-details="">
+      <div
+        ref={detailsHost}
+        data-discovery-node-details=""
+        data-discovery-expand-disabled={
+          actions.expandDisabled && !actions.expandLoading ? "" : undefined
+        }
+      >
         <ContactCard
           label={node.title || node.path}
           role={`${kindLabel} · ${node.path}`}
@@ -138,7 +145,7 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
                 inline
                 style={{ marginLeft: 8 }}
                 onClick={() => {
-                  [...detailsHost.current!.querySelectorAll<HTMLElement>('[role="button"]')]
+                  [...detailsHost.current!.querySelectorAll<HTMLElement>('button, [role="button"]')]
                     .find((el) => el.getAttribute("aria-label") === actions.expandName)
                     ?.focus();
                   actions.retry();

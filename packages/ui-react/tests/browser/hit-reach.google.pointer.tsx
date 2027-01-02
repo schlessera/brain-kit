@@ -214,9 +214,7 @@ for (const width of [320, 1280]) {
       .toBe("ready");
     const panel = policyPanel(s.host, width);
     const revokes = [
-      ...panel.querySelectorAll<HTMLElement>(
-        "[data-google-allowances] [data-bk-button][role=button]",
-      ),
+      ...panel.querySelectorAll<HTMLElement>("[data-google-allowances] button[data-bk-button]"),
     ];
     expect(
       revokes.map((button) => button.getAttribute("aria-label")),
@@ -254,7 +252,7 @@ for (const width of [320, 1280]) {
       )
       .toBe("failed");
     const section = s.host.querySelector<HTMLElement>("[data-google-approvals-section]")!;
-    const retry = [...section.querySelectorAll<HTMLElement>("[data-bk-button][role=button]")];
+    const retry = [...section.querySelectorAll<HTMLElement>("button[data-bk-button]")];
     expect(
       retry.map((button) => button.textContent),
       "GOOGLE_SETTINGS_REACH_RETRY",
@@ -285,9 +283,7 @@ for (const width of [320, 1280]) {
       .toBe("failed");
     const panel = policyPanel(s.host, width);
     const retry = [
-      ...panel.querySelectorAll<HTMLElement>(
-        "[data-google-allowances] [data-bk-button][role=button]",
-      ),
+      ...panel.querySelectorAll<HTMLElement>("[data-google-allowances] button[data-bk-button]"),
     ];
     expect(
       retry.map((button) => button.textContent),

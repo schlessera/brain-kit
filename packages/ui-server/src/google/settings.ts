@@ -43,6 +43,7 @@ import {
   CALENDAR_READ_SCOPES,
   CALENDAR_WRITE_SCOPE,
   effectiveGoogleMode,
+  googleModeClass,
   hasCalendarScope,
   type CalendarScopeKind,
   GOOGLE_OPERATIONS,
@@ -110,7 +111,7 @@ function readGoogleSettingsPolicy(brainPath: string): GoogleSettingsPolicyRead {
     modes: { ...google.modes },
     operations: GOOGLE_OPERATIONS.map((id) => ({
       id,
-      base: GOOGLE_OPERATION_SPECS[id].base,
+      base: googleModeClass(id),
       override: google.operations[id] ?? null,
     })),
     sendTo: [...google.gmail.send_to],
@@ -126,14 +127,14 @@ function googlePolicyAccount(policy: Pick<GooglePolicy, "account">): string | nu
   return mailbox.ok ? mailbox.mailbox.address : null;
 }
 
-/** Whether a policy lets Brain change mail at all: some write operation's mode at its own class is not `deny`. */
+/** Whether a policy lets Brain change mail at all: some write operation's mode at the class that governs it is not `deny`. */
 function googlePolicyWrites(
   policy: Pick<GooglePolicy, "enabled" | "services" | "modes" | "operations">,
 ): boolean {
   if (!policy.enabled || !policy.services.includes("gmail")) return false;
   return GOOGLE_OPERATIONS.some((operation) => {
     if (GOOGLE_OPERATION_SPECS[operation].service !== "gmail") return false;
-    const base = GOOGLE_OPERATION_SPECS[operation].base;
+    const base = googleModeClass(operation);
     return base !== "read" && (policy.operations[operation] ?? policy.modes[base]) !== "deny";
   });
 }
@@ -215,7 +216,9 @@ function googleSettingsAccount(
     revocation: status.revocation ? { ...status.revocation } : null,
     disconnect: status.disconnect
       ? {
-          ...status.disconnect,
+          phase: status.disconnect.phase,
+          cause: status.disconnect.cause,
+          at: status.disconnect.at,
           // A revocation the disconnect could not make still stands at Google until the owner ends it (#5599 part C, review F1).
           manualStep:
             status.disconnect.cause === "revocation_failed" ? GOOGLE_DISCONNECT_MANUAL_STEP : null,

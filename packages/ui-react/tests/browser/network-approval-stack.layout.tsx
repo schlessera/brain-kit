@@ -137,7 +137,7 @@ for (const width of [320, 1280]) {
         expect(card.scrollWidth, "NO_HORIZONTAL_OVERFLOW").toBeLessThanOrEqual(
           card.clientWidth + 1,
         );
-        const buttons = [...card.querySelectorAll<HTMLElement>('[role="button"]')];
+        const buttons = [...card.querySelectorAll<HTMLElement>('button, [role="button"]')];
         expect(buttons.length).toBeGreaterThanOrEqual(2);
         for (const btn of buttons) {
           expect(btn.getBoundingClientRect().height, "TOUCH_TARGET_44PX").toBeGreaterThanOrEqual(
@@ -180,21 +180,21 @@ for (const width of [320, 1280]) {
         firstCard.querySelector("[data-kit-update-notice]"),
         "UPDATE_NOTICE_PRESENT_WHILE_ARMED",
       ).not.toBeNull();
-      const armedBoxes = [...firstCard.querySelectorAll<HTMLElement>('[role="button"]')].map(
-        (el) => {
-          const r = el.getBoundingClientRect();
-          return { top: r.top, height: r.height };
-        },
-      );
+      const armedBoxes = [
+        ...firstCard.querySelectorAll<HTMLElement>('button, [role="button"]'),
+      ].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, height: r.height };
+      });
 
       // Wait for the 120ms arming window to finish (`armed` -> `updated`).
       await expect.poll(() => firstCard.dataset.networkState, { timeout: 2000 }).toBe("updated");
-      const updatedBoxes = [...firstCard.querySelectorAll<HTMLElement>('[role="button"]')].map(
-        (el) => {
-          const r = el.getBoundingClientRect();
-          return { top: r.top, height: r.height };
-        },
-      );
+      const updatedBoxes = [
+        ...firstCard.querySelectorAll<HTMLElement>('button, [role="button"]'),
+      ].map((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, height: r.height };
+      });
       expect(updatedBoxes).toHaveLength(armedBoxes.length);
       for (let i = 0; i < armedBoxes.length; i++) {
         expect(

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>We Work Remotely: Remote Jobs</title>
+    <link>https://weworkremotely.com/remote-jobs</link>
+    <description>The latest remote jobs.</description>
+    <item>
+      <title>Phaeacian Harbour: Principal Raft Engineer</title>
+      <link>https://weworkremotely.com/remote-jobs/phaeacian-harbour-principal-raft-engineer</link>
+      <guid>https://weworkremotely.com/remote-jobs/phaeacian-harbour-principal-raft-engineer</guid>
+      <pubDate>Sun, 12 Jul 2026 04:40:00 +0000</pubDate>
+      <region>Anywhere in the World</region>
+      <type>Full-Time</type>
+      <description><![CDATA[<p>Lead the hull review and keep the night watch rota honest.</p>]]></description>
+    </item>
+    <item>
+      <title>Palace of Pylos: Lead Signal Fire Operator</title>
+      <link>https://weworkremotely.com/remote-jobs/palace-of-pylos-lead-signal-fire-operator</link>
+      <guid>https://weworkremotely.com/remote-jobs/palace-of-pylos-lead-signal-fire-operator</guid>
+      <pubDate>Sat, 11 Jul 2026 04:40:00 +0000</pubDate>
+      <region>Europe</region>
+      <type>Contract</type>
+      <description><![CDATA[<p>Own the relay from hill to hill and staff the night watch.</p>]]></description>
+    </item>
+  </channel>
+</rss>
