@@ -525,6 +525,19 @@ describe("a trusted repository", () => {
     expect(await capability("unattended")).toMatchObject({ availability: "disabled" });
   });
 
+  test("gives a chat no schedule tools, though the server names the origins for them (#916)", async () => {
+    const repository = hostileRepository("schedules");
+    const { app } = await start(repository, {
+      BRAIN_UI_LOCAL_TRUST: repository.brain,
+      BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS: "https://inference.example",
+    });
+    expect(app.wsHost.configuredCapabilities, "LOCAL_CHAT_CARRIES_SCHEDULES").not.toContain(
+      "schedules",
+    );
+    // What a chat that a hosted run opened with the tools would reach.
+    expect(app.wsHost.scheduleTools, "LOCAL_HOST_SERVES_SCHEDULES").toBeUndefined();
+  });
+
   test("keeps what a hosted run recorded about managed worktrees, and touches none of it (#3138)", async () => {
     const repository = hostileRepository("retained");
     await (await trusted(repository)).app.close();

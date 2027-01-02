@@ -2345,7 +2345,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         apifyToken: apifyToken(),
         githubToolsToken: githubToolsToken(),
         googleHome: googleEnv.home,
-        scheduleInferenceOrigins: config.schedules?.inferenceOrigins ?? null,
+        // Local mode changes no schedule (#3136), so its chats carry no tools for them.
+        scheduleInferenceOrigins: local ? null : (config.schedules?.inferenceOrigins ?? null),
       }),
       identitySentinelDirectory,
       scope,
@@ -2606,8 +2607,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         body: "schedule journal reconciliation failed; journals retained",
       });
     }
-    // Chats reach the same store through the schedule tools (#916).
-    host.scheduleTools = createScheduleTools(db, schedules);
+    // Chats reach the same store through the schedule tools (#916). Without them, as in local
+    // mode, a chat that an earlier hosted run opened with the tools has each call refused.
+    if (!local) host.scheduleTools = createScheduleTools(db, schedules);
     const wsUpgrade = createWsUpgrade(host);
     // One instrument for every way a login can fail — passkey ceremonies and
     // password logins land in the same series, split by attributes.

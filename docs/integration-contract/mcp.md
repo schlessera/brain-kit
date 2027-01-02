@@ -2078,6 +2078,9 @@ level and a billing identity. There is no approval tool.
 - **Voice and unattended turns.** Voice turns refuse all three. A turn that
   can show no card refuses `schedule_task` and `cancel_scheduled_task` before
   the host is reached. Autonomous turns register none of them.
+- **Local mode** (#3136). A new chat does not carry the tools, whatever
+  `BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS` says. In a chat that a hosted run
+  opened with them, all three refuse with `unsupported_capability`.
 
 A refusal is a tool error whose text is
 `{ ok: false, error: { code, message } }`. The codes are `invalid_request`,
