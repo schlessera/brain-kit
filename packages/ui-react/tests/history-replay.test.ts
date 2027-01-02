@@ -4557,14 +4557,21 @@ const dismissalRefused = (extra: object = {}) => ({
   ...extra,
 });
 /** What the page's Dismiss does, once its cancel went out. */
-function dismissSail(h: Sailing, sessionId = h.sessionId, turnId = "two") {
+function dismissSail(h: Sailing, sessionId = h.sessionId, turnId = "two", requestId = "sail") {
   const reason = "User dismissed";
   expect(
-    h.root.connection.send({ type: "ask_user_cancel", requestId: "sail", reason, turnId }),
+    h.root.connection.send({ type: "ask_user_cancel", requestId, reason, turnId }),
     "DISMISSAL_SENT",
   ).toBe(true);
-  h.chat().cancelAskUser(sessionId, "sail");
-  h.root.answers.dismissed("sail");
+  h.chat().cancelAskUser(sessionId, requestId);
+  h.root.answers.dismissed(requestId);
+}
+/** Another chat on the page, whose turn is "pylos". */
+function otherChat(h: Sailing, other = "s2") {
+  h.chat().setMessages(other, []);
+  h.chat().addUserMessage(other, "Set sail from Pylos", "typed");
+  const cards = () => h.chat().buffers[other]!.messages.flatMap((m) => m.askUserExchanges ?? []);
+  return { other, cards };
 }
 const openCard = (h: Sailing) => h.cards().filter((e) => !e.cancelled && !e.terminal);
 
@@ -4766,15 +4773,11 @@ for (const kind of KINDS) {
     const h = sailing();
     h.history([sailPrompt]);
     h.status("two");
-    const other = "s2";
-    h.chat().setMessages(other, []);
-    h.chat().addUserMessage(other, "Set sail from Pylos", "typed");
+    const { other, cards: elsewhere } = otherChat(h);
     h.socket.deliver(requestFrame(kind, "sail", "pylos", other));
     dismissSail(h, other, "pylos");
     h.socket.deliver(requestFrame(kind, "sail", "two"));
     dismissSail(h);
-    const elsewhere = () =>
-      h.chat().buffers[other]!.messages.flatMap((m) => m.askUserExchanges ?? []);
     expect(elsewhere()).toMatchObject([{ turnId: "pylos", cancelled: true }]);
     h.socket.deliver(dismissalRefused());
     h.socket.deliver(requestFrame(kind, "sail", "two"));
@@ -4782,4 +4785,87 @@ for (const kind of KINDS) {
     h.socket.deliver(requestFrame(kind, "sail", "pylos", other));
     expect(elsewhere(), "OTHER_CHAT_KEPT").toMatchObject([{ turnId: "pylos", cancelled: true }]);
   });
+
+  for (const dropped of [false, true]) {
+    const comesBack = (h: Sailing) =>
+      dropped ? reconnect(h.root, hello({ capabilities: { askReceipts: true } })) : h.socket;
+
+    test(`#3136 another chat's ${kind} request does not take a refusal when it comes first, dropped=${dropped}`, () => {
+      const h = sailing();
+      h.history([sailPrompt]);
+      h.status("two");
+      const { other, cards: elsewhere } = otherChat(h);
+      h.socket.deliver(requestFrame(kind, "sail", "pylos", other));
+      dismissSail(h, other, "pylos");
+      h.socket.deliver(requestFrame(kind, "sail", "two"));
+      dismissSail(h);
+      h.socket.deliver(dismissalRefused());
+      const socket = comesBack(h);
+      for (let i = 0; i < 2; i++) {
+        socket.deliver(requestFrame(kind, "sail", "pylos", other));
+        expect(elsewhere(), "FIRST_OTHER_CHAT_KEPT").toMatchObject([
+          { turnId: "pylos", cancelled: true },
+        ]);
+        expect(openCard(h), "OTHER_REQUEST_OPENS_NOTHING").toEqual([]);
+      }
+      socket.deliver(requestFrame(kind, "sail", "two"));
+      expect(openCard(h), "REFUSAL_NOT_TAKEN").toHaveLength(1);
+      expect(elsewhere(), "OTHER_CHAT_KEPT").toMatchObject([{ turnId: "pylos", cancelled: true }]);
+    });
+
+    test(`#3136 an earlier turn's ${kind} request does not take a refusal when it comes first, dropped=${dropped}`, () => {
+      const h = sailing();
+      h.history([user("Where?")]);
+      h.status("one");
+      h.socket.deliver(requestFrame(kind, "sail", "one"));
+      dismissSail(h, h.sessionId, "one");
+      h.status("one", "idle");
+      h.chat().addUserMessage(h.sessionId, "Set sail", "typed");
+      h.status("two");
+      h.socket.deliver(requestFrame(kind, "sail", "two"));
+      dismissSail(h);
+      h.socket.deliver(dismissalRefused());
+      const turns = () => h.cards().map((e) => [e.turnId, !!e.cancelled, !!e.terminal]);
+      const both = (closed: boolean) => [
+        ["one", true, false],
+        ["two", closed, false],
+      ];
+      const socket = comesBack(h);
+      // On one connection the page takes only a waiting question of a turn that ended.
+      const earlier = {
+        ...requestFrame(kind, "sail", "one"),
+        ...(dropped ? {} : { awaiting: true }),
+      };
+      for (let i = 0; i < 2; i++) {
+        socket.deliver(earlier);
+        expect(turns(), "FIRST_EARLIER_USE_KEPT").toEqual(both(true));
+      }
+      socket.deliver(requestFrame(kind, "sail", "two"));
+      expect(turns(), "REFUSAL_NOT_TAKEN").toEqual(both(false));
+    });
+
+    for (const first of ["sail", "moor"])
+      test(`#3136 two refused dismissals of ${kind} both open, dropped=${dropped}, first=${first}`, () => {
+        const h = sailing();
+        const sail = requestFrame(kind, "sail", "two");
+        h.resume([sailPrompt], sail);
+        const { other, cards: elsewhere } = otherChat(h);
+        const moor = requestFrame(kind, "moor", "pylos", other);
+        dismissSail(h);
+        h.socket.deliver(dismissalRefused());
+        const socket = comesBack(h);
+        socket.deliver(moor);
+        dismissSail(h, other, "pylos", "moor");
+        socket.deliver(dismissalRefused({ requestId: "moor" }));
+        // A message the host refused is no dismissal.
+        socket.deliver(dismissalRefused({ requestId: "message" }));
+        expect([...openCard(h), ...elsewhere().filter((e) => !e.cancelled)]).toEqual([]);
+        for (const request of first === "sail" ? [sail, moor] : [moor, sail])
+          socket.deliver(request);
+        expect(openCard(h), "FIRST_REFUSAL_KEPT").toHaveLength(1);
+        expect(h.cards(), "ONE_CARD").toHaveLength(1);
+        expect(elsewhere(), "SECOND_REFUSAL_KEPT").toHaveLength(1);
+        expect(elsewhere()[0]!.cancelled, "SECOND_REFUSAL_KEPT").toBeUndefined();
+      });
+  }
 }
