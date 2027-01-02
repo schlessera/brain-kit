@@ -385,7 +385,8 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
     description:
       "Comma-separated HTTPS origins (at most 16) of the model connection scheduled work would use. " +
       "Operators review this audience with every schedule; unset refuses schedule proposals " +
-      "(unsupported_capability). Does not enable dispatch.",
+      "(unsupported_capability). New chats carry the schedule tools only while it is set. " +
+      "Does not enable dispatch.",
     default: "(unset; schedule proposals refused)",
     required: false,
   },
@@ -1889,8 +1890,8 @@ export function githubToolsTokenSource(
 /**
  * The per-deployment capabilities the operator configured (#6503), from the
  * settings each one cannot work without: a bound compute credential
- * (`BRAIN_UI_COMPUTE_KEYS`), `APIFY_TOKEN`, `BRAIN_UI_GITHUB_TOOLS_TOKEN` and
- * `BRAIN_UI_GOOGLE_HOME`. All are read once at boot, so the set is fixed for
+ * (`BRAIN_UI_COMPUTE_KEYS`), `APIFY_TOKEN`, `BRAIN_UI_GITHUB_TOOLS_TOKEN`,
+ * `BRAIN_UI_GOOGLE_HOME` and `BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS`. All are read once at boot, so the set is fixed for
  * the server's life; a new chat carries only these capabilities' tools and
  * briefs and keeps them. Policy, account and provider checks stay call-time
  * refusals inside a configured capability.
@@ -1900,12 +1901,14 @@ export function configuredDeploymentCapabilities(settings: {
   apifyToken: string | undefined;
   githubToolsToken: string | undefined;
   googleHome: string | undefined;
+  scheduleInferenceOrigins: readonly string[] | null;
 }): DeploymentCapability[] {
   const configured: Record<DeploymentCapability, boolean> = {
     compute: Object.keys(settings.computeKeys).length > 0,
     apify: settings.apifyToken !== undefined,
     github: settings.githubToolsToken !== undefined,
     google: settings.googleHome !== undefined,
+    schedules: settings.scheduleInferenceOrigins !== null,
   };
   return DEPLOYMENT_CAPABILITIES.filter((capability) => configured[capability]);
 }

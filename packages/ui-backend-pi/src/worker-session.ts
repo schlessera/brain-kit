@@ -7,6 +7,7 @@ import {
 } from "@schlessera/brain-host-runtime";
 import {
   DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
   sessionPromptContext,
   describeClient,
   type DeploymentCapability,
@@ -179,7 +180,7 @@ export async function openPiWorkerSession(
     capabilities = resumeId
       ? promptContext.capabilities()
       : DEPLOYMENT_CAPABILITIES.filter((capability) =>
-          (configuredCapabilities ?? DEPLOYMENT_CAPABILITIES).includes(capability),
+          (configuredCapabilities ?? UNNAMED_DEPLOYMENT_CAPABILITIES).includes(capability),
         );
     const kept = (caps: SessionCaps): SessionCaps => ({
       ...caps,
@@ -187,6 +188,8 @@ export async function openPiWorkerSession(
       apify: caps.apify === true && capabilities!.includes("apify"),
       github: caps.github === true && capabilities!.includes("github"),
       google: caps.google === true && capabilities!.includes("google"),
+      // Absent, not false, elsewhere: a session opened without them keeps its fact's bytes (#916).
+      schedules: capabilities!.includes("schedules") ? caps.schedules === true : undefined,
     });
     env = {
       ...env,

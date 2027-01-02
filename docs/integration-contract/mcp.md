@@ -533,7 +533,7 @@ changeCount }` naming it, failure once and success once, before the turn's
 terminal record. No earlier result or provider message is rewritten. A failed
 turn-end update is on that record, and its paths are retried by the next reader. A refused result is visible to
 the agent and recorded as a server-authored `brain_application` activity event;
-policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
+policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698, and the schedule tools, #916; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
 membership, permission, invalid request, unsupported kind/host, payload and
 cancellation errors never silently merge or replay. Error codes are additive;
 consumers tolerate unknown codes. Claude wraps the result in MCP text with
@@ -720,19 +720,22 @@ See [the package API](package-api.md#stable-hosted-application-roster-2048).
 **Per-deployment capabilities (breaking, 0.46.0, #6503 for Claude, #6511 for
 pi).** On both first-party backends, a new interactive session's roster
 includes external compute, Apify,
-the host GitHub tools and Gmail with Calendar only for the capabilities the
+the host GitHub tools, Gmail with Calendar and, since 0.47.0 (#916), the
+[schedule tools](#schedule-tools) only for the capabilities the
 deployment has configured when the session is created
-(`StartTurnRequest.configuredCapabilities`; omitted, all four). The UI server
+(`StartTurnRequest.configuredCapabilities`; omitted, the first four). The UI server
 counts one as configured when the server setting it cannot work without is
 present: a credential bound by `BRAIN_UI_COMPUTE_KEYS`, `APIFY_TOKEN`,
-`BRAIN_UI_GITHUB_TOOLS_TOKEN` or `BRAIN_UI_GOOGLE_HOME`. The session keeps
+`BRAIN_UI_GITHUB_TOOLS_TOKEN`, `BRAIN_UI_GOOGLE_HOME` or
+`BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS`. The session keeps
 that set for its life: on resume its tools, auto-allow list and brief stay
 what they were, whatever the configuration says now, so a capability
 configured mid-chat reaches new chats only. A session opened before 0.46.0
-keeps all four. A tool outside the session's set is neither registered nor
+keeps the first four and never gains the schedule tools. A tool outside the session's set is neither registered nor
 auto-allowed, and every permission path refuses it (on pi, its permission
 decision). The per-turn capabilities fact names none of the others as
-available. Inside a retained capability, policy, account and provider checks
+available; it mentions the schedule tools only in a session that has them.
+Inside a retained capability, policy, account and provider checks
 still refuse at call time, as before. The roster never changes within a
 session; it is chosen once, at creation
 ([the ruling](../decisions/configured-capability-roster.md)).
@@ -2019,6 +2022,74 @@ autonomous turns do not register it.
 - **Brief.** A new session's retained append gains the fixed
   credentials text. It names the tool and the secret relay, says where a
   credential must not go, and says what to do when one is pasted.
+
+## Schedule tools
+
+Since 0.47.0 (#916, [decision](../decisions/schedule-tools.md)), a new
+interactive session on a deployment that sets
+`BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS` carries three tools on both first-party
+backends (Claude: with the `mcp__brain-ui__` prefix). They use the same store
+and the same rules as [`brain schedule` and the HTTP
+routes](package-api.md#scheduled-tasks-additive-914). **No tool runs a task.**
+Every task still reports `executionAvailable: false`, `blockedReason:
+"dispatch_disabled"`.
+
+| Tool | Description | Input | Result |
+| --- | --- | --- | --- |
+| `schedule_task` | Propose one exact task, ask the operator on a card, then store it | `{ key, definition }` | `{ ok: true, created, task }` |
+| `list_scheduled_tasks` | Read the stored tasks and their last results | `{ state?, id?, limit?, cursor? }`; `limit` is 1 to 100, default 25 | `{ ok: true, tasks, nextCursor }` |
+| `cancel_scheduled_task` | End a task's future runs after the operator confirms on a card | `{ id, key }` | `{ ok: true, changed, task, runningOccurrences }` |
+
+`definition`, `task` and the occurrence are the
+[shared schedule types](package-api.md#shared-definition-and-response-types).
+The inputs are strict: an unknown field at any level is `invalid_request`,
+which includes an approval, an actor, an execution policy, a profile, a trust
+level and a billing identity. There is no approval tool.
+
+- **Creator.** The principal of the authenticated turn.
+- **Approver.** Whoever answered the host's card, as the host verified them;
+  the store applies the same operator rule as the HTTP approval route. The
+  card shows the complete materialized task: prompt, timing with the zone and
+  where it came from, scope, limits, notification choice, execution policy and
+  the proposal's fingerprint. The stored approval records `card` as its
+  channel; one given over the HTTP route records `http`. The host sets it, and
+  no request can name it. A remembered grant, an expired card, a spoken
+  answer or an edited card approves nothing.
+- **Time zone.** A zone in the definition wins. Without one the host uses the
+  zone the device reported with the message, then UTC, and `zoneSource` says
+  which. That fallback is settled once, by the first request with its `key`.
+- **Retry.** The same `key` with the same definition returns the same task
+  (`created: false`) without a second card, from any device: without a zone in
+  the definition it keeps the zone it first got. The same `key` with another
+  definition is `key_conflict`, which includes a zone added or removed. A declined proposal can be asked again with
+  the same `key` until it expires. A cancel retry changes nothing, and a
+  cancel `key` used for another task is `key_conflict`.
+- **Cancelling** a task that has already ended raises no card and answers
+  `changed: false`. Cancelling never stops a run that already started.
+- **Visibility.** As on the other routes: a delegated agent sees and cancels
+  only the tasks it created, and another's is `not_found`.
+- **Masked folders.** A turn whose provider rules mask a folder is refused all
+  three with `provider_masked`, before the store is reached. Every result
+  carries stored tasks, whose prompts and results may quote a masked document.
+  The tools stay registered, and the message names `brain schedule list`, with
+  which the user still reads the tasks. The message is at most 1,024
+  characters: a longer folder list names the first folders that fit and counts
+  the rest, or gives only the number of folders when no name fits.
+- **Voice and unattended turns.** Voice turns refuse all three. A turn that
+  can show no card refuses `schedule_task` and `cancel_scheduled_task` before
+  the host is reached. Autonomous turns register none of them.
+
+A refusal is a tool error whose text is
+`{ ok: false, error: { code, message } }`. The codes are `invalid_request`,
+`invalid_cursor`, `unauthorized`, `not_found`, `key_conflict`,
+`approval_required`, `approval_expired`, `definition_conflict`,
+`server_unavailable`, `unsupported_capability` and `provider_masked`, which
+only these tools return. A refusal stores no task.
+A declined card leaves its unapproved proposal, which expires.
+
+A session that carries the tools gains one brief in its retained append. A
+session opened without them keeps its roster, append and capabilities fact
+byte for byte.
 
 ## Host Calendar tools (additive, 0.46.0, #4222)
 

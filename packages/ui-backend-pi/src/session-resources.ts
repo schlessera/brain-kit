@@ -75,6 +75,7 @@ export function createSessionResources(options: {
         google: caps.google,
         calendarTools: caps.calendarTools,
         secretTools: caps.secretTools,
+        schedules: caps.schedules,
       },
     });
     return { tools, turnContext };
@@ -138,6 +139,7 @@ export function createSessionResources(options: {
                 google: env.caps.google === true,
                 calendarTools: env.caps.calendarTools,
                 secretTools: env.caps.secretTools,
+                schedules: env.caps.schedules === true,
               },
             },
             subagentTool,
@@ -262,6 +264,8 @@ function buildAppend(
         : {}),
       // The secret capture card (#5703), listed in every new interactive session.
       ...(env.caps.secretTools ? { secretTool: REQUEST_SECRET_TOOL_NAME } : {}),
+      // The schedule tools (#916), in a session opened with them.
+      ...(env.caps.schedules ? { scheduleTools: (name: string) => name } : {}),
       // Named only when the bridge actually provides the handler — the toolkit
       // registers each tool on the same condition.
       tools: {

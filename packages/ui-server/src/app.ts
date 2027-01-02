@@ -224,6 +224,7 @@ import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
 import { createScheduleService, gitCheckIgnored } from "./schedules/service.js";
+import { createScheduleTools } from "./schedules/tools.js";
 import { createShareRoutes, shareTargetFallbackRoutes } from "./routes/share.js";
 import { createRenderRoutes, type AppRenderer } from "./routes/render.js";
 import { createProviderRoutes } from "./routes/providers.js";
@@ -2344,6 +2345,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         apifyToken: apifyToken(),
         githubToolsToken: githubToolsToken(),
         googleHome: googleEnv.home,
+        scheduleInferenceOrigins: config.schedules?.inferenceOrigins ?? null,
       }),
       identitySentinelDirectory,
       scope,
@@ -2595,6 +2597,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       },
       writer,
     );
+    disposal.own("schedules", () => schedules.close());
     try {
       await schedules.ready;
     } catch {
@@ -2603,6 +2606,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         body: "schedule journal reconciliation failed; journals retained",
       });
     }
+    // Chats reach the same store through the schedule tools (#916).
+    host.scheduleTools = createScheduleTools(db, schedules);
     const wsUpgrade = createWsUpgrade(host);
     // One instrument for every way a login can fail — passkey ceremonies and
     // password logins land in the same series, split by attributes.

@@ -38,6 +38,7 @@ import type { GoogleToolsTurn } from "../google/host.js";
 import type { GoogleWriteStanding } from "../google/write-engine.js";
 import type { ProviderExposure } from "../brain/governance-policy.js";
 import { recipientRouting } from "../web-tools/routing.js";
+import { approvalAnswer } from "./approval-answer.js";
 import { retainTurnSessionBinding } from "./bridge-session-binding.js";
 
 export { emitTurnError } from "./bridge-capabilities/turn-error.js";
@@ -165,6 +166,22 @@ export async function makeBridge(
   // The secret capture card (#5703): the host stores what the owner enters and answers the tool itself.
   if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)
     Object.assign(bridge, createSecretCaptureSlice(ctx));
+  // The schedule tools (#916): the turn names the creator, and the operator's answer to the host's card the approver.
+  const scheduleTools = host.scheduleTools;
+  if ((ctx.backendId === "claude" || ctx.backendId === "pi") && scheduleTools)
+    bridge.schedules = (call) =>
+      scheduleTools.call(
+        {
+          principalId: ctx.principalId,
+          voice: ctx.work?.posture === "voice",
+          clientTimeZone: options.clientTimeZone,
+          toolName: ctx.toolName,
+          requestPermission: (request) => self().requestPermission(request),
+          answered: approvalAnswer,
+          confirmAuthority: () => ctx.afterHolds(ctx.assertAuthority),
+        },
+        call,
+      );
   Object.assign(bridge, createAttachmentRead(ctx, transcript));
   Object.assign(
     bridge,
@@ -557,6 +574,7 @@ export function applyLiveAuthority(
     "google",
     "readAttachment",
     "webAccess",
+    "schedules",
   ] as const) {
     const original = bridge[name];
     if (!original) continue;

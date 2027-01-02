@@ -30,11 +30,27 @@ export class ProviderMaskRefusedError extends Error {
   }
 }
 
+/** Every folder when they fit in `room` characters; otherwise as many whole names as fit, and how many are left out. */
+function listFolders(folders: readonly string[], room: number): string {
+  const names = folders.map((folder) => `\`${folder}/\``);
+  const all = names.join(", ");
+  if (all.length <= room) return all;
+  let list = `${names.length} folder${names.length === 1 ? "" : "s"}`;
+  for (let shown = 1; shown < names.length; shown++) {
+    const next = `${names.slice(0, shown).join(", ")} and ${names.length - shown} more`;
+    if (next.length > room) break;
+    list = next;
+  }
+  return list;
+}
+
 /**
  * A host read of the server's own records, refused whole while the turn has
- * masked folders (#2698, option A). The activity record and inbox items keep
- * free text from earlier runs, which may quote a masked document; no field
- * says which, so nothing is filtered and nothing is read.
+ * masked folders (#2698, option A). The activity record, inbox items and
+ * scheduled tasks keep free text from earlier runs, which may quote a masked document; no field
+ * says which, so nothing is filtered and nothing is read. `guidance` says where
+ * the user can still read that kind of record. Where a contract bounds the
+ * message, `maxLength` shortens the folder list, never the reason or `guidance`.
  */
 export class ProviderRecordsRefusedError extends Error {
   readonly code = PROVIDER_MASKED;
@@ -42,12 +58,12 @@ export class ProviderRecordsRefusedError extends Error {
     readonly tool: string,
     folders: readonly string[],
     what: string,
+    guidance = "The user can still read it in the app.",
+    maxLength = Infinity,
   ) {
-    super(
-      `${PROVIDER_MASKED}: ${tool} is unavailable to this turn, because the governance policy's provider rules hide ` +
-        `${folders.map((folder) => `\`${folder}/\``).join(", ")} from it. ${what} keeps text from earlier runs, which may quote those folders; nothing was read. ` +
-        "The user can still read it in the app.",
-    );
+    const before = `${PROVIDER_MASKED}: ${tool} is unavailable to this turn, because the governance policy's provider rules hide `;
+    const after = ` from it. ${what} keeps text from earlier runs, which may quote those folders; nothing was read. ${guidance}`;
+    super(before + listFolders(folders, maxLength - before.length - after.length) + after);
     this.name = "ProviderRecordsRefusedError";
   }
 }

@@ -484,6 +484,8 @@ export class WsHost {
   readonly cliProviderOrigins?: ReadonlyMap<string, readonly string[]>;
   readonly secretRelay?: HostSecretRelaySource;
   readonly secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
+  /** @internal The schedule tools (#916), set once the schedule service exists; absent, a call refuses. */
+  scheduleTools?: import("../schedules/tools.js").ScheduleTools;
   /** @internal Host wiring (#1053). */
   readonly failureReplay: FailureReplay;
   readonly askUserFormLimits: AskUserFormLimits;

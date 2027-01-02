@@ -47,6 +47,7 @@ const READ_ONLY = new Set([
   "brain_list",
   "brain_graph",
   "read_attachment",
+  "list_scheduled_tasks",
   "reference_read",
   "query_activity",
   "inbox_list",
