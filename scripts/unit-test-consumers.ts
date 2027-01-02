@@ -2030,7 +2030,11 @@ export function discoverUnitImports(
           if (!resolved || resolve(root, target) === resolved) edge(file, target);
       }
     };
-    if (useFastPath && !ownerDeclarations) {
+    // A test helper can consume source bytes without importing the module.
+    // The import scanner cannot identify the base of a file URL.
+    const mayReadSource =
+      isTestOrScript && source.includes("URL") && source.includes("import.meta");
+    if (useFastPath && !ownerDeclarations && !mayReadSource) {
       const fast = tryFastDiscoverFile(file, source, isTestOrScript, fixtures);
       if (fast) {
         for (const entry of fast.imports)
@@ -2085,6 +2089,22 @@ export function discoverUnitImports(
       const depth = ancestors.length;
       const parent = depth > 0 ? ancestors[depth - 1] : undefined;
       const grandparent = depth > 1 ? ancestors[depth - 2] : undefined;
+      if (
+        isTestOrScript &&
+        ts.isNewExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === "URL" &&
+        node.arguments?.length === 2 &&
+        ts.isStringLiteralLike(node.arguments[0]!) &&
+        node.arguments[1]!.getText(ast) === "import.meta.url"
+      ) {
+        const path = node.arguments[0]!.text;
+        if (path.startsWith(".") && sourceExtension.test(path)) {
+          const target = inside(root, resolve(dirname(absolute), path));
+          // A text read depends on this file, without executing its imports.
+          if (target) input(file, target);
+        }
+      }
       if (ts.isImportTypeNode(node)) {
         if (ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal))
           imported(node.argument.literal.text, true);

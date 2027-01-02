@@ -295,13 +295,16 @@ selected commands and the feedback skip/enabling flag. Record behavioral failing
 receipts and visual review where relevant. Complete repeatable proof runs in
 hosted CI on ready PRs under #1326: types, packaging, full affected discovery,
 pinned browser/layout/offline/endurance/editorial and native runtime categories.
-`check:pr --full` and `--all` retain opt-in full local/release execution.
+Use long local suites (`check:pr --full` or `--all`) only to debug a specific
+failure or prepare a release. Both use
+[host admission](https://github.com/schlessera/brain-kit/issues/2943).
 
 Missing tools, skipped runtimes, failures/cancellations and unexpected job skips
 leave selected hosted proof incomplete. Never delete tests, weaken offline
 harnesses or rerun a real failure to obtain green. Keep drafts cheap and batch
 pushes. For heavy iteration on a draft (native, runtime, browser, layout,
-endurance or complete unit categories), request hosted feedback with
+endurance or complete unit categories), request
+[hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272) with
 `bun scripts/merge/request-heavy-feedback.ts <pr>` instead of running long suites
 locally. A newer push or request cancels it, and its
 `draft heavy feedback` result is never `proof`. A ready PR synchronize event runs fast feedback with a deliberately
@@ -311,14 +314,19 @@ and record its collisions (or none) with the PR head in the PR. Open a draft wit
 coverage. Use the [merge workflow](references/ci-and-merge.md#merging-through-the-merge-workflow)
 once the required gates pass.
 
-- Outside the core packages, keep the PR draft through fast-lane dispatch.
+Check `gh pr diff <pr> --name-only | bun scripts/merge/fast-lane.ts`.
+[Package changes that affect core unit tests](../../../docs/decisions/fast-lane-unit-closure.md)
+need full confirmation even when the diff has no core paths.
+
+- For the fast lane, keep the PR draft through dispatch.
   Check the draft gates, including changed-test repetitions, contract and
   any required off-main qualification. While qualification runs, check for
   [a stale draft base](references/ci-and-merge.md#prepare-a-draft-during-qualification)
   so fresh draft checks can finish outside the merge queue. The workflow marks it ready before
   squashing. A separate ready confirmation usually duplicates work.
-- For a core package, record the [independent review](#independent-review)
-  before requesting confirmation. After review, mark ready to overlap
+- For the full lane, record the [independent review](#independent-review)
+  before requesting confirmation if the diff directly touches a core
+  package. Once any required review is recorded, mark ready to overlap
   confirmation with the dry run and queue wait. Dispatch with
   `-f confirm=true` to wait for that exact head and base or request fresh
   confirmation when needed. If a refresh is already necessary, let the

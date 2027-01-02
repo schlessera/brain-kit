@@ -27,6 +27,7 @@ import {
   contractReadiness,
   candidateReceipt,
   latestIntegrationRun,
+  integrationRuns,
 } from "./integration-proof";
 import { CandidateHeadMoved } from "./candidate-proof";
 import {
@@ -50,7 +51,7 @@ import {
 import { expeditedTests } from "../red-main/red-main-expedite";
 import { declareFix, recordExpedited } from "../red-main/red-main";
 import { receiptFromBody, receiptRefusal } from "../checks/check-receipt";
-import { touchesCorePackages } from "./fast-lane";
+import { mergeLane } from "./fast-lane";
 import { CATEGORIES, type Category } from "../red-main/red-main";
 import { isAncestor as gitAncestor } from "../red-main-cli";
 import { reviewGate as recordedReview } from "./review-receipt";
@@ -306,8 +307,8 @@ async function evaluateLand(
       );
     let expectedHead = request.head;
     /** The candidate must still be the expected head on main's current tip. */
-    const live = (): Promise<Candidate> =>
-      exactMainCandidate(ctx, request.pr, (current) => {
+    const live = (requireReady = false): Promise<Candidate> =>
+      exactMainCandidate(ctx, request.pr, requireReady, (current) => {
         if (current.head !== expectedHead)
           throw movedHead(
             `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
@@ -369,10 +370,16 @@ async function evaluateLand(
     for (const sha of [desired.base, desired.head])
       if (!io.hasCommit(sha, store.root)) store.git(["fetch", "origin", sha]);
     const paths = store
-      .git(["diff", "--name-only", "--no-renames", `${desired.base}...${desired.head}`])
-      .split("\n")
+      .git(["diff", "--name-only", "--no-renames", "-z", `${desired.base}...${desired.head}`])
+      .split("\0")
       .filter(Boolean);
-    const lane = touchesCorePackages(paths) ? "full" : "fast";
+    // Never grant fast admission from an older package graph after a queued
+    // main dispatch. A dry run may intentionally evaluate a branch checkout.
+    const staleGraph =
+      !request.dryRun &&
+      paths.some((path) => path.startsWith("packages/")) &&
+      store.git(["rev-parse", "HEAD"]) !== desired.base;
+    const lane = staleGraph ? "full" : mergeLane(paths, store.root);
     pass(`${lane} lane`);
 
     let refreshed = false,
@@ -1011,7 +1018,7 @@ async function requestConfirmation(
   api: API,
   onRequested: () => void,
   desired: Candidate,
-  live: () => Promise<Candidate>,
+  live: (requireReady?: boolean) => Promise<Candidate>,
   newlyRefreshed = false,
 ) {
   await waitForContract(io, api, desired, live, newlyRefreshed);
@@ -1035,9 +1042,9 @@ async function requestConfirmation(
     io.now() - started < CONFIRM_WAIT_MS;
     await io.sleep(PROOF_POLL_MS)
   ) {
-    if (!sameCandidate(await live(), desired))
+    if (!sameCandidate(await live(true), desired))
       throw new Error("Candidate changed while its confirmation ran");
-    const run = await latestIntegrationRun(api, "ci.yml", desired);
+    const [run, earlier] = await integrationRuns(api, "ci.yml", desired);
     if (keep && (run?.id !== previous.id || run.run_attempt !== previous.run_attempt))
       throw new Error("Candidate confirmation was superseded");
     if (run?.status !== "completed" || (!keep && run.id <= (previous?.id ?? 0))) continue;
@@ -1046,8 +1053,15 @@ async function requestConfirmation(
         `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
       );
       const metadata = jobs.jobs?.find((job: { name: string }) => job.name === "changeset");
-      if (/"cadence":\s*"(?:draft|feedback)"/.test(metadata ? await api.log(metadata.id) : ""))
+      if (/"cadence":\s*"(?:draft|feedback)"/.test(metadata ? await api.log(metadata.id) : "")) {
+        // Our own ready --undo or a branch refresh can emit an intermediate cheap run.
+        // Allow that event to precede the requested run, never to hide it (#3648).
+        if (earlier?.id > (previous?.id ?? 0) || io.now() - started >= RUN_APPEAR_WAIT_MS)
+          throw new Error(
+            `Candidate confirmation was superseded by draft or feedback run ${run.id}`,
+          );
         continue;
+      }
     }
     if (run.conclusion !== "success")
       throw new Error(`Candidate proof ${run.conclusion} in run ${run.id}; no retry`);

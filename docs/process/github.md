@@ -346,12 +346,20 @@ and the hosted evidence. If `main` moved while a real merge waited in the queue,
 the workflow evaluates the non-base gates and `git merge-tree` before writing,
 refreshes the PR branch with a clean two-parent merge of `main` pinned to
 `expected_head_sha`, verifies its parents and tree, and waits for fresh hosted
-checks before landing; a conflict or moved head refuses without writing. A PR
-outside the core packages takes the fast lane. A core-package PR needs
-exact-head ready confirmation. With `-f confirm=true` the workflow waits for
+checks before landing. A conflict or moved head refuses without writing.
+The [full lane](../decisions/fast-lane-unit-closure.md) requires exact-head
+ready confirmation when a PR touches a core package or its changed package
+paths affect core unit tests. Root changes alone keep the fast lane.
+Run `gh pr diff <pr> --name-only | bun scripts/merge/fast-lane.ts` to check
+the lane in the current checkout. With `-f confirm=true` the workflow waits for
 the latest confirmation on the same head and base, requesting one if needed.
 A clean server-side refresh always requests fresh confirmation. An exact
-confirmation that failed still refuses the merge. While main is red,
+confirmation that failed still refuses the merge. A return to draft during
+confirmation refuses on the next live check (polled every 20 seconds). If a
+newer draft or feedback run masks the requested run, the workflow refuses
+without merging and releases the queue. A lone intermediate run from a
+refresh or readiness toggle gets up to three minutes for confirmation to
+appear. While main is red,
 `-f fixes_main_run=<run-id>` takes a declared fix through the
 [expedited fix proof](../decisions/merge-workflow-expedited-fixes.md). Squash is
 the rule; `-f merge_method=merge` lands a merge commit and is for the

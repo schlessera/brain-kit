@@ -5,7 +5,7 @@
  * exactly the requested head. It then yields to merges: it waits while a
  * merge workflow run is queued or in progress, since a confirming merge waits
  * there for its candidate proof (#5259), and while another feedback run
- * already occupies the repository-wide slot.
+ * already occupies the repository-wide slot. Pending requests yield to older run IDs.
  * `aggregate` reports the selected categories under the `draft heavy
  * feedback` check. It prints no candidate receipt, and the merge gate never
  * reads this workflow. Policy: docs/decisions/ci-utility.md, "Hosted heavy
@@ -87,6 +87,31 @@ export function isMergeDryRun(
   return /^Dry-run merge of PR [1-9]\d*$/.test(title);
 }
 
+/** Only a visibly pending admission is a contender, not an occupied slot.
+ * Planning after the step succeeds already belongs to the admitted run. */
+async function awaitingAdmission(api: API, id: number, attempt: number): Promise<boolean> {
+  const result = await api.json(`actions/runs/${id}/attempts/${attempt}/jobs?per_page=100`);
+  if (!Array.isArray(result?.jobs)) return false;
+  const jobs = result.jobs.filter((job: any) => job?.name === "heavy feedback admission");
+  const job = jobs[0];
+  if (
+    jobs.length !== 1 ||
+    job.status !== "in_progress" ||
+    job.conclusion !== null ||
+    !Array.isArray(job.steps)
+  )
+    return false;
+  const steps = job.steps.filter(
+    (step: any) =>
+      step?.name === "Refuse a stale, ready, closed or foreign head; yield to ready confirmation",
+  );
+  return (
+    steps.length === 1 &&
+    steps[0].conclusion === null &&
+    ["queued", "pending", "in_progress"].includes(steps[0].status)
+  );
+}
+
 /** Why this run must wait for a merge or another feedback run, or undefined when admitted. */
 export async function yieldReason(api: API, ownRun: number): Promise<string | undefined> {
   // One list call: up to 100 runs covers real merges queued under `queue: max` plus concurrent dry runs (#5620).
@@ -101,19 +126,37 @@ export async function yieldReason(api: API, ownRun: number): Promise<string | un
     .map((run: any) => run.id as number);
   if (merging.length)
     return `the merge workflow is merging (run${merging.length > 1 ? "s" : ""} ${merging.join(", ")})`;
-  const others: number[] = [];
-  for (const status of ["in_progress", "queued"]) {
+  if (!Number.isSafeInteger(ownRun) || ownRun <= 0) throw new Error("Missing feedback run ID");
+  // Read queued first so a transition to in_progress cannot slip between the two lists.
+  // An older request wins regardless of whether it has reached its admission step.
+  const newer = new Map<number, number>();
+  let visible = false;
+  for (const status of ["queued", "in_progress"]) {
     const result = await api.json(
       `actions/workflows/${FEEDBACK_WORKFLOW}/runs?event=workflow_dispatch&status=${status}&per_page=100`,
     );
-    if (!Array.isArray(result?.workflow_runs))
-      throw new Error("Missing draft heavy feedback run inventory");
-    for (const run of result.workflow_runs)
-      if (Number.isSafeInteger(run?.id) && run.id !== ownRun && !others.includes(run.id))
-        others.push(run.id);
+    if (!Array.isArray(result?.workflow_runs) || result.total_count > result.workflow_runs.length)
+      throw new Error("Missing or incomplete draft heavy feedback run inventory");
+    for (const run of result.workflow_runs) {
+      if (!Number.isSafeInteger(run?.id) || run.id <= 0)
+        throw new Error("Missing draft heavy feedback run identity");
+      if (run.id < ownRun) return `older draft heavy feedback run ${run.id} has priority`;
+      if (run.id === ownRun && status === "in_progress") visible = true;
+      if (run.id === ownRun || status === "queued") continue;
+      if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt <= 0)
+        return `draft heavy feedback run ${run.id} has no readable attempt`;
+      newer.set(run.id, run.run_attempt);
+    }
   }
-  if (others.length >= FEEDBACK_SLOTS - 1)
-    return `${others.length} other draft heavy feedback run(s) in flight (${others.join(", ")}); at most ${FEEDBACK_SLOTS} run at once`;
+  if (!visible) return `waiting for draft heavy feedback run ${ownRun} to appear in progress`;
+  // Preserve the existing threshold, including this admission. A younger run may
+  // have been admitted before this run appeared, so run order alone is insufficient.
+  const occupied: number[] = [];
+  for (const [id, attempt] of newer) {
+    if (!(await awaitingAdmission(api, id, attempt))) occupied.push(id);
+    if (occupied.length >= FEEDBACK_SLOTS - 1)
+      return `draft heavy feedback capacity held by run(s) ${occupied.join(", ")}`;
+  }
   return undefined;
 }
 

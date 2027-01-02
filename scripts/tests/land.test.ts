@@ -1,8 +1,8 @@
 /** The server-side merge (#5259): every merge gate, writes only with the app token. */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { collectMergeEvents, mergeDemand, type MergeEvent } from "../ci-merge-events";
 import { PROOF_JOBS } from "../ci-proof";
 import { collectAttempt } from "../ci-timings";
@@ -63,11 +63,15 @@ type Options = {
   env?: Record<string, string>;
   red?: boolean;
   core?: boolean;
+  diff?: { root: string; paths: string[]; checkout?: string };
+  intermediate?: "only" | "before-confirmation";
+  superseded?: { confirmation: "failure" | "cancelled"; cadence: "draft" | "feedback" };
   current?: "passed" | "running" | "failed" | "feedback" | "old-base" | "replaced" | "cancelled";
   liveHead?: string;
   issueMilestone?: string;
   jobs?: ReturnType<typeof job>[];
   proof?: LandIO["verifyIntegrationProof"];
+  draftAfterProof?: boolean;
   review?: string | null;
   squashTree?: string;
   /** An open record of test-level failures from main run 11, for the expedited path; `category` makes it category-level. */
@@ -119,7 +123,7 @@ function fixture(options: Options = {}) {
     if (updateRequested) updatePolls++;
     return {
       state: "open",
-      draft: !options.current,
+      draft: readied ? options.superseded?.cadence === "draft" : !options.current,
       merged,
       merge_commit_sha: merged ? SQUASH : null,
       body:
@@ -156,6 +160,20 @@ function fixture(options: Options = {}) {
         ...(options.current === "failed" ? { conclusion: "failure" } : {}),
         ...(options.current === "cancelled" ? { conclusion: "cancelled" } : {}),
       });
+      if (
+        readied &&
+        options.intermediate &&
+        (options.intermediate === "only" || currentPolls === 2)
+      )
+        return { workflow_runs: [latest, run(22)] };
+      if (readied && options.superseded)
+        return {
+          workflow_runs: [
+            latest,
+            run(22, { conclusion: options.superseded.confirmation }),
+            run(23),
+          ],
+        };
       return { workflow_runs: [latest, ...(readied || replaced ? [run(23)] : [])] };
     },
     [`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${REFRESHED}&per_page=10`]: () => {
@@ -222,6 +240,9 @@ function fixture(options: Options = {}) {
     }),
     "actions/runs/61/attempts/1/jobs?per_page=100": () => ({ jobs: [{ id: 610, name: "probe" }] }),
     "actions/runs/62/attempts/1/jobs?per_page=100": () => ({ jobs: [{ id: 620, name: "probe" }] }),
+    "actions/runs/22/attempts/1/jobs?per_page=100": () => ({
+      jobs: [{ ...job("changeset", "success"), id: 220 }],
+    }),
     "actions/runs/23/attempts/1/jobs?per_page=100": () => ({
       total_count: 2,
       jobs: [
@@ -291,7 +312,12 @@ function fixture(options: Options = {}) {
       options.current === "feedback"
         ? '{"cadence":"feedback"}'
         : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: receiptBase, checkout: { sha: SQUASH, tree: PROOF_TREE, parents: [receiptBase, HEAD] } })}`,
-    "actions/jobs/230/logs": options.fix ? '{"cadence":"feedback"}' : '{"cadence":"confirmation"}',
+    "actions/jobs/220/logs": '{"cadence":"draft"}',
+    "actions/jobs/230/logs": options.superseded
+      ? JSON.stringify({ cadence: options.superseded.cadence })
+      : options.fix
+        ? '{"cadence":"feedback"}'
+        : '{"cadence":"confirmation"}',
     "actions/jobs/290/logs": `{ "cadence": "${options.fix ? "feedback" : "confirmation"}" }`,
   };
   const snapshot = () => ({ oid: null, redMain });
@@ -343,12 +369,17 @@ function fixture(options: Options = {}) {
       },
     }),
     store: () => ({
-      root: "/odysseus",
+      root: options.diff?.root ?? "/odysseus",
       read: snapshot,
       git(args: string[]) {
         if (args[0] === "remote") return URL;
-        if (args[0] === "diff")
-          return options.core ? "packages/core/src/raft.ts\nraft.md" : "raft.md";
+        if (args[0] === "rev-parse") return options.diff?.checkout ?? BASE;
+        if (args[0] === "diff") {
+          const paths =
+            options.diff?.paths ??
+            (options.core ? ["packages/core/src/raft.ts", "raft.md"] : ["raft.md"]);
+          return paths.join(args.includes("-z") ? "\0" : "\n");
+        }
         return "";
       },
     }),
@@ -389,11 +420,14 @@ function fixture(options: Options = {}) {
         : { open: true, state: "open", window: [] }) as any,
     verifyIntegrationProof:
       options.proof ??
-      (async () => ({
-        run: 21,
-        checkout: { tree: PROOF_TREE } as any,
-        covered: new Set(["changeset", "verify", "unit"] as const),
-      })),
+      (async () => {
+        if (options.draftAfterProof) readied = false;
+        return {
+          run: 21,
+          checkout: { tree: PROOF_TREE } as any,
+          covered: new Set(["changeset", "verify", "unit"] as const),
+        };
+      }),
   };
   return { io, writes, outs, errs, published, elapsed: () => elapsed - NOW };
 }
@@ -543,7 +577,143 @@ test("a core-package candidate merges on its exact-head confirmation proof, neve
   expect(confirming.writes).toEqual([]);
 });
 
+// The complete diff of #5016 (248db5e5), before the maintenance worker moved to host-runtime.
+const maintenance = [
+  ".changeset/4301-maintenance-start-gate.md",
+  "packages/ui-sdk/src/server/maintenance-worker.ts",
+  "packages/ui-sdk/src/server/worker-launcher.ts",
+  "packages/ui-sdk/src/server/worker-status.ts",
+  "packages/ui-sdk/tests/maintenance-start-gate.test.ts",
+  "packages/ui-sdk/tests/maintenance-worker-kill-child.ts",
+];
+
+test("the lane CLI and server require confirmation for #5016 and cross-package test inputs (#5037)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lane-"));
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  try {
+    for (const dir of ["ui-sdk", "ui-server", "module-speaking"]) {
+      write(
+        `packages/${dir}/package.json`,
+        JSON.stringify({
+          name: dir,
+          dependencies: dir === "ui-server" ? { "ui-sdk": "*" } : {},
+        }),
+      );
+    }
+    write(maintenance[1]!, "export const deadline = 1;");
+    write(
+      "packages/ui-sdk/tests/helpers/deadline.ts",
+      'import { readFileSync } from "node:fs"; readFileSync(new URL("../../src/server/maintenance-worker.ts", import.meta.url));',
+    );
+    const helper = "packages/module-speaking/tests/helpers/voyage.ts";
+    const source = "packages/module-speaking/src/ship.ts";
+    write(source, "export const ship = 1;");
+    write(
+      helper,
+      'import { readFileSync } from "node:fs"; readFileSync(new URL("../../src/ship.ts", import.meta.url));',
+    );
+    write(
+      "packages/ui-server/tests/brain-client.test.ts",
+      `
+      import "../../ui-sdk/tests/helpers/deadline";
+      import "../../module-speaking/tests/helpers/voyage";
+      import(unknownInput);
+    `,
+    );
+    const isolated = "packages/module-speaking/src/index.ts";
+    write(isolated, "export const song = 1;");
+    write("packages/module-speaking/tests/ship.test.ts", 'import "../src/index";');
+    const roots = [
+      "scripts/ci-plan.ts",
+      "tests/raft.test.ts",
+      "experiments/raft.ts",
+      "website/index.ts",
+    ];
+    for (const [paths, lane] of [
+      [maintenance, "full"],
+      [[maintenance[1]!], "full"],
+      [[helper], "full"],
+      [[source], "full"],
+      [[isolated], "fast"],
+      [[...roots, isolated], "fast"],
+      [roots, "fast"],
+      [[...roots, helper], "full"],
+      [["packages/unknown/src/index.ts"], "full"],
+    ] as const) {
+      const label = paths.join(", ");
+      const result = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "../merge/fast-lane.ts")],
+        {
+          cwd: root,
+          stdin: Buffer.from(paths.join("\n")),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), label).toEqual({
+        lane,
+        paths: paths.length,
+        corePaths: [],
+      });
+      const { io, outs, errs } = fixture({ diff: { root, paths: [...paths] } });
+      expect(await runLand(io), errs.join("\n")).toBe(0);
+      expect(JSON.parse(outs[0]!), label).toMatchObject({
+        lane,
+        proofRun: lane === "full" ? 21 : 17,
+      });
+    }
+    const stale = fixture({
+      diff: { root, paths: [isolated], checkout: OLD_BASE },
+      env: { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus" },
+      proof: async () => {
+        throw new Error("NEEDS_CURRENT_GRAPH_OR_CONFIRMATION");
+      },
+    });
+    expect(await runLand(stale.io)).toBe(1);
+    expect(stale.errs.join(" ")).toContain("NEEDS_CURRENT_GRAPH_OR_CONFIRMATION");
+    expect(stale.writes).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const confirmEnv = { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus", CONFIRM: "true" };
+for (const confirmation of ["failure", "cancelled"] as const)
+  for (const cadence of ["draft", "feedback"] as const)
+    test(`newer ${cadence} cannot hide requested confirmation ${confirmation} (#3648)`, async () => {
+      const { io, writes, errs, elapsed, outs } = fixture({
+        core: true,
+        env: { ...confirmEnv, ...hosted },
+        superseded: { confirmation, cadence },
+      });
+      expect(await runLand(io)).toBe(1);
+      expect(errs.join(" ")).toContain(cadence === "draft" ? "returned to draft" : "superseded");
+      expect(elapsed()).toBe(0);
+      expect(writes.map((args) => args[1])).toEqual(["ready"]);
+      expect(mergeDemand(await collected(outs), 0, Infinity)![0]).toMatchObject({
+        candidateHead: HEAD,
+        candidateBase: BASE,
+        confirmationAt: expect.any(String),
+        outcome: "refused",
+      });
+    });
+
+test("a readiness toggle can precede fresh confirmation but cannot hold the queue indefinitely (#3648)", async () => {
+  const request = { core: true, current: "feedback", env: confirmEnv } as const;
+  const healthy = fixture({ ...request, intermediate: "before-confirmation" });
+  expect(await runLand(healthy.io)).toBe(0);
+  expect(healthy.elapsed()).toBe(20_000);
+  const missing = fixture({ ...request, intermediate: "only" });
+  expect(await runLand(missing.io)).toBe(1);
+  expect(missing.errs.join(" ")).toContain("superseded");
+  expect(missing.elapsed()).toBe(RUN_APPEAR_WAIT_MS);
+  expect(missing.writes.some((args) => args[1] === "merge")).toBe(false);
+});
+
 for (const current of ["passed", "running"] as const)
   test(`confirm keeps a ${current} exact confirmation and verifies the whole proof (#6195)`, async () => {
     const { io, writes, elapsed } = fixture({ core: true, current, env: confirmEnv });
@@ -1195,7 +1365,7 @@ test("a push while the final proof is verified is head-changed, and every other 
 });
 
 test("a push is head-changed when main also moved before the next live read", async () => {
-  const outcome = async (head: string) => {
+  const outcome = async (head: string, draft = false) => {
     const f = fixture({ core: true, current: "running", env: { ...confirmEnv, ...hosted } });
     const { gh, sleep } = f.io;
     let waited = false;
@@ -1209,6 +1379,7 @@ test("a push is head-changed when main also moved before the next live read", as
       const live = JSON.parse(reply);
       live.head.sha = head;
       live.base.sha = OLD_BASE;
+      live.draft = draft;
       return JSON.stringify(live);
     };
     expect(await runLand(f.io)).toBe(1);
@@ -1217,6 +1388,7 @@ test("a push is head-changed when main also moved before the next live read", as
     return JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason;
   };
   expect(await outcome(PUSHED), "PUSH_AND_STALE_BASE").toBe("head-changed");
+  expect(await outcome(PUSHED, true), "PUSH_AND_RETURN_TO_DRAFT").toBe("head-changed");
   expect(await outcome(HEAD), "STALE_BASE_ALONE").toBe("refused");
 });
 
@@ -1695,11 +1867,12 @@ test.each([false, true])(
 );
 
 test("a second ready request in one attempt keeps the first reason and a readable log", async () => {
-  // The fixture's PR stays a draft, as when someone converts it back during the proof.
+  // Someone converts the PR back to draft between proof verification and the merge.
   const { io, outs, writes } = fixture({
     recordedBase: OLD_BASE,
     core: true,
     refresh: "clean",
+    draftAfterProof: true,
     env: { ...confirmEnv, ...hosted, GITHUB_SHA: OLD_BASE },
   });
   expect(await runLand(io)).toBe(0);

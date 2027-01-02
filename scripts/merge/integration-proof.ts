@@ -78,6 +78,15 @@ export async function latestIntegrationRun(
   workflow: string,
   candidate: Candidate,
 ): Promise<any | undefined> {
+  return (await integrationRuns(api, workflow, candidate))[0];
+}
+
+/** Newest first. Older runs can explain supersession but never supply passing proof. */
+export async function integrationRuns(
+  api: API,
+  workflow: string,
+  candidate: Candidate,
+): Promise<any[]> {
   const result = await api.json(
     `actions/workflows/${workflow}/runs?event=pull_request&head_sha=${candidate.head}&per_page=10`,
   );
@@ -93,7 +102,7 @@ export async function latestIntegrationRun(
         run.head_repository?.html_url === candidate.repository &&
         run.pull_requests?.some((pr: { number: number }) => pr.number === candidate.pr),
     )
-    .sort((a, b) => b.id - a.id)[0];
+    .sort((a, b) => b.id - a.id);
 }
 
 const metadataObject = (value: unknown): boolean =>

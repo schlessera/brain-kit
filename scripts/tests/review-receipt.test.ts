@@ -180,7 +180,7 @@ describe("the record", () => {
   });
 });
 
-describe("one path predicate decides the fast lane and the review", () => {
+describe("independent review stays path-based even for a full-lane PR (#5037)", () => {
   test("only the four core packages count, by directory", () => {
     for (const path of [
       "packages/core/src/index.ts",
@@ -202,7 +202,7 @@ describe("one path predicate decides the fast lane and the review", () => {
   });
 
   test("a PR outside the four packages is never asked for a review: its comments are not even read", async () => {
-    const { root, reviewed, start } = voyage("packages/common/src/raft.ts");
+    const { root, reviewed, start } = voyage("packages/ui-sdk/src/server/worker-launcher.ts");
     const asked = () => {
       throw new Error("NEVER_ASKED: comments were read for a PR outside the core packages");
     };

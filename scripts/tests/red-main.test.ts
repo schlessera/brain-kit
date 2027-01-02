@@ -914,6 +914,49 @@ const prRun = (id: number, pr: number, base?: string, head = A): WorkflowRun => 
 const junit = `<testsuites><testsuite name="packages/core/tests/raft.test.ts" file="packages/core/tests/raft.test.ts" failures="1"><testcase name="t"><failure>expect(received).toBe(expected)</failure></testcase></testsuite></testsuites>`;
 
 describe("coordinator", () => {
+  // Job outcomes from main run 44922440401. Pack was cancelled, not reported as failed.
+  const aggregate = {
+    id: 136908594179,
+    name: "integrated or exhaustive proof",
+    conclusion: "failure",
+  };
+  const pack = { id: 136901511812, name: "pack", conclusion: "cancelled" };
+  const layout = { id: 136901511869, name: "layout (2)", conclusion: "failure" };
+
+  test("cancelled main retains the failed family without counting its aggregate twice (#4439)", async () => {
+    const gh = fakeGitHub({ jobs: [pack, layout, aggregate] });
+    await coordinate(gh.io, mainRun(B, "cancelled"));
+    expect(gh.record().open?.failures.map((f) => f.category)).toEqual(["layout"]);
+    expect(gh.issues).toHaveLength(1);
+    expect(gateDecision({ record: gh.record(), pr: 7, contains: () => true }).refuse).toBe(false);
+  });
+
+  test("selected failures and an otherwise unexplained failed aggregate override the outer result (#4439)", async () => {
+    for (const [job, category] of [
+      [{ ...pack, conclusion: "timed_out" }, "pack"],
+      [aggregate, "aggregate"],
+    ] as const) {
+      for (const conclusion of ["cancelled", "success", "failure"]) {
+        const gh = fakeGitHub({ jobs: [job] });
+        await coordinate(gh.io, mainRun(B, conclusion));
+        expect(gh.record().open?.failures.map((f) => f.category)).toEqual([category]);
+        expect(gh.issues).toHaveLength(1);
+        expect(gateDecision({ record: gh.record(), pr: 7, contains: () => true }).refuse).toBe(
+          true,
+        );
+      }
+    }
+  });
+
+  test("supersession without a failed job opens no incident (#4439)", async () => {
+    const gh = fakeGitHub({
+      jobs: [pack, { ...layout, conclusion: "skipped" }, { ...aggregate, conclusion: "cancelled" }],
+    });
+    await coordinate(gh.io, mainRun(B, "cancelled"));
+    expect(gh.record().open).toBeNull();
+    expect(gh.issues).toHaveLength(0);
+  });
+
   test("a failing shard's test is read from its unit workers' reports, and a merged report is not counted twice (#3324)", async () => {
     const jobs: Job[] = [
       { id: 1, name: "changeset", conclusion: "success" },

@@ -36,22 +36,24 @@ local wall times remain comparison evidence.
 Record actual behavioral failing-first/restored mutation
 receipts and visual judgment. Complete repeatable proof runs in selected hosted
 jobs under #1326, including full affected discovery, pinned browser/layout/
-endurance/editorial and native runtime categories. Optional `--full` and `--all`
-retain complete local commands. Every selected hosted job must pass; missing
+endurance/editorial and native runtime categories. Reserve `--full` and `--all`
+for debugging a specific failure or preparing a release. Both use
+[host admission](https://github.com/schlessera/brain-kit/issues/2943).
+Every selected hosted job must pass. Missing
 runtimes, failures/cancellations and unexpected skips leave proof unfinished.
 Keep drafts cheap and batch pushes. Ready synchronize runs fast feedback and
 leaves `proof` nonpassing. For a core PR, record independent review after
 the final push and before marking ready to request confirmation. Opening
 or reopening a ready PR also requests confirmation.
-For heavy iteration on a draft, run `bun scripts/merge/request-heavy-feedback.ts
+For [hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272)
+on a draft, run `bun scripts/merge/request-heavy-feedback.ts
 <pr>` (`--json` prints the run identity). It dispatches the PR's affected heavy
 categories at its live head, and refuses a ready, closed, foreign or moved
 head. A newer request or push cancels the earlier run, and admission waits
 while a real merge workflow run is queued or in progress (dry runs do not block
 admission). Its
 aggregate, `draft heavy feedback`, is feedback only: the merge gate never reads
-it, and exact-head ready confirmation remains the only `proof`. Use long local
-suites only to debug a specific failure.
+it, and exact-head ready confirmation remains the only `proof`.
 Draft runs report `draft gates`. For the fast lane, dispatch from draft once
 those gates, contract, local proof and any required qualification pass.
 For a core PR, a ready head without a passing
@@ -248,7 +250,8 @@ therefore did not prove the final combined tree. The [outcome](https://github.co
 records the separate post-merge reconstruction and scoped checks without
 calling them the older full CI run.
 
-Optional local full verification uses `bun run check:pr --base origin/main --full`; its
+For debugging a specific failure or preparing a release, local full verification
+uses `bun run check:pr --base origin/main --full`. Its
 packaging command reads the authoritative GitHub workflow. Local runs and
 manual workflow dispatch do not establish automatic PR or main-push behavior.
 For a cancelled GitHub run, inspect its original event, SHA and attempts before
@@ -332,7 +335,7 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   two-parent merge of `main`'s live tip (`update-branch` pinned to
   `expected_head_sha`), verifies the new commit's parents and tree, waits for
   fresh `contract.yml` and `ci.yml` runs (and requests ready confirmation
-  automatically for core-package PRs), and lands the verified refreshed head. A
+  automatically for full-lane PRs), and lands the verified refreshed head. A
   merge conflict, a moved head or a non-ordinary candidate refuses without
   writing — resolve locally, push and dispatch again for the new head.
 - **Red main.** While main is red in a fast category (or with an unknown
@@ -363,13 +366,13 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   `bun scripts/merge/integrate.ts lane --json`; product candidates and declared
   red-main fixes are never held
   ([proof-system lane](../../../../docs/decisions/ci-utility.md#lane-and-qualification-gates)).
-- **The hosted evidence.** A PR outside the core packages takes the
-  [fast lane](../../../../docs/decisions/ci-utility.md#fast-lane-outside-the-core-packages):
-  the newest exact-head CI run has no failed or cancelled job except `proof`,
-  and the newest contract run passed (`gh pr diff <pr> --name-only | bun
-  scripts/merge/fast-lane.ts` prints the lane). A core-package PR needs exact-head
-  ready confirmation. Add `-f confirm=true` to wait for the newest confirmation
-  of that head and base in the queue. After recording independent review,
+- **The hosted evidence.** Check the [lane](../../../../docs/decisions/fast-lane-unit-closure.md)
+  with `gh pr diff <pr> --name-only | bun scripts/merge/fast-lane.ts`.
+  On the fast lane the newest exact-head CI run has no failed or cancelled
+  job except `proof`, and the newest contract run passed. A direct core change
+  or a package change affecting core unit tests needs exact-head ready
+  confirmation. Add `-f confirm=true` to wait for the newest confirmation
+  of that head and base in the queue. After any required independent review,
   marking ready can start that proof before dispatch. The workflow requests it if absent or after a refresh. A
   body edit or a label change starts a fresh contract run; edit the body
   before pushing so one push does not start two racing contract runs (#3573).

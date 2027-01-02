@@ -194,9 +194,10 @@ write one, and which kind of test proves which claim:
   affected fast proof (types, packaging, unit/integration); heavy runtime, browser, layout,
   capture and endurance proof runs on the squash's own main run
   ([hybrid ruling](docs/decisions/ci-utility.md#hybrid-post-merge-heavy-proof)).
-  A PR touching none of `ui-react`, `ui-kit`, `ui-server` or `core` under `packages/` may take
-  the [fast lane](docs/decisions/ci-utility.md#fast-lane-outside-the-core-packages)
-  instead of ready confirmation. A PR touching any of them needs a
+  An ordinary PR may take the [fast lane](docs/decisions/fast-lane-unit-closure.md)
+  when neither its diff nor the affected unit tests of its changed package
+  paths reach `ui-react`, `ui-kit`, `ui-server` or `core` under `packages/`.
+  A PR directly touching any of them needs a
   [recorded independent review](docs/decisions/ci-utility.md#recorded-independent-review-of-core-package-prs)
   before the merge workflow (`.github/workflows/merge.yml`) will merge it.
   Subsequent pushes need a new confirmation request; every selected job must pass, and

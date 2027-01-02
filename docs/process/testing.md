@@ -804,8 +804,13 @@ separately before changing its supplied binary. Hosted CI images stay unchanged.
 
 ## Host admission for heavy local commands
 
-Local long suites are for debugging a specific failure only (#2939); they run
-through a host-wide admission ledger, `scripts/host-admission.mjs` (#2943).
+For a PR, run `bun run check:pr --base origin/main` and record focused
+failing-first and mutation results. Request
+[hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272)
+on a draft with `bun scripts/merge/request-heavy-feedback.ts <pr>`.
+Run long suites locally only to debug a specific failure or prepare a release.
+The [host admission](https://github.com/schlessera/brain-kit/issues/2943)
+ledger in `scripts/host-admission.mjs` covers both uses.
 Separate worktrees on one machine share its slots, so a heavy command that
 would exceed the limit waits, printing the holders and its queue position,
 instead of starting and timing out. Admission, not a longer deadline, is how
@@ -862,13 +867,14 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
   native host, pinned browser, layout, capture and endurance proof runs on
   every main squash
   ([hybrid ruling](../decisions/ci-utility.md#hybrid-post-merge-heavy-proof)).
-  Agents keep focused local behavioral proof. A PR that touches none of
+  Agents keep focused local behavioral proof. An ordinary PR may take the
+  [fast lane](../decisions/fast-lane-unit-closure.md) when neither its diff
+  nor the unit tests affected by its changed package paths reach
   `packages/ui-react/`, `packages/ui-kit/`, `packages/ui-server/` or
-  `packages/core/` may instead take the
-  [fast lane](../decisions/ci-utility.md#fast-lane-outside-the-core-packages):
-  it skips ready-candidate confirmation and is proved by its `check:pr`
-  receipt and its squash's main run.
-- A PR that does touch one of those four packages needs a recorded
+  `packages/core/`. Root paths stay outside the closure calculation.
+  The fast lane skips ready confirmation and keeps exact-head CI and
+  contract gates, the `check:pr` receipt and the squash's main run.
+- A PR directly touching one of those four packages needs a recorded
   independent review before the merge workflow will merge it
   ([ruling](../decisions/ci-utility.md#recorded-independent-review-of-core-package-prs)).
   The reviewer is a fresh agent context or a human, given only the PR and its
@@ -985,8 +991,9 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
   missing tools, unavailable runtimes, failures, cancellations and unexpected
   skips are not green.
 - Retain every test, default discovery, pinned offline image and failure
-  artifact. Optional `check:pr --full` runs complete affected local proof;
-  `--all` retains every local release/diagnostic category. The one exception
+  artifact. For debugging a specific failure or preparing a release,
+  `check:pr --full` runs the affected suites and `--all` runs every local
+  category under [host admission](#host-admission-for-heavy-local-commands). The one exception
   to default discovery is [the experiment tier](#the-experiment-tier), which
   runs on demand instead of in PR proof. Scheduled
   exhaustive CI is additional coverage, not a replacement for selected

@@ -1,5 +1,8 @@
 # Hosted proof without a merge bottleneck
 
+> 2026-11-30 — [Fast-lane admission follows affected core tests](fast-lane-unit-closure.md)
+> supersedes the shared predicate in the fast-lane and independent-review sections.
+
 The maintainer selected this policy on 2026-10-09 under
 [#1326](https://github.com/schlessera/brain-kit/issues/1326), after the public
 repository moved to GitHub Actions. Standard hosted runner minutes are free;

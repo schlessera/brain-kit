@@ -47,7 +47,7 @@ export interface GateContext {
 export async function ordinaryMainCandidate(
   ctx: GateContext,
   pr: number,
-): Promise<{ candidate: Candidate; recordedBase: string; staleBase: boolean }> {
+): Promise<{ candidate: Candidate; recordedBase: string; staleBase: boolean; ready: boolean }> {
   const live = await ctx.api.json(`pulls/${pr}`),
     base = await ctx.api.json("git/ref/heads/main");
   if (
@@ -75,20 +75,24 @@ export async function ordinaryMainCandidate(
     },
     recordedBase,
     staleBase: recordedBase !== mainTip,
+    ready: live.draft === false,
   };
 }
 
 /**
  * The live PR as an ordinary candidate against main's current tip; anything else is refused.
- * `check` sees the candidate before a stale base refuses it, so a moved head is named first.
+ * Name a moved head first, even if the PR also returned to draft or its base went stale.
  */
 export async function exactMainCandidate(
   ctx: GateContext,
   pr: number,
+  requireReady: boolean,
   check: (candidate: Candidate) => void = () => {},
 ): Promise<Candidate> {
-  const { candidate, staleBase } = await ordinaryMainCandidate(ctx, pr);
+  const { candidate, staleBase, ready } = await ordinaryMainCandidate(ctx, pr);
   check(candidate);
+  if (requireReady && !ready)
+    throw new Error("Candidate returned to draft or readiness is unknown during confirmation");
   if (staleBase)
     throw new Error(
       "An open ordinary exact-main candidate is required; refresh stale or unsupported native candidates",
