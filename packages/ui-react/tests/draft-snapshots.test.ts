@@ -1075,7 +1075,24 @@ describe("one Send in one frame (#6281)", () => {
 
     test("the message comes back once with the reason, and only the draft is saved", async () => {
       const host = snapshotHost();
-      const { ui, socket, drafts, id } = await sent(host);
+      // Every save as it leaves the page, also one the host would refuse or answer from before.
+      const wire: unknown[] = [];
+      const keys: (string | null)[] = [];
+      const plain = host.request;
+      host.request = async (url, init) => {
+        if (init?.method === "PUT") {
+          const headers = new Headers(init.headers);
+          const { snapshots } = JSON.parse(String(init.body)) as Pick<Draft, "snapshots">;
+          const listed = snapshots?.map((s) => [s.requestId, s.text, s.state]);
+          wire.push([headers.get("if-match"), listed]);
+          keys.push(headers.get("idempotency-key"));
+        }
+        return plain(url, init);
+      };
+      const { ui, socket, drafts, id, frame } = await sent(host);
+      expect(frame.save.snapshots, "the command asks to dispatch it").toMatchObject([
+        { requestId: "r1", state: "dispatched" },
+      ]);
       const draftId = id();
       // Another request's is not this send's answer.
       socket.deliver({ ...refusal(draftId), requestId: "r9" });
@@ -1097,7 +1114,16 @@ describe("one Send in one frame (#6281)", () => {
       await until(() => host.snapshotsOf(draftId)[0]?.state === "returned", "DRAFT_IS_KEPT");
       await quiet();
       // A host creates no returned snapshot: it is stored held, which never sends by itself, then returned.
+      // The refused command's own save would be answered 200 too, and store it as dispatched.
+      expect(wire, "HELD_THEN_RETURNED").toEqual([
+        ["0", [["r1", TEXT, "held"]]],
+        ["1", [["r1", TEXT, "returned"]]],
+      ]);
+      expect(keys, "REFUSED_SAVE_IS_NOT_SENT").not.toContain(frame.idempotencyKey);
       expect(host.saves.map((s) => s.status)).toEqual([200, 200]);
+      expect(host.snapshotsOf(draftId)).toMatchObject([
+        { requestId: "r1", text: TEXT, state: "returned" },
+      ]);
       expect(socket.combined(), "NOT_ASKED_AGAIN").toHaveLength(1);
       expect(socket.messages()).toEqual([]);
       expect(drafts().drafts[draftId]!.snapshots![0]!.unstored).toBeUndefined();

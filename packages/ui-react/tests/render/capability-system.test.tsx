@@ -362,8 +362,12 @@ describe("one report", () => {
     );
     expect(header().getByRole("heading", { name: "Sessions" })).toBeTruthy();
     expect(header().getByRole("button", { name: /Chat deletion/ })).toBeTruthy();
-    expect(header().queryByRole("button", { name: /^Limited: / }), "CHIP_STAYS").not.toBeNull();
     expect(header().getByRole("button", { name: "Close Sessions" })).toBeTruthy();
+    // The header is drawn anew, and its chip is the report's only reader here: with no reader left
+    // the report is dropped, so the chip returns once the report is read again.
+    await waitFor(() =>
+      expect(header().queryByRole("button", { name: /^Limited: / }), "CHIP_STAYS").not.toBeNull(),
+    );
   });
 });
 

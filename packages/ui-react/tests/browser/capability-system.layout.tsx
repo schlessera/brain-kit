@@ -31,7 +31,7 @@ import {
   setDocumentTheme,
   sizeViewport,
 } from "./harness.js";
-import { touchFloor } from "./hit-reach.js";
+import { OWNED, probeScope, touchFloor } from "./hit-reach.js";
 import { printedLimits } from "./printed-limits.js";
 
 installConsumerStyles();
@@ -683,6 +683,101 @@ test("the phone chip stands on all five destinations, opens System and Back retu
     await expect.poll(() => shown().length, { message: `${name}: Back returns to it` }).toBe(1);
     expect(ui.getState().settingsPanelOpen).toBe(false);
   }
+});
+
+test("the Sessions drawer at 320 fits the chip, an unfinished deletion and Close, and each works", async () => {
+  const { root, host, ui } = await shell(320, report("localTrusted"));
+  await expect.poll(() => chip(host)).not.toBeNull();
+  root.stores.deletions.setState({
+    principal: "odysseus",
+    operations: [
+      {
+        operationId: "00000000-0000-4000-8000-000000000001",
+        target: { sessionId: "winds-of-aeolus" },
+        expected: { backendId: null, generation: 1 },
+        requestedAt: Date.parse("2026-07-12T08:00:00.000Z"),
+        device: "this device",
+      },
+    ],
+  });
+  const LIMITED = "Limited: 6 features or protections reduced. Opens System.";
+  const DELETION = "Chat deletion: Deletion unconfirmed. Details.";
+  const NAMES = [LIMITED, DELETION, "Close Sessions"];
+  const HEADER = '[data-panel="Sessions"] .bk-overlay-header';
+  const header = () => host.querySelector<HTMLElement>(HEADER)!;
+  const control = (name: string) =>
+    host.querySelector<HTMLElement>(`${HEADER} button[aria-label="${name}"]`);
+  const whole = (name: string) => {
+    expect(header().querySelectorAll("h2"), `${name}: ONE_TITLE`).toHaveLength(1);
+    expect(header().querySelector("h2")!.innerText, `${name}: TITLE_STAYS`).toBe("Sessions");
+    for (const one of NAMES) expect(visible(control(one)), `${name}: ${one}`).toBe(true);
+  };
+  const tab = page.getByRole("tab", { name: "Sessions", exact: true });
+  const open = async () => {
+    await userEvent.click(tab);
+    await expect.poll(() => visible(control(LIMITED)), { message: "the drawer opens" }).toBe(true);
+    // It slides in; where it comes to rest is what is measured and pressed.
+    const surface = header().closest(".bk-overlay-surface")!;
+    await Promise.all(surface.getAnimations().map((slide) => slide.finished));
+    whole("open");
+  };
+  await open();
+
+  const row = header().getBoundingClientRect();
+  expect(row.left, "HEADER_ON_SCREEN").toBeGreaterThanOrEqual(0);
+  expect(row.right, "HEADER_ON_SCREEN").toBeLessThanOrEqual(320);
+  expect(header().scrollWidth, "HEADER_FITS").toBeLessThanOrEqual(header().clientWidth);
+  const title = header().querySelector("h2")!;
+  const words = document.createRange();
+  words.selectNodeContents(title);
+  expect(words.getClientRects(), "TITLE_ON_ONE_LINE").toHaveLength(1);
+  // Left to right, none over the one before it, and all inside the header.
+  let edge = words.getBoundingClientRect().right;
+  for (const name of NAMES) {
+    const box = control(name)!.getBoundingClientRect();
+    expect(box.left, `CLEAR_OF_ITS_NEIGHBOUR: ${name}`).toBeGreaterThanOrEqual(edge - 0.5);
+    expect(box.right, `INSIDE_THE_HEADER: ${name}`).toBeLessThanOrEqual(row.right);
+    expect(box.top, `INSIDE_THE_HEADER: ${name}`).toBeGreaterThanOrEqual(row.top);
+    expect(box.bottom, `INSIDE_THE_HEADER: ${name}`).toBeLessThanOrEqual(row.bottom);
+    expect(touchFloor(control(name)!), name).toBe("met");
+    edge = box.right;
+  }
+  expect(probeScope(header()), "EACH_OWNS_ITS_REACH").toEqual(
+    NAMES.map((name) => ({ name: `button "${name}"`, owners: OWNED })),
+  );
+
+  // Close closes, and gives focus back to what opened the drawer.
+  await userEvent.click(control("Close Sessions")!);
+  await expect.poll(() => ui.getState().sessionPanelOpen).toBe(false);
+  await expect
+    .poll(() => document.activeElement, { message: "CLOSE_RETURNS_FOCUS" })
+    .toBe(tab.element());
+
+  // The status opens its details, and Escape comes back to it in the same drawer.
+  await open();
+  await userEvent.click(control(DELETION)!);
+  await expect
+    .poll(() => document.activeElement?.textContent, { message: "DETAILS_OPEN" })
+    .toBe("Chat deletion");
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .poll(() => document.activeElement, { message: "DETAILS_RETURN_FOCUS" })
+    .toBe(control(DELETION));
+  expect(document.querySelector("[data-status-details]")).toBeNull();
+  whole("after the details");
+
+  // The chip opens System, and Back comes back to it, still beside the status and Close.
+  await userEvent.click(control(LIMITED)!);
+  await expect
+    .poll(() => document.activeElement, { message: "CHIP_OPENS_SYSTEM" })
+    .toBe(heading().element());
+  await userEvent.click(back());
+  await expect
+    .poll(() => control(LIMITED) !== null && document.activeElement === control(LIMITED), {
+      message: "BACK_RETURNS_TO_THE_CHIP",
+    })
+    .toBe(true);
+  whole("after System");
 });
 
 test("More and This brain carry the tag; a brain that is not limited carries none", async () => {

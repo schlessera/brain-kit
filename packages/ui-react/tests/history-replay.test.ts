@@ -7,6 +7,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, spyOn, test, type Mock } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import {
   INCREMENTAL_HISTORY_CAPABILITY,
   PROTOCOL_REV,
@@ -4944,11 +4945,7 @@ for (const [when, cuts] of [
     h.resume([sailPrompt], asked);
     const { deletions } = h.root.stores;
     const checking = () => deletions.getState().validating.has("s1");
-    const checked = async () => {
-      for (let i = 0; i < 200 && checking(); i++)
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(checking(), "CHECK_ENDS").toBe(false);
-    };
+    const checked = () => until(() => !checking(), "CHECK_ENDS");
     const capable = hello({ capabilities: { askReceipts: true, chatDeletion: true } });
     h.socket.deliver(capable);
     await checked();
