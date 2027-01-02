@@ -2721,6 +2721,13 @@ resume; what that does to the roster is in
 the [MCP component](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)
 ([the ruling](../decisions/configured-capability-roster.md)).
 
+**Additive (0.47.0, #916): the schedule tools' capability.**
+`DeploymentCapability` gains `"schedules"`, last in `DEPLOYMENT_CAPABILITIES`.
+`UNNAMED_DEPLOYMENT_CAPABILITIES` (`@experimental`) holds the first four: the
+set of a session retained before the set existed, and of a host that omits
+`configuredCapabilities`. A capability added later is never in it, so no
+session gains tools it was opened without.
+
 **Additive (0.46.0, #6506): a fact sent as its changed lines.** The third
 argument of `prepare` on the store `sessionPromptContext` returns gains
 `byLine?: readonly string[]`. A key named there whose value differs from the
@@ -5814,7 +5821,8 @@ routes below store and inspect scheduled tasks. **They never run one.** No
 dispatcher is wired: every stored task reports `executionAvailable: false` with
 `blockedReason: "dispatch_disabled"` until the Queue runtime trigger (#915)
 exists and [#689](https://github.com/schlessera/brain-kit/issues/689) enables it.
-Bridge tools (#916) and PWA review (#917) remain prepared below, not shipped.
+The chat's [schedule tools](mcp.md#schedule-tools) (#916) use the same store.
+PWA review (#917) remains prepared below, not shipped.
 Types, bounds and receipts are the ones in the
 [prepared contract](#scheduled-task-contract-preparation-913), with the
 refinements this section lists; where the two differ, this section wins.
@@ -5847,7 +5855,7 @@ component. A variable input may not vary a target path.
 **Execution policy.** The reviewed `executionPolicy` is the host's default
 backend ID, its preferred profile ID (or null) and the operator-configured
 `BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS`. While that variable is unset, proposals
-are refused with `unsupported_capability`. Any change to the policy before
+are refused with `unsupported_capability` and new chats carry no schedule tools. Any change to the policy before
 approval or publication is `definition_conflict`; propose again.
 
 **HTTP refinements.** `POST /api/schedules/proposals` accepts an optional
@@ -5858,7 +5866,8 @@ for that proposal is used when `approvalId` is omitted, which lets a creator
 publish after an operator approved elsewhere. Only the proposal's creator can
 publish it. Approval requires an `owner` principal (password mode) or the
 ambient principal (other modes); a delegated `agent` credential gets
-`unauthorized`. Delegated principals see and cancel only the tasks they
+`unauthorized`. An approval given here is stored with the channel `http`; one
+an operator gives on a chat's card (#916) is stored as `card`. Delegated principals see and cancel only the tasks they
 created; operators see all. The occurrence stop route is not mounted yet.
 All responses carry `Cache-Control: no-store`.
 
@@ -5919,6 +5928,24 @@ that died after it is `unknown`, is never replayed, and pauses its task as
 occurrence. No route, CLI command or core runner reaches this code, and the
 production app constructs none of it.
 
+**Exports for the chat tools (additive, 0.47.0, #916).**
+`@schlessera/brain-ui-sdk` (`/server` and `/client`) exports the shared request
+and response shapes and the three contracts: `SCHEDULE_TOOL_NAMES`,
+`SCHEDULE_TOOL_CONTRACTS`, `SCHEDULE_TASK_CONTRACT`,
+`LIST_SCHEDULED_TASKS_CONTRACT`, `CANCEL_SCHEDULED_TASK_CONTRACT`, their
+`*_INPUT_SCHEMA` and `*_PAYLOAD_SCHEMA` values,
+`SCHEDULE_DEFINITION_INPUT_SCHEMA`, `SCHEDULED_TASK_SCHEMA`,
+`SCHEDULE_ERROR_SCHEMA`, `SCHEDULE_ERROR_CODES`, `SCHEDULE_TASK_STATES`,
+`SCHEDULE_ID_PATTERN` and `SCHEDULE_MAX_LIMITS`, with their types. Like the
+secret card's, the contracts are not in `BRIDGE_TOOL_CONTRACTS`: a session is
+opened with them or never has them. `/server` adds the optional
+`BackendBridge.schedules?(call)`, which receives a tool name and its parsed
+input and nothing about who asked, and the experimental helper
+`handleScheduleTool(name, input, bridge)`, which validates both directions.
+`buildSystemPromptAppend` takes `scheduleTools`, the backend's spelling of
+their names. The UI server supplies `schedules` to interactive Claude and pi
+turns.
+
 <a id="scheduled-task-contract-preparation-913"></a>
 
 ## Scheduled-task contract preparation (#913)
@@ -5927,7 +5954,8 @@ production app constructs none of it.
 record](../decisions/scheduled-tasks.md) supplies the six approved policies and this
 bounded specification for #914–#917. [Scheduled tasks (#914)](#scheduled-tasks-additive-914)
 ships the definition store, approval, CLI and HTTP routes except occurrence stop.
-The bridge tools, occurrence stop, runtime dispatch and Activity/notification
+The [schedule tools (#916)](mcp.md#schedule-tools) ship the three bridge tools.
+Occurrence stop, runtime dispatch and Activity/notification
 correlation below remain unimplemented, and no permission grant or dispatch exists.
 Consumers must not infer availability from these examples. Implementation adds
 its actual schemas/exports/routes/receipts, compatibility tests and minor
@@ -6200,7 +6228,7 @@ raw DB, local runner or offline-activation fallback. A store-capable host may
 accept an approved future schedule while reporting executionAvailable:false;
 an unavailable store/unsupported approval cannot falsely return created success.
 
-The three future tools are `mcp__brain-ui__schedule_task`,
+The three tools, [shipped in #916](mcp.md#schedule-tools), are `mcp__brain-ui__schedule_task`,
 `mcp__brain-ui__list_scheduled_tasks`, `mcp__brain-ui__cancel_scheduled_task`.
 Both actual backend registrations share strict SDK schemas and eager attached
 executors. schedule_task input is `{key,definition}`; the host supplies fallback

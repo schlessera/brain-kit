@@ -1,5 +1,7 @@
+import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { sameSavedInput } from "../../lib/clipped-input.js";
 import type { ChatMessage, ToolCall } from "../chat-state.js";
+import { isLocalAnswer } from "./turn-reply.js";
 
 // A reconnected answer may still bear a previous turn's stamp. Keep a
 // call's own turn and its retired provider ID through immutable edits.
@@ -40,11 +42,19 @@ export function requestIdentity(id: string, turnId?: string, previous?: Call) {
 // Only for associating a displayed receipt. Never substitute this
 // private correlation for the host binding on a restored card's reply.
 export function receiptTurn(tool: Call, row: ChatMessage) {
-  return tool.approvalTurnId ?? tool[inputTurn] ?? row.turnId ?? row.streamTurnId;
+  return (
+    tool.approvalTurnId ?? tool.requestTurnId ?? tool[inputTurn] ?? row.turnId ?? row.streamTurnId
+  );
 }
 
 export function withoutToolIdentity(tool: Call): ToolCall {
-  const { [inputTurn]: _turn, [savedCall]: _saved, ...rest } = tool as Call;
+  const {
+    [inputTurn]: _turn,
+    [savedCall]: _saved,
+    requestTurnId: _asked,
+    laterTurn: _later,
+    ...rest
+  } = tool as Call & { laterTurn?: string };
   return withoutRetiredId(rest);
 }
 
@@ -53,8 +63,9 @@ function withoutRetiredId(tool: Call): Call {
   return rest;
 }
 
-/** The turn whose frames made this call, when the host named one. */
-export const callTurn = (tool: Call): string | undefined => tool[inputTurn];
+/** The turn whose frames made this call, or that asked for it, when the host named one. */
+export const callTurn = (tool: Call): string | undefined =>
+  tool[inputTurn] ?? tool.approvalTurnId ?? tool.requestTurnId;
 
 /** The newest card or call under an ID. An older turn's can stay above it. */
 export const latestTool = (messages: readonly ChatMessage[], id: string): ToolCall | undefined =>
@@ -65,6 +76,8 @@ export const latestTool = (messages: readonly ChatMessage[], id: string): ToolCa
 type Location = { holder: number; index: number };
 // `foreign`: the call only took this ID's place, and the request is another call's.
 type Match = Location & { foreign?: true };
+/** Whether a call that names no turn can be the one a request asks about. */
+type Owns = (tool: ToolCall, row: ChatMessage) => boolean;
 
 const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
   messages
@@ -75,15 +88,17 @@ const seenAbove = (messages: ChatMessage[], holder: number, turnId?: string) =>
         m.toolCalls.some((t: Call) => t[inputTurn] === turnId),
     );
 
-// The app answers its own commands. The rows of one, wherever the host saved it
-// or the page drew it, are no turn's prompt and answer.
-const isLocalAnswer = (row: ChatMessage | undefined) =>
-  row?.role === "assistant" && !!(row.localAnswer || row.statsAnswer);
-
 const supersededInTurn = (messages: ChatMessage[], tool: Call) =>
   messages
     .flatMap((m): Call[] => m.toolCalls)
     .findLast((t) => t.id === tool.id && t[inputTurn] === tool[inputTurn]) !== tool;
+
+/** Whether a call ended with its reply. A question that waits has no answer yet. */
+const hasEnded = (tool: ToolCall, row: ChatMessage) =>
+  !row.isStreaming &&
+  tool.status === "complete" &&
+  tool.output !== undefined &&
+  !isAskDeferredOutput(tool.output);
 
 /**
  * Find the call itself, even across a diagnostic splitting the answer.
@@ -96,7 +111,8 @@ export function findTool(
   id: string | undefined,
   turnId?: string,
   // Without a name, only the ID can match.
-  transition?: Partial<Pick<ToolCall, "name">> & Pick<ToolCall, "input"> & { approval?: boolean },
+  transition?: Partial<Pick<ToolCall, "name">> &
+    Pick<ToolCall, "input"> & { approval?: boolean; owns?: Owns },
 ): Match | "stale" | undefined {
   const request = transition?.approval;
   let candidate: Location | undefined;
@@ -124,27 +140,46 @@ export function findTool(
     for (let index = tools.length - 1; index >= 0; index--) {
       const tool: Call = tools[index]!;
       const turn =
-        tool[inputTurn] ??
+        callTurn(tool) ??
         historyTurn ??
         (tool.status === "streaming" ? undefined : (message.turnId ?? message.streamTurnId));
       // A saved answer without a turn is not a wildcard across a user
       // prompt. Keep explicit matches for live work above a queued prompt.
-      const sameTurn = !turnId || (turn ? turn === turnId : !crossedPrompt || !message.fromHistory);
+      // A replay can leave a saved call on the reply the page drew, which is
+      // no saved row. There it is over once that reply is.
+      const sameTurn =
+        !turnId ||
+        (turn
+          ? turn === turnId
+          : !crossedPrompt || !(message.fromHistory || (!request && hasEnded(tool, message))));
+      const owned = tool.id !== id || !request || transition?.owns?.(tool, message) !== false;
+      // The ID alone does not make an unnamed call this turn's. One the page
+      // finished above a later prompt is no more a request's own than a saved one.
+      if (
+        sameTurn &&
+        turnId &&
+        !turn &&
+        tool.id === id &&
+        tool.status !== "streaming" &&
+        (!owned || (request && crossedPrompt && tool.status !== "pending_approval"))
+      )
+        continue;
       if (retired) {
         // The call's own card still wins over one that took its place.
         if (sameTurn && tool.id === id) return { holder, index };
         continue;
       }
       if (tool.id === id || tool[initialId] === id) {
-        // Starting a tool can stamp an entire previously unnamed row.
-        // Its saved result did not thereby become this new call. Require
-        // both a unique live start and different input before skipping it.
+        // Starting a tool can stamp an entire previously unnamed row, also
+        // the running one that a replay put this call on. A row above it can
+        // still name no turn. The saved result did not thereby become this
+        // new call. Require both a unique live start and different input
+        // before skipping it.
         if (
           sameTurn &&
           candidateBound &&
           !ambiguous &&
-          candidate?.holder === holder &&
-          message.fromHistory &&
+          (candidate?.holder === holder || !(message.turnId ?? message.streamTurnId)) &&
           !tool[inputTurn] &&
           !tool[initialId] &&
           tool.status === "complete" &&
@@ -180,6 +215,7 @@ export function findTool(
           !turn &&
           tool.readOnly &&
           tool.readOnly !== "unlisted" &&
+          owned &&
           (!candidateBound || ambiguous)
         )
           return "stale";
@@ -213,8 +249,9 @@ export function findRequest(
   id: string,
   turnId: string | undefined,
   { name, input }: Pick<ToolCall, "name" | "input">,
+  owns?: Owns,
 ): { messages: ChatMessage[]; call: Location | "stale" | undefined } {
-  const call = findTool(messages, id, turnId, { name, input, approval: true });
+  const call = findTool(messages, id, turnId, { name, input, approval: true, owns });
   if (!call || call === "stale" || !call.foreign) return { messages, call };
   const holds = (tool: Call) =>
     tool[initialId] === id && (!turnId || !tool[inputTurn] || tool[inputTurn] === turnId);
@@ -224,7 +261,10 @@ export function findRequest(
       : row,
   );
   // This call's start was seen, so it is no other streaming call's either.
-  return { messages: released, call: findTool(released, id, turnId, { input, approval: true }) };
+  return {
+    messages: released,
+    call: findTool(released, id, turnId, { input, approval: true, owns }),
+  };
 }
 
 /**

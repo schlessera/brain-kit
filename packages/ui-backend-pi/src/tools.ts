@@ -7,6 +7,7 @@ import {
   GITHUB_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   REQUEST_SECRET_TOOL_NAME,
+  SCHEDULE_TOOL_NAMES,
   WEB_TOOL_NAME_LIST,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -149,6 +150,7 @@ export interface BrainToolDeps {
     google?: boolean;
     calendarTools?: CalendarRoster;
     secretTools?: boolean;
+    schedules?: boolean;
   };
 }
 
@@ -230,6 +232,10 @@ export const TOOL_RISK: Record<string, RiskClass> = {
   // The secret capture card (#5703): the host writes only its secret store,
   // outside the brain, and only once the owner enters a value: the card is the approval.
   request_secret: "read",
+  // The schedule tools (#916): each write waits for the host's per-use card.
+  schedule_task: "mutate",
+  list_scheduled_tasks: "read",
+  cancel_scheduled_task: "mutate",
   // Writes a mask PNG next to its image, but the approval is the mask editor
   // itself — nothing happens unless the user paints and confirms.
   request_image_mask: "mutate",
@@ -299,6 +305,9 @@ export const DEFAULT_PI_ALLOWED_TOOLS: readonly string[] = [
   // The secret capture card (#5703): the owner's typed value is the decision;
   // a tool card would ask twice. Voice and no-grant turns refuse before the host.
   REQUEST_SECRET_TOOL_NAME,
+  // The schedule tools (#916): listing reads the host's own store; creating and
+  // cancelling wait for the host's per-use card, so a tool card would ask twice.
+  ...Object.values(SCHEDULE_TOOL_NAMES),
   // pi-subagents (recommended fan-out extension) — parity with Claude's
   // auto-allowed Agent tool. NOTE: a child agent's own tool calls run inside
   // pi's child session with that agent's declared tools, NOT through this

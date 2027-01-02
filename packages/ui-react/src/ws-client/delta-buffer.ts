@@ -2,11 +2,11 @@ import type { ChatKey } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 
 type DeltaArgs =
-  | [kind: "text" | "thinking", text: string]
+  | [kind: "text" | "thinking", text: string, turnId?: string]
   | [kind: "tool", text: string, toolUseId: string, turnId?: string];
 
 export interface DeltaBuffer {
-  /** Queue a delta for the next frame; consecutive same-kind deltas merge. */
+  /** Queue a delta for the next frame; consecutive deltas of one kind, call and turn merge. */
   enqueue(key: ChatKey, ...args: DeltaArgs): void;
   /** Apply every buffered delta, in arrival order, and clear the buffer. */
   flush(): void;
@@ -43,15 +43,18 @@ export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): Delt
     const state = chat.getState();
     for (const [key, chunks] of batches) {
       for (const chunk of chunks) {
-        if (chunk.kind === "text") state.appendText(key, chunk.text);
+        if (chunk.kind === "text") state.appendText(key, chunk.text, chunk.turnId);
         else if (chunk.kind === "tool")
           state.appendToolInput(key, chunk.text, chunk.toolUseId, chunk.turnId);
-        else state.appendThinking(key, chunk.text);
+        else state.appendThinking(key, chunk.text, chunk.turnId);
       }
     }
   }
 
-  function enqueue(key: ChatKey, ...[kind, text, toolUseId, turnId]: DeltaArgs): void {
+  function enqueue(key: ChatKey, ...args: DeltaArgs): void {
+    const [kind, text] = args;
+    const toolUseId = args[0] === "tool" ? args[2] : undefined;
+    const turnId = args[0] === "tool" ? args[3] : args[2];
     // Two flat calls can stream at the same time. Never route an unscoped
     // wire chunk to whichever call happened to start most recently.
     if (kind === "tool" && typeof toolUseId !== "string") return;

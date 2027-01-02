@@ -188,6 +188,8 @@ export function currentApproval(
     tool.approvalTurnId === drawn.approvalTurnId &&
     // A turn can repeat an earlier turn's ID and its exact input.
     callTurn(tool) === callTurn(drawn) &&
+    // A later turn can ask the same thing under the same ID.
+    tool.requestTurnId === drawn.requestTurnId &&
     sameApprovalRequest(tool, drawn)
     ? tool
     : null;

@@ -74,6 +74,7 @@ export type ClosedReason = NonNullable<ServerAskAnswerReceipt["reason"]>;
  * - `expired` — 24 hours passed without a receipt; replay stopped.
  * - `cancelled` — the user stopped it before it was ever sent.
  * - `update` — this app or the host cannot do receipts.
+ * - `tooLong` / `invalid` — the host would refuse the frame before issuing a receipt.
  * - `full` — 16 answers or 16 MiB are already waiting; this one was not admitted.
  * - `notSaved` — this device could not store it, so it was not sent either.
  * - `signedOut` — the principal changed or signed out before it was confirmed.
@@ -87,6 +88,8 @@ export type DeliveryState =
   | "expired"
   | "cancelled"
   | "update"
+  | "tooLong"
+  | "invalid"
   | "full"
   | "notSaved"
   | "signedOut";
@@ -101,6 +104,8 @@ export interface AnswerDelivery {
   /** When the host (or the local bound) settled it. */
   settledAt?: number;
   reason?: ClosedReason;
+  /** On `tooLong`: longest answer as it would appear on the wire, in UTF-16 units. */
+  answerLength?: number;
   /** On `full`: which budget refused it. */
   full?: "count" | "bytes";
   /** On `cancelled`: the host confirmed the question is still waiting. */
@@ -116,9 +121,59 @@ export interface AnswerDelivery {
   sentAsMessage?: boolean;
 }
 
+/** Internal card binding, from the submission already held by the queue.
+ * A later turn can reuse a settled request id. Older cards can still
+ * learn their turn from the host after submitting. */
+export type BoundDelivery = AnswerDelivery & { turnId?: string | null };
+
+type Deliveries = Record<string, BoundDelivery>;
+type Binding = Pick<BoundDelivery, "requestId" | "sessionId" | "turnId">;
+
+// An unbound submission can still learn its turn from the host. Only
+// distinct known turns, or distinct sessions, prove separate requests.
+export function sameRequest(a: Binding, b: Binding) {
+  return (
+    a.requestId === b.requestId &&
+    a.sessionId === b.sessionId &&
+    (!a.turnId || !b.turnId || a.turnId === b.turnId)
+  );
+}
+
+export function deliveryFor(deliveries: Deliveries, binding: Binding): BoundDelivery | undefined {
+  const latest = deliveries[binding.requestId];
+  if (latest && sameRequest(latest, binding)) return latest;
+  return Object.values(deliveries).find((d) => sameRequest(d, binding));
+}
+
+/** The usual slot is the request id. Retain the previous occurrence on
+ * reuse, so its late receipt, cancellation or tab message updates only it.
+ * Always match the binding, even if a request id spells a storage key. */
+export function withDelivery(
+  deliveries: Deliveries,
+  requestId: string,
+  delivery: BoundDelivery,
+): Deliveries {
+  const previous = deliveryFor(deliveries, delivery);
+  if (previous && deliveries[requestId] !== previous) {
+    const key = deliveryKey(deliveries, previous);
+    return { ...deliveries, [key]: delivery };
+  }
+  if (!previous && Object.hasOwn(deliveries, requestId)) {
+    const other = deliveries[requestId]!;
+    let key = JSON.stringify([other.sessionId, other.turnId, other.requestId]);
+    while (Object.hasOwn(deliveries, key)) key += "_";
+    return { ...deliveries, [key]: other, [requestId]: delivery };
+  }
+  return { ...deliveries, [requestId]: delivery };
+}
+
+export function deliveryKey(deliveries: Deliveries, delivery: BoundDelivery) {
+  return Object.keys(deliveries).find((key) => deliveries[key] === delivery)!;
+}
+
 /** States in which the card keeps its editable form, because nothing was admitted. */
 export function isRefusedAdmission(state: DeliveryState): boolean {
-  return state === "full" || state === "notSaved";
+  return state === "tooLong" || state === "invalid" || state === "full" || state === "notSaved";
 }
 
 /** UTF-8 bytes of the serialized record: what Queue A's byte budget counts. */
@@ -127,7 +182,11 @@ export function queuedBytes(item: QueuedAnswer): number {
 }
 
 /** The answer frame for one queued item, with its full binding. */
-export function answerFrame(item: QueuedAnswer & { turnId: string }): ClientMessage {
+export function answerFrame(
+  item: Pick<QueuedAnswer, "requestId" | "sessionId" | "submissionId" | "payload"> & {
+    turnId: string;
+  },
+): ClientMessage {
   const binding = {
     requestId: item.requestId,
     submissionId: item.submissionId,

@@ -4,12 +4,21 @@
  * and promoted-link rewrites.
  */
 import { rewriteLinkDestinations } from "@schlessera/brain-ui-sdk/internal/client";
+import { isCutNotice } from "../../lib/cut-notice.js";
 import { rebaseBlocks, rewriteTexts } from "../../lib/promoted-links.js";
 import type { ChatMessage, ChatState } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
-import { withoutRetry } from "./buffers.js";
+import { isLaterTurn, withoutRetry } from "./buffers.js";
 import { textsOf } from "./transcript.js";
-import { unownedReplyIndex } from "./turn-reply.js";
+import {
+  isEmptyReply,
+  joinEndedShell,
+  joinOpenReply,
+  joinRunningShell,
+  settleOlderReply,
+  requestReplyIndex,
+  unownedReplyIndex,
+} from "./turn-reply.js";
 
 type StreamingSliceSlice = Pick<
   ChatState,
@@ -22,18 +31,41 @@ type StreamingSliceSlice = Pick<
   | "rewriteMessageLinks"
   | "stampTurn"
   | "stampToolTurn"
+  | "joinRunningReply"
+  | "openTurnReply"
   | "setStreaming"
 >;
 
+/** Whether the newest reply goes on with the running turn's reply `own`. One that
+ * answers a later prompt, or a message sent since, waits for its own turn. */
+function continuesReply(rows: readonly ChatMessage[], own: number, last: number): boolean {
+  const row = rows[last]!;
+  return (
+    !!rows[own]!.isStreaming &&
+    !!row.isStreaming &&
+    !row.requestId &&
+    !(row.turnId ?? row.streamTurnId) &&
+    rows.slice(own).every((m) => m.role === "assistant")
+  );
+}
+
 export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice {
-  const { nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
+  const { get, nextId, mutateBuffer, replaceMessage, mutateLastAssistant, mutateToolHolder } = ctx;
   return {
+    // A later turn's request can stand below the reply that ends.
     finishAssistantMessage: (key) =>
-      mutateLastAssistant(
-        key,
-        (last) => ({ ...withoutRetry(last), isStreaming: false }),
-        () => ({ isStreaming: false }),
-      ),
+      mutateBuffer(key, (chat) => {
+        const at = chat.messages.findLastIndex(
+          (m) => m.role === "assistant" && (m.isStreaming || !m.turnShell),
+        );
+        const reply = chat.messages[at];
+        if (!reply) return { isStreaming: false };
+        const messages =
+          reply.heldEmpty && isEmptyReply(reply)
+            ? chat.messages.toSpliced(at, 1)
+            : chat.messages.with(at, { ...withoutRetry(reply), isStreaming: false });
+        return { messages, isStreaming: false };
+      }),
 
     failAssistantMessage: (key, failure, turnId, replace = false) =>
       mutateBuffer(
@@ -110,11 +142,16 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         return { messages: msgs };
       }),
 
-    setRetry: (key, retry) =>
-      mutateLastAssistant(key, (last) => {
-        if (!last.isStreaming) return last;
-        return retry ? { ...last, retry } : withoutRetry(last);
-      }),
+    setRetry: (key, retry, turnId) =>
+      mutateLastAssistant(
+        key,
+        (last) => {
+          if (!last.isStreaming) return last;
+          return retry ? { ...last, retry } : withoutRetry(last);
+        },
+        undefined,
+        turnId,
+      ),
 
     setMessageBlocks: (key, blocks, turnId) =>
       mutateBuffer(key, (chat) => {
@@ -189,7 +226,9 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
           changed = true;
           let k = 0;
           const parts = m.parts.map((part) =>
-            part.kind === "text" ? { ...part, text: results[k++]!.text } : part,
+            part.kind === "text" && !isCutNotice(part)
+              ? { ...part, text: results[k++]!.text }
+              : part,
           );
           const texts = results.map((result) => result.text);
           const map = new Map(Object.entries(merged));
@@ -218,14 +257,62 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         return changed ? { messages: msgs } : {};
       }),
 
-    stampTurn: (key, turnId) =>
-      mutateLastAssistant(key, (last) =>
-        last.isStreaming && !last.turnId ? { ...last, turnId } : last,
-      ),
+    stampTurn: (key, turnId, requestId) =>
+      mutateBuffer(key, (chat) => {
+        const rows = chat.messages;
+        const own = requestReplyIndex(rows, turnId);
+        const last = rows.findLastIndex((m) => m.role === "assistant");
+        const at = own === -1 || continuesReply(rows, own, last) ? last : own;
+        const row = rows[at];
+        if (
+          !row?.isStreaming ||
+          row.turnId ||
+          isLaterTurn(row, turnId) ||
+          (requestId && row.requestId !== requestId)
+        )
+          return {};
+        return { messages: replaceMessage(chat, at, { ...row, turnId }) };
+      }),
+
+    joinRunningReply: (key, turnId) =>
+      mutateBuffer(key, (chat) => ({
+        messages: turnId
+          ? joinRunningShell(chat.messages, turnId)
+          : // A question of an older page has its own reply there.
+            chat.historyPage?.startIndex
+            ? chat.messages
+            : joinEndedShell(chat.messages),
+      })),
+
+    openTurnReply: (key, turnId, callId) => {
+      if (turnId)
+        mutateBuffer(key, (chat) => {
+          const messages = settleOlderReply(joinOpenReply(chat.messages, turnId), turnId);
+          return messages === chat.messages ? {} : { messages };
+        });
+      const chat = key === null ? get().draft : get().buffers[key];
+      const rows = chat?.messages ?? [];
+      const at = turnId ? requestReplyIndex(rows, turnId) : -1;
+      const shell = rows[at]?.turnShell ? rows[at] : undefined;
+      if (chat?.isStreaming && !shell?.isStreaming) return;
+      // A call of a turn stands with its question, and its text in a row of its
+      // own. The question's row runs until then: a replay that lacks the call
+      // keeps the row.
+      if (shell && !!shell.isStreaming !== (callId !== undefined))
+        mutateBuffer(key, () => ({
+          messages: rows.with(at, { ...shell, isStreaming: callId !== undefined }),
+          isStreaming: callId !== undefined,
+        }));
+      if (callId === undefined || (chat && turnId && unownedReplyIndex(rows, turnId) === -1))
+        get().startAssistantMessage(key, turnId);
+    },
 
     stampToolTurn: (key, toolUseId, turnId) =>
       mutateToolHolder(key, toolUseId, (holder) =>
-        holder.isStreaming && !holder.turnId && holder.toolCalls.some((t) => t.id === toolUseId)
+        holder.isStreaming &&
+        !holder.turnId &&
+        !isLaterTurn(holder, turnId) &&
+        holder.toolCalls.some((t) => t.id === toolUseId)
           ? { ...holder, turnId }
           : holder,
       ),

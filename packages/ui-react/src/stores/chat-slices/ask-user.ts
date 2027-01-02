@@ -3,9 +3,20 @@
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
+import {
+  insertRequestShell,
+  settleOlderReply,
+  raiseEndedQuestions,
+  replyTurnAt,
+  requestReplyIndex,
+  supersededRow,
+} from "./turn-reply.js";
 import type { ChatSliceContext } from "./buffers.js";
+import { placeAsk, takeLaterCall } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { currentAsk, sameAskKind } from "../../lib/ask-exchanges.js";
+import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
+import { currentAsk, keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
+import { askDuplicateRefused, askWasDismissed, receivedAskResult } from "../../lib/ask-history.js";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
@@ -13,30 +24,67 @@ export function isSettledExchange(exchange: AskUserExchange): boolean {
   return !!(exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled);
 }
 
-/**
- * Draw a question whose tool is on a history page not loaded yet, on the last
- * answer that is. The page can end on a prompt whose turn has saved no step,
- * or hold prompts alone: then a shell carries the card, as one does for a
- * restored approval. Loading the tool's page moves the card and drops the shell.
- */
-export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
-  const at = rows.findLastIndex((m) => m.role === "assistant");
+/** An idle greeting closes the questions a page still shows, before the host
+ * says which one it waits for. Such a close is no outcome of the question. */
+export function closedUnheard(e: AskUserExchange): boolean {
+  return !!e.terminal && !e.endedBy;
+}
+
+/** The question before such a close. */
+function openUnheard(e: AskUserExchange): AskUserExchange {
+  if (!closedUnheard(e)) return e;
+  const { cancelled: _c, terminal: _t, ...open } = e;
+  return keepAskDraft(e, open);
+}
+
+/** Show a question whose tool has not arrived yet, including across page
+ * boundaries. A shell keeps it separate from an earlier turn's answer. */
+export function drawAsk(
+  rows: ChatMessage[],
+  exchange: AskUserExchange,
+  runningTurn?: string,
+  unsure = false,
+): void {
+  const last = rows.findLastIndex((m) => m.role === "assistant");
+  // An awaiting question outlives its turn, unless the host says that it runs.
+  const past = exchange.awaiting && exchange.turnId !== runningTurn;
+  let at = exchange.turnId ? requestReplyIndex(rows, exchange.turnId, past) : last;
+  // Its call can already stand on a saved step that does not name its turn.
+  if (at === -1 && last > rows.findLastIndex((m) => m.role === "user")) {
+    const step = rows[last]!;
+    const asked = step.toolCalls.some((t) => t.id === exchange.requestId && t.output === undefined);
+    if (asked && !step.turnId && !step.streamTurnId) at = last;
+  }
   const row = rows[at];
   if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
-  else
-    rows.push({
-      id: `ask-shell-${exchange.requestId}`,
-      role: "assistant",
-      content: "",
-      toolCalls: [],
-      parts: [],
-      isStreaming: false,
-      timestamp: Date.now(),
-      turnShell: true,
-      // Its own turn: a later turn's failure or stop never claims this row.
-      ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
-      askUserExchanges: [exchange],
-    });
+  else drawAskShell(rows, exchange, unsure);
+}
+
+/** Full history can end on this turn's prompt before its tool is published.
+ * Keep the question after the prompt, never on a previous turn's answer. */
+function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange, unsure = false): void {
+  const shell: ChatMessage = {
+    // A prompt published after the card gives it a new timeline position.
+    id: JSON.stringify([
+      "ask-shell",
+      rows.findLast((m) => m.role === "user")?.id,
+      exchange.turnId,
+      exchange.requestId,
+    ]),
+    role: "assistant",
+    content: "",
+    toolCalls: [],
+    parts: [],
+    isStreaming: false,
+    timestamp: Date.now(),
+    turnShell: true,
+    // Its own turn: a later turn's failure or stop never claims this row.
+    ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
+    askUserExchanges: [exchange],
+  };
+  // The host marks a question whose turn ended as awaiting. Any other one
+  // holds its turn open.
+  insertRequestShell(rows, shell, !exchange.awaiting, unsure);
 }
 
 /**
@@ -54,46 +102,152 @@ export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): vo
  *   revive an answered or dismissed question;
  * - a pending card keeps its payload and whatever the user is drafting in it,
  *   and learns its turn if it did not know it;
- * - a request claiming a different turn than the card already holds is a
+ * - a request claiming a different turn than a live card already holds is a
  *   contradiction, not an update, and is ignored. The host's receipt is what
- *   decides which binding is real.
+ *   decides which binding is real;
+ * - a card history saved for another turn, or one that asked something else,
+ *   is an earlier use of the id. It stays, without an editor.
  */
 function addExchange(
   chat: SessionChat,
   exchange: AskUserExchange,
+  awaiting = false,
+  runningTurn?: string,
 ): Partial<Pick<SessionChat, "messages" | "askUser">> {
-  for (let i = chat.messages.length - 1; i >= 0; i--) {
-    const message = chat.messages[i]!;
+  // Only a new host confirmation can restore an awaiting draft. A saved
+  // deferral by itself says nothing about whether an answer is still due.
+  const prior = priorAsk(chat, exchange);
+  const lastPrompt = chat.messages.findLastIndex((m) => m.role === "user");
+  const messages = [...chat.messages];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
     const index =
       message.askUserExchanges?.findLastIndex(
         (e) => e.requestId === exchange.requestId && sameAskKind(e, exchange),
       ) ?? -1;
     if (index === -1) continue;
-    const existing = message.askUserExchanges![index]!;
+    const drawn = message.askUserExchanges![index]!;
+    // A previous use of the tool id in history is a different occurrence.
+    // A live card that already learned its turn still rejects contradictions.
+    const owner = drawn.turnId ?? replyTurnAt(chat.messages, i);
+    // A card drawn from history learns with its request that it is open.
+    const existing = openUnheard(drawn);
+    if (exchange.turnId && existing.turnId !== exchange.turnId) {
+      if (
+        owner &&
+        owner !== exchange.turnId &&
+        (!existing.turnId || message.fromHistory || isSettledExchange(existing))
+      )
+        continue;
+      // Its prompt may not be saved yet, so an earlier reply can still end
+      // the transcript. A call that finished or asked something else is that
+      // reply's: the host only asks again while a question is pending.
+      if (
+        !owner &&
+        (isSettledExchange(existing) ||
+          (existing.terminal && !awaiting) ||
+          !sameQuestion(existing, exchange))
+      )
+        continue;
+      // Only a deferred question may cross a later prompt. An unanswered
+      // tool on an earlier unnamed step cannot supply the new payload.
+      if (i < lastPrompt && owner !== exchange.turnId && (!awaiting || isSettledExchange(existing)))
+        continue;
+    }
     if (isSettledExchange(existing)) return {};
     if (existing.turnId && exchange.turnId && existing.turnId !== exchange.turnId) return {};
-    const merged: AskUserExchange =
-      existing.turnId || !exchange.turnId ? existing : { ...existing, turnId: exchange.turnId };
-    const msgs = [...chat.messages];
+    const learns = !existing.turnId && !!exchange.turnId;
+    // A replay cut before this request left its draft or outcome behind.
+    const restored =
+      prior &&
+      (awaiting && prior.awaiting ? true : learns && (isSettledExchange(prior) || !prior.deferred));
+    let merged: AskUserExchange = existing;
+    if (restored) merged = prior;
+    else if (learns) {
+      merged = { ...existing, turnId: exchange.turnId };
+      if (prior) keepAskDraft(prior, merged);
+    }
     const exchanges = [...message.askUserExchanges!];
     exchanges[index] = merged;
-    msgs[i] = { ...message, askUserExchanges: exchanges };
-    const slot = chat.askUser;
-    const askUser =
-      !slot || slot.requestId === merged.requestId || isSettledExchange(slot) ? merged : slot;
-    return { messages: msgs, askUser };
+    messages[i] = { ...message, askUserExchanges: exchanges };
+    retireOthers(messages, merged);
+    if (isSettledExchange(merged)) return { messages };
+    return { messages, askUser: slotFor(chat.askUser, merged, awaiting) };
   }
+  // Publishing just the prompt can replace the temporary answer at the
+  // same index. Only the matching re-announcement can recover its draft.
+  if (prior && isSettledExchange(prior)) {
+    drawAsk(messages, prior);
+    retireOthers(messages, prior);
+    return { messages };
+  }
+  if (prior && (!prior.deferred || (awaiting && prior.awaiting))) exchange = prior;
+  if (awaiting && !exchange.awaiting)
+    exchange = keepAskDraft(exchange, { ...exchange, deferred: true, awaiting: true });
   // A new question ends the chat's earlier awaiting ones (#5691), as the host does.
-  const msgs = chat.messages.map((m) => endAwaiting(m, exchange.turnId));
-  const lastIdx = msgs.length - 1;
-  const last = msgs[lastIdx];
-  if (last?.role === "assistant") {
-    msgs[lastIdx] = {
-      ...last,
-      askUserExchanges: [...(last.askUserExchanges ?? []), exchange],
+  const ended = messages.map((m) => endAwaiting(m, exchange.turnId));
+  const msgs =
+    exchange.turnId && !exchange.awaiting ? [...settleOlderReply(ended, exchange.turnId)] : ended;
+  if (exchange.turnId || chat.historyPage || msgs.at(-1)?.role === "assistant")
+    // The host names the running turn only if one chat runs.
+    drawAsk(msgs, exchange, runningTurn, exchange.awaiting && !runningTurn);
+  else if (chat.historyConfirmed && msgs.at(-1)?.role === "user") drawAskShell(msgs, exchange);
+  retireOthers(msgs, exchange);
+  const held = msgs.findLastIndex((m) => m.askUserExchanges?.includes(exchange));
+  const call = exchange.turnId && held !== -1 ? takeLaterCall(msgs, exchange.requestId) : undefined;
+  if (call) {
+    const row = msgs[held]!;
+    const toolCalls = [...row.toolCalls, call];
+    const part = { kind: "tool" as const, toolIndex: row.toolCalls.length };
+    msgs[held] = { ...row, toolCalls, parts: [...row.parts, part] };
+  }
+  // Text can have come since the page first drew a question it draws again.
+  const at = prior ? -1 : msgs.findLastIndex((m) => m.askUserExchanges?.includes(exchange));
+  if (at !== -1) msgs[at] = placeAsk(msgs[at]!, exchange.requestId);
+  return { messages: msgs, askUser: slotFor(chat.askUser, exchange, awaiting) };
+}
+
+/** The question the composer answers. One the host asks takes the place of an
+ * older one, on whichever row its card is. One that only awaits its answer, sent
+ * again after a reconnect, does not take the place of a question still open (#6925). */
+function slotFor(
+  slot: AskUserExchange | null,
+  asked: AskUserExchange,
+  awaiting: boolean,
+): AskUserExchange {
+  const keeps = awaiting && slot && !isSettledExchange(slot);
+  return keeps ? slot : asked;
+}
+
+/** The same request as this page held it before the history that replaced it,
+ * including a replay a disconnect cut before the request came again. */
+function priorAsk(chat: SessionChat, exchange: AskUserExchange): AskUserExchange | undefined {
+  if (!exchange.turnId) return undefined;
+  const same = (e: AskUserExchange) =>
+    e.requestId === exchange.requestId && e.turnId === exchange.turnId && sameAskKind(e, exchange);
+  const prior =
+    chat.replay?.base.messages.flatMap((m) => m.askUserExchanges ?? []).findLast(same) ??
+    chat.carried?.asks.find(same);
+  return prior && openUnheard(prior);
+}
+
+/** Only one occurrence of an id can be pending at the host. An unanswered
+ * earlier one must not submit through the new question's controls. */
+function retireOthers(rows: ChatMessage[], current: AskUserExchange): void {
+  if (!current.turnId) return;
+  const stale = (e: AskUserExchange) =>
+    e !== current && e.requestId === current.requestId && !isSettledExchange(e);
+  for (const [i, row] of rows.entries()) {
+    if (!row.askUserExchanges?.some(stale)) continue;
+    rows[i] = {
+      ...row,
+      askUserExchanges: row.askUserExchanges.map((e) => {
+        if (!stale(e)) return e;
+        const { awaiting: _a, ...rest } = e;
+        return keepAskDraft(e, { ...rest, cancelled: true, terminal: true });
+      }),
     };
-  } else if (chat.historyPage) drawPagedAsk(msgs, exchange);
-  return { messages: msgs, askUser: exchange };
+  }
 }
 
 /** An awaiting exchange a later turn or ask ended: Send as message only (#3356, #5691). */
@@ -101,7 +255,7 @@ function endedAwaiting(exchange: AskUserExchange, keepTurnId?: string): AskUserE
   if (!exchange.awaiting || isSettledExchange(exchange)) return exchange;
   if (keepTurnId !== undefined && exchange.turnId === keepTurnId) return exchange;
   const { awaiting: _a, ...rest } = exchange;
-  return { ...rest, cancelled: true, terminal: true };
+  return keepAskDraft(exchange, { ...rest, cancelled: true, terminal: true });
 }
 
 function endAwaiting(message: ChatMessage, keepTurnId?: string): ChatMessage {
@@ -201,22 +355,75 @@ function updateExchange(
   return { messages, askUser: chat.askUser?.requestId === requestId ? next : chat.askUser };
 }
 
+/** A tool result can be another client's answer or dismissal. It is not a
+ * delivery receipt. Keep any local submission, including its typed flag. */
+export function settleReceivedAsk(
+  chat: SessionChat,
+  requestId: string,
+  output: string,
+  turnId?: string,
+  isError = false,
+) {
+  const current = currentAsk(chat, requestId);
+  const card = current.exchange;
+  if (
+    !card ||
+    card.awaiting ||
+    card.terminal ||
+    isSettledExchange(card) ||
+    (turnId &&
+      (current.turnId
+        ? current.turnId !== turnId
+        : supersededRow(chat.messages, current.at, requestId, turnId)))
+  )
+    return {};
+  if (isError) {
+    // The refusal of a second call with this id says nothing about the first.
+    if (askDuplicateRefused(output)) return {};
+    return updateExchange(chat, requestId, (e) =>
+      keepAskDraft(e, {
+        ...e,
+        cancelled: true,
+        ...(askWasDismissed(output) ? {} : { failed: true as const }),
+      }),
+    );
+  }
+  const result = receivedAskResult(card, output);
+  if (!result.answers && !result.order && !result.formAnswers) return {};
+  return updateExchange(chat, requestId, () => result);
+}
+
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
   const { set, get, mutateBuffer } = ctx;
   return {
-    setAskUserRequest: (key, requestId, questions, turnId) =>
+    setAskUserRequest: (key, requestId, questions, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
-        addExchange(chat, { requestId, questions, ...(turnId ? { turnId } : {}) }),
+        addExchange(
+          chat,
+          { requestId, questions, ...(turnId ? { turnId } : {}) },
+          awaiting,
+          runningTurn,
+        ),
       ),
 
-    setAskUserListRequest: (key, requestId, list, turnId) =>
+    setAskUserListRequest: (key, requestId, list, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
-        addExchange(chat, { requestId, questions: [], list, ...(turnId ? { turnId } : {}) }),
+        addExchange(
+          chat,
+          { requestId, questions: [], list, ...(turnId ? { turnId } : {}) },
+          awaiting,
+          runningTurn,
+        ),
       ),
 
-    setAskUserRankRequest: (key, requestId, rank, turnId) =>
+    setAskUserRankRequest: (key, requestId, rank, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
-        addExchange(chat, { requestId, questions: [], rank, ...(turnId ? { turnId } : {}) }),
+        addExchange(
+          chat,
+          { requestId, questions: [], rank, ...(turnId ? { turnId } : {}) },
+          awaiting,
+          runningTurn,
+        ),
       ),
 
     submitAskUserRankOrder: (key, requestId, order, unchanged) =>
@@ -229,9 +436,14 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         })),
       ),
 
-    setAskUserFormRequest: (key, requestId, form, turnId) =>
+    setAskUserFormRequest: (key, requestId, form, turnId, awaiting, runningTurn) =>
       mutateBuffer(key, (chat) =>
-        addExchange(chat, { requestId, questions: [], form, ...(turnId ? { turnId } : {}) }),
+        addExchange(
+          chat,
+          { requestId, questions: [], form, ...(turnId ? { turnId } : {}) },
+          awaiting,
+          runningTurn,
+        ),
       ),
 
     submitAskUserFormAnswers: (key, requestId, formAnswers, visibleNodes) =>
@@ -283,9 +495,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
     deliveries: {},
     setDelivery: (requestId, delivery) =>
       set((state) => {
-        const deliveries = { ...state.deliveries };
-        if (delivery) deliveries[requestId] = delivery;
-        else delete deliveries[requestId];
+        if (delivery) return { deliveries: withDelivery(state.deliveries, requestId, delivery) };
+        const { [requestId]: _removed, ...deliveries } = state.deliveries;
         return { deliveries };
       }),
 
@@ -293,53 +504,79 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     endTurnQuestions: (key, turnId, endedBy) =>
       mutateBuffer(key, (chat) => {
-        const end = (exchange: AskUserExchange): AskUserExchange => {
-          if (turnId && exchange.turnId !== turnId) return exchange;
+        const end = (exchange: AskUserExchange, owner?: string): AskUserExchange => {
+          const turn = exchange.turnId ?? owner;
+          if (
+            turnId &&
+            (!turn || (typeof turnId === "string" ? turn !== turnId : !turnId.has(turn)))
+          )
+            return exchange;
           // A deferred question outlives its turn (#5691).
           if (exchange.awaiting) return exchange;
           // A question this turn's earlier terminal frame already ended
           // learns why, when the host says so (#3356).
           if (exchange.terminal)
             return endedBy && exchange.endedBy !== endedBy ? { ...exchange, endedBy } : exchange;
-          if (exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled)
-            return exchange;
-          return { ...exchange, cancelled: true, terminal: true, ...(endedBy ? { endedBy } : {}) };
+          if (isSettledExchange(exchange) && !exchange.failed) return exchange;
+          const { failed: _f, ...open } = exchange;
+          return keepAskDraft(exchange, {
+            ...open,
+            cancelled: true,
+            terminal: true,
+            ...(endedBy ? { endedBy } : {}),
+          });
         };
-        return {
-          messages: chat.messages.map((message) =>
+        const close = (rows: ChatMessage[]) =>
+          rows.map((message, i) =>
             message.askUserExchanges
-              ? { ...message, askUserExchanges: message.askUserExchanges.map(end) }
+              ? {
+                  ...message,
+                  askUserExchanges: message.askUserExchanges.map((e) =>
+                    end(e, replyTurnAt(rows, i)),
+                  ),
+                }
               : message,
-          ),
+          );
+        // A shorter replay is drawn a second time when the host confirms
+        // its boundary. Its saved prefix must carry the same terminal facts.
+        return {
+          messages: close(chat.messages),
+          ...(chat.replay && !chat.replay.requests
+            ? { replay: { ...chat.replay, received: close(chat.replay.received) } }
+            : {}),
           askUser: chat.askUser ? end(chat.askUser) : null,
         };
       }),
 
-    deferAskExchange: (key, requestId, fromHost) => {
+    deferAskExchange: (key, requestId, fromHost, turnId) => {
       // The host accepted this device's late answer, and now says the question
       // awaits again: the answer was lost before its turn (#6497). Its card
       // takes an answer again; the receipt and the answer's message go.
-      const delivery = get().deliveries[requestId];
-      const lost =
-        fromHost === true && delivery?.state === "answered" && delivery.sessionId === key;
-      if (lost)
-        set((state) => {
-          const { [requestId]: _lost, ...deliveries } = state.deliveries;
-          return { deliveries };
-        });
+      const state = get();
+      const session = key === null ? state.draft : state.buffers[key];
+      const turn = session && currentAsk(session, requestId).turnId;
+      if (turnId && turn && turn !== turnId) return;
+      const delivery = deliveryFor(state.deliveries, {
+        requestId,
+        sessionId: key,
+        turnId: turnId ?? turn,
+      });
+      const lost = fromHost === true && delivery?.state === "answered";
+      if (lost) state.setDelivery(deliveryKey(state.deliveries, delivery), null);
       mutateBuffer(key, (chat) => {
         const defer = (e: AskUserExchange): AskUserExchange => {
           if (e.requestId !== requestId || e.awaiting) return e;
           if (!fromHost)
             return isSettledExchange(e) || e.terminal
               ? e
-              : { ...e, deferred: true, awaiting: true };
+              : keepAskDraft(e, { ...e, deferred: true, awaiting: true });
           // The host re-sent it as awaiting: a card that history or a missed
           // frame drew as ended takes its answer again, unless answered here
           // and not lost.
-          if (!lost && (e.answers || e.order || e.formAnswers)) return e;
+          if (!lost && (e.answers || e.order || e.formAnswers || (e.cancelled && !e.terminal)))
+            return e;
           const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = lost ? withoutAnswer(e) : e;
-          return { ...rest, deferred: true, awaiting: true };
+          return keepAskDraft(e, { ...rest, deferred: true, awaiting: true });
         };
         // The host says it awaits: no answer to it is on its way, so a
         // message drawn for one (here, or for another device's answer whose
@@ -359,8 +596,10 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         return { messages, askUser: currentAsk({ ...chat, messages }, slot.requestId).exchange };
       }),
 
-    answeredAwaiting: (key, requestId) =>
+    answeredAwaiting: (key, requestId, turnId) =>
       mutateBuffer(key, (chat) => {
+        const owner = currentAsk(chat, requestId).turnId;
+        if (turnId && owner && turnId !== owner) return {};
         let found = false;
         const answer = (e: AskUserExchange): AskUserExchange => {
           if (e.requestId !== requestId || !e.awaiting) return e;
@@ -391,21 +630,23 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         return messages.length === chat.messages.length ? {} : { messages };
       }),
 
-    lateAnswerClosed: (key, requestId, submissionId, reason) => {
-      const delivery = get().deliveries[requestId];
+    lateAnswerClosed: (key, requestId, submissionId, reason, turnId) => {
+      const delivery = deliveryFor(get().deliveries, { requestId, sessionId: key, turnId });
       const mine = delivery?.state === "answered" && delivery.submissionId === submissionId;
       // An end means no answer to it went through: a message another device
       // drew for this login's answer leaves too. Any other close may follow an
       // answer that did go through, so only this device's own is touched.
       if (!mine && reason !== "ended") return;
       if (mine)
-        set((state) => ({
-          deliveries: {
-            ...state.deliveries,
-            [requestId]: { ...delivery, state: "closed", reason, settledAt: Date.now() },
-          },
-        }));
+        get().setDelivery(requestId, {
+          ...delivery,
+          state: "closed",
+          reason,
+          settledAt: Date.now(),
+        });
       mutateBuffer(key, (chat) => {
+        const turn = currentAsk(chat, requestId).turnId;
+        if (turnId && turn && turnId !== turn) return {};
         const messages = withoutLateAnswer(chat, requestId);
         return messages.length === chat.messages.length ? {} : { messages };
       });
@@ -413,7 +654,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     endAwaitingQuestions: (key, keepTurnId) =>
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.map((m) => endAwaiting(m, keepTurnId));
+        const ended = chat.messages.map((m) => endAwaiting(m, keepTurnId));
+        const messages = keepTurnId ? raiseEndedQuestions(ended, keepTurnId) : ended;
         const askUser = chat.askUser ? endedAwaiting(chat.askUser, keepTurnId) : null;
         // Nothing awaited: the chat is left exactly as it was.
         if (askUser === chat.askUser && messages.every((m, i) => m === chat.messages[i])) return {};

@@ -20,9 +20,13 @@ import {
 import { createApprovalsSlice } from "../src/stores/chat-slices/approvals";
 import { createAskUserSlice, isSettledExchange } from "../src/stores/chat-slices/ask-user";
 import {
+  appendPart,
+  askedIn,
   createChatSliceContext,
+  cutText,
   emptyChat,
   evictStale,
+  placeAsk,
   revokeAttachmentUrls,
   type ChatSliceContext,
 } from "../src/stores/chat-slices/buffers";
@@ -506,11 +510,16 @@ describe("ask-user slice", () => {
     store.getState().setAskUserRequest("ithaca", "q1", question, "t1");
     store.getState().setAskUserRequest("ithaca", "q2", question, "t2");
     store.getState().endTurnQuestions("ithaca", "t1");
+    const rows = store.getState().buffers.ithaca!.messages;
+    expect(rows[0]!.askUserExchanges).toBeUndefined();
     expect(
-      store
-        .getState()
-        .buffers.ithaca!.messages[0]!.askUserExchanges!.map((e) => e.terminal ?? false),
-    ).toEqual([true, false]);
+      rows.flatMap((m) =>
+        (m.askUserExchanges ?? []).map((e) => [m.turnId, e.requestId, e.terminal ?? false]),
+      ),
+    ).toEqual([
+      ["t1", "q1", true],
+      ["t2", "q2", false],
+    ]);
   });
 
   test("deliveries are held per request outside the buffers", () => {
@@ -777,4 +786,77 @@ test("journal takeover and new receipts restamp, streaming edits skip older mess
   store.appendToolInput("A", "[]");
   expect(reads).toBe(0);
   expect(rows()[1]!.journal).toBe(replacement);
+});
+
+test("naming a turn by its tool gives the newest reply that turn's receipt", () => {
+  const chat = createChatStore(environment(), provider().store);
+  const store = chat.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A", "turn");
+  const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+  store.setTurnJournal("A", "turn", receipt);
+  store.startAssistantMessage("A");
+  store.startToolCall("A", "oars", "Read");
+  store.stampToolTurn("A", "oars", "turn");
+  const rows = chat.getState().buffers.A!.messages;
+  expect(rows.map((m) => [m.turnId, m.journal])).toEqual([
+    ["turn", receipt],
+    ["turn", receipt],
+  ]);
+});
+
+for (const newest of ["a later prompt", "another message", "a finished reply"] as const) {
+  test(`a late frame of a turn leaves the reply after ${newest} without its receipt`, () => {
+    const chat = createChatStore(environment(), provider().store);
+    const store = chat.getState();
+    store.setMessages("A", []);
+    store.startAssistantMessage("A", "turn");
+    const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+    store.setTurnJournal("A", "turn", receipt);
+    if (newest === "a later prompt") store.addUserMessage("A", "Hold: Sail home");
+    if (newest === "a finished reply") store.finishAssistantMessage("A");
+    store.startAssistantMessage("A", undefined, newest === "another message" ? "r2" : undefined);
+    store.stampTurn("A", "turn");
+    const replies = () => chat.getState().buffers.A!.messages.filter((m) => m.role === "assistant");
+    expect(replies().map((m) => [m.turnId, m.journal])).toEqual([
+      ["turn", receipt],
+      [undefined, undefined],
+    ]);
+    // Its own turn still names it.
+    if (newest === "another message") store.stampTurn("A", "next", "r2");
+    else store.stampTurn("A", "next");
+    expect(replies().map((m) => [m.turnId, m.journal])).toEqual([
+      ["turn", receipt],
+      ["next", undefined],
+    ]);
+  });
+}
+
+test("#6832 a cut text keeps the places of the questions drawn in it", () => {
+  const row = (text: string): ChatMessage => ({
+    id: "reply",
+    role: "assistant",
+    content: text,
+    toolCalls: [],
+    parts: [{ kind: "text", text }],
+    isStreaming: true,
+    timestamp: 0,
+  });
+  const more = (m: ChatMessage, text: string): ChatMessage => ({
+    ...m,
+    parts: appendPart(m.parts, "text", text),
+  });
+  const asked = placeAsk(more(placeAsk(row("Oars."), "sail"), " Mast."), "crew");
+  const part = more(asked, " Row.").parts[0]!;
+  if (part.kind === "tool") throw new Error("not a text");
+  const places = (start: number, end?: number) =>
+    askedIn(cutText(part, start, end)).map(({ id, at }) => [id, at]);
+  expect(places(0), "BOTH").toEqual([
+    ["sail", 5],
+    ["crew", 11],
+  ]);
+  expect(places(0, 5), "ABOVE").toEqual([["sail", 5]]);
+  expect(places(5), "BELOW").toEqual([["crew", 6]]);
+  expect(places(11), "NONE").toEqual([]);
+  expect(places(0, 4), "NONE").toEqual([]);
 });
