@@ -27,12 +27,13 @@ import { ATTACHMENT_DIR, ATTACHMENT_UNBOUND_TTL_MS } from "@schlessera/brain-ui-
 import { createApp } from "../src/app";
 import { PlaceTaken } from "../src/attachments/http";
 import { pruneSheets, publishInSet } from "../src/attachments/files";
-import { sweepAttachments } from "../src/attachments/sweep";
+import { reconcileAttachments, sweepAttachments } from "../src/attachments/sweep";
 import { processStart } from "../src/brain/process-identity";
 import { createUiDb } from "../src/db/client";
 import { journalDatabasePath } from "../src/db/journal-database";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
+import { createDraftWrites } from "../src/drafts/writes";
 import { createInboxAction } from "../src/inbox/actions";
 import { createInboxCleanup } from "../src/inbox/cleanup";
 import { createInboxIntake } from "../src/inbox/intake";
@@ -361,6 +362,44 @@ test("a reservation whose holder is damaged keeps its space; a dead process's st
   expect(errors, "REPORTED").toEqual([
     'The attachment reservation holder row\'s column "id" must be text, but it is a blob.',
   ]);
+});
+
+test("a local boot corrects the pool's total and keeps the space another server reserved (#6886)", async () => {
+  const { brain, db } = directory(),
+    { own, db: rows, writer } = open(db),
+    logged: LogRecord[] = [],
+    log = { emit: (record: LogRecord) => void logged.push(record) } as unknown as Logger,
+    store = createDraftWrites(rows, {}, writer, log);
+  const writable = new Database(db);
+  for (const [name, instance] of [
+    ["a hosted server", "0d1c4b6e-7f1a-4c0b-9c55-3f1f6a1f0001"],
+    ["an earlier boot", "local:another-boot/1:1:1:x"],
+  ] as const)
+    writable.run(
+      "INSERT INTO attachment_reservations (reservation_id, bytes, instance_id, draft_id, created_at) VALUES (?, 1, ?, 'draft-ithaca', ?)",
+      [name, instance, Date.now()],
+    );
+  writable.run("UPDATE attachment_pool SET bytes = 620");
+  writable.close();
+
+  // The second boot pass finds nothing left to correct.
+  for (let pass = 0; pass < 2; pass++)
+    await reconcileAttachments(brain, store, own.instanceId, log, own);
+  expect(
+    rows.query("SELECT reservation_id AS name FROM attachment_reservations").all(),
+    "ANOTHER_SERVERS_SPACE_STAYS",
+  ).toEqual([{ name: "a hosted server" }]);
+  expect(rows.query("SELECT bytes FROM attachment_pool").all(), "TOTAL_IS_CORRECTED").toEqual([
+    { bytes: 0 },
+  ]);
+  expect(
+    logged.map(({ attributes }) => [
+      attributes?.["attachment_pool.call_site"],
+      attributes?.["attachment_pool.stored_bytes"],
+      attributes?.["attachment_pool.actual_bytes"],
+    ]),
+    "REPORTED_ONCE_AS_STARTUP",
+  ).toEqual([["startup", 620, 0]]);
 });
 
 test("an arrival is removed by the state that staged it, never by a copy", async () => {

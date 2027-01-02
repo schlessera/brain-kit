@@ -31,6 +31,7 @@ import { legacyOutgoing, nextSnapshots, snapshotFiles } from "./snapshot-list.js
 import {
   addRef,
   attachmentUploadedBy,
+  correctPoolTotal,
   draftEnvelope,
   draftReferencedBytes,
   FILE_ID,
@@ -41,6 +42,7 @@ import {
   listAttachmentReads,
   markForDeletion,
   poolCharged,
+  PoolTotalMissing,
   readAttachment,
   readAttachments,
   releaseMessageRefs,
@@ -48,6 +50,7 @@ import {
   toAttachmentFile,
   type AttachmentOwner,
   type NewAttachment,
+  type PoolCorrection,
 } from "../attachments/store.js";
 import {
   createPhotoSetStore,
@@ -280,6 +283,8 @@ export interface DraftStore extends PhotoSetStore {
   releaseReservation(reservationId: string): void;
   /** Boot: drop reservations another server instance left behind. */
   discardReservations(instanceId: string): void;
+  /** Boot: correct the pool's stored total if it drifted; null when it was right. */
+  correctPoolTotal(): PoolCorrection | null;
   /** Sweep step 1: mark eligible unreferenced files `deleting` and return them. */
   sweepMark(): Array<{ fileId: string; state: "deleting" | "missing" }>;
   /** Sweep step 2: forget files whose directories are gone. */
@@ -419,6 +424,7 @@ export const DRAFT_WRITE_METHODS = [
   "commitAttachment",
   "releaseReservation",
   "discardReservations",
+  "correctPoolTotal",
   "sweepMark",
   "sweepForget",
   "markMissing",
@@ -446,6 +452,8 @@ export interface DraftStoreOptions {
   limits?: Partial<SessionDraftLimits>;
   /** The host attachment pool (`BRAIN_UI_ATTACHMENT_POOL_BYTES`); defaults to 1 GiB. */
   attachmentPoolBytes?: number;
+  /** Called once a write's own repair of the pool's total has committed, before that write runs again (#6886). */
+  onPoolCorrected?: (correction: PoolCorrection) => void;
 }
 
 export function createDraftStore(db: Database, options: DraftStoreOptions = {}): DraftStore {
@@ -1571,6 +1579,10 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       db.query("DELETE FROM attachment_reservations WHERE instance_id <> ?").run(instanceId);
     },
 
+    correctPoolTotal() {
+      return db.transaction(() => correctPoolTotal(db, now())).immediate();
+    },
+
     sweepMark() {
       return db.transaction(() => markForDeletion(db, now())).immediate();
     },
@@ -1663,5 +1675,23 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       }>;
     },
   };
-  return store;
+  // A write that finds the pool's total missing has rolled back. The repair commits on its own before the write
+  // runs again, so a refusal then keeps it, and no later write adds the originals up (#6886).
+  const repairing = DRAFT_WRITE_METHODS.map((method) => {
+    const write = store[method] as (...args: unknown[]) => unknown;
+    return [
+      method,
+      (...args: unknown[]) => {
+        try {
+          return write.apply(store, args);
+        } catch (error) {
+          if (!(error instanceof PoolTotalMissing)) throw error;
+          const corrected = store.correctPoolTotal();
+          if (corrected) options.onPoolCorrected?.(corrected);
+          return write.apply(store, args);
+        }
+      },
+    ];
+  });
+  return { ...store, ...(Object.fromEntries(repairing) as Pick<DraftStore, DraftWrite>) };
 }

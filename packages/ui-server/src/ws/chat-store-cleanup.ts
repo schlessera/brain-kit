@@ -69,6 +69,7 @@ export const PROJECTION_TABLES = [
   "session_network_turns",
   "google_send_locks",
   "google_inverses",
+  "google_inverse_keys",
   "google_session_allowances",
   "google_calendar_handles",
   "google_read_grants",

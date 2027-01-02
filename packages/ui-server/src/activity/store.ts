@@ -74,6 +74,7 @@ import {
   type RunPrincipal,
   type VisiblePrincipals,
 } from "./audience.js";
+import { audiencePage, pageParams, type Bind } from "./audience-page.js";
 import { ACTIVITY_SQL } from "./sql.js";
 import {
   GOOGLE_SPAN_PRUNE_BATCH,
@@ -89,7 +90,7 @@ import {
   text,
   type RowShape,
 } from "@schlessera/brain-common/internal/sqlite-rows";
-import { leaveOut, readablePage, skippedRows } from "../db/skipped-rows.js";
+import { leaveOut, readablePage, skippedRows, type SkippedRow } from "../db/skipped-rows.js";
 
 const highWaterRow = rowShape("high-water mark", { hi: number });
 const spanColumns = {
@@ -205,6 +206,7 @@ const spanEventRow = rowShape<SpanEventDbRow>("span event", {
   payload: nullable(text),
 });
 const pruneCandidateRow = rowShape("rollup", { run_id: text, ended: number });
+const unrolledCandidateRow = rowShape("run without a rollup", { run_id: text, ended: number });
 
 export {
   rowToRunRollup,
@@ -455,6 +457,135 @@ export const LIFECYCLE_ROW_PRINCIPAL: RowPrincipal = {
   kind: "COALESCE((SELECT kind FROM principals WHERE id = k.principal_id), (SELECT principal_kind FROM activity_run_rollups WHERE run_id = l.turn_id AND principal_id = k.principal_id))",
 };
 
+/**
+ * `name` holds each distinct principal of `table`, one index seek apiece, and a
+ * last NULL. The first is the least at or above the empty string: any but NULL.
+ */
+const distinctPrincipals = (name: string, table: string) => `${name}(id) AS (
+    SELECT (SELECT principal_id FROM ${table} WHERE principal_id >= '' ORDER BY principal_id LIMIT 1)
+    UNION ALL
+    SELECT (SELECT principal_id FROM ${table} WHERE principal_id > ${name}.id ORDER BY principal_id LIMIT 1)
+    FROM ${name} WHERE ${name}.id IS NOT NULL)`;
+/**
+ * The pairs of principal and kind the list filters can meet (#6943), from the
+ * distinct principals and the distinct kinds rollups kept for each, one index
+ * seek apiece and never row by row: a live principal's kind is its own, a
+ * pruned one's any a rollup of it kept, or none. `seeds` are the principals
+ * whose kept kinds are looked up (NULL: nobody). It covers every pair
+ * `ROLLUP_ROW_PRINCIPAL` or `LIFECYCLE_ROW_PRINCIPAL` gives a row, a damaged
+ * one too, and may name one no row has. That admits nothing: a filter still
+ * judges each row by the row's own pair.
+ */
+const pairs = (principals: string, seeds: string, named: string) => `WITH RECURSIVE ${principals},
+    kept(id, kind, first) AS (
+      SELECT id, NULL, 1 FROM (${seeds})
+      UNION ALL
+      SELECT kept.id, (SELECT principal_kind FROM activity_run_rollups
+          WHERE principal_id IS kept.id AND principal_kind > COALESCE(kept.kind, '') ORDER BY principal_kind LIMIT 1), 0
+      FROM kept WHERE first = 1 OR kind IS NOT NULL)
+  SELECT DISTINCT n.id AS principal_id, COALESCE((SELECT kind FROM principals WHERE id = n.id), n.kind) AS kind
+  FROM (${named}) n WHERE n.id IS NOT NULL`;
+const ACCEPTED = distinctPrincipals("accepted", "activity_turn_clients");
+/** A rollup names its own principal, else its turn's, with whatever kind it kept. */
+const ROLLUP_PRINCIPALS = pairs(
+  `${distinctPrincipals("own", "activity_run_rollups")}, ${ACCEPTED}`,
+  // The last of `own` is the NULL that stands for nobody.
+  "SELECT id FROM own",
+  `SELECT id, kind FROM kept
+   UNION ALL SELECT accepted.id, kept.kind FROM kept CROSS JOIN accepted WHERE kept.id IS NULL`,
+);
+/** A turn without a rollup of its principal has no kept kind. */
+const LIFECYCLE_PRINCIPALS = pairs(
+  ACCEPTED,
+  "SELECT id FROM accepted WHERE id IS NOT NULL",
+  "SELECT id, kind FROM kept",
+);
+
+/** `visibleRows` with its values bound by number. */
+const visibleRowsBound = (row: RowPrincipal, visible: VisiblePrincipals, bind: Bind) => {
+  const { sql, params } = visibleRows(row, visible);
+  let next = 0;
+  return sql.replace(/\?/g, () => bind(params[next++]!));
+};
+
+/** What one page of finished runs holds; every filter applies before `limit`, which counts readable rows only. */
+export interface RollupPage {
+  visible: VisiblePrincipals;
+  limit: number;
+  /** Started before this time, exclusive. */
+  before?: number;
+  /** Started at or after this time. */
+  since?: number;
+  origin?: string;
+  outcome?: string;
+  job?: string;
+  session?: string;
+  /** Leaves out the runs of these ids. */
+  exclude?: readonly string[];
+  /** Leaves out compute runs. */
+  withoutCompute?: boolean;
+}
+
+/**
+ * The newest finished runs a reader may see, each judged by its own records
+ * (#5933), and sought by principal: the runs of others add no reads (#6944).
+ * Equal times are in the order recorded. A damaged row goes to `skipped` and
+ * takes no place.
+ */
+export function readRollupPage(
+  db: Database,
+  page: RollupPage,
+  skipped: SkippedRow,
+): RunRollupDbRow[] {
+  const { visible } = page;
+  const { bind, size, offset, params } = pageParams();
+  const read = (sql: string) => {
+    const statement = db.query(sql);
+    return readablePage(db, runRollupRow, page.limit, skipped, (n, from) =>
+      statement.all(...params(n, from)),
+    );
+  };
+  const session = page.session === undefined ? undefined : bind(page.session);
+  const job = page.job === undefined ? undefined : bind(page.job);
+  const keep = [
+    ...(page.origin === undefined ? [] : [`origin = ${bind(page.origin)}`]),
+    ...(page.withoutCompute ? ["origin != 'compute'"] : []),
+    ...(job ? [`job_name = ${job}`] : []),
+    ...(session ? [`session_id = ${session}`] : []),
+    ...(page.outcome === undefined ? [] : [`outcome = ${bind(page.outcome)}`]),
+    ...(page.exclude?.length ? [`run_id NOT IN (${page.exclude.map(bind).join(", ")})`] : []),
+  ];
+  if (visible.every) {
+    if (page.before !== undefined) keep.push(`started_at < ${bind(page.before)}`);
+    if (page.since !== undefined) keep.push(`started_at >= ${bind(page.since)}`);
+    const where = keep.length ? `WHERE ${keep.join(" AND ")}` : "";
+    return read(
+      `SELECT * FROM activity_run_rollups ${where} ORDER BY started_at DESC, rowid LIMIT ${size} OFFSET ${offset}`,
+    );
+  }
+  const scope = session ? `x.session_id = ${session}` : job ? `x.job_name = ${job}` : undefined;
+  return read(
+    `${audiencePage({
+      rows: "rollups",
+      visible,
+      bind,
+      size,
+      offset,
+      ...(scope ? { scope } : {}),
+      ...(keep.length
+        ? {
+            keep: `EXISTS (SELECT 1 FROM activity_run_rollups r WHERE r.run_id = x.run_id AND ${keep.map((filter) => `r.${filter}`).join(" AND ")})`,
+          }
+        : {}),
+      ...(page.before === undefined ? {} : { before: page.before }),
+      ...(page.since === undefined ? {} : { since: page.since }),
+    })}
+       SELECT activity_run_rollups.* FROM page JOIN activity_rollup_audience a ON a.position = page.position
+       JOIN activity_run_rollups ON activity_run_rollups.run_id = a.run_id
+       WHERE ${visibleRowsBound(ROLLUP_ROW_PRINCIPAL, visible, bind)} ORDER BY page.at DESC, page.tie`,
+  );
+}
+
 export interface ActivityStore {
   writeLifecycle(record: ActivityTurnLifecycle, principalId?: string): void;
   writeClientReceipt?(
@@ -513,9 +644,11 @@ export interface ActivityStore {
   runPrincipal?(runId: string): RunPrincipal;
   /**
    * Every principal the rollup or lifecycle rows name, with its kind: what
-   * an audience filter over those rows chooses from (#5933). A damaged one is
-   * left out and reported, so its rows match no reader. With `totalSince` only
-   * the rollups started since then are read, and a damaged one is refused.
+   * an audience filter over those rows chooses from (#5933). It may also hold
+   * a pair no row has, so it is no list of what is recorded (#6943). A damaged
+   * one is left out and reported, so its rows match no reader. With
+   * `totalSince` only the rollups started since then are read, and a damaged
+   * one is refused.
    */
   recordedPrincipals?(rows: "rollups" | "lifecycles", totalSince?: number): RunPrincipal[];
 
@@ -1031,7 +1164,9 @@ export function createActivityStore(
   }
 
   /** The client receipt, read in the lifecycle's own statement and capped in SQL; its one placeholder binds the cap. */
-  const CLIENT_RECEIPT = `CAST(substr(CAST(k.receipt AS BLOB), 1, ?) AS TEXT) AS receipt, length(CAST(k.receipt AS BLOB)) AS receiptBytes`;
+  const clientReceipt = (cap: string) =>
+    `CAST(substr(CAST(k.receipt AS BLOB), 1, ${cap}) AS TEXT) AS receipt, length(CAST(k.receipt AS BLOB)) AS receiptBytes`;
+  const CLIENT_RECEIPT = clientReceipt("?");
   const RECEIPT_CAP = MAX_CLIENT_TURN_RECEIPT_BYTES + 1;
   const withClient = (
     record: ActivityTurnLifecycle,
@@ -1068,28 +1203,35 @@ export function createActivityStore(
     visible?: VisiblePrincipals,
   ): ActivityTurnLifecycle[] => {
     const read = () => {
-      const where: string[] = [];
-      const params: Array<string | number> = [RECEIPT_CAP];
-      if (sessionId !== undefined) {
-        where.push("l.session_id = ?");
-        params.push(sessionId);
-      }
+      const { bind, size, offset, params } = pageParams();
+      const receipt = clientReceipt(bind(RECEIPT_CAP));
+      const session = sessionId === undefined ? undefined : bind(sessionId);
+      const client = "LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id";
       // A lifecycle is its turn's acceptance principal's (#5933), chosen
-      // before the limit so another account's turns never crowd it out.
-      if (visible) {
-        const rows = visibleRows(LIFECYCLE_ROW_PRINCIPAL, visible);
-        where.push(rows.sql);
-        params.push(...rows.params);
-      }
-      // Ties keep the order of the index that serves the list.
-      const tie = sessionId === undefined ? "l.turn_id" : "l.rowid";
-      const rows = readablePage(db, joinedRow, limit, skipped, (size, offset) =>
-        db
-          .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC, ${tie} LIMIT ? OFFSET ?`)
-          .all(...params, size, offset),
+      // before the limit so another account's turns never crowd it out, and
+      // sought by principal so they add no reads either (#6944). Each row is
+      // still judged by its own records. Ties keep the order of the index that
+      // serves the list.
+      const statement = db.query(
+        visible === undefined || visible.every
+          ? `SELECT l.record, ${receipt} FROM activity_turn_lifecycles l ${client}
+             ${session ? `WHERE l.session_id = ${session}` : ""}
+             ORDER BY l.accepted_at DESC, ${session ? "l.rowid" : "l.turn_id"} LIMIT ${size} OFFSET ${offset}`
+          : `${audiencePage({
+              rows: "lifecycles",
+              visible,
+              bind,
+              size,
+              offset,
+              ...(session ? { scope: `x.session_id = ${session}` } : {}),
+            })}
+             SELECT l.record, ${receipt} FROM page JOIN activity_lifecycle_audience a ON a.position = page.position
+             JOIN activity_turn_lifecycles l ON l.turn_id = a.turn_id ${client}
+             WHERE ${visibleRowsBound(LIFECYCLE_ROW_PRINCIPAL, visible, bind)} ORDER BY page.at DESC, page.tie`,
       );
-      return rows.map((row) => withClient(JSON.parse(row.record), row));
+      return readablePage(db, joinedRow, limit, skipped, (n, from) =>
+        statement.all(...params(n, from)),
+      ).map((row) => withClient(JSON.parse(row.record), row));
     };
     return readSnapshot(read);
   };
@@ -1221,23 +1363,17 @@ export function createActivityStore(
     },
     recordedPrincipals(rows, totalSince) {
       return readSnapshot(() => {
-        // The expressions the list filters read, so each row is judged
-        // by the kind its own record gives its principal.
+        // A total needs the principals of its own window, which it reads row by row anyway.
         const stored =
-          rows === "rollups"
+          rows === "rollups" && totalSince !== undefined
             ? db
                 .query(
                   `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
                    FROM activity_run_rollups
-                   WHERE (?1 IS NULL OR started_at >= ?1) AND ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`,
+                   WHERE started_at >= ? AND ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`,
                 )
-                .all(totalSince ?? null)
-            : db
-                .query(
-                  `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
-                   FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
-                )
-                .all();
+                .all(totalSince)
+            : db.query(rows === "rollups" ? ROLLUP_PRINCIPALS : LIFECYCLE_PRINCIPALS).all();
         const named =
           totalSince === undefined
             ? recordedPrincipalRow.readable(stored, skipped)
@@ -1744,10 +1880,23 @@ export function createActivityStore(
       const ceiling = now - options.hardCeilingMs;
       return inWrite(() => {
         // Candidates come from the rollups (they exist for every finished
-        // run — that terminal write is what made the run prunable), guarded
-        // against any run that still has an open span.
+        // turn and job), guarded against any run that still has an open span.
         const candidates = readablePage(db, pruneCandidateRow, batch, skipped, (size, offset) =>
           db.query(ACTIVITY_SQL.pruneCandidates).all(floor, retentionCutoff, ceiling, size, offset),
+        );
+        // A run without a rollup has no other owner (#5924); it takes what is left of the batch.
+        const latestStart = Math.max(Math.min(floor, retentionCutoff), ceiling);
+        candidates.push(
+          ...readablePage(
+            db,
+            unrolledCandidateRow,
+            batch - candidates.length,
+            skipped,
+            (size, offset) =>
+              db
+                .query(ACTIVITY_SQL.pruneUnrolledCandidates)
+                .all(latestStart, floor, retentionCutoff, ceiling, size, offset),
+          ),
         );
         let spansDeleted = 0;
         for (const { run_id, ended } of candidates) {

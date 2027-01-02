@@ -398,8 +398,13 @@ export function createScheduleService(
       throw new ScheduleError("unauthorized", "This credential is no longer usable.", 401);
     return current;
   }
+  /** The one creator whose tasks this principal sees, or null when it sees every task. */
+  function visibleCreator(principal: Principal): string | null {
+    return isHumanOwner(principal) ? null : principal.id;
+  }
   function canSee(principal: Principal, creatorId: string): boolean {
-    return isHumanOwner(principal) || principal.id === creatorId;
+    const only = visibleCreator(principal);
+    return only === null || only === creatorId;
   }
 
   async function currentPolicy(): Promise<ExecutionPolicy> {
@@ -1004,28 +1009,37 @@ export function createScheduleService(
       cutoff = payload.cutoff as number;
       after = payload.after as [number, string];
     }
+    // Only the conditions in use, so that SQLite can seek by them: an ID by its
+    // primary key, a page in the index that starts with its creator and state.
+    // Visibility is one of them, and the one row past the page says whether
+    // more follow, so no row of another creator, state or page is read (#6971).
+    const conditions = ["created_at <= ?"];
+    const values: (string | number)[] = [cutoff];
+    const only = (condition: string, ...bound: (string | number)[]) => {
+      conditions.push(condition);
+      values.push(...bound);
+    };
+    const creator = visibleCreator(actor);
+    if (creator !== null) only("creator_principal_id = ?", creator);
+    if (filters.state !== null) only("state = ?", filters.state);
+    if (filters.id !== null) only("id = ?", filters.id);
+    if (after) only("(created_at, id) > (?, ?)", ...after);
+    // A page names its index. Between two that fit, SQLite rates the one
+    // without the state as cheap once there is a cursor, then reads every task
+    // of the creator's other states on the way to the page.
+    const filtered = `${creator === null ? "" : "_creator"}${filters.state === null ? "" : "_state"}`;
+    const index = filters.id === null ? `INDEXED BY schedule_tasks${filtered}_listing` : "";
     const rows = db
-      .query(`SELECT * FROM schedule_tasks WHERE created_at <= ?
-      AND (? IS NULL OR state = ?) AND (? IS NULL OR id = ?)
-      AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
-      ORDER BY created_at, id`)
-      .all(
-        cutoff,
-        filters.state,
-        filters.state,
-        filters.id,
-        filters.id,
-        after?.[0] ?? null,
-        after?.[0] ?? null,
-        after?.[0] ?? null,
-        after?.[1] ?? null,
-      ) as TaskRow[];
-    const visible = rows.filter((row) => canSee(actor, row.creator_principal_id));
+      .query(
+        `SELECT * FROM schedule_tasks ${index} WHERE ${conditions.join(" AND ")}
+         ORDER BY created_at, id LIMIT ?`,
+      )
+      .all(...values, limit + 1) as TaskRow[];
     const views: ScheduleTask[] = [];
-    for (const row of visible.slice(0, limit + 1)) views.push(await taskView(row));
+    for (const row of rows) views.push(await taskView(row));
     const { items, more } = page(views, limit, ENVELOPE_RESERVE);
     const last = items.at(-1);
-    const lastRow = last ? visible.find((row) => row.id === last.id)! : null;
+    const lastRow = last ? rows.find((row) => row.id === last.id)! : null;
     const nextCursor =
       more && lastRow
         ? signCursor({
