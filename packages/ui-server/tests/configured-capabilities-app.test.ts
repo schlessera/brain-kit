@@ -1,8 +1,8 @@
 /**
  * #6503: `createApp` reads what the deployment configured from the server's
  * own settings and hands it to the WebSocket host, which names it on every
- * interactive turn. Without that wiring every new chat would list all four
- * per-deployment capabilities again.
+ * interactive turn. Without that wiring every new chat would list the four
+ * original per-deployment capabilities again.
  */
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -27,7 +27,11 @@ afterEach(async () => {
     else process.env[key] = saved[key];
 });
 
-async function app(env: Partial<Record<(typeof KEYS)[number], string>>, computeKeys?: string) {
+async function app(
+  env: Partial<Record<(typeof KEYS)[number], string>>,
+  computeKeys?: string,
+  inferenceOrigins?: string[],
+) {
   const root = mkdtempSync(join(tmpdir(), "odysseus-capabilities-app-"));
   roots.push(root);
   const brain = join(root, "brain");
@@ -44,6 +48,7 @@ async function app(env: Partial<Record<(typeof KEYS)[number], string>>, computeK
       ...(computeKeys
         ? { compute: resolveComputeConfig({ BRAIN_UI_COMPUTE_KEYS: computeKeys }, db) }
         : {}),
+      ...(inferenceOrigins ? { schedules: { inferenceOrigins } } : {}),
     },
     registry: createStaticBackendRegistry([backend], backend.id),
   });
@@ -60,10 +65,12 @@ test("the server's own settings decide which capabilities it names", async () =>
   const created = await app(
     { APIFY_TOKEN: "odysseus-apify", BRAIN_UI_GITHUB_TOOLS_TOKEN: "odysseus-github" },
     "boat",
+    ["https://inference.example"],
   );
   expect(created.wsHost.configuredCapabilities, "APP_CONFIGURED_FROM_SETTINGS").toEqual([
     "compute",
     "apify",
     "github",
+    "schedules",
   ]);
 });
