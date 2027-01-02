@@ -1976,22 +1976,31 @@ function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Ap
   const saved = history.slice(first, end + 1);
   if (mine.some(failedHere)) return { own: drawn };
 
-  // They meet if one reply holds all that was drawn and all that is saved. A replay
-  // that never ended can have set them apart already.
+  // They meet if one reply holds all that was drawn and all that is saved, and not just
+  // one after the other: the texts share words, or a drawn step that is saved goes on into
+  // the rest. A replay that never ended can have set them apart already.
   const asked = history.slice(0, first).slice(-1);
   const next = [...asked, ...saved];
   const before = placeShells({ messages: [...asked, ...mine], isStreaming: false }, next);
   const joined = keepDrawnMessages(next, before, false).messages.slice(asked.length);
-  const words = (m: ChatMessage) => bare([m]).replace(/…\[\d+charselided\]/g, "");
-  const text = bare(joined);
+  const words = (...of: ChatMessage[]) => bare(of).replace(/…\[\d+charselided\]/g, "");
+  const text = words(...joined);
+  const held = words(...saved);
+  const spoken = mine.filter((m) => words(m));
+  const rest = spoken.filter((m) => !held.includes(words(m)));
+  const meets =
+    !held ||
+    !rest.length ||
+    text.length < held.length + words(...rest).length ||
+    (rest.length < spoken.length && text.includes(words(...spoken)));
   if (
     !rows[to]!.readAgain!.apart &&
+    meets &&
     mine.every((m) => text.includes(words(m))) &&
     saved.every((m) => isClipped(m) || text.includes(words(m)))
   )
     return { own: drawn };
 
-  const held = bare(saved);
   const calls = new Set(saved.flatMap((m) => m.toolCalls.map((t) => t.id)));
   const ended = {
     isStreaming: false,
