@@ -716,7 +716,7 @@ describe("the secret capture card's roster", () => {
 // #6503: a new interactive session carries a per-deployment capability's tools,
 // auto-allow and brief only when the deployment configured it at creation, and
 // keeps that choice on resume whatever the configuration later says. A session
-// retained before the choice existed keeps every capability. A tool outside the
+// retained before the choice existed keeps the original four. A tool outside the
 // session's set is refused on every permission path.
 describe("the per-deployment capabilities' roster", () => {
   const CAPABILITY_TOOLS = {
@@ -724,15 +724,19 @@ describe("the per-deployment capabilities' roster", () => {
     apify: Object.values(APIFY_TOOL_NAMES),
     github: [...GITHUB_TOOL_NAME_LIST],
     google: GOOGLE_NAMES,
+    schedules: Object.values(toolContracts.SCHEDULE_TOOL_NAMES),
   } as const;
   type Capability = keyof typeof CAPABILITY_TOOLS;
   const ALL = Object.keys(CAPABILITY_TOOLS) as Capability[];
+  // What a session holds when nothing names its set: the four that existed first, never a later one (#916).
+  const UNNAMED = [...sdkServer.UNNAMED_DEPLOYMENT_CAPABILITIES] as Capability[];
   // The brief line that names each capability's tools; Apify has no brief.
   const BRIEF: Record<Capability, string | undefined> = {
     compute: "mcp__brain-ui__brain_compute_run",
     apify: undefined,
     github: "mcp__brain-ui__brain_github_issue_read",
     google: "mcp__brain-ui__brain_google_gmail_search",
+    schedules: "mcp__brain-ui__schedule_task",
   };
   async function listed(turn: ReturnType<typeof createClaudeSdkTurn>): Promise<string[]> {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
@@ -763,7 +767,13 @@ describe("the per-deployment capabilities' roster", () => {
         ...(options.configured ? { configuredCapabilities: options.configured } : {}),
         turnBudgetMs: 180_000,
         // Every handler is live: only the session's set decides membership.
-        bridge: { compute: unused, apify: unused, github: unused, google: unused },
+        bridge: {
+          compute: unused,
+          apify: unused,
+          github: unused,
+          google: unused,
+          schedules: unused,
+        },
         client: undefined,
       } as never,
       profile: { requiredEnvKeys: [], buildEnv: () => ({}) } as never,
@@ -807,7 +817,7 @@ describe("the per-deployment capabilities' roster", () => {
     ["none configured", [], []],
     ...ALL.map((c): [string, Capability[], Capability[]] => [`only ${c}`, [c], [c]]),
     ["every one configured", [...ALL], [...ALL]],
-    ["a host that names none (a direct consumer)", undefined, [...ALL]],
+    ["a host that names none (a direct consumer)", undefined, UNNAMED],
   ];
   for (const [label, configured, expected] of cases)
     test(`a new session with ${label}`, async () => {
@@ -849,16 +859,16 @@ describe("the per-deployment capabilities' roster", () => {
     }
   });
 
-  test("a session retained before the choice keeps every capability on resume", async () => {
+  test("a session retained before the choice keeps the original four on resume", async () => {
     const brain = mkdtempSync(join(tmpdir(), "capability-legacy-"));
     const sessionId = crypto.randomUUID();
     // The format before #6503: an append and its pins, no capability set.
     claudePromptContext(brain, sessionId).retainAppend("Odysseus keeps the old brief.", {}, true);
-    const turn = capabilityTurn(brain, { sessionId, configured: [] });
+    const turn = capabilityTurn(brain, { sessionId, configured: ["schedules"] });
     try {
       const { registered, autoAllowed } = await carried(turn);
-      expect(registered, "CAPABILITY_LEGACY_SESSION_KEEPS_EVERY_ONE").toEqual([...ALL]);
-      expect(autoAllowed).toEqual([...ALL]);
+      expect(registered, "CAPABILITY_LEGACY_SESSION_KEEPS_THE_FOUR").toEqual(UNNAMED);
+      expect(autoAllowed).toEqual(UNNAMED);
       expect(JSON.stringify(turn.options.systemPrompt)).toContain("Odysseus keeps the old brief.");
     } finally {
       await turn.finishWorker();

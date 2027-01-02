@@ -9,6 +9,7 @@ import {
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
   REQUEST_SECRET_TOOL_NAME,
+  SCHEDULE_TOOL_NAMES,
   visibleToolName,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
@@ -75,6 +76,7 @@ import { QUERY_ACTIVITY_TOOL_NAME } from "./activity-tool.js";
 import {
   DEPLOYMENT_CAPABILITIES,
   type DeploymentCapability,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   HOSTED_APPLICATION_TOOL_NAMES,
@@ -593,6 +595,16 @@ export function computeToolRoster(
     // runtime gate, which refuses them before the host is reached.
     if (req.bridge.requestSecret && !req.noGrantSurface && req.posture !== "voice")
       allowed.push(visibleToolName(REQUEST_SECRET_TOOL_NAME, BRIDGE_MCP_PREFIX));
+    // The schedule tools (#916): listing reads the host's own store. Creating
+    // and cancelling wait for the host's per-use card, so a runtime card would
+    // ask twice and offer a rememberable grant. Voice and no-grant turns keep
+    // the runtime gate, which refuses them before the host is reached.
+    if (req.bridge.schedules && !req.noGrantSurface && req.posture !== "voice")
+      allowed.push(
+        ...Object.values(SCHEDULE_TOOL_NAMES).map((name) =>
+          visibleToolName(name, BRIDGE_MCP_PREFIX),
+        ),
+      );
     // No side effect and no host handler: the block is part of the answer, and
     // an approval card for drawing a table would be the surface asking
     // permission to answer.
@@ -810,7 +822,7 @@ export function assemblePromptContext(
     ? undefined
     : req.sessionId === undefined
       ? DEPLOYMENT_CAPABILITIES.filter((capability) =>
-          (req.configuredCapabilities ?? DEPLOYMENT_CAPABILITIES).includes(capability),
+          (req.configuredCapabilities ?? UNNAMED_DEPLOYMENT_CAPABILITIES).includes(capability),
         )
       : context.capabilities();
   let append: string;
@@ -839,6 +851,7 @@ export function assemblePromptContext(
             google: capabilities!.includes("google"),
             calendarTools,
             secretTool: secretTools,
+            schedules: capabilities!.includes("schedules"),
           },
           undefined,
         ),
@@ -921,6 +934,16 @@ export function assemblePromptContext(
               apify: available("brain_apify_discover"),
               attachments: available("read_attachment"),
               github: available("brain_github_issue_read"),
+              // Named only in a session opened with them, so another's fact keeps its bytes.
+              ...(capabilities?.includes("schedules")
+                ? {
+                    schedules: {
+                      create: available(SCHEDULE_TOOL_NAMES.create),
+                      list: available(SCHEDULE_TOOL_NAMES.list),
+                      cancel: available(SCHEDULE_TOOL_NAMES.cancel),
+                    },
+                  }
+                : {}),
               turnTemp: Boolean(turnTempTool),
             }),
             ...(req.turnBudgetMs && req.turnBudgetMs > 0
@@ -1511,6 +1534,7 @@ function turnMcpServer(
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
     // Every new interactive session, whether or not the host holds a secret (#5703).
     ...(!req.autonomous && secretTools ? { secret: req.bridge } : {}),
+    ...(!req.autonomous ? { schedules: req.bridge } : {}),
     ...(turnTempTool
       ? {
           turnTemp: createTurnTempTool(turnTemp, (event) => {
@@ -1620,6 +1644,7 @@ function buildAppend(
     google: boolean;
     calendarTools?: CalendarRoster;
     secretTool?: boolean;
+    schedules?: boolean;
   },
   turnBudgetMs: number | undefined,
 ): string {
@@ -1665,6 +1690,10 @@ function buildAppend(
       // The secret capture card (#5703), in every new interactive roster.
       ...(tools.secretTool
         ? { secretTool: visibleToolName(REQUEST_SECRET_TOOL_NAME, BRIDGE_MCP_PREFIX) }
+        : {}),
+      // The schedule tools (#916), in a session opened with them.
+      ...(tools.schedules
+        ? { scheduleTools: (name: string) => visibleToolName(name, BRIDGE_MCP_PREFIX) }
         : {}),
       tools: {
         policyChange: tools.policyChange ? `${BRIDGE_MCP_PREFIX}propose_policy_change` : undefined,

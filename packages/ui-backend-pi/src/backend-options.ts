@@ -194,6 +194,8 @@ export interface SessionCaps {
    * never does. Never in an autonomous turn.
    */
   secretTools?: boolean;
+  /** The schedule tools (#916); interactive sessions opened with them, never an autonomous turn. */
+  schedules?: boolean;
 }
 
 /** What one session's system prompt and toolset are conditioned on. */
@@ -227,7 +229,7 @@ export interface SessionEnv {
    * Host-only deployment fact (#6511): the per-deployment capabilities the
    * host has configured now. Read only when a session is created, which keeps
    * the choice beside its first append; never serialized into a worker.
-   * Omitted, every capability counts as configured.
+   * Omitted, the four in `UNNAMED_DEPLOYMENT_CAPABILITIES` count as configured.
    */
   configuredCapabilities?: readonly DeploymentCapability[];
   /** Deployment-owned advertised roster; never live handler authority. */
@@ -268,12 +270,13 @@ export function capsOf(bridge: BackendBridge): SessionCaps {
     web: Boolean(bridge.webAccess),
     github: Boolean(bridge.github),
     google: Boolean(bridge.google),
+    schedules: Boolean(bridge.schedules),
   };
 }
 
 /**
  * Deployment-owned tools exist even when this turn has no matching handler.
- * Compute, Apify, GitHub and Google are then narrowed to the session's
+ * Compute, Apify, GitHub, Google and the schedule tools are then narrowed to the session's
  * retained per-deployment capabilities (#6511, `openPiWorkerSession`).
  */
 export const INTERACTIVE_SESSION_CAPS: Readonly<SessionCaps> = Object.freeze({
@@ -295,4 +298,5 @@ export const INTERACTIVE_SESSION_CAPS: Readonly<SessionCaps> = Object.freeze({
   web: true,
   github: true,
   google: true,
+  schedules: true,
 });

@@ -14,6 +14,7 @@ import { PassThrough, Writable } from "node:stream";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import {
   DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
   createKeyedLock,
   sessionPromptContext,
   type DeploymentCapability,
@@ -38,18 +39,21 @@ const TOOL_OF: Record<DeploymentCapability, string> = {
   apify: "brain_apify_discover",
   github: "brain_github_issue_read",
   google: "brain_google_gmail_search",
+  schedules: "schedule_task",
 };
-const PREFIX_OF: Record<DeploymentCapability, string> = {
-  compute: "brain_compute_",
-  apify: "brain_apify_",
-  github: "brain_github_",
-  google: "brain_google_",
+const NAMES_OF: Record<DeploymentCapability, RegExp> = {
+  compute: /^brain_compute_/,
+  apify: /^brain_apify_/,
+  github: /^brain_github_/,
+  google: /^brain_google_/,
+  schedules: /^(schedule_task|list_scheduled_tasks|cancel_scheduled_task)$/,
 };
 /** What each capability's brief says; Apify has none. */
 const BRIEF_OF: Partial<Record<DeploymentCapability, string>> = {
   compute: "`brain_compute_run`",
   github: "GitHub goes through the host tools.",
   google: "Gmail goes through the host tools.",
+  schedules: "`schedule_task`",
 };
 
 let root: string, brain: string, sessionDir: string;
@@ -217,13 +221,19 @@ for (const configured of SETS)
     for (const capability of DEPLOYMENT_CAPABILITIES) {
       const kept = configured.includes(capability);
       expect(
-        tools.some((tool) => tool.startsWith(PREFIX_OF[capability])),
+        tools.some((tool) => NAMES_OF[capability].test(tool)),
         `CAPABILITY_REGISTERED ${capability}`,
       ).toBe(kept);
       const line = BRIEF_OF[capability];
       if (line) expect(text.includes(line), `CAPABILITY_BRIEFED ${capability}`).toBe(kept);
       // The first message's capabilities fact names only what the session carries.
-      expect(prompts.at(-1)!, `CAPABILITY_FACT ${capability}`).toContain(`"${capability}":${kept}`);
+      // A session opened without the schedule tools says nothing of them, so an earlier one's fact keeps its bytes (#916).
+      if (capability === "schedules" && !kept)
+        expect(prompts.at(-1)!, "CAPABILITY_FACT schedules").not.toContain('"schedules"');
+      else
+        expect(prompts.at(-1)!, `CAPABILITY_FACT ${capability}`).toContain(
+          `"${capability}":${kept}`,
+        );
     }
     expect(
       sessionPromptContext(sessionDir, brain, sessionId).capabilities(),
@@ -231,15 +241,16 @@ for (const configured of SETS)
     ).toEqual(configured);
   });
 
-test("a Pi session with no configuration named carries all four, as before", async () => {
+test("a Pi session with no configuration named carries the original four, as before", async () => {
   await turn(undefined);
   const tools = registered(inits.at(-1)!.env.caps);
-  for (const capability of DEPLOYMENT_CAPABILITIES)
+  for (const capability of UNNAMED_DEPLOYMENT_CAPABILITIES)
     expect(tools, `UNNAMED_CONFIGURATION_KEEPS ${capability}`).toContain(TOOL_OF[capability]);
+  expect(tools, "UNNAMED_CONFIGURATION_GAINS_NO_SCHEDULES").not.toContain(TOOL_OF.schedules);
 });
 
 test("a resumed Pi session keeps the capabilities it opened with, whatever is configured now", async () => {
-  const sessionId = await turn(["github"]);
+  const sessionId = await turn(["github", "schedules"]);
   const opened = registered(inits.at(-1)!.env.caps);
   for (const configured of [DEPLOYMENT_CAPABILITIES, [], ["compute", "google"] as const]) {
     expect(await turn(configured, sessionId), "SAME_SESSION").toBe(sessionId);
@@ -251,11 +262,12 @@ test("a resumed Pi session keeps the capabilities it opened with, whatever is co
       );
   }
   expect(opened).toContain(TOOL_OF.github);
+  expect(opened).toContain(TOOL_OF.schedules);
   for (const capability of ["compute", "apify", "google"] as const)
     expect(opened, `RESUMED_NOT_GAINED ${capability}`).not.toContain(TOOL_OF[capability]);
 });
 
-test("a Pi session retained before the capability set keeps all four on resume", async () => {
+test("a Pi session retained before the capability set keeps the original four on resume", async () => {
   const sessionId = "22222222-2222-4222-8222-222222222222";
   const timestamp = "2026-07-12T00:00:00.000Z";
   savePiSession(sessionDir, sessionId, [
@@ -269,10 +281,11 @@ test("a Pi session retained before the capability set keeps all four on resume",
     },
   ]);
   sessionPromptContext(sessionDir, brain, sessionId).retainAppend("Odysseus kept an older brief.");
-  await turn([], sessionId);
+  await turn(["schedules"], sessionId);
   const tools = registered(inits.at(-1)!.env.caps);
-  for (const capability of DEPLOYMENT_CAPABILITIES)
+  for (const capability of UNNAMED_DEPLOYMENT_CAPABILITIES)
     expect(tools, `LEGACY_KEEPS ${capability}`).toContain(TOOL_OF[capability]);
+  expect(tools, "LEGACY_GAINS_NO_SCHEDULES").not.toContain(TOOL_OF.schedules);
 });
 
 for (const capability of DEPLOYMENT_CAPABILITIES)

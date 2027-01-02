@@ -1171,6 +1171,7 @@ describe("bridge-capability tool registration", () => {
           google: true,
           calendarTools: true,
           secretTools: true,
+          schedules: true,
         } satisfies Required<NonNullable<BrainToolDeps["capabilities"]>>,
       });
       expect(tools.length).toBeGreaterThan(0);
@@ -1187,6 +1188,11 @@ describe("bridge-capability tool registration", () => {
         { source: TOOL_RISK.reference_source, worktree: TOOL_RISK.reference_worktree },
         "TOOL_RISK_REFERENCE",
       ).toEqual({ source: "read", worktree: "mutate" });
+      // Listing reads the host's schedule store; creating and cancelling change it (#916).
+      expect(
+        [TOOL_RISK.schedule_task, TOOL_RISK.list_scheduled_tasks, TOOL_RISK.cancel_scheduled_task],
+        "TOOL_RISK_SCHEDULE",
+      ).toEqual(["mutate", "read", "mutate"]);
       expect(TOOL_RISK.read_file).toBe("read");
       expect(TOOL_RISK.write_file).toBe("mutate");
       expect(DEFAULT_PI_ALLOWED_TOOLS.length).toBeGreaterThan(0);

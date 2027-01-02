@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createTestUiDb as createUiDb } from "./seed-ui-db.js";
+import type { SqliteWriter } from "../../src/db/write-worker.js";
 import { createPrincipal, type Principal } from "../../src/db/principals.js";
 import {
   createScheduleService,
@@ -38,8 +39,15 @@ export interface ScheduleFixture {
   clock: { now: number };
   owner: Principal;
   agent: Principal;
-  service(overrides?: Partial<ScheduleServiceOptions>): ReturnType<typeof createScheduleService>;
-  close(): void;
+  /** A service this fixture owns, on its own database unless `on` names another. */
+  service(
+    overrides?: Partial<ScheduleServiceOptions>,
+    on?: { db?: Database; writer?: SqliteWriter },
+  ): ReturnType<typeof createScheduleService>;
+  /** Waits for every service made so far; for a test that closes their database or writer itself. */
+  closeServices(): Promise<void>;
+  /** Waits for every service this fixture made, then closes the database and removes the root. */
+  close(): Promise<void>;
 }
 
 export function scheduleFixture(start = Date.parse("2026-07-12T06:00:00Z")): ScheduleFixture {
@@ -60,6 +68,10 @@ export function scheduleFixture(start = Date.parse("2026-07-12T06:00:00Z")): Sch
     createdBy: owner.id,
     ttlSeconds: 3600 * 24 * 365,
   });
+  const services: ReturnType<typeof createScheduleService>[] = [];
+  const closeServices = async () => {
+    await Promise.all(services.map((service) => service.close()));
+  };
   return {
     db,
     dbPath,
@@ -67,15 +79,24 @@ export function scheduleFixture(start = Date.parse("2026-07-12T06:00:00Z")): Sch
     clock,
     owner,
     agent,
-    service: (overrides = {}) =>
-      createScheduleService(db, {
-        brainRoot: root,
-        now: () => clock.now,
-        executionPolicy: () => POLICY,
-        gitIgnored: () => false,
-        ...overrides,
-      }),
-    close: () => {
+    closeServices,
+    service: (overrides = {}, on = {}) => {
+      const service = createScheduleService(
+        on.db ?? db,
+        {
+          brainRoot: root,
+          now: () => clock.now,
+          executionPolicy: () => POLICY,
+          gitIgnored: () => false,
+          ...overrides,
+        },
+        on.writer,
+      );
+      services.push(service);
+      return service;
+    },
+    close: async () => {
+      await closeServices();
       db.close();
       rmSync(dir, { recursive: true, force: true });
     },

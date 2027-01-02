@@ -36,10 +36,12 @@ describe("bridge tool availability (#2490)", () => {
       ...Object.values(APIFY_TOOL_NAMES).sort(),
       "brain_github_issue_comment",
       "brain_github_issue_create",
+      "cancel_scheduled_task",
       "complete_share",
       "inbox_add",
       "propose_policy_change",
       "resolve_action",
+      "schedule_task",
     ]);
   });
 

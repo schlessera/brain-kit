@@ -10,6 +10,7 @@
 import { APIFY_TOOL_NAMES } from "../tool-contracts/apify.js";
 import { GITHUB_TOOL_NAMES, GITHUB_TOOL_NAME_LIST } from "../tool-contracts/github-names.js";
 import { GOOGLE_TOOL_NAMES } from "../tool-contracts/google.js";
+import { SCHEDULE_TOOL_NAMES } from "../tool-contracts/schedule.js";
 import type { AutonomousTurnOptions, BackendBridge } from "./backend.js";
 import { DEPLOYMENT_CAPABILITIES, type DeploymentCapability } from "./deployment-capabilities.js";
 
@@ -34,6 +35,9 @@ export const INTERACTIVE_BRIDGE_TOOLS: ReadonlySet<string> = new Set([
   ...Object.values(APIFY_TOOL_NAMES),
   GITHUB_TOOL_NAMES.create,
   GITHUB_TOOL_NAMES.comment,
+  // Schedule creation and cancellation (#916) each wait for a host card.
+  SCHEDULE_TOOL_NAMES.create,
+  SCHEDULE_TOOL_NAMES.cancel,
 ]);
 
 /** The bridge method each shared bridge tool runs through. */
@@ -68,6 +72,7 @@ export const BRIDGE_TOOL_HANDLERS: Readonly<Record<string, keyof BackendBridge>>
   ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
   // Gmail (#4207): the host decides posture per call (ruling 6), so it is in neither set above.
   ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
+  ...Object.fromEntries(Object.values(SCHEDULE_TOOL_NAMES).map((name) => [name, "schedules"])),
 });
 
 /** What the check reads of the current turn. */

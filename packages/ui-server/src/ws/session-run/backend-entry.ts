@@ -153,6 +153,7 @@ export async function openTurnBridge(
     promptText: text,
     backendId: backend.id,
     bridgeToolPrefix: backend.bridgeToolPrefix,
+    clientTimeZone: current.client?.timeZone,
     recorder,
     // Only a new conversation waits for its name; a resumed one has it.
     onSessionNamed: resumeId

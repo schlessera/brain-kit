@@ -35,6 +35,7 @@ export type {
 } from "./backend.js";
 export {
   DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
   BackendBusyError,
   BackendRequestError,
   FastOutputUnavailableError,
@@ -162,6 +163,7 @@ export {
   handleComputeTool,
   handleRequestImageMarkup,
   handleRequestSecret,
+  handleScheduleTool,
   handleShowBlock,
   handleTurnTemp,
   handleWebTool,

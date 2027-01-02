@@ -343,6 +343,7 @@ describe("config/env configured deployment capabilities", () => {
       apifyToken: apifyTokenSource(env)(),
       githubToolsToken: githubToolsTokenSource(env)(),
       googleHome: googleHostEnv("/data/db/odysseus.db", env).home,
+      scheduleInferenceOrigins: resolveServerConfig(env).schedules!.inferenceOrigins,
     });
   test("none configured, and blank values are unset", () => {
     expect(configured({}), "CONFIGURED_NONE").toEqual([]);
@@ -358,18 +359,19 @@ describe("config/env configured deployment capabilities", () => {
       "CONFIGURED_BLANK_IS_UNSET",
     ).toEqual([]);
   });
-  test("each capability alone, then all four in roster order", () => {
+  test("each capability alone, then all five in roster order", () => {
     const settings = {
       compute: { BRAIN_UI_COMPUTE_KEYS: "boat" },
       apify: { APIFY_TOKEN: "odysseus-apify" },
       github: { BRAIN_UI_GITHUB_TOOLS_TOKEN: "odysseus-github" },
       google: { BRAIN_UI_GOOGLE_HOME: "/srv/ithaca/google" },
+      schedules: { BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS: "https://inference.example" },
     };
     for (const [capability, env] of Object.entries(settings))
       expect(configured(env) as string[], `CONFIGURED_ONLY ${capability}`).toEqual([capability]);
     expect(
       configured(Object.assign({}, ...Object.values(settings).reverse())),
       "CONFIGURED_ALL",
-    ).toEqual(["compute", "apify", "github", "google"]);
+    ).toEqual(["compute", "apify", "github", "google", "schedules"]);
   });
 });

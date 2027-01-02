@@ -171,11 +171,11 @@ test("Pi keeps the original six Google tools on older chats and all nine on new 
       expect(text, `GMAIL_TOOLS_NOTE_NAMES ${name}`).toContain("`brain_google_gmail_search`");
     }
 });
-// #6511: the session opened while the deployment configured GitHub alone. All
-// four capabilities configured before turn 1 and none before turn 2 change
+// #6511: the session opened while the deployment configured GitHub and schedules
+// (#916). All five capabilities configured before turn 1 and none before turn 2 change
 // nothing it sends: its tools, its system and every earlier message stay
-// byte-identical, and it carries GitHub's tools and brief and no other
-// capability's.
+// byte-identical, and it carries those two's tools and briefs and no
+// other capability's.
 const CONFIGURED = "configured";
 const BRIDGE_CAPABILITY_PREFIXES = [
   "brain_compute_",
@@ -196,17 +196,22 @@ test("a Pi session keeps the capabilities it opened with when the configuration 
     const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
     const bridge = (prefix: string) => names.filter((name) => name.startsWith(prefix));
     expect(bridge("brain_github_"), "CAPABILITIES_KEPT_GITHUB").toHaveLength(4);
+    expect(
+      names.filter((name) => name.includes("schedule")),
+      "CAPABILITIES_KEPT_SCHEDULES",
+    ).toEqual(["schedule_task", "list_scheduled_tasks", "cancel_scheduled_task"]);
     for (const prefix of ["brain_compute_", "brain_apify_", "brain_google_"])
       expect(bridge(prefix), `CAPABILITIES_NOT_CONFIGURED ${prefix}`).toEqual([]);
     const text = JSON.stringify(system(exchange));
     expect(text, "CAPABILITIES_GITHUB_BRIEF").toContain("GitHub goes through the host tools.");
+    expect(text, "CAPABILITIES_SCHEDULE_BRIEF").toContain("`schedule_task`");
     expect(text, "CAPABILITIES_NO_GMAIL_BRIEF").not.toContain("Gmail goes through the host tools.");
     expect(text, "CAPABILITIES_NO_COMPUTE_BRIEF").not.toContain("brain_compute_run");
   }
 });
 // A session retained before the per-deployment capabilities existed keeps all
 // four on resume (#6511), whatever this host has configured.
-test("a Pi session retained before the capability set keeps all four", () => {
+test("a Pi session retained before the capability set keeps the original four", () => {
   for (const name of ["retained", "retained_read"])
     for (const exchange of main(captures[name]!)) {
       const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
@@ -215,6 +220,10 @@ test("a Pi session retained before the capability set keeps all four", () => {
           names.some((tool) => tool.startsWith(prefix)),
           `CAPABILITIES_LEGACY_KEEPS ${name} ${prefix}`,
         ).toBe(true);
+      expect(
+        names.filter((tool) => tool.includes("schedule")),
+        `CAPABILITIES_LEGACY_NO_SCHEDULES ${name}`,
+      ).toEqual([]);
     }
 });
 // A session retained before the Gmail tools existed keeps its append byte for
