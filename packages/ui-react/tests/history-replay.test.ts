@@ -554,7 +554,7 @@ async function replaying() {
   const reply = (resume: ClientSessionResume, rows: SessionHistoryMessage[]) =>
     replyTo(resume, rows).map((raw) => JSON.parse(raw) as ServerSessionHistory);
   for (const frame of reply(ask(), LOG)) replay.receive(frame);
-  await hashed();
+  await digests.settled();
   return { root, socket, replay, full, ask, reply };
 }
 
@@ -574,7 +574,7 @@ test("a partial reply that ends after its chat was deleted asks the host for not
   expect(frames).toMatchObject([{ incremental: true }]);
   root.stores.deletions.retire({ sessionId: "s1", historyOwnerIds: [] });
   for (const frame of frames) replay.receive(frame);
-  await hashed();
+  await digests.settled();
   expect(full).toEqual([]);
   replay.dispose();
 });
