@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { mkdir, rm, copyFile, readdir } from "node:fs/promises";
+import { mkdir, rm, copyFile, readdir, rename } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { demoDocuments } from "../src/demo/corpus.ts";
 import { stagedPaths } from "../src/demo/odyssey.ts";
@@ -15,7 +15,8 @@ if (snapshot) {
   process.env.WEBSITE_SOURCE_SHA = snapshot.sourceSha;
   if (snapshot.editorialRoot) process.env.WEBSITE_CONTENT_ROOT = snapshot.editorialRoot;
 }
-const refreshShares = process.argv.includes("--refresh-shares");
+const release = process.argv.includes("--release-snapshot");
+const refreshShares = release || process.argv.includes("--refresh-shares");
 const demoVersion = await exportRecipeHash();
 process.env.DEMO_BUILD_ID = demoVersion;
 async function run(cmd: string[], cwd = root) {
@@ -30,9 +31,15 @@ async function run(cmd: string[], cwd = root) {
 }
 if (!(await Bun.file(resolve(website, "node_modules/node/bin/node")).exists()))
   throw new Error("Install website dependencies first: npm ci --prefix website");
+await run(["bun", resolve(website, "scripts/check-features.ts")]);
 // UI CSS and cross-package exports come from the same source as the real demo.
 if (!process.argv.includes("--prepared")) await run(["bun", "run", "build"]);
-if (!refreshShares) await run(["bun", resolve(website, "scripts/check-shares.ts")]);
+if (!refreshShares)
+  await run([
+    "bun",
+    resolve(website, "scripts/check-shares.ts"),
+    ...(snapshot || process.argv.includes("--fresh") ? ["--fresh"] : []),
+  ]);
 await rm(resolve(website, ".astro"), { recursive: true, force: true });
 await rm(resolve(website, "dist"), { recursive: true, force: true });
 await rm(resolve(website, "public/assets/demo"), { recursive: true, force: true });
@@ -153,12 +160,22 @@ await Bun.write(
   JSON.stringify(manifest, null, 2) + "\n",
 );
 if (refreshShares) {
-  await run(["bun", resolve(website, "scripts/generate-shares.ts")]);
-  await run(["bun", resolve(website, "scripts/generate-previews.ts")]);
+  if (release) {
+    await run(["bun", resolve(website, "scripts/release-shares.ts")]);
+    const staged = resolve(website, ".astro/share-generation");
+    await run(["bun", resolve(website, "scripts/check-shares.ts"), "--release", staged]);
+    const shares = resolve(website, "public/assets/shares");
+    await rm(shares, { recursive: true, force: true });
+    await rename(staged, shares);
+  } else {
+    await run(["bun", resolve(website, "scripts/generate-shares.ts")]);
+    await run(["bun", resolve(website, "scripts/generate-previews.ts")]);
+  }
   await run([
     "bun",
     resolve(website, "scripts/build.ts"),
     "--prepared",
+    "--fresh",
     ...(process.argv.includes("--check") ? ["--check"] : []),
     ...(process.argv.includes("--no-capture") ? ["--no-capture"] : []),
   ]);
@@ -169,6 +186,7 @@ if (process.argv.includes("--check")) {
   await run([
     "bun",
     resolve(website, "scripts/check.ts"),
+    ...(!snapshot && !process.argv.includes("--fresh") ? ["--local"] : []),
     ...(process.argv.includes("--no-capture") ? ["--no-capture"] : []),
   ]);
 }

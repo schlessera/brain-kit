@@ -137,6 +137,16 @@ Full details live in
 typecheck and tests, then `bun run release`. The full checklist lives in
 `.agents/skills/release/SKILL.md`.
 
+After versioning and the final lockfile refresh, install the locked site
+dependencies with `npm ci --prefix website --no-audit --no-fund`. Run
+`bun run website:shares` with Docker and review the complete generated
+`website/public/assets/shares/` snapshot. Stage it with the version changes.
+Run `bun run website:shares:check` on the final candidate. Any change to a
+covered source or the lockfile requires another refresh and review. The
+publisher checks freshness again. Ordinary `bun run website:check` verifies
+the recorded snapshot independently of current demo content. Pages rebuilds
+from its own assembled inputs. See [website verification](website/README.md#demo-export-snapshots).
+
 Key release invariants (enforced by `tests/release-manifest.test.ts` and
 `scripts/publish.ts`):
 

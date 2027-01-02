@@ -14,6 +14,7 @@ export const publicationRoot =
 // Publication is an editorial choice. Repository references never expand this
 // list: the engineering archive has a different audience from the handbook.
 export const publications = Object.freeze({
+  "docs/privacy.md": "docs/privacy",
   "docs/handbook/README.md": "docs",
   "docs/handbook/concepts.md": "docs/concepts",
   "docs/handbook/quickstart.md": "docs/quickstart",

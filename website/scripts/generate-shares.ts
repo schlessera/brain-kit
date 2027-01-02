@@ -16,8 +16,15 @@ const website = resolve(repository, "website");
 const dist = resolve(website, "dist");
 const manifest = await Bun.file(resolve(dist, "build-manifest.json")).json();
 const output = resolve(website, "public/assets/shares");
-const staging = resolve(website, ".astro/share-generation");
+const supplement = process.argv[2] === "--supplement";
+const staging = resolve(website, supplement ? ".astro/check-shares" : ".astro/share-generation");
 const recipeHash = await exportRecipeHash();
+if (recipeHash !== manifest.exportRecipeHash)
+  throw Error("Export inputs changed since the site build");
+const image = process.argv[2] === "--stage" ? process.argv[3] : undefined;
+const executablePath = image
+  ? chromium.executablePath()
+  : process.env.CHROME_PATH || "/usr/bin/google-chrome";
 await rm(staging, { recursive: true, force: true });
 await mkdir(staging, { recursive: true });
 const server = Bun.serve({
@@ -37,17 +44,21 @@ const server = Bun.serve({
 });
 const origin = `http://127.0.0.1:${server.port}`;
 const browser = await chromium.launch({
-  executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
+  executablePath,
   args: ["--no-sandbox"],
 });
 // GitHub's Ubuntu runner restricts user namespaces. This offline build renders
 // only our checked-in fictional fixtures; scripts and network remain disabled.
 const renderer = createRenderer({
-  executablePath: process.env.CHROME_PATH || "/usr/bin/google-chrome",
+  executablePath,
   maxConcurrent: 2,
   noSandbox: true,
 });
-const index: ExportCatalogue = { schemaVersion: 1, recipeHash, exports: {}, files: {} };
+// An ordinary check may exercise a new diagram or response that did not
+// exist at release time. Keep that browser fixture out of the artifact.
+const index: ExportCatalogue = supplement
+  ? await Bun.file(resolve(dist, "assets/shares/index.json")).json()
+  : { schemaVersion: 1, recipeHash, exports: {}, files: {} };
 const provenance: Record<
   string,
   { key: string; format: string; title?: string; sha256: string; bytes: number }
@@ -100,6 +111,11 @@ try {
       ? [request.format]
       : (["png", "pdf"] as const))
       unique.set(`${key}.${format}`, { ...request, format });
+  }
+  if (supplement) {
+    for (const [asset, request] of unique) {
+      if (index.exports[asset.split(".")[0]]?.[request.format] === asset) unique.delete(asset);
+    }
   }
   let fontCss = await Bun.file(resolve(website, "public/assets/fonts.css")).text();
   const matches = [...fontCss.matchAll(/url\(['"]?([^)'"\s]+)['"]?\)/g)];
@@ -156,34 +172,45 @@ try {
     index.files[binary.path] = {
       asset,
       mime: binary.format === "png" ? "image/png" : "application/pdf",
-      size: provenance[asset].bytes,
+      size:
+        supplement && !provenance[asset]
+          ? Bun.file(resolve(dist, "assets/shares", asset)).size
+          : provenance[asset].bytes,
     };
   }
   await Bun.write(resolve(staging, "index.json"), JSON.stringify(index, null, 2) + "\n");
-  await Bun.write(
-    resolve(staging, "provenance.json"),
-    JSON.stringify(
-      {
-        kind: "production-renderer-exports",
-        recipeHash,
-        sourceSha: manifest.sourceSha,
-        sourceDirty: manifest.dirty,
-        brainKit: manifest.brainKit,
-        referenceDate: "2026-07-12",
-        browser: await browser.version(),
-        runtime: Bun.version,
-        assets: provenance,
-      },
-      null,
-      2,
-    ) + "\n",
-  );
-  await rm(output, { recursive: true, force: true });
-  const { rename } = await import("node:fs/promises");
-  await rename(staging, output);
-  console.log(
-    `Saved ${entries.length} exports and ${binaryDocuments.length} binary viewer fixtures. Rebuild the website to include them.`,
-  );
+  if (supplement) {
+    console.log(`Rendered ${entries.length} missing exports for local browser checks only.`);
+  } else {
+    await Bun.write(
+      resolve(staging, "provenance.json"),
+      JSON.stringify(
+        {
+          kind: "production-renderer-exports",
+          image,
+          catalogueSha256: createHash("sha256").update(JSON.stringify(index)).digest("hex"),
+          recipeHash,
+          sourceSha: manifest.sourceSha,
+          sourceDirty: manifest.dirty,
+          brainKit: manifest.brainKit,
+          referenceDate: "2026-07-12",
+          browser: await browser.version(),
+          runtime: Bun.version,
+          assets: provenance,
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    if (!image) {
+      await rm(output, { recursive: true, force: true });
+      const { rename } = await import("node:fs/promises");
+      await rename(staging, output);
+    }
+    console.log(
+      `Saved ${entries.length} exports and ${binaryDocuments.length} binary viewer fixtures. Rebuild the website to include them.`,
+    );
+  }
 } finally {
   await browser.close();
   await renderer.shutdown();

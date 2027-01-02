@@ -13,6 +13,7 @@ export async function exportRecipeHash() {
     "website/src/demo/scene-index.ts",
     "website/src/demo/export-key.ts",
     "website/scripts/generate-shares.ts",
+    "website/scripts/release-shares.ts",
     "website/scripts/demo-files.ts",
     "website/scripts/export-recipe.ts",
     "website/scripts/build.ts",

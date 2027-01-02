@@ -6,6 +6,7 @@ import axe from "axe-core";
 import { verifyDeviceGeometry, verifyRichDemo } from "./rich-demo-check.ts";
 import { verifyLibraryDemo } from "./library-demo-check.ts";
 import { smokeEmbeddedApps } from "./smoke-check.ts";
+import { artifacts } from "../src/assets/features/manifest.json";
 import { verifyDocumentation } from "./docs-browser-check.ts";
 
 const website = resolve(import.meta.dir, "..");
@@ -16,6 +17,20 @@ await mkdir(captures, { recursive: true });
 const diagnostics = resolve(website, "test-results");
 await rm(diagnostics, { recursive: true, force: true });
 await mkdir(diagnostics, { recursive: true });
+// Local checks first verify the release snapshot unchanged. Only the
+// disposable browser server may add exports for newly introduced keys.
+// Pages always runs against exactly what was built, with no supplement.
+const supplement =
+  process.argv.includes("--local") &&
+  (await Bun.file(resolve(directory, "assets/shares/index.json")).json()).recipeHash !==
+    manifest.exportRecipeHash;
+if (supplement) {
+  const child = Bun.spawn(
+    [process.execPath, resolve(import.meta.dir, "generate-shares.ts"), "--supplement"],
+    { stdout: "inherit", stderr: "inherit" },
+  );
+  if (await child.exited) throw new Error("Local demo export preparation failed");
+}
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -25,6 +40,12 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname.slice(manifest.base.length));
     const target = resolve(directory, !path || path.endsWith("/") ? `${path}index.html` : path);
     if (!target.startsWith(directory + sep)) return new Response("Not found", { status: 404 });
+    if (supplement && /^assets\/shares\/(index\.json|[a-f0-9]{64}\.(png|pdf))$/.test(path)) {
+      const fixture = Bun.file(
+        resolve(website, ".astro/check-shares", path.slice("assets/shares/".length)),
+      );
+      if (await fixture.exists()) return new Response(fixture);
+    }
     const index = Bun.file(resolve(target, "index.html"));
     if (await index.exists()) return new Response(index);
     const file = Bun.file(target);
@@ -60,6 +81,54 @@ async function settled() {
   for (const frame of page.frames().slice(1)) await frame.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(450);
 }
+// Exercise the native disclosures by keyboard, including lazy images below the fold.
+async function openFeatureStills() {
+  const summaries = page.locator("details.feature-stills summary");
+  for (const summary of await summaries.all()) await summary.press("Enter");
+  const expected = artifacts.filter((a) => a.recipe.consumer.page === "public homepage");
+  assert.equal(await page.locator("figure[data-recipe]").count(), expected.length);
+  for (const { id, recipe, readiness } of expected) {
+    const figure = page.locator(`figure[data-recipe="${id}"]`);
+    const image = figure.getByRole("img", { name: recipe.alt, exact: true });
+    assert.equal(await image.count(), 1, `Missing visible still or catalogue alt for ${id}`);
+    assert.equal(await figure.locator("figcaption").innerText(), recipe.caption);
+    const original = await figure
+      .getByRole("link", { name: /View full-size still/ })
+      .getAttribute("href");
+    assert(original && original.startsWith(manifest.base));
+    assert.equal(manifest.files[original.slice(manifest.base.length)], readiness.sha256);
+    await image.scrollIntoViewIfNeeded();
+    const shown = await image.evaluate(async (img: HTMLImageElement) => {
+      await img.decode();
+      const bounds = img.getBoundingClientRect();
+      return {
+        width: Number(img.getAttribute("width")),
+        height: Number(img.getAttribute("height")),
+        fits:
+          bounds.left >= 0 &&
+          bounds.right <= innerWidth &&
+          bounds.width >= 270 &&
+          Math.abs(bounds.height - (bounds.width * img.naturalHeight) / img.naturalWidth) < 2,
+        responsive: img.srcset.includes("272w") && Boolean(img.sizes),
+        path: new URL(img.currentSrc).pathname,
+      };
+    });
+    assert.equal(shown.width, readiness.width);
+    assert.equal(shown.height, readiness.height);
+    assert(shown.fits && shown.responsive, `Clipped or nonresponsive still: ${id}`);
+    const path = shown.path.slice(manifest.base.length);
+    assert(
+      manifest.files[path] && Bun.file(resolve(directory, path)).size <= 96 * 1024,
+      `Still exceeds 96 KiB or is missing: ${path}`,
+    );
+  }
+  assert(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    "Open stills overflow",
+  );
+  await page.evaluate(() => window.scrollTo(0, 0));
+}
+
 // The dictation's Send is the composer's 28px disc, whose touch target the
 // product extends to 44px under a coarse pointer (`.bk-hit`), not its box. So
 // the target is proved where it exists: on a touch screen at 320px, by what a
@@ -282,6 +351,7 @@ try {
           await page.evaluate(() => window.scrollTo(0, 0));
         }
         if (width === 1440 || width === 320) {
+          await openFeatureStills();
           const violations = await page.evaluate(async () =>
             (
               await (window as any).axe.run(
@@ -303,6 +373,10 @@ try {
               : `user-${width}-${theme}.png`;
         if (!process.argv.includes("--no-capture"))
           await page.screenshot({ path: resolve(captures, name), fullPage: true });
+        if (width === 1440 || width === 320) {
+          for (const summary of await page.locator("details.feature-stills summary").all())
+            await summary.press("Enter");
+        }
       }
     }
     await verifyTouchSend();

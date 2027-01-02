@@ -1,0 +1,2687 @@
+{
+  "purpose": "brain-kit editorial captures",
+  "selected_ids": [
+    "screens-chat-answer--chat-answer",
+    "screens-file-viewer--file-viewer",
+    "screens-actions-triage--actions-triage",
+    "screens-run-detail--run-detail",
+    "screens-first-run--first-run",
+    "screens-weekly-review--weekly-review",
+    "screens-morning-digest--morning-digest",
+    "evidence-searchresultcard--result-set",
+    "desktop-commandpalette--write-selected"
+  ],
+  "artifacts": [
+    {
+      "id": "screens-chat-answer--chat-answer",
+      "file": "readme-chat-answer-dark.png",
+      "files": [
+        {
+          "file": "readme-chat-answer-dark.png",
+          "bytes": 61375,
+          "sha256": "0822ee20e72fcdd2500253f28f07cc7478d255d0be7054756911e85dae39e432"
+        }
+      ],
+      "theme": "dark",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 61375,
+      "recipe": {
+        "id": "screens-chat-answer--chat-answer",
+        "features": [
+          "structured answers",
+          "source references"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-chat-answer--chat-answer",
+          "module": "packages/ui-kit/stories/screens/ChatAnswer.stories.tsx",
+          "export": "ChatAnswer",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/files.ts",
+            "packages/ui-kit/fixtures/notes.ts",
+            "packages/ui-kit/fixtures/places.ts",
+            "packages/ui-kit/fixtures/runs.ts",
+            "packages/ui-kit/fixtures/search.ts"
+          ]
+        },
+        "theme": "dark",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "Brain",
+            "Where did Circe warn me about Scylla",
+            "knowledge/teiresias-forecast.md",
+            "line 12"
+          ]
+        },
+        "output": "readme-chat-answer-dark.png",
+        "consumer": {
+          "page": "README.md",
+          "slot": "Optional chat UI; after the availability notice"
+        },
+        "alt": "Chat-answer composition for Odysseus's question about Circe's warning, showing source counts and a quotation with its document and line reference.",
+        "caption": "Structured answer assembled from fictional Odyssey fixtures. The quotation retains its document and line reference; this still image demonstrates the UI kit composition.",
+        "claim_limits": "Map and suggested next steps are below this initial crop; the disclosure starts closed."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "0822ee20e72fcdd2500253f28f07cc7478d255d0be7054756911e85dae39e432",
+        "pixels_sha256": "10560a9fc94b3bf3af9f9bea4656044a439bdebab5a187c68ee772f502518131",
+        "theme": "dark",
+        "scheme": "dark",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "Brain",
+          "Where did Circe warn me about Scylla",
+          "knowledge/teiresias-forecast.md",
+          "line 12"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/ChatAnswer.stories.tsx",
+            "sha256": "e9551caeace3c44d503ea446cb75a0f581f2af41a332c1c831c1bfa4b62079cd"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/notes.ts",
+            "sha256": "66e2fc04ec07a339659288dedb71af1ac37bbf79cdecec0e4ee018f427dff5cf"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/places.ts",
+            "sha256": "6abc63eac5f606a8a56cfeda47741a83ef017257128647fb53efa25e8de3ad62"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/runs.ts",
+            "sha256": "593635b79145410e3746a1389b100117cf9a6479b815d873df834090c9f1d8b7"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/search.ts",
+            "sha256": "6dac84fcf1802c1b7e59e93d2bc64b153d7d7686d2a771c203b2931ed88aa6f3"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-file-viewer--file-viewer",
+      "file": "readme-file-viewer-dark.png",
+      "files": [
+        {
+          "file": "readme-file-viewer-dark.png",
+          "bytes": 66519,
+          "sha256": "40ff89aa3476168eea2e0bb4f5fdb07f3f8f3ee086a01fd188b2eefef99e958c"
+        }
+      ],
+      "theme": "dark",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 66519,
+      "recipe": {
+        "id": "screens-file-viewer--file-viewer",
+        "features": [
+          "file ownership",
+          "frontmatter",
+          "backlinks"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-file-viewer--file-viewer",
+          "module": "packages/ui-kit/stories/screens/FileViewer.stories.tsx",
+          "export": "FileViewer",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/files.ts",
+            "packages/ui-kit/fixtures/notes.ts"
+          ]
+        },
+        "theme": "dark",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "Scylla or Charybdis",
+            "type: decision",
+            "Linked from",
+            "Ask about this file"
+          ]
+        },
+        "output": "readme-file-viewer-dark.png",
+        "consumer": {
+          "page": "README.md",
+          "slot": "Optional chat UI; beside the chat-answer still"
+        },
+        "alt": "File-viewer composition of Odysseus's strait decision, showing frontmatter, related notes and an Ask about this file button.",
+        "caption": "Odysseus's strait decision as a UI kit file-viewer composition, with frontmatter and backlinks from fictional fixtures.",
+        "claim_limits": "Later backlink rows require scrolling. PathRef labels and mocked callbacks do not demonstrate file navigation."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "40ff89aa3476168eea2e0bb4f5fdb07f3f8f3ee086a01fd188b2eefef99e958c",
+        "pixels_sha256": "98e97aaf70c8926ae044f2d7ab13fb2fba54ddd3c9cf8db4848ead54e14a7c9f",
+        "theme": "dark",
+        "scheme": "dark",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "Scylla or Charybdis",
+          "type: decision",
+          "Linked from",
+          "Ask about this file"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/FileViewer.stories.tsx",
+            "sha256": "3122545f7cfc3b864d2441ea2d87a5b50b64935589b441d98930c4eca2428d7d"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/notes.ts",
+            "sha256": "66e2fc04ec07a339659288dedb71af1ac37bbf79cdecec0e4ee018f427dff5cf"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-actions-triage--actions-triage",
+      "file": "actions-triage-dark.png",
+      "files": [
+        {
+          "file": "actions-triage-dark.png",
+          "bytes": 67447,
+          "sha256": "172ce55788734d7ec3487d45f0f0ea5fc256b99cfb2817670b19969bbb054c91"
+        }
+      ],
+      "theme": "dark",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 67447,
+      "recipe": {
+        "id": "screens-actions-triage--actions-triage",
+        "features": [
+          "approval controls",
+          "action and queue presentation"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-actions-triage--actions-triage",
+          "module": "packages/ui-kit/stories/screens/ActionsTriage.stories.tsx",
+          "export": "ActionsTriage",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/actions.ts",
+            "packages/ui-kit/fixtures/files.ts"
+          ]
+        },
+        "theme": "dark",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "Actions",
+            "Outside envelope",
+            "Fetch once",
+            "Skip it",
+            "dead letter"
+          ]
+        },
+        "output": "actions-triage-dark.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Approvals and activity evidence slot (#612/#615)"
+        },
+        "alt": "Actions composition for Odysseus showing a permission request, its proposed change, Fetch once and Skip it controls, and blocked and failed rows.",
+        "caption": "Fictional Actions UI kit composition. Approval and queue controls use mocked handlers; this image illustrates presentation.",
+        "claim_limits": "Later policy cards are below the crop. Displayed queue states do not establish a durable autonomous workflow."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "172ce55788734d7ec3487d45f0f0ea5fc256b99cfb2817670b19969bbb054c91",
+        "pixels_sha256": "e79ca47455e85bf45d37f8f14dedf1db08b7bb926aada8a94fb2400c33a16625",
+        "theme": "dark",
+        "scheme": "dark",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "Actions",
+          "Outside envelope",
+          "Fetch once",
+          "Skip it",
+          "dead letter"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/ActionsTriage.stories.tsx",
+            "sha256": "3f780d49f8fb3077d57fdbf2442a926b4fd68aa61c33be38b7f5414402692184"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/actions.ts",
+            "sha256": "66500052298882cf1e068f5cda8762780dc0666ca51298e15e6a0a37aacb5fb6"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-run-detail--run-detail",
+      "file": "run-detail-light.png",
+      "files": [
+        {
+          "file": "run-detail-light.png",
+          "bytes": 58467,
+          "sha256": "bf635bea66937595428a3319805ad19c5c4a49d25757bc8a6cde6f663aa846ac"
+        }
+      ],
+      "theme": "light",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 58467,
+      "recipe": {
+        "id": "screens-run-detail--run-detail",
+        "features": [
+          "run observability",
+          "tool trace"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-run-detail--run-detail",
+          "module": "packages/ui-kit/stories/screens/RunDetail.stories.tsx",
+          "export": "RunDetail",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/actions.ts",
+            "packages/ui-kit/fixtures/runs.ts"
+          ]
+        },
+        "theme": "light",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "researcher",
+            "Tool timeline",
+            "brain_search",
+            "needs approval"
+          ]
+        },
+        "output": "run-detail-light.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Run observability evidence slot (#612/#615)"
+        },
+        "alt": "Run-detail composition for the researcher, showing a stalled run, five tool steps and the start of a permission request.",
+        "caption": "Fictional researcher run in the paper theme, assembled from UI kit components. Trace, time and cost values come from fixtures.",
+        "claim_limits": "Approval controls and held work extend below the initial crop. No live execution, measured cost or completion is demonstrated."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "bf635bea66937595428a3319805ad19c5c4a49d25757bc8a6cde6f663aa846ac",
+        "pixels_sha256": "dfaf5eefd2a2817d0a2f7f818b8d6708177373708268129073f21b7effefd337",
+        "theme": "light",
+        "scheme": "light",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "researcher",
+          "Tool timeline",
+          "brain_search",
+          "needs approval"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/RunDetail.stories.tsx",
+            "sha256": "497e4b07fe17eddf6e19049e098ac20c8363d40f5cbc8c0a7ab7b935a859319b"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/actions.ts",
+            "sha256": "66500052298882cf1e068f5cda8762780dc0666ca51298e15e6a0a37aacb5fb6"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/runs.ts",
+            "sha256": "593635b79145410e3746a1389b100117cf9a6479b815d873df834090c9f1d8b7"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-first-run--first-run",
+      "file": "first-run-light.png",
+      "files": [
+        {
+          "file": "first-run-light.png",
+          "bytes": 50693,
+          "sha256": "e487cb560e0e32e3e65b4be449f4937a3a2737d8ea72f33f95dfa6923c017629"
+        }
+      ],
+      "theme": "light",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 50693,
+      "recipe": {
+        "id": "screens-first-run--first-run",
+        "features": [
+          "empty-chat presentation",
+          "discovery affordances"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-first-run--first-run",
+          "module": "packages/ui-kit/stories/screens/FirstRun.stories.tsx",
+          "export": "FirstRun",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/actions.ts",
+            "packages/ui-kit/fixtures/files.ts"
+          ]
+        },
+        "theme": "light",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "What do you need to know?",
+            "What happened since Troy?",
+            "Process 3 loose omens",
+            "Install"
+          ]
+        },
+        "output": "first-run-light.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Getting started illustration (#612/#615)"
+        },
+        "alt": "First-run composition with a question, three fictional Odyssey launchers, an install prompt and a voice composer.",
+        "caption": "First-run UI kit composition staged with Odysseus's fictional records and mocked controls. Product privacy and installation behavior follow the product documentation.",
+        "claim_limits": "The document count and reassurance are fixture copy. This is an empty-chat composition, not an empty corpus, onboarding interview, working installation or voice service."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "e487cb560e0e32e3e65b4be449f4937a3a2737d8ea72f33f95dfa6923c017629",
+        "pixels_sha256": "35f1c48a6ca96bd17a76c95d890295f606085d322e29fe77f80eebdda0f493ae",
+        "theme": "light",
+        "scheme": "light",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "What do you need to know?",
+          "What happened since Troy?",
+          "Process 3 loose omens",
+          "Install"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/FirstRun.stories.tsx",
+            "sha256": "30b9a9f9d4dffeeda6f15c4c5a5e79bbd12cf6a9f133d60a817a62b062b4a7a4"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/actions.ts",
+            "sha256": "66500052298882cf1e068f5cda8762780dc0666ca51298e15e6a0a37aacb5fb6"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-weekly-review--weekly-review",
+      "file": "weekly-review-light.png",
+      "files": [
+        {
+          "file": "weekly-review-light.png",
+          "bytes": 59806,
+          "sha256": "eade6871236c9863afae94a09442ab17b5e2a7bd6d8e9fabfe45232bb1189895"
+        }
+      ],
+      "theme": "light",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 59806,
+      "recipe": {
+        "id": "screens-weekly-review--weekly-review",
+        "features": [
+          "review composition",
+          "effect labels"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-weekly-review--weekly-review",
+          "module": "packages/ui-kit/stories/screens/WeeklyReview.stories.tsx",
+          "export": "WeeklyReview",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/actions.ts",
+            "packages/ui-kit/fixtures/files.ts",
+            "packages/ui-kit/fixtures/money.ts",
+            "packages/ui-kit/fixtures/week.ts"
+          ]
+        },
+        "theme": "light",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "This week",
+            "What changed",
+            "Write rule",
+            "write_policy",
+            "Revert"
+          ]
+        },
+        "output": "weekly-review-light.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Review evidence slot (#612/#615)"
+        },
+        "alt": "Weekly-review composition for Odysseus showing fictional spend, answered decisions, a suggested rule with its write effect and a prior rule receipt.",
+        "caption": "Fictional weekly-review UI kit composition. The visible write_policy effect and receipt illustrate controls; figures and callbacks are fixture data.",
+        "claim_limits": "The end of the carried-work list and footnote are below the crop. The buttons do not persist a policy in this story."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "eade6871236c9863afae94a09442ab17b5e2a7bd6d8e9fabfe45232bb1189895",
+        "pixels_sha256": "aed281f9351b87de278d7041284d71fedd1b5be9220cc457e04e4b0b14c1f171",
+        "theme": "light",
+        "scheme": "light",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "This week",
+          "What changed",
+          "Write rule",
+          "write_policy",
+          "Revert"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/WeeklyReview.stories.tsx",
+            "sha256": "2fa6d26d2f8af4da7165039e21832a912c2f3b43c278965d7d93c9d6651d812f"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/actions.ts",
+            "sha256": "66500052298882cf1e068f5cda8762780dc0666ca51298e15e6a0a37aacb5fb6"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/money.ts",
+            "sha256": "494f33bd38f2b3986646f3cfa0f676fec438e63daeecde1c4efc16db8726c05d"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/week.ts",
+            "sha256": "edad91fe47725bc00f2cb983f1be64ce07b1cfb2584ef21fcb381505778d8c08"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "screens-morning-digest--morning-digest",
+      "file": "morning-digest-dark.png",
+      "files": [
+        {
+          "file": "morning-digest-dark.png",
+          "bytes": 72811,
+          "sha256": "2134656b1ee67c56340ca1f1b252a207e3135e6880469be43752082954186270"
+        }
+      ],
+      "theme": "dark",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 72811,
+      "recipe": {
+        "id": "screens-morning-digest--morning-digest",
+        "features": [
+          "digest composition",
+          "activity and schedule"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "screens-morning-digest--morning-digest",
+          "module": "packages/ui-kit/stories/screens/MorningDigest.stories.tsx",
+          "export": "MorningDigest",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/actions.ts",
+            "packages/ui-kit/fixtures/events.ts",
+            "packages/ui-kit/fixtures/files.ts"
+          ]
+        },
+        "theme": "dark",
+        "profile": "phone",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "This morning",
+            "Overnight",
+            "Wind service unreachable",
+            "Today",
+            "Launch the raft"
+          ]
+        },
+        "output": "morning-digest-dark.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Daily review evidence slot (#612/#615)"
+        },
+        "alt": "Morning-digest composition for Odysseus with waiting items, the fictional crew ledger and spend, overnight activity and today's schedule.",
+        "caption": "Odysseus's morning digest assembled from fictional UI kit fixtures. The activity, schedule and figures are staged values.",
+        "claim_limits": "The final schedule entry and digest footnote are below the crop. This still does not demonstrate scheduled delivery, push notifications or live voice transcription."
+      },
+      "readiness": {
+        "width": 390,
+        "height": 844,
+        "distinct_sample_colors": 32,
+        "sha256": "2134656b1ee67c56340ca1f1b252a207e3135e6880469be43752082954186270",
+        "pixels_sha256": "8b9cffd3012b9a9a0b5547d5d3f3a997adfb0ce2f302b03529e55207a6bc52bc",
+        "theme": "dark",
+        "scheme": "dark",
+        "scroll": [
+          0
+        ],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "This morning",
+          "Overnight",
+          "Wind service unreachable",
+          "Today",
+          "Launch the raft"
+        ],
+        "clip": {
+          "x": 205,
+          "y": 78,
+          "width": 390,
+          "height": 844
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/screens/MorningDigest.stories.tsx",
+            "sha256": "0738b386dba8aa86487bb52daaa8fe834e898357361aa0d70760650302cce518"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/actions.ts",
+            "sha256": "66500052298882cf1e068f5cda8762780dc0666ca51298e15e6a0a37aacb5fb6"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/events.ts",
+            "sha256": "c6bd806f6a6f954e2ab588f7a5bf1d62fac3d8d46db8252bb460596c67807f47"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "evidence-searchresultcard--result-set",
+      "file": "search-results-light.png",
+      "files": [
+        {
+          "file": "search-results-light.png",
+          "bytes": 27340,
+          "sha256": "4378c9b88a91a2dfc3e40e1e19b5934bf9ee70ec0e6395282cc72f7b7fabaa83"
+        }
+      ],
+      "theme": "light",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 27340,
+      "recipe": {
+        "id": "evidence-searchresultcard--result-set",
+        "features": [
+          "search-result presentation",
+          "highlighted source snippets"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "evidence-searchresultcard--result-set",
+          "module": "packages/ui-kit/stories/evidence/SearchResultCard.stories.tsx",
+          "export": "ResultSet",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/search.ts"
+          ]
+        },
+        "theme": "light",
+        "profile": "search-cards",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "knowledge/scylla.md",
+            "decisions/scylla-or-charybdis.md",
+            "voyage/day-1043-strait.md"
+          ]
+        },
+        "output": "search-results-light.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Capture and search evidence slot (#612/#615)"
+        },
+        "alt": "Three fictional Odyssey search-result cards with document paths, highlighted snippets and relevance scores.",
+        "caption": "Search-result card composition from fictional Odyssey fixtures. Paths, highlights and scores are staged; retrieval quality is evaluated separately.",
+        "claim_limits": "A component composition without app chrome or an executed search. Do not describe the fixture scores as measured retrieval results."
+      },
+      "readiness": {
+        "width": 360,
+        "height": 320,
+        "distinct_sample_colors": 32,
+        "sha256": "4378c9b88a91a2dfc3e40e1e19b5934bf9ee70ec0e6395282cc72f7b7fabaa83",
+        "pixels_sha256": "b2d6ff18eca8b01b89535a212d46155839f44a74c0d2fbcdf47d596e33379b51",
+        "theme": "light",
+        "scheme": "light",
+        "scroll": [],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "knowledge/scylla.md",
+          "decisions/scylla-or-charybdis.md",
+          "voyage/day-1043-strait.md"
+        ],
+        "clip": {
+          "x": 220,
+          "y": 340.203125,
+          "width": 360,
+          "height": 320
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/evidence/SearchResultCard.stories.tsx",
+            "sha256": "4b3d46ce92eb14d60d3b272479e811ab6db006dea2cfffd08361bc3b577d9f75"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/search.ts",
+            "sha256": "6dac84fcf1802c1b7e59e93d2bc64b153d7d7686d2a771c203b2931ed88aa6f3"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    },
+    {
+      "id": "desktop-commandpalette--write-selected",
+      "file": "command-palette-dark.png",
+      "files": [
+        {
+          "file": "command-palette-dark.png",
+          "bytes": 22145,
+          "sha256": "7fec7ae3206635e6819a2b01dbd2629b65950c796315ac373e968e8a55d4bc51"
+        }
+      ],
+      "theme": "dark",
+      "viewport": {
+        "width": 800,
+        "height": 1000
+      },
+      "bytes": 22145,
+      "recipe": {
+        "id": "desktop-commandpalette--write-selected",
+        "features": [
+          "command discovery",
+          "visible write effects"
+        ],
+        "source": {
+          "kind": "storybook-composition",
+          "story_id": "desktop-commandpalette--write-selected",
+          "module": "packages/ui-kit/stories/desktop/CommandPalette.stories.tsx",
+          "export": "WriteSelected",
+          "fixture_modules": [
+            "packages/ui-kit/fixtures/files.ts"
+          ]
+        },
+        "theme": "dark",
+        "profile": "palette",
+        "inputs": "base story args and fixtures; fresh render, initial scroll and default disclosure state",
+        "readiness": {
+          "text_case_sensitive": false,
+          "required_visible_text": [
+            "scylla",
+            "Jump to",
+            "Ask",
+            "Run",
+            "enqueue",
+            "reindex"
+          ]
+        },
+        "output": "command-palette-dark.png",
+        "consumer": {
+          "page": "public homepage",
+          "slot": "Command discovery evidence slot (#612/#615)"
+        },
+        "alt": "Command-palette composition with Jump to, Ask and Run groups; the selected crew-count edit carries an enqueue effect.",
+        "caption": "Fictional command-palette UI kit composition. The selected write displays its effect; callbacks are mocked.",
+        "claim_limits": "A palette component crop, not the assembled desktop app or proof that a command executes."
+      },
+      "readiness": {
+        "width": 520,
+        "height": 331,
+        "distinct_sample_colors": 32,
+        "sha256": "7fec7ae3206635e6819a2b01dbd2629b65950c796315ac373e968e8a55d4bc51",
+        "pixels_sha256": "a275cf06c9e2420f5b407917f791dc9532b994db6f7f809695ccba8d9054848c",
+        "theme": "dark",
+        "scheme": "dark",
+        "scroll": [],
+        "images_ready": true,
+        "fonts": [
+          {
+            "request": "400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "italic 400 16px \"DM Serif Text\"",
+            "family": "DM Serif Text",
+            "weight": "400",
+            "style": "italic",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "700 16px \"Plus Jakarta Sans\"",
+            "family": "Plus Jakarta Sans",
+            "weight": "700",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "400 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "400",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "500 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "500",
+            "style": "normal",
+            "status": "loaded"
+          },
+          {
+            "request": "600 16px \"JetBrains Mono\"",
+            "family": "JetBrains Mono",
+            "weight": "600",
+            "style": "normal",
+            "status": "loaded"
+          }
+        ],
+        "required_visible_text": [
+          "scylla",
+          "Jump to",
+          "Ask",
+          "Run",
+          "enqueue",
+          "reindex"
+        ],
+        "clip": {
+          "x": 140,
+          "y": 334.40625,
+          "width": 520,
+          "height": 331
+        },
+        "story_render": "finished:success",
+        "reference_date": "2026-07-12",
+        "reference_instant": "2026-07-12T04:40:00.000Z",
+        "random_seed": 3353
+      },
+      "provenance": {
+        "source": {
+          "commit": "58a5731d2f6a0f7c59c422bd471c3430329eb198",
+          "dirty": true,
+          "dirty_files": [
+            "?? website/src/assets/features/.brain-kit-feature-captures.json"
+          ],
+          "inputs_sha256": "5cbd732c3ba21f93c722c2a6df120716a7d3398ede033fc6649bd0aabca25690"
+        },
+        "catalogue_sha256": "932b76fd847b5bcca8a67e3ad7d032df4675baee8d23c3fad34e349670442889",
+        "lockfile_sha256": "586d9d040a9bdf52a554a0d7d394923ebbcf5f9af6ed63d1a6e00c3bd0520830",
+        "storybook_build_sha256": "23ff7e6884c86012ca8784babc083c3ad1d76adaaabbf93296676a0d2ed96279",
+        "runner_bundle_sha256": "49aac333ea1e2e4a3bbb5810f8e12d3c7433a686f6aa2f862df4843924cb1cbe",
+        "browser_image": {
+          "reference": "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "image_id": "sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27",
+          "repo_digests": [
+            "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27"
+          ]
+        },
+        "playwright_version": "1.63.0",
+        "bun": {
+          "version": "1.4.2",
+          "binary_sha256": "a83d263767d839e4d2649ca8e35d07159c7afc99afdc96d731ced29e056dda0c"
+        },
+        "fonts": {
+          "lock_sha256": "3ec58a552059527131bda0277703425243a63aa311d58b67201a7b2c9fe136ad",
+          "stylesheet_sha256": "1a6035cc96ef6b928378a04b1f81c13b52362f18fa00e087f4a5f15155482a4d",
+          "assets": [
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCw-xZa_krGokauCeNq1wWyWfGFWA.ttf",
+              "file": "fonts/0.ttf",
+              "sha256": "64c0f8e88fb59c8ac0bd566630e022b0985c20c580debd91421ef730fe3c0f3e",
+              "bytes": 68228,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/dmseriftext/v13/rnCu-xZa_krGokauCeNq1wWyafM.ttf",
+              "file": "fonts/1.ttf",
+              "sha256": "3b61a706af30ea29818e0c4795e26e7935a296001e076aa62e15be738c2b6809",
+              "bytes": 72128,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxjPQ.ttf",
+              "file": "fonts/2.ttf",
+              "sha256": "44ce4a84f20d60f24539bd0cef11f79c29e38609e0f8adf18551c9794a5d9dc3",
+              "bytes": 112172,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8-qxjPQ.ttf",
+              "file": "fonts/3.ttf",
+              "sha256": "3386a05f6ece969e4537de6be894170d20558e82f7d56c8c5d332972ef172160",
+              "bytes": 112204,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/jetbrainsmono/v24/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8FqtjPQ.ttf",
+              "file": "fonts/4.ttf",
+              "sha256": "df54dbfafba61d4911eb3dab9bba2d20531fb009f01d64dd42fa96ab862584d8",
+              "bytes": 112160,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_qU7NSg.ttf",
+              "file": "fonts/5.ttf",
+              "sha256": "076831b98043f50f829b6c91db3be4a844641f1c95bccff5c886ed87c661a852",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_m07NSg.ttf",
+              "file": "fonts/6.ttf",
+              "sha256": "b4fc14ec283d54236fd302cdb92546f98ae0ff061ca5ee23453a02bdf4628791",
+              "bytes": 63404,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_d0nNSg.ttf",
+              "file": "fonts/7.ttf",
+              "sha256": "50357df108c5d297ec4ece76aeddf49561f3794f67af077cfc2c711b7a75b439",
+              "bytes": 63412,
+              "content_type": "font/ttf"
+            },
+            {
+              "url": "https://fonts.gstatic.com/s/plusjakartasans/v12/LDIbaomQNQcsA88c7O9yZ4KMCoOg4IA6-91aHEjcWuA_TknNSg.ttf",
+              "file": "fonts/8.ttf",
+              "sha256": "32971ad7976930539a11c79ce91ce84092df7f25c5be716b594601842f10a7ae",
+              "bytes": 63336,
+              "content_type": "font/ttf"
+            }
+          ],
+          "notices": [
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/dmseriftext/OFL.txt",
+              "file": "licenses/dmseriftext.txt",
+              "sha256": "a3e5cdd67d4571dd0a24fcc968de0efde7ae97ef752daf0906e4767619dd7231",
+              "bytes": 4605,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/plusjakartasans/OFL.txt",
+              "file": "licenses/plusjakartasans.txt",
+              "sha256": "995c7199cab65954f545996326755daee7b63cc6b42b06c13da1f9502ab08a99",
+              "bytes": 4402,
+              "content_type": "text/plain"
+            },
+            {
+              "url": "https://raw.githubusercontent.com/google/fonts/9710da1eacb3be272583c3224dcb70f9da6eadbb/ofl/jetbrainsmono/OFL.txt",
+              "file": "licenses/jetbrainsmono.txt",
+              "sha256": "b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d",
+              "bytes": 4399,
+              "content_type": "text/plain"
+            }
+          ]
+        },
+        "locale": "en-GB",
+        "timezone": "Etc/GMT-2",
+        "device_scale_factor": 1,
+        "reduced_motion": "reduce",
+        "source_files": [
+          {
+            "path": "packages/ui-kit/stories/desktop/CommandPalette.stories.tsx",
+            "sha256": "823186ab6422e47c5fb49356992ddb197fdcb404e0cacca78f130e0298266e50"
+          },
+          {
+            "path": "packages/ui-kit/fixtures/files.ts",
+            "sha256": "0a3a087dac7c43481ac5dfac5f6ffdd0d9565e53bc22c06309913ce66d795320"
+          }
+        ]
+      },
+      "browser": {
+        "version": "153.0.8010.12",
+        "executable_sha256": "8c599d43aec53f2460a31ae2f4af6bd863f8258b34ff519564bc5d4726bfaa1e",
+        "node": "v24.20.0",
+        "platform": "linux",
+        "architecture": "x64",
+        "launch_arguments": [
+          "--disable-partial-raster"
+        ]
+      }
+    }
+  ]
+}

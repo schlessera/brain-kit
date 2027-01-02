@@ -94,6 +94,17 @@ branding, separately from the repository that holds your notes.
 and costs. A ready-to-generate self-hosting path remains
 [tracked in the hosting epic](https://github.com/schlessera/brain-kit/issues/70).
 
+**Fictional UI kit stills**
+
+<p>
+<img src="website/src/assets/features/readme-chat-answer-dark.png" width="390" height="844" alt="Chat-answer composition for Odysseus's question about Circe's warning, showing source counts and a quotation with its document and line reference.">
+<img src="website/src/assets/features/readme-file-viewer-dark.png" width="390" height="844" alt="File-viewer composition of Odysseus's strait decision, showing frontmatter, related notes and an Ask about this file button.">
+</p>
+
+**Chat answer.** Structured answer assembled from fictional Odyssey fixtures. The quotation retains its document and line reference; this still image demonstrates the UI kit composition.
+
+**File viewer.** Odysseus's strait decision as a UI kit file-viewer composition, with frontmatter and backlinks from fictional fixtures.
+
 ## Privacy and costs
 
 Local indexing, ordinary capture and full-text search need no model service.
