@@ -265,6 +265,8 @@ export "./module" (./src/module.ts)
   type MarkdownFence
   ModuleStateError
   type ParsedFrontmatter
+  type RegenerateRegistryResult
+  type RegistryChild
   type RegistryProblem
   type RegistryRun
   SCRATCH_DIR
@@ -274,10 +276,12 @@ export "./module" (./src/module.ts)
   type ValidationIssue
   type WriteFileSafelyOptions
   WriteRefusedError
+  askJevChoices
   assertScratchWritable
   brainRelativeArgument
   buildTaxonomy
   configurationRoot
+  editFrontmatter
   geminiCompletions
   getMarkdownFiles
   inertGeneratedText
@@ -288,6 +292,7 @@ export "./module" (./src/module.ts)
   moduleStatePath
   parseFrontmatter
   pruneScratch
+  regenerateRegistry
   renderHtmlArtifact
   resolveCompletionProvider
   resolveWritable
@@ -296,6 +301,7 @@ export "./module" (./src/module.ts)
   safeResolve
   scratchName
   splitFrontmatterBlock
+  topLevelBlocks
   writeFileSafely
   writeScratchFile
 
@@ -1268,6 +1274,12 @@ signatures (every public export and the types it is made of)
         indexed: boolean;
         indexError?: string;
     }
+  JevChoiceQuestion (packages/core/src/lib/jev.ts)
+    export interface JevChoiceQuestion {
+        type: "choice";
+        instructions: string;
+        criteria: Record<string, string | null>;
+    }
   JobCost (packages/core/src/lib/seams.ts)
     export interface JobCost {
         estimate: {
@@ -1553,6 +1565,20 @@ signatures (every public export and the types it is made of)
     export interface Ranked<C extends RerankCandidate = RerankCandidate> {
         item: C;
         score: number;
+    }
+  RegenerateRegistryResult (packages/core/src/lib/index-registry.ts)
+    export type RegenerateRegistryResult = {
+        ok: true;
+        next: string | null;
+    } | {
+        ok: false;
+        code: "invalid-spec" | "invalid-region";
+        error: string;
+    };
+  RegistryChild (packages/core/src/lib/index-registry.ts)
+    export interface RegistryChild {
+        path: string;
+        data: Record<string, unknown>;
     }
   RegistryProblem (packages/core/src/lib/index-registry.ts)
     export interface RegistryProblem {
@@ -1992,6 +2018,13 @@ signatures (every public export and the types it is made of)
         taxonomy: import("./taxonomy.js").Taxonomy;
         signal: AbortSignal;
     }
+  TopLevelBlock (packages/core/src/lib/document-parts.ts)
+    export interface TopLevelBlock {
+        type: string;
+        depth?: number;
+        start: number;
+        end: number;
+    }
   TrendMetric (packages/core/src/lib/stats-trends.ts)
     export type TrendMetric = "embeddingCoverage" | "brokenLinks" | "orphans";
   TrendState (packages/core/src/lib/stats-trends.ts)
@@ -2035,6 +2068,8 @@ signatures (every public export and the types it is made of)
         readonly code: "EEXIST" | undefined;
         constructor(message: string, code?: "EEXIST");
     }
+  askJevChoices (packages/core/src/lib/module-choices.ts)
+    export function askJevChoices(model: string, state: Record<string, unknown>, questions: Record<string, JevChoiceQuestion>): Promise<Record<string, string> | null>;
   assertPermutation (packages/core/src/lib/reranker.ts)
     export function assertPermutation<C extends RerankCandidate>(input: readonly C[], output: readonly Ranked<C>[]): void;
   assertScratchWritable (packages/core/src/lib/scratch.ts)
@@ -2589,6 +2624,8 @@ signatures (every public export and the types it is made of)
     export function defineReranker(reranker: Reranker): Reranker;
   defineSkillEmitter (packages/core/src/lib/seams.ts)
     export function defineSkillEmitter(emitter: SkillEmitter): SkillEmitter;
+  editFrontmatter (packages/core/src/lib/frontmatter-edit.ts)
+    export function editFrontmatter(text: string, updates: Record<string, FrontmatterValue>): string | null;
   factRuleSchema (packages/core/src/lib/config.ts)
     const factRuleSchema: z.ZodObject<{
         patterns: z.ZodArray<z.ZodString>;
@@ -2724,6 +2761,8 @@ signatures (every public export and the types it is made of)
     export function readVoiceVocabulary(opts: Root & {
         limit: number;
     }): QueryResult<VoiceVocabulary>;
+  regenerateRegistry (packages/core/src/lib/index-registry.ts)
+    export function regenerateRegistry(raw: string, children: readonly RegistryChild[], indexDir: string, asOf: string): RegenerateRegistryResult;
   relevanceOnArchive (packages/core/src/lib/archiver.ts)
     export function relevanceOnArchive(raw: string, requested?: string): "historical" | undefined;
   removeStorageAttachment (packages/core/src/lib/storage-attachments.ts)
@@ -2871,6 +2910,8 @@ signatures (every public export and the types it is made of)
             }>>;
         }, z.core.$strict>>>;
     }, z.core.$strict>;
+  topLevelBlocks (packages/core/src/lib/document-parts.ts)
+    export function topLevelBlocks(body: string): TopLevelBlock[];
   typeSpecSchema (packages/core/src/lib/config.ts)
     const typeSpecSchema: z.ZodObject<{
         appendMatch: z.ZodOptional<z.ZodBoolean>;

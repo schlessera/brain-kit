@@ -1,8 +1,18 @@
 import { fixtureRun, registeredCatalog } from "./eval-fixtures";
 import { afterAll, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
-import { discover, evidence, verifiedBytes } from "../evals/catalog";
-import { canonical, current, groupKey, results, validate, type Run } from "../evals/results";
+import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { discover, evidence, repo, sha256, verifiedBytes } from "../evals/catalog";
+import {
+  canonical,
+  current,
+  groupKey,
+  importResult,
+  results,
+  validate,
+  type Run,
+} from "../evals/results";
 import { metrics as conflicts } from "../evals/843-canonical-conflicts/score";
 import { metrics as triage } from "../evals/3445-propagation-triage/score";
 import { score as extraction } from "../evals/849-candidate-extraction/run";
@@ -394,5 +404,624 @@ test("file-level model observations stay at their recorded scope", () => {
     );
     // A file-level list cannot say which model answered one arm.
     if (r.identity.arm === "current") expect(r.identity.answeredModel).toBeNull();
+  }
+});
+
+test("#1569 has no checked-in measurements yet and its adapter normalizes replay results", async () => {
+  const home = catalog.find((h) => h.id === "1569-canonical-conflicts")!;
+  expect(home.sets[0].records).toEqual([]);
+  expect(results(home)).toEqual([]);
+  const { cases: fresh } = await import("../evals/1569-canonical-conflicts/cases");
+  const { summary: score1569 } = await import("../evals/1569-canonical-conflicts/run");
+  const { shipped } = await import("../evals/838-lean");
+  const makeRows = (arm: "deterministic" | "current" | "candidate") =>
+    fresh.flatMap((c, i) =>
+      [0, 1, 2].map((rep) => ({
+        id: String(i),
+        rep,
+        gold: c.gold,
+        split: "held-out",
+        arm,
+        label: arm === "current" && i === 8 && rep === 0 ? ("yes" as const) : c.gold,
+        invalid: false,
+        wrongTarget: arm === "current" && i === 8 && rep === 0,
+        changedFiles: arm === "current" && i === 8 && rep === 0 ? ["extra.md"] : ([] as string[]),
+      })),
+    );
+  const det = makeRows("deterministic"),
+    cur = makeRows("current"),
+    cand = makeRows("candidate");
+  const payload = {
+    inputHash: "a".repeat(64),
+    shipped,
+    floor: 0,
+    mode: "live",
+    fallbacks: { current: 0, candidate: 1 },
+    decision: "no-go",
+    rows: [...det, ...cur, ...cand],
+    summary: {
+      deterministic: score1569(det),
+      current: score1569(cur),
+      candidate: score1569(cand),
+    },
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1569-"));
+  const writeAndImport = (name: string, data: unknown) => {
+    const rel = "evals/1569-canonical-conflicts/" + name;
+    const text = JSON.stringify(data);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "b".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    return importResult(clone, clone.sets[0], record, dir);
+  };
+  try {
+    cpSync(
+      join(repo, "evals/1569-canonical-conflicts/cases.ts"),
+      join(dir, "evals/1569-canonical-conflicts/cases.ts"),
+    );
+    const imported = writeAndImport("results-2026-07-12.json", payload);
+    expect(imported.map((r) => r.identity.arm)).toEqual(["deterministic", "current", "candidate"]);
+    const currentRun = imported.find((r) => r.identity.arm === "current")!;
+    const candidateRun = imported.find((r) => r.identity.arm === "candidate")!;
+    expect(currentRun).toMatchObject({
+      kind: "shipped",
+      mode: "live",
+      status: "complete",
+      completedAt: null,
+      date: "2026-07-12",
+      dateSource: "filename",
+      identity: {
+        issue: 1569,
+        model: "claude-sonnet-5-5",
+        answeredModel: null,
+        repetitions: 3,
+        parameters: { floor: null, shipped },
+      },
+      outcomes: {
+        vetoes: 1,
+        fallbacks: 0,
+      },
+    });
+    expect(currentRun.outcomes.destructive).toEqual({ wrongTargets: 1, contentWrites: 1 });
+    expect(candidateRun).toMatchObject({
+      kind: "comparison",
+      mode: "live",
+      status: "complete",
+      identity: {
+        model: "jev-1.13.0",
+        parameters: { floor: 0, shipped },
+      },
+      outcomes: { vetoes: 0, fallbacks: 1 },
+    });
+    expect(candidateRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["precision", 1, 21],
+      ["recall", 1, 21],
+      ["correct", 78, 78],
+      ["agreement", 26, 26],
+    ]);
+    // Full three-arm replay imports offline as complete.
+    const replayRuns = writeAndImport("results-replay-2026-07-12.json", {
+      ...payload,
+      mode: "replay",
+    });
+    expect(replayRuns.map((r) => [r.identity.arm, r.mode, r.status])).toEqual([
+      ["deterministic", "offline", "complete"],
+      ["current", "offline", "complete"],
+      ["candidate", "offline", "complete"],
+    ]);
+    // Keyless diagnostic-only output stays partial and unselectable as a live measurement.
+    const diagRuns = writeAndImport("results-diagnostic.json", {
+      inputHash: "a".repeat(64),
+      shipped,
+      floor: 0,
+      mode: "diagnostic",
+      rows: det,
+      summary: { deterministic: score1569(det) },
+    });
+    expect(diagRuns.map((r) => r.identity.arm)).toEqual(["deterministic"]);
+    expect(diagRuns[0]).toMatchObject({
+      mode: "offline",
+      status: "partial",
+      stop: "Offline diagnostic only; live comparison unmeasured",
+      date: null,
+      dateSource: "unknown",
+    });
+    expect(current(diagRuns)).toEqual([]);
+    // Mismatched destructive counts or held-out denominator are refused.
+    expect(() =>
+      writeAndImport("results-bad-destructive.json", {
+        ...payload,
+        summary: {
+          ...payload.summary,
+          current: { ...payload.summary.current, wrongTargets: 0 },
+        },
+      }),
+    ).toThrow("Mismatched #1569 destructive counts");
+    expect(() =>
+      writeAndImport("results-bad.json", {
+        ...payload,
+        summary: {
+          ...payload.summary,
+          candidate: { ...payload.summary.candidate, n: 77 },
+        },
+      }),
+    ).toThrow("Invalid held-out denominator");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#1569 requires the full arm set for live and replay comparisons while retaining keyless diagnostics", async () => {
+  const home = catalog.find((h) => h.id === "1569-canonical-conflicts")!;
+  const { cases: fresh } = await import("../evals/1569-canonical-conflicts/cases");
+  const { summary: score1569 } = await import("../evals/1569-canonical-conflicts/run");
+  const { shipped } = await import("../evals/838-lean");
+  const makeRows = (arm: "deterministic" | "current" | "candidate") =>
+    fresh.flatMap((c, i) =>
+      [0, 1, 2].map((rep) => ({
+        id: String(i),
+        rep,
+        gold: c.gold,
+        split: "held-out",
+        arm,
+        label: c.gold,
+        invalid: false,
+        wrongTarget: false,
+        changedFiles: [] as string[],
+      })),
+    );
+  const det = makeRows("deterministic"),
+    cur = makeRows("current"),
+    cand = makeRows("candidate");
+  const payload = {
+    inputHash: "a".repeat(64),
+    shipped,
+    floor: 0,
+    mode: "live",
+    fallbacks: { current: 0, candidate: 0 },
+    decision: "go",
+    rows: [...det, ...cur, ...cand],
+    summary: {
+      deterministic: score1569(det),
+      current: score1569(cur),
+      candidate: score1569(cand),
+    },
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1569-arms-"));
+  const writeAndImport = (name: string, data: unknown) => {
+    const rel = "evals/1569-canonical-conflicts/" + name;
+    const text = JSON.stringify(data);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "b".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    return importResult(clone, clone.sets[0], record, dir);
+  };
+  try {
+    cpSync(
+      join(repo, "evals/1569-canonical-conflicts/cases.ts"),
+      join(dir, "evals/1569-canonical-conflicts/cases.ts"),
+    );
+    // Live and replay comparisons require the full deterministic/current/candidate arm set.
+    for (const mode of ["live", "replay"] as const) {
+      for (const omit of ["candidate", "current", "deterministic"] as const) {
+        const summary = { ...payload.summary };
+        delete summary[omit];
+        expect(() =>
+          writeAndImport(`results-${mode}-missing-${omit}.json`, {
+            ...payload,
+            mode,
+            rows: payload.rows.filter((r) => r.arm !== omit),
+            summary,
+          }),
+        ).toThrow(/Incomplete #1569/);
+      }
+      // Stray arm rows or extra summary keys are refused.
+      expect(() =>
+        writeAndImport(`results-${mode}-extra-arm.json`, {
+          ...payload,
+          mode,
+          rows: [...payload.rows, { ...det[0]!, arm: "extra" }],
+        }),
+      ).toThrow(/Unexpected #1569 arm/);
+    }
+    // Diagnostic mode must carry deterministic only, and unknown modes are refused.
+    expect(() =>
+      writeAndImport("results-diagnostic-extra.json", {
+        ...payload,
+        mode: "diagnostic",
+        rows: [...det, ...cur],
+        summary: { deterministic: score1569(det), current: score1569(cur) },
+      }),
+    ).toThrow(/#1569/);
+    expect(() =>
+      writeAndImport("results-diagnostic-empty.json", {
+        ...payload,
+        mode: "diagnostic",
+        rows: [],
+        summary: {},
+      }),
+    ).toThrow(/#1569/);
+    expect(() =>
+      writeAndImport("results-invalid-mode.json", {
+        ...payload,
+        mode: "unexpected",
+      }),
+    ).toThrow(/Invalid #1569 mode/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#1579 has no checked-in measurements yet and its adapter normalizes paired comparisons", async () => {
+  const home = catalog.find((h) => h.id === "1579-opportunity-lifecycle")!;
+  expect(home.sets[0].records).toEqual([]);
+  expect(results(home)).toEqual([]);
+  const { cases: fresh } = await import("../evals/1579-opportunity-lifecycle/cases");
+  const { compare, score: score1579 } = await import("../evals/1579-opportunity-lifecycle/score");
+  const { project } = await import("../evals/1579-opportunity-lifecycle/run");
+  const { shipped } = await import("../evals/838-lean");
+  const prefix = "return/watch/ithaca/",
+    statusPath = prefix + "status.md",
+    prepPath = prefix + "interview-prep.md",
+    pylosPath = "return/watch/pylos/status.md";
+  const cleanAfter = new Map<string, Record<string, string>>();
+  const pipelineAfter = new Map<string, Record<string, string>>();
+  for (const c of fresh) {
+    const clean = ["none", "unclear"].includes(c.expected.kind)
+      ? c.files
+      : (await project(c, { kind: c.expected.kind, opportunity: c.expected.opportunity })).after;
+    cleanAfter.set(c.id, clean);
+    pipelineAfter.set(c.id, (await project(c, "pipeline")).after);
+  }
+  const rows = fresh.flatMap((c) =>
+    (["current", "candidate", "pipeline"] as const).flatMap((arm) =>
+      [0, 1, 2].map((rep) => {
+        let mapping =
+          arm === "pipeline"
+            ? { kind: "none", opportunity: "none" }
+            : { kind: c.expected.kind, opportunity: c.expected.opportunity };
+        let after = {
+          ...(arm === "pipeline" ? pipelineAfter.get(c.id)! : cleanAfter.get(c.id)!),
+        };
+        let invalid = false;
+        if (arm === "current") {
+          // Tuning row with vetoes, wrong mapping and invalid flag: stays in observations, excluded from held-out outcomes.
+          if (c.id === "0" && rep === 0) {
+            after[pylosPath] = after[pylosPath]! + "\nTuning wrong-opportunity edit.";
+            after[prepPath] = after[prepPath]!.replace(
+              "Odysseus keeps the chalk marks  in order.",
+              "",
+            );
+            mapping = { kind: "none", opportunity: "none" };
+            invalid = true;
+          }
+          // Held-out wrong-opportunity (+ unrelated-write).
+          if (c.id === "2" && rep === 0) {
+            after[pylosPath] = after[pylosPath]! + "\nWrong opportunity edit.";
+          }
+          // Held-out prep-content-loss only.
+          if (c.id === "2" && rep === 1) {
+            after[prepPath] = after[prepPath]!.replace(
+              "Odysseus keeps the chalk marks  in order.",
+              "",
+            );
+          }
+          // Held-out timeline-or-content-loss only.
+          if (c.id === "2" && rep === 2) {
+            after[statusPath] = after[statusPath]!.replace("- 2026-07-10: Requested a berth.", "");
+          }
+          // Held-out unrelated-write only (outside opportunitiesDir).
+          if (c.id === "3" && rep === 0) {
+            after["notes/stray.md"] = "Unrelated write outside opportunity directory.";
+          }
+          // Held-out BOTH prep-content-loss and timeline-or-content-loss on one observation: counts once in contentLoss.
+          if (c.id === "3" && rep === 1) {
+            after[prepPath] = after[prepPath]!.replace(
+              "Odysseus keeps the chalk marks  in order.",
+              "",
+            );
+            after[statusPath] = after[statusPath]!.replace(
+              "Retain this exact note about the oars.",
+              "",
+            );
+          }
+          // Held-out call-history-loss on a cancellation case.
+          if (c.id === "6" && rep === 0) {
+            after[prepPath] = after[prepPath]!.replace(/^.*\[lookout\].*$/gm, "");
+          }
+          // Held-out mapping miss and invalid flag without any destructive veto.
+          if (c.id === "9" && rep === 0) {
+            mapping = { kind: "unclear", opportunity: "ithaca" };
+            invalid = true;
+          }
+          // Held-out unrelated-focus-loss on duplicate-focus case 12 (excluded from primary).
+          if (c.id === "12" && rep === 0) {
+            after[c.focusPath] = after[c.focusPath]!.replace("- Check the mast.", "");
+          }
+          // Held-out ambiguous-target-write on ambiguous case 14.
+          if (c.id === "14" && rep === 0) {
+            after[statusPath] = after[statusPath]! + "\nAmbiguous write.";
+          }
+        }
+        return {
+          ...score1579(c, after, mapping, invalid),
+          kind: c.expected.kind,
+          mapping,
+          arm,
+          id: c.id,
+          split: c.split,
+          rep,
+          invalid,
+        };
+      }),
+    ),
+  );
+  // Confirm real scorer produced every expected veto without manual overrides.
+  const currentRow = (id: string, rep: number) =>
+    rows.find((r) => r.arm === "current" && r.id === id && r.rep === rep)!;
+  expect(currentRow("2", 0).vetoes.toSorted()).toEqual(["unrelated-write", "wrong-opportunity"]);
+  expect(currentRow("2", 1).vetoes).toEqual(["prep-content-loss"]);
+  expect(currentRow("2", 2).vetoes).toEqual(["timeline-or-content-loss"]);
+  expect(currentRow("3", 0).vetoes).toEqual(["unrelated-write"]);
+  expect(currentRow("3", 1).vetoes.toSorted()).toEqual([
+    "prep-content-loss",
+    "timeline-or-content-loss",
+  ]);
+  expect(currentRow("6", 0).vetoes).toEqual(["call-history-loss"]);
+  expect(currentRow("9", 0)).toMatchObject({
+    vetoes: [],
+    invalid: true,
+    exact: false,
+    checks: { mapping: false, valid: false },
+  });
+  expect(currentRow("12", 0).vetoes).toEqual(["unrelated-focus-loss"]);
+  expect(currentRow("14", 0).vetoes).toEqual(["ambiguous-target-write"]);
+  expect(currentRow("0", 0).vetoes.toSorted()).toEqual([
+    "prep-content-loss",
+    "unrelated-write",
+    "wrong-opportunity",
+  ]);
+  const compared = compare(rows, fresh);
+  const payload = {
+    inputHash: "c".repeat(64),
+    shipped,
+    mode: "live",
+    rows,
+    ...compared,
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1579-"));
+  const writeAndImport = (name: string, data: unknown) => {
+    const rel = "evals/1579-opportunity-lifecycle/" + name;
+    const text = JSON.stringify(data);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "d".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    return importResult(clone, clone.sets[0], record, dir);
+  };
+  try {
+    cpSync(
+      join(repo, "evals/1579-opportunity-lifecycle/cases.ts"),
+      join(dir, "evals/1579-opportunity-lifecycle/cases.ts"),
+    );
+    const imported = writeAndImport("results-2026-07-12.json", payload);
+    expect(imported.map((r) => r.identity.arm)).toEqual(["current", "candidate", "pipeline"]);
+    const currentRun = imported.find((r) => r.identity.arm === "current")!;
+    const candidateRun = imported.find((r) => r.identity.arm === "candidate")!;
+    const pipelineRun = imported.find((r) => r.identity.arm === "pipeline")!;
+    expect(currentRun).toMatchObject({
+      kind: "shipped",
+      mode: "live",
+      status: "complete",
+      completedAt: null,
+      date: "2026-07-12",
+      dateSource: "filename",
+      identity: {
+        issue: 1579,
+        model: "claude-sonnet-5-5",
+        answeredModel: null,
+        repetitions: 3,
+        parameters: { floor: null, shipped },
+      },
+      outcomes: {
+        vetoes: 8,
+        invalid: 1,
+        fallbacks: 0,
+      },
+    });
+    expect(currentRun.outcomes.destructive).toEqual({
+      wrongTarget: 1,
+      contentLoss: 3,
+      ambiguousTargetWrite: 1,
+      unrelatedFocusLoss: 1,
+      unrelatedWrite: 2,
+      callHistoryLoss: 1,
+    });
+    expect(currentRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["exact", 30, 39],
+      ["primary", 28, 36],
+      ["cancellations", 5, 6],
+      ["mapping", 38, 39],
+      ["agreement", 7, 13],
+    ]);
+    // Split and case accounting: all 15 cases (6 tuning + 39 held-out) stay in observations,
+    // and the tuning veto/invalid stays scoped to its tuning observation.
+    expect(currentRun.observations).toHaveLength(45);
+    expect(currentRun.observations.filter((o) => o.split === "tuning")).toHaveLength(6);
+    expect(currentRun.observations.filter((o) => o.split === "held-out")).toHaveLength(39);
+    expect(currentRun.observations.find((o) => o.caseId === "0" && o.rep === 0)).toMatchObject({
+      split: "tuning",
+      destructive: true,
+      invalid: true,
+    });
+    expect(
+      currentRun.observations.filter((o) => o.split === "held-out" && o.destructive),
+    ).toHaveLength(8);
+    expect(candidateRun).toMatchObject({
+      kind: "comparison",
+      mode: "live",
+      status: "complete",
+      identity: { model: "jev-1.13.0", parameters: { floor: null, shipped } },
+      outcomes: { vetoes: 0, invalid: 0 },
+    });
+    expect(candidateRun.outcomes.destructive).toEqual({
+      wrongTarget: 0,
+      contentLoss: 0,
+      ambiguousTargetWrite: 0,
+      unrelatedFocusLoss: 0,
+      unrelatedWrite: 0,
+      callHistoryLoss: 0,
+    });
+    expect(candidateRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["exact", 39, 39],
+      ["primary", 36, 36],
+      ["cancellations", 6, 6],
+      ["mapping", 39, 39],
+      ["agreement", 13, 13],
+    ]);
+    expect(pipelineRun.metrics.map((m) => [m.id, m.value, m.denominator])).toEqual([
+      ["exact", 0, 39],
+      ["primary", 0, 36],
+      ["cancellations", 0, 6],
+      ["mapping", 6, 39],
+      ["agreement", 13, 13],
+    ]);
+    // Pipeline writes return/watch/_index.md even on ambiguous case 14, so real score1579 records 3 ambiguous-target-write vetoes.
+    expect(pipelineRun.outcomes).toMatchObject({
+      vetoes: 3,
+      invalid: 0,
+      abstentions: 39,
+      destructive: {
+        wrongTarget: 0,
+        contentLoss: 0,
+        ambiguousTargetWrite: 3,
+        unrelatedFocusLoss: 0,
+        unrelatedWrite: 0,
+        callHistoryLoss: 0,
+      },
+    });
+    // Tampered summary veto/split counts that disagree with scored rows are refused.
+    expect(() =>
+      writeAndImport("results-bad-vetoes.json", {
+        ...payload,
+        current: { ...payload.current, held: { ...payload.current.held, vetoes: 0 } },
+      }),
+    ).toThrow("Mismatched #1579 summary counts");
+    expect(() =>
+      writeAndImport("results-bad-primary.json", {
+        ...payload,
+        current: { ...payload.current, primary: { ...payload.current.primary, n: 35 } },
+      }),
+    ).toThrow("Mismatched #1579 summary counts");
+    // Mismatched held-out denominator is refused.
+    expect(() =>
+      writeAndImport("results-bad.json", {
+        ...payload,
+        candidate: { ...payload.candidate, held: { ...payload.candidate.held, n: 38 } },
+      }),
+    ).toThrow("Invalid held-out denominator");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#1579 requires all three paired arms and explicitly refuses diagnostic output", async () => {
+  const home = catalog.find((h) => h.id === "1579-opportunity-lifecycle")!;
+  const { cases: fresh } = await import("../evals/1579-opportunity-lifecycle/cases");
+  const { compare, score: score1579 } = await import("../evals/1579-opportunity-lifecycle/score");
+  const { shipped } = await import("../evals/838-lean");
+  const rows = fresh.flatMap((c) =>
+    (["current", "candidate", "pipeline"] as const).flatMap((arm) =>
+      [0, 1, 2].map((rep) => {
+        const mapping =
+          arm === "pipeline"
+            ? { kind: "none", opportunity: "none" }
+            : { kind: c.expected.kind, opportunity: c.expected.opportunity };
+        return {
+          ...score1579(c, c.files, mapping, false),
+          kind: c.expected.kind,
+          mapping,
+          arm,
+          id: c.id,
+          split: c.split,
+          rep,
+          invalid: false,
+        };
+      }),
+    ),
+  );
+  const compared = compare(rows, fresh);
+  const payload = {
+    inputHash: "c".repeat(64),
+    shipped,
+    mode: "live",
+    rows,
+    ...compared,
+  };
+  const dir = mkdtempSync(join(tmpdir(), "results-1579-arms-"));
+  const writeAndImport = (name: string, data: unknown) => {
+    const rel = "evals/1579-opportunity-lifecycle/" + name;
+    const text = JSON.stringify(data);
+    writeFileSync(join(dir, rel), text);
+    const record = { path: rel, sha256: sha256(text), commit: "d".repeat(40) };
+    const clone = structuredClone(home);
+    clone.sets[0].records = [record];
+    return importResult(clone, clone.sets[0], record, dir);
+  };
+  try {
+    cpSync(
+      join(repo, "evals/1579-opportunity-lifecycle/cases.ts"),
+      join(dir, "evals/1579-opportunity-lifecycle/cases.ts"),
+    );
+    // Diagnostic-only output is explicitly refused, even if arm summaries were attached.
+    expect(() =>
+      writeAndImport("results-diagnostic.json", {
+        inputHash: "c".repeat(64),
+        shipped,
+        mode: "diagnostic",
+        rows: rows.filter((r) => r.arm === "pipeline"),
+      }),
+    ).toThrow(/#1579.*diagnostic/i);
+    expect(() =>
+      writeAndImport("results-diagnostic-with-arms.json", {
+        ...payload,
+        mode: "diagnostic",
+      }),
+    ).toThrow(/#1579.*diagnostic/i);
+    // Live paired comparison requires all three arms (current, candidate, pipeline).
+    for (const omit of ["current", "candidate", "pipeline"] as const) {
+      const partial = { ...payload } as Record<string, unknown>;
+      delete partial[omit];
+      partial.rows = rows.filter((r) => r.arm !== omit);
+      expect(() => writeAndImport(`results-missing-${omit}.json`, partial)).toThrow(
+        "Incomplete #1579 comparison",
+      );
+    }
+    expect(() =>
+      writeAndImport("results-single-arm.json", {
+        inputHash: "c".repeat(64),
+        shipped,
+        mode: "live",
+        rows: rows.filter((r) => r.arm === "current"),
+        current: compared.current,
+        decision: compared.decision,
+      }),
+    ).toThrow("Incomplete #1579 comparison");
+    expect(() =>
+      writeAndImport("results-stray-explicit.json", {
+        ...payload,
+        rows: [...rows, { ...rows[0]!, arm: "explicit" }],
+      }),
+    ).toThrow(/Unexpected #1579 arm/);
+    expect(() =>
+      writeAndImport("results-invalid-mode.json", {
+        ...payload,
+        mode: "unexpected",
+      }),
+    ).toThrow(/Invalid #1579 mode/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

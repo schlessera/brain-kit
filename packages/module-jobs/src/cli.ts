@@ -56,7 +56,8 @@ async function resolveJobsCtx(ctx: CommandContext<JobsConfig>): Promise<JobsCtx>
   // re-parse — the loader already applied the schema and its defaults.
   const jobsConfig = ctx.config;
 
-  const opportunitiesDir = ctx.taxonomy.dirForType("opportunity") ?? jobsConfig.opportunitiesDir;
+  const rawDir = ctx.taxonomy.dirForType("opportunity") ?? jobsConfig.opportunitiesDir;
+  const opportunitiesDir = rawDir.endsWith("/") && rawDir.length > 1 ? rawDir.slice(0, -1) : rawDir;
   // dbPath is schema-constrained to a repo-relative path; safeResolve also
   // refuses a symlinked component pointing outside the root.
   const dbPath = safeResolve(ctx.root, jobsConfig.dbPath ?? "jobs.db");
@@ -836,6 +837,9 @@ Subcommands:
     --all | --status <s> | --min-score <n> | --limit <n> | --source <s>
   stats                   Database + adapter-health statistics
   scaffold <id>           Create an opportunity dir from a job, mark interested
+  lifecycle --input <event-json> (--dry-run | --apply --expect-preview <token>)
+                          Update confirmed opportunity facts and projections
+  lifecycle --map <text>  Request a Jev suggestion only, without writing
   pipeline                Give the opportunities' _index.md its registry spec (stage
                           tables: Active and Closed) and regenerate it; afterwards
                           \`brain registry\` and \`brain maintain\` keep it current
@@ -867,6 +871,10 @@ const command: CommandModule<JobsConfig> = {
         return cmdStats(jctx);
       case "scaffold":
         return cmdScaffold(args, jctx);
+      case "lifecycle": {
+        const { lifecycle } = await import("./lifecycle.js");
+        return lifecycle(args.slice(1), ctx);
+      }
       case "pipeline":
         return cmdPipeline(jctx, ctx.taxonomy);
       case "show":

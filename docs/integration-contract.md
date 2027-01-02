@@ -1609,6 +1609,7 @@ clone migrates by moving lines, never by regenerating them:
 ## Authoritative surfaces
 
 - [Package API and extensions](integration-contract/package-api.md).
+- [Jobs lifecycle](integration-contract/cli.md#jobs-lifecycle) and [module helpers](integration-contract/package-api.md#module-document-and-choice-helpers).
 - [CLI](integration-contract/cli.md).
 - [Diagram spec v1, check, export/build, hygiene, geometry and additive positional families](integration-contract/diagrams.md).
 - [Governance policy check](integration-contract/cli.md#governance-policy-check-additive-1650)

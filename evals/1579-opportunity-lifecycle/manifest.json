@@ -1,0 +1,24 @@
+{
+  "id": "1579-opportunity-lifecycle",
+  "title": "Opportunity lifecycle confirmation",
+  "purpose": "Fresh validation of the explicit jobs lifecycle command against shipped skills across five transitions.",
+  "decision": "docs/decisions/opportunity-lifecycle.md",
+  "adoption": "go for scoped explicit-input command development",
+  "limits": "No live measurement is recorded yet; the #845 conditional go is formative. The single cross-family label check saw labels and shares a family with the current arm, with five held-out uncertainties retained and managed call rows only.",
+  "sets": [
+    {
+      "issue": 1579,
+      "harness": "evals/1579-opportunity-lifecycle/run.ts",
+      "cases": [
+        {
+          "path": "evals/1579-opportunity-lifecycle/cases.ts",
+          "sha256": "e350fd57b5d841807e182093c4f6cfd7a3ab81e41a86a7a786b65506adb96bc2"
+        }
+      ],
+      "tests": ["experiments/1579-opportunity-lifecycle.test.ts"],
+      "records": [],
+      "invocation": "bun evals/1579-opportunity-lifecycle/run.ts --live",
+      "requirements": "Requires separate authorization under #838 standing limits, Git revision aaed623c9a027dbc51cd06d0c29b1819a1afb9ca locally, protected claude-sonnet-5-5 subscription access, TYPESAFE_API_KEY for jev-1.13.0 and the shared setup in evals/838-lean.md. Without --live, runs the keyless offline diagnostic only."
+    }
+  ]
+}

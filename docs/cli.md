@@ -736,6 +736,46 @@ The credential file and transport rules are the same as `brain queue`'s.
 See the [schedule contract](integration-contract/package-api.md#scheduled-tasks-additive-914).
 
 
+### Mechanical hygiene repairs
+
+```bash
+brain hygiene mechanical --dry-run --json
+brain hygiene mechanical --apply --expect-preview <previewToken> --json
+```
+
+Both commands accept `--now YYYY-MM-DD` for the index update day (default today in UTC).
+A valid date-only `updated` before `created` moves both to the latest of those days
+and the file's UTC modification day. In a hand-authored index with literal relative
+Markdown links, a newer detail can supply Status and Updated when only Status differs
+besides freshness. Other columns must match. Healthy indexes and current registry-owned
+tables stay silent; the command leaves only real lagging unsupported tables, wiki links,
+mixed rows, registry indexes with reversed dates or lagging hand-written tables outside
+their generated region, and combined index date/table repairs for manual review.
+It skips inbox, archive and hygiene-log content. It calls no provider.
+
+Check `proposals` before applying. If a source changes, preview again. Publication
+is per file, with a final comparison before rename and no lock. Date repairs reindex
+locally without embeddings and acknowledge their written hash so subsequent
+reconciliation does not flag the repair as a silent edit; an edit made after
+publication is left unacknowledged with a `warnings` entry, and an index that cannot
+be opened refuses before writing. If reindexing fails after writes, the command keeps
+`applied` accurate, warns with `brain index` and `brain accept-mtime <path>` recovery
+steps, and exits `2`. An `EROFS` failure before any write (including opening the
+index) emits core's `read_only_brain` envelope and exits `2`; an `EROFS` failure
+after a partial write returns `interrupted` with `applied` (still acknowledging
+completed date repairs) and exits `2`, while non-`EROFS` write errors such as
+`EACCES` exit `1`. Check `applied` for completed paths after an interruption
+(completed date repairs are still acknowledged). Reconciliation owns the log. Pass
+matching applied proposals as `--fixed` and manual findings as `--extra` to
+`brain hygiene reconcile`. Manual entries for lagging rows reuse `index-lag`
+with each row's first cell, and validation-covered frontmatter, missing
+`created`/`updated` and unsupported `status` issues reuse `frontmatter`,
+`required-field` and `invalid-field`, so reconciliation joins them with
+existing findings under one ID and preserves dismissals; `mechanical-review`
+is kept for issues no other detector reports (such as unrepairable reversed
+dates, combined date/table edits, malformed dates, or parseable unclosed
+frontmatter).
+
 ### Preview and confirm a hygiene repair
 
 For opted-in propagation automation, `brain hygiene propagation --dry-run --json`

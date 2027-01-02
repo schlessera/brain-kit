@@ -32,7 +32,7 @@ interface Invocation {
 /**
  * The core commands that can write, each with the forms that do. A command
  * not listed never writes the brain. Hygiene's previews (`--dry-run` on
- * `reconcile`, `next`, `media`, `resolve`, `undo`, `propagation`) write no
+ * `reconcile`, `next`, `media`, `resolve`, `undo`, `propagation`, `mechanical`) write no
  * Markdown and refresh only the disposable index, so they count as reads;
  * `check` writes even with `--dry-run`. The bin still refuses every `next`
  * form in a directory with no brain.config, as it always has.
@@ -48,7 +48,9 @@ export const WRITE_INTENT: Readonly<Record<string, (call: Invocation) => boolean
   // graph compute rebuilds the derived tables through a writable open; export and stats read.
   graph: ({ raw }) => raw[0] === "compute",
   hygiene: ({ args, flags }) =>
-    (["reconcile", "next", "media", "resolve", "undo", "propagation"].includes(args[0]!) &&
+    (["reconcile", "next", "media", "resolve", "undo", "propagation", "mechanical"].includes(
+      args[0]!,
+    ) &&
       flags["dry-run"] !== true) ||
     ["dismiss", "snooze", "keep-copy", "unkeep"].includes(args[0]!) ||
     (args[0] === "check" && !(args[1] === "configuration-blocker")),

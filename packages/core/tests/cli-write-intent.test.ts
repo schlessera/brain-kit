@@ -143,6 +143,10 @@ describe("uninitialized directory (#1460)", () => {
   const FP = ["--expect-fingerprint", "0123456789ab"];
   const refused: Array<[string, string[]]> = [
     // Flags before the subcommand.
+    [
+      "hygiene mechanical --apply",
+      ["hygiene", "mechanical", "--apply", "--expect-preview", "absent"],
+    ],
     ["hygiene --json reconcile", ["hygiene", "--json", "reconcile"]],
     ["hygiene --json dismiss", ["hygiene", "--json", "dismiss", "fact-drift-ithaca-0000", ...FP]],
     [

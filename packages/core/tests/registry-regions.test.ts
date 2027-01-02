@@ -19,6 +19,7 @@ import { readGeneratedRegion, replaceGeneratedRegion } from "../src/lib/generate
 import {
   applyRegistry,
   planRegistry,
+  regenerateRegistry,
   registrySpecSchema,
   renderRegistry,
   runRegistry,
@@ -511,5 +512,58 @@ describe("renderRegistry split into named tables", () => {
       registrySpecSchema.safeParse({ ...spec, split: { key: "stage", tables: { Active: [] } } })
         .success,
     ).toBe(false);
+  });
+});
+
+describe("regenerateRegistry", () => {
+  const validIndex = [
+    "---",
+    "type: index",
+    "title: Roles",
+    "created: 2026-07-01",
+    "updated: 2026-07-01",
+    "registry:",
+    "  columns: [link, fit]",
+    "---",
+    "",
+    "Owner prose.",
+    "",
+  ].join("\n");
+
+  const children = [
+    { path: "roles/ithaca/status.md", data: { fit: "strong" } },
+    { path: "roles/ithaca/research.md", data: { fit: "medium" } },
+  ];
+
+  test("validates spec, renders all supplied children, and returns null when already current", () => {
+    const first = regenerateRegistry(validIndex, children, "roles", "2026-07-12");
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.next).not.toBeNull();
+    expect(first.next).toContain("[[roles/ithaca/status]]");
+    expect(first.next).toContain("[[roles/ithaca/research]]");
+    expect(first.next).toContain("updated: 2026-07-12");
+
+    const second = regenerateRegistry(first.next!, children, "roles", "2026-07-15");
+    expect(second).toEqual({ ok: true, next: null });
+  });
+
+  test("reports invalid-spec for invalid or missing registry specs", () => {
+    const emptyColumns = validIndex.replace("columns: [link, fit]", "columns: []");
+    const res = regenerateRegistry(emptyColumns, children, "roles", "2026-07-12");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe("invalid-spec");
+  });
+
+  test("reports invalid-region for duplicate generated markers", () => {
+    const duplicateMarkers = [
+      validIndex,
+      "<!-- brain:generated:registry -->",
+      "<!-- brain:generated:registry -->",
+      "<!-- /brain:generated:registry -->",
+    ].join("\n");
+    const res = regenerateRegistry(duplicateMarkers, children, "roles", "2026-07-12");
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.code).toBe("invalid-region");
   });
 });

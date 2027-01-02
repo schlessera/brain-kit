@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "fs";
 import { relative, sep } from "path";
 
+import { isIsoDate } from "../../lib/iso-date.js";
 import { audit } from "../../lib/auditor.js";
 import { openDatabase } from "../../lib/db.js";
 import {
@@ -32,9 +33,13 @@ import type { MediaAction } from "../../lib/media-effects.js";
 import { mediaReferenceLimits } from "../../lib/media-references.js";
 import { resolveEnv } from "../../config/env.js";
 import type { CliContext, CoreCommand } from "../types.js";
-import { emit, parseArgs, UsageError } from "../io.js";
+import { emit, parseArgs, today, UsageError } from "../io.js";
 
-const HELP = `brain hygiene <reconcile|propagation|list|next|dismiss|snooze|keep-copy|unkeep|media|resolve|undo|check> — the content-hygiene log under context/hygiene/
+const HELP = `brain hygiene <mechanical|reconcile|propagation|list|next|dismiss|snooze|keep-copy|unkeep|media|resolve|undo|check> — the content-hygiene log under context/hygiene/
+
+  mechanical [--now YYYY-MM-DD] (--dry-run | --apply --expect-preview <token>)
+      Preview date and Status repairs or apply a matching preview. UTC by default.
+      Reports proposals, applied paths, manual findings and previewToken.
 
   propagation [--dry-run]
       Inspect or run diff-assisted freshness review after persistent opt-in
@@ -354,7 +359,7 @@ function dispositionRequest(
 export const hygieneCommand: CoreCommand = {
   summary: "Reconcile, read and triage the content-hygiene log",
   flags: {
-    boolean: ["dry-run"],
+    boolean: ["apply", "dry-run"],
     value: [
       "copy",
       "copy-sha256",
@@ -370,6 +375,7 @@ export const hygieneCommand: CoreCommand = {
       "ignore-adjust",
       "input",
       "journal",
+      "now",
       "pattern",
       "reason",
       "state",
@@ -382,6 +388,30 @@ export const hygieneCommand: CoreCommand = {
     const { args: pos, flags } = parseArgs(args);
     const sub = pos[0];
 
+    if (sub === "mechanical") {
+      const { mechanicalHygiene } = await import("../../lib/hygiene-mechanical.js");
+      const date = flags.now ?? today();
+      const dryRun = flags["dry-run"] === true;
+      const token = flags["expect-preview"];
+      if (
+        pos.length !== 1 ||
+        typeof date !== "string" ||
+        !isIsoDate(date) ||
+        (dryRun
+          ? flags.apply !== undefined || token !== undefined
+          : flags.apply !== true || typeof token !== "string")
+      )
+        throw new UsageError(
+          "Usage: brain hygiene mechanical [--now YYYY-MM-DD] (--dry-run | --apply --expect-preview <token>)",
+        );
+      const { exitCode, ...result } = await mechanicalHygiene(
+        cli.brain,
+        date,
+        typeof token === "string" ? token : undefined,
+      );
+      emit(cli.json, result);
+      return exitCode;
+    }
     if (sub === "propagation") {
       if (pos.length !== 1) throw new UsageError("Usage: brain hygiene propagation [--dry-run]");
       let paths: string[] = [];
@@ -711,7 +741,7 @@ export const hygieneCommand: CoreCommand = {
 
     if (sub !== "reconcile")
       throw new UsageError(
-        "Usage: brain hygiene <reconcile|list|next|dismiss|snooze|keep-copy|unkeep|media|resolve|undo|check>",
+        "Usage: brain hygiene <mechanical|reconcile|list|next|dismiss|snooze|keep-copy|unkeep|media|resolve|undo|check>",
       );
     if (flags.extra === true) throw new UsageError("--extra needs a file");
     if (flags.fixed === true) throw new UsageError("--fixed needs a file");

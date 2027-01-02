@@ -1,0 +1,24 @@
+{
+  "id": "1569-canonical-conflicts",
+  "title": "Canonical conflicts confirmation",
+  "purpose": "Fresh zero-floor confirmation of canonical conflict reports with Role and Status paraphrase minimal pairs.",
+  "decision": "docs/decisions/canonical-conflicts.md",
+  "adoption": "no-go for replacing the current Phase 2 pass with this candidate",
+  "limits": "No live measurement is recorded yet; the #843 calibrated no-go stands. The single cross-family label check saw labels and shares a family with the current arm, with three uncertain cases retained.",
+  "sets": [
+    {
+      "issue": 1569,
+      "harness": "evals/1569-canonical-conflicts/run.ts",
+      "cases": [
+        {
+          "path": "evals/1569-canonical-conflicts/cases.ts",
+          "sha256": "04af19b710489ab91d7264cc1423ca329ae1534fb812b2b87d8d0fffc0ca207c"
+        }
+      ],
+      "tests": ["experiments/1569-canonical-conflicts.test.ts"],
+      "records": [],
+      "invocation": "bun evals/1569-canonical-conflicts/run.ts --live",
+      "requirements": "Requires separate authorization under #838 standing limits, Git revision aaed623c9a027dbc51cd06d0c29b1819a1afb9ca locally, protected claude-sonnet-5-5 subscription access, TYPESAFE_API_KEY for jev-1.13.0 and the shared setup in evals/838-lean.md. Without --live, runs the keyless arithmetic baseline only."
+    }
+  ]
+}

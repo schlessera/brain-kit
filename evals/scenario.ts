@@ -16,6 +16,14 @@ export function scenarioDispatch(plan: Plan, provider: Provider | null): Dispatc
   if (home && (plan.issue === 3434 || plan.issue === 4090))
     return extractionDispatch(home, plan.issue, provider);
   const set = home?.sets.find((set) => set.issue === plan.issue);
+  if (set && (plan.issue === 1569 || plan.issue === 1579))
+    return async () =>
+      incomplete(
+        "No frozen matrix dispatch for unmeasured fresh comparison #" +
+          plan.issue +
+          "; use the scenario harness",
+        "unavailable",
+      );
   if (!set || ![3445, 3452].includes(plan.issue))
     return async () =>
       incomplete("No frozen classifier request adapter for this case set", "unavailable");

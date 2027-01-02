@@ -69,32 +69,41 @@ export function ensurePipelineIndex(
   const full = safeResolve(root, path);
   if (full === null)
     throw new Error(`${path} leaves the brain root; refusing to create or change it`);
-  if (!existsSync(full)) {
+  const raw = existsSync(full) ? readFileSync(full, "utf8") : null;
+  const next = pipelineSource(path, raw, today);
+  if (raw === next) return { path, action: "kept" };
+  if (raw === null) {
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSafely(
-      full,
-      [
-        "---",
-        "type: index",
-        'title: "Opportunity Pipeline"',
-        `created: ${today}`,
-        `updated: ${today}`,
-        "tags: [job-search]",
-        "status: active",
-        "relevance: primary",
-        'summary: "Every tracked opportunity, by stage"',
-        PIPELINE_REGISTRY_YAML,
-        "---",
-        "",
-        "Every opportunity's `status.md`, by `stage`. The tables below are generated from their",
-        "frontmatter by `brain registry`; edit the opportunities, not the tables.",
-        "",
-      ].join("\n"),
-      { replace: false },
-    );
+    writeFileSafely(full, next, { replace: false });
     return { path, action: "created" };
   }
-  const raw = readFileSync(full, "utf8");
+  // An edit since the read (an editor saving the index) is not overwritten.
+  if (readFileSync(full, "utf8") !== raw)
+    throw new Error(`${path} changed while the registry spec was being added; run it again`);
+  writeFileSafely(full, next);
+  return { path, action: "added" };
+}
+
+/** Shared by the pipeline command and a lifecycle preview. */
+export function pipelineSource(path: string, raw: string | null, today: string): string {
+  if (raw === null)
+    return [
+      "---",
+      "type: index",
+      'title: "Opportunity Pipeline"',
+      `created: ${today}`,
+      `updated: ${today}`,
+      "tags: [job-search]",
+      "status: active",
+      "relevance: primary",
+      'summary: "Every tracked opportunity, by stage"',
+      PIPELINE_REGISTRY_YAML,
+      "---",
+      "",
+      "Every opportunity's `status.md`, by `stage`. The tables below are generated from their",
+      "frontmatter by `brain registry`; edit the opportunities, not the tables.",
+      "",
+    ].join("\n");
   let frontmatter: string;
   try {
     ({ frontmatter } = splitFrontmatterBlock(raw));
@@ -104,8 +113,7 @@ export function ensurePipelineIndex(
     );
   }
   if (!frontmatter) throw new Error(`${path} has no frontmatter block to add a registry spec to`);
-  if (parseFrontmatter(raw, { dataOnly: true }).data.registry !== undefined)
-    return { path, action: "kept" };
+  if (parseFrontmatter(raw, { dataOnly: true }).data.registry !== undefined) return raw;
   // The block ends in its closing `---`; the spec goes on the lines before it.
   const beforeClose = frontmatter.slice(0, -3);
   const eol = beforeClose.endsWith("\r\n") ? "\r\n" : "\n";
@@ -116,16 +124,18 @@ export function ensurePipelineIndex(
         "add the `registry:` block by hand, or rewrite the frontmatter as a block mapping",
     );
   }
-  // An edit since the read (an editor saving the index) is not overwritten.
-  if (readFileSync(full, "utf8") !== raw)
-    throw new Error(`${path} changed while the registry spec was being added; run it again`);
-  writeFileSafely(full, next);
-  return { path, action: "added" };
+  return next;
 }
 
 /** The registry spec as the pipeline index should read it back. */
-const PIPELINE_SPEC = parseFrontmatter(`---\n${PIPELINE_REGISTRY_YAML}\n---\n`, { dataOnly: true })
-  .data.registry as unknown;
+export const PIPELINE_SPEC = parseFrontmatter(`---\n${PIPELINE_REGISTRY_YAML}\n---\n`, {
+  dataOnly: true,
+}).data.registry as {
+  columns: string[];
+  where: { stage: string[] };
+  sort: string;
+  split: { key: string; tables: Record<string, string[]> };
+};
 
 /**
  * Whether `next` parses to `raw`'s frontmatter plus exactly the pipeline

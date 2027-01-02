@@ -1240,6 +1240,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain eval [--set <file>] [--mode fts\|vector\|hybrid\|all] --json` | `{ "schema_version", "meta", "rows", "per_query", "warnings" }` — retrieval scores for a query set against this brain's index (additive in 0.38.0). See [`brain eval --json`](#brain-eval---json). Exit `2`, with nothing on stdout, when a validity gate refuses the run. With `--lint` (additive in 0.38.0): `{ "schema_version", "meta": { "set", "set_sha256", "queries" }, "warnings" }`, where `warnings` lists `paraphrase` queries that share a content word with an expected document's title. It does not score, never opens `brain.db`, exits `0` with or without findings, and exits `2` naming the line on a malformed set |
 | `brain tags --json` | `{ "tags", "documents", "variantGroups": [{ "canonical", "members": [{ "tag", "count" }] }], "redundant": [{ "path", "tag", "repeats": "type"\|"directory" }], "aliasHits": [{ "path", "tag", "canonical" }], "outOfVocabulary": [{ "tag", "count" }] \| null }` (additive in 0.38.0). Read-only. `tags` counts distinct tags and `documents` the markdown documents carrying one, both read from frontmatter, not the index. `members` is never empty, most used first, and includes `canonical`. `redundant` is `[]` under `taxonomy.tags.redundant: "off"`. `outOfVocabulary` is `null` when no `taxonomy.tags.vocabulary` is set, most used first otherwise. `path` is repo-relative |
 | `brain tags --apply [--dry-run] [--only <old>] [--groups] [--redundant] --json` | `{ "files": [{ "path", "from": string[], "to": string[] }], "skipped": [{ "path", "reason" }], "warnings": string[] }`. `files` lists every document whose tags changed (or would, under `--dry-run`), in path order. `skipped` lists documents left alone: frontmatter that does not parse, a `tags:` entry the rewrite does not edit, a tag on an alias cycle, a file edited while the command ran (`"changed during apply"`), or a rewrite that would not read back as the planned tags. A `reason` starting `failed:` is a read or write error; the run goes on, and the command exits `2` after indexing and accepting the files it did rewrite. An index that cannot be opened stops the run before any file is rewritten: `files` is empty, `warnings` says why, and the exit code is `2`. Only the `tags:` entries change, on the raw text. `updated` is not bumped. The touched files are reindexed, and a file's mtime is accepted only when the index read exactly the bytes the rewrite wrote; `warnings` names each one that was not. Explicit aliases take precedence over variant groups, and a second run reports no `files`. `reason` and `warnings` are prose (additive in 0.38.0) |
+| `brain hygiene mechanical [--now YYYY-MM-DD] (--dry-run \| --apply --expect-preview <token>) --json` | `{ status, previewToken, proposals: [{path, fix}], applied: string[], manual: [{category, path, evidence, message}], warnings: string[], reason? }`. Preview returns `preview` and writes nothing without opening `brain.db`. Apply recomputes proposed date-only and Status edits from Markdown and checks the preview token (UTC day, configuration, source and detail bytes and mtimes, proposed bytes). Healthy indexes and current registry-owned tables are silent; manual findings report only real reversed dates, invalid fields or lagging tables outside registry regions, reusing `index-lag` (one entry per lagging row, keyed by its first cell), `frontmatter` (empty evidence), `required-field` (`created`/`updated`) and `invalid-field` (`status`) where those detectors cover the same issue so `reconcile --extra` joins them under one ID and respects dismissals, and keeping `mechanical-review` where no other detector fires. Date repairs open `brain.db` before writing (refusing with exit 1 if unavailable), reindex with `embeddings: false` and accept each completed date repair's new mtime only when the indexed content matches the written hash (including completed date repairs after an interruption); a file edited after publication is not accepted and is named in `warnings`. Status repairs do not acknowledge mtime. Exit 0 for `preview` or `applied`, including no changes. Exit 1 for `stale` or `refused` with no writes (including non-`EROFS` publication errors such as `EACCES`), or `interrupted` listing paths already applied. Exit 2 on `EROFS` (returning core's `read_only_brain` envelope when nothing was written or when opening `brain.db` hits `EROFS`, or the `interrupted` envelope with completed `applied` paths and date-repair acknowledgements when a later write hits `EROFS`), or if reindexing date repairs fails, keeping `applied` accurate and naming the recovery commands in `warnings`. Each replacement checks the original again just before rename. No lock, batch rollback or automatic reconciliation. See [mechanical repairs](../cli.md#mechanical-hygiene-repairs). |
 | `brain hygiene reconcile [--extra <file.json>] [--fixed <file.json>] [--dry-run] --json` | `{ "opened", "reopened", "resolved", "stillOpen", "snoozed", "changedFiles": string[], "detected": [{ "id", "category", "path", "message" }], "autoFixed", "failedChecks": string[] }`. The counts are this run's transitions: `opened` new issues, `reopened` issues back from resolved or an expired snooze, `resolved` issues no longer detected, `stillOpen` open issues still detected (or kept open while a check could not run), and `snoozed` the entries left snoozed. `changedFiles` lists the files under `context/hygiene/` written (or, with `--dry-run`, that would be); it is empty on a run that changes nothing. `detected` is every issue found this run, with its stable ID `{category}-{shortpath}-{hash4}` (hash4: SHA-1 over `{category}\|{path}\|{evidence}`). `--extra` is a JSON array of `{ "category", "path", "evidence", "message" }`, and `--fixed` a JSON array of `{ "path", "fix" }`, the auto-fixes to record in `last-run.md` (`autoFixed` counts them); a malformed one exits `1` and writes nothing. `failedChecks` names each check that could not run: a module whose hygiene check threw, or a core check that could not read its input (`fact-drift`, `tag-noise`); while any is named, no entry is resolved unless it was detected again. `--dry-run` writes no log file (the index is still refreshed). A log file that cannot be parsed safely (broken frontmatter, a section mixing entries with other text), or that changes while the command runs, exits `2` without writing it (a save in the instant between the last check and the rename can still be lost; there is no lock) (additive in 0.38.0). Additive in 0.41.0 (#1024): detection also runs `brain validate`'s corpus checks (`validation` in `failedChecks` when they cannot run), and candidates with one ID are one finding. Each `detected` item adds `"severity": "error"\|"warning"\|"info"\|null`, `"urgency": string\|null`, `"sources": [{ "source", "name", "severity" }]` (never empty) and `"fingerprint"` (12 hex digits). The envelope adds `"dismissed"` (entries left dismissed), `"invalidated"` (dispositions whose evidence changed this run) and `"invalidations": [{ "id", "disposition": "dismissed"\|"snoozed", "dispositionOn", "changed": string[], "previousId" }]`. `--extra` items may add `"severity"` and `"urgency"` (lowercase letters, digits and `-`). See [Hygiene review data](package-api.md#hygiene-review-data-additive-1024). Additive in 0.45.0 (#2780): detection includes the media inventory (category `media`; `media` in `failedChecks` when it cannot be built), the envelope appends `"kept"` (entries left kept) after every other key, always present (`0` without `kept.md`), and `invalidations[].disposition` may be `"kept"`. Exhaustive consumers must handle `kept`; it never appears without a kept entry |
 | `brain hygiene next [--extra <file.json>] [--defer <id>=<fp>,...] --json` | Reconcile + validation join, then one highest-priority eligible canonical finding: `{ "finding": object\|null, "counts": { "eligibleRemaining", "fixed", "dismissed", "snoozed", "nextSnoozeDueAt", "informationalNotShown", "kept" }, "media": { "awaitingReview", "setAside", "kept", "links": { "state": "complete"\|"incomplete"\|"unknown", "observed", "limit", "tooLarge", "symlinks" } } }`. Additive in 0.45.0 (#2780): `counts.kept` (entries kept as a permanent copy, `0` without `kept.md`) and `media` are always present, appended after every older key. `media` is the count `brain sync` reports, from the same inventory and rules; `links` is what the scratch pin snapshot could say (`unknown`: missing or malformed, so no conversation-linked file was admitted; `tooLarge`: more pinned paths than `limit`, so discovery is not complete). Media findings are shown even when informational and are not in `informationalNotShown`; a media `finding` adds `media: { source: "content"\|"scratch", classes, bytes, sha256, links: { state, conversations } }`. `--defer` skips each named finding while its fingerprint is still `<fp>` (review's Leave pending); a deferred finding is not in `eligibleRemaining` and still counts in `media.awaitingReview`. Exit `0` includes an empty backlog. Invalid configuration exits `1` with `{ "blocker": { "kind": "configuration", "message", "path", "line", "column" } }` before indexing or hygiene writes. Other unavailable checks exit `1` with `{ "blocker": { "kind": "checks", "failedChecks": string[] } }`. See [Hygiene selection](package-api.md#hygiene-selection-additive-1026) (additive in 0.41.0) |
 | `brain hygiene list [--state open\|snoozed\|dismissed\|resolved\|kept] --json` | `{ "entries": [{ "id", "state": "open"\|"snoozed"\|"dismissed"\|"resolved", "path", "issue", "firstSeen", "lastSeen", "until", "dueAt", "resolvedBy", "resolvedOn", "sources", "severity", "fingerprint", "disposition", "invalidation" }] }`, the log as the files hold it; a field the entry does not carry is `null` (additive in 0.38.0). Additive in 0.41.0 (#1024): the `dismissed` state, `dueAt` (the instant a snooze is due, ISO), `sources` (`[]` for an entry written before sources were recorded), `severity`, `fingerprint` (as last detected), `disposition` `{ "kind": "dismissed"\|"snoozed", "on", "reason", "fingerprint" }` and `invalidation` `{ "on", "disposition", "dispositionOn", "changed": string[], "previousId" }`. `until` keeps its meaning: the snooze's day, `YYYY-MM-DD`. Additive in 0.45.0 (#2780): every entry appends `"copy"`, `"copySha256"` and `"keptOn"` after `invalidation`, `null` unless the entry is kept; the `kept` state (entries of `context/hygiene/kept.md`, `--state kept`), `disposition.kind: "kept"` and `invalidation.disposition: "kept"` are new values that never appear without a kept entry, so exhaustive consumers must handle `kept`. An invalidation's `changed` may name `copy-missing`, `copy-untracked` or `kept-incomplete` |
@@ -1254,6 +1255,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain travel discover <place> --activity <activity> [filters] [--region-id <id>] --json` | `{ "discovery": { "status": "ok" \| "empty" \| "partial" \| "ambiguous", "partial": boolean, "attribution": "Outdooractive", "regions": [{ "name": string, "url": string }], "counts": { "fetches": number, "routes": number, "results": number, "subregions": number }, "candidates": [{ "name": string \| null, "distance_km": number \| null, "ascent_m": number \| null, "descent_m": number \| null, "duration_min": number \| null, "difficulty": string \| null, "shape": "loop" \| "one_way" \| null, "region": string, "start": { "lat": number, "lon": number } \| null, "url": string, "attribution": "Outdooractive" }] } }`. Exit 0 includes empty, partial and ambiguous results. Multiple matches return regions without routes. A cap sets `partial` even on ambiguity. An unavailable or unreadable geography sitemap, an unverified translated name or an unavailable region, guide or route page can leave partial results. A matching region whose centre cannot be verified, including when an enabled geocoder finds no such place or no geocoder can check a typed qualifier such as `Ithaca, Ionian Islands`, is left out with `partial` set. Exit 1 and stderr only for invalid input, robots.txt or Content-Signal refusal, unavailable or unrecognizable policy or fatal request errors. See [discovery filters, counts and limits](../../packages/module-travel/README.md#route-discovery). |
 | `brain travel route <url\|file> --to <dir> [--name <label>] [--date YYYY-MM-DD] [--trim-start-m N] [--trim-end-m N] --json` | `{ "route": { "source_kind": "local_gpx" \| "gpx_url" \| "komoot_tour" \| "komoot_smarttour", "gpx": string, "date_source": "flag" \| "none", "distance_km": number, "ascent_m": number \| null, "altitude_min_m": number \| null, "altitude_max_m": number \| null, "shape": "loop" \| "one_way" \| "unknown", "recorded_duration_s": number \| null, "points": number, "segments": number, "trim": { "start_m": number, "end_m": number }, "warnings": string[] } }` — With `--name`, the stem is `[<date>-]<slug(label)>`; dates come only from a valid flag, never GPX timestamps. `date_source` is `flag` only when that date is applied to a requested name, otherwise `none`. Without `--name`, legacy names stay unchanged. Naming validation follows the [photo rules](frontmatter.md#travel-photo-copies). `gpx` is the new root-relative asset path. All metrics describe serialized retained geometry. Nonnegative cuts use metres, with a 1 mm minimum for a nonzero cut. Missing elevations/timestamps stay `null`; segment gaps are excluded. Exit `0` after creating a new file, `1` with stderr and no success envelope on refusal. Existing outputs and sources are preserved. Outdooractive URLs currently refuse pending written site permission (#568). [Metric and trimming semantics](../../packages/module-travel/README.md#route-import) are part of this contract; warnings are prose |
 | `brain travel sync [--check] --json` | `{ "sync": { "check": boolean, "files": string[] } }` — regenerates the trip and place registry regions; `files` are the root-relative registries written (or stale, with `--check`). Exit `0` when written or current, `1` for `--check` with stale registries, and `1` with stderr and no envelope when a canonical record is invalid or a region is malformed; nothing is written then. [Registry contract](frontmatter.md#travel-registries) |
+| `brain jobs lifecycle --json` | [Confirmed lifecycle events, preview, apply and optional mapping](#jobs-lifecycle). |
 | `brain jobs scrape --json` | `{ "report": ScrapeReport }` — a module command, listed here because a hosting container runs it on a schedule (see Consumers). `sources[].status` added in 0.37.0 |
 
 The nullable tag declaration correction (#702) is an approved pre-1.0
@@ -2103,6 +2105,150 @@ contract; `--history --json` is:
 A field a snapshot does not carry, because the version that recorded it did
 not have it, reads `null` in that snapshot's slot, never `0`; so does a figure
 `brain stats` reported as `null`. No history is empty arrays, not an error.
+
+### Jobs lifecycle
+
+With the jobs module enabled, run
+`brain jobs lifecycle --input '<event-json>' --dry-run --json`, review the
+paths, then repeat the same input with `--apply --expect-preview <previewToken>`
+in place of `--dry-run`. The two modes have no provider dependency.
+
+An event is a strict object. Every event needs `id` (unique on this opportunity),
+`opportunity` (an existing directory slug), `on` (the confirmed YYYY-MM-DD
+update date) and `kind`. IDs and slugs contain lowercase ASCII letters and
+digits separated by optional single hyphens, at most 100 characters. Text
+facts have 1–300 trimmed characters and exclude control characters, angle
+and square brackets and vertical bars.
+
+| kind | Additional required facts |
+| --- | --- |
+| `scheduled` | New `roundId`, `round` and `format` text, `startsAt` (ISO timestamp with seconds and Z or numeric offset), `timeZone` (named zone matching the local day and time) and `contact` with `name`, `role` and optional nullable `details` text. |
+| `rebooked` | Same facts with the existing `roundId`. |
+| `cancelled` | Existing `roundId`, `reason` and `resumeStage` (`researching`, `applied` or `screening`) for when no rounds remain. |
+| `offer` | `nextStep` (text or null) and `deadline` (YYYY-MM-DD or null). A deadline requires a step. |
+| `closed` | `reason` text. |
+
+The operation resolves the opportunity directory through the taxonomy
+and module configuration (canonicalizing a single configured trailing slash
+while still refusing unsafe paths such as `.`, `./`, dotfiles or duplicate
+slashes) and requires an active `status.md` and a valid
+configured `currentFocus`. It updates the status, Timeline, Contacts as
+needed, interview preparation, focus and pipeline registry. In interview
+preparation, `## Related` always links `<dir>/<slug>/status` and adds
+`<dir>/<slug>/research` only when `<dir>/<slug>/research.md` is in the
+non-excluded inventory (never creating a stub or removing an owner-authored
+link; a later booking or rebooking adds it once the file exists), and tracked
+call lines under `## Upcoming calls` preserve commas, parentheses and
+semicolons in `round`, `contact.name` and `format` while refusing invalid
+clocks (`invalid-clock`) and genuinely ambiguous lines with more than one
+`, <ISO-timestamp> (<zone>); ` clause (`invalid-calls`). In Contacts,
+supplying `contact.details` for a unique existing same-role contact enriches
+only an empty or exact lowercase `unknown` Notes cell in place (preserving
+Relationship, cell spacing, line endings, other rows and identical rows outside
+Contacts); omitting `contact.details` or matching existing Notes leaves the row
+unchanged, while any other existing Notes text, mismatched role or duplicate
+contact row refuses as `conflicting-contact` with `path` and recovery guidance. Events apply to
+their own round first (so late cancellations or rebookings of passed rounds
+still work), then non-closing events archive any remaining tracked call dated
+before `on` into Previous calls with a neutral `passed ... (outcome not
+recorded)` note while same-day calls remain upcoming; new or rebooked calls
+dated before `on` remain refused as `past-call`. The earliest remaining call
+sets the next step and deadline. Removed calls move to Previous calls. For
+non-closing events, an opportunity in `stage: offer` refuses as `offer-stage`,
+an opportunity in `stage: interviewing` without a tracked call (or a `rebooked`
+or `cancelled` event with a status `deadline` and no tracked call) refuses as
+`untracked-round`, and a `scheduled` booking on a pre-offer stage that already
+carries a `deadline` without a tracked call refuses as `existing-deadline`
+rather than silently replacing a live reminder — attaching `status.md`'s path
+and recovery guidance (move a still-due task and its deadline to another
+Markdown file under `<dir>/<slug>/` and clear `deadline`, note a finished task
+in `## Timeline` and clear `deadline`, or record a call under `## Upcoming
+calls` first) without echoing `next_step` or the deadline value. An
+offer or closure retires deadlines on every non-archived inventoried Markdown
+file under the opportunity's directory regardless of `type` (leaving null or
+blank `""` deadlines, archived files and files outside that directory untouched,
+and refusing generated content, invalid deadlines or files with `updated` later
+than `on`). Optional `next_step` (absent, `null` or whitespace-only) and
+optional `deadline` (absent, `null` or `""`) normalize as absent across
+`status.md`, `interview-prep.md`, `currentFocus`, `<dir>/_index.md` and siblings while
+preserving consistency checks and refusing non-string/falsy (`false`, `0`,
+lists) or malformed values. Closure records `closed_reason` and historical relevance. When `currentFocus` has no link to the opportunity, a closure or final
+cancellation leaves `currentFocus` byte-identical, while an event that needs a
+focus line refuses with `unlinked-focus`, `path` and recovery guidance to add
+`- [[<dir>/<slug>/status]] — Awaiting next steps`. Focus link matching inspects
+only links that can refer to `<dir>/<slug>` or `<dir>/<slug>/status`: exact
+full-path wiki links (`[[<dir>/<slug>]]` or `[[<dir>/<slug>/status]]`), wiki
+segment suffixes of that path containing `<slug>`, focus-relative `./`/`../`
+wiki paths, `status.md` frontmatter `aliases`, and Markdown links resolving to
+that path from the focus directory or brain root. Non-canonical opportunity
+links refuse as `unsupported-focus` (with recovery asking for the full path),
+and multiple links to the opportunity refuse as `ambiguous-focus`. Unrelated
+paths (such as `[[people/<slug>]]` or sibling files), scheme URLs,
+protocol-relative URLs and fragment-only links are ignored and preserved
+byte-identical. Known limits: a bare `[[<slug>]]` wiki link is conservatively
+refused even if another document shares that basename (use full paths), bare
+`[[status]]` is not detected, and plain unlinked prose is not detected. The generated pipeline `_index.md` accepts an existing
+`updated` date later than `on` and preserves `max(updated, on)`, while
+authored files keep the `on` ceiling. A valid custom `registry:` spec on
+`<dir>/_index.md` is kept and regenerated from every non-excluded Markdown
+child under `<dir>` (including non-stage siblings) with parity to
+`brain jobs pipeline`, preserving owner prose, comments, CRLF and tables
+outside the generated region; a custom `where` filter may hide the updated
+opportunity, and parent-directory registries above `<dir>` are not refreshed.
+An invalid `registry:` spec refuses as `unsupported-registry` and malformed
+region markers refuse as `invalid-registry-region`, each naming `<dir>/_index.md`
+and pointing to `brain registry --check`. Under the default pipeline spec, an
+anomalous non-blank `stage` on another child (such as an unsupported stage
+string, a list stage or a non-status note with `stage`) does not block the
+target opportunity: the index renders with parity to `brain jobs pipeline`,
+leaving that source file untouched, and `preview`, `applied` and `interrupted`
+responses attach an optional deterministic `warnings` array of
+`{path, reason: "review-pipeline-stage"}` entries sorted by `path` (never
+echoing YAML values or naming excluded/hidden paths; omitted for absent, `null`
+or `""` stages and for custom registry specs). Fixing the flagged file's
+`stage` and running `brain jobs pipeline` or `brain registry` restores or
+removes its generated row. An unsupported `stage` on the target opportunity
+still refuses as `invalid-stage`, and an unparseable child still refuses as
+`invalid-source`. See the
+[supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
+
+Success exits 0 with `{status: "preview" | "applied", kind, opportunity,
+paths: string[], previewToken: string, applied: string[], warnings?:
+Array<{path: string, reason: "review-pipeline-stage"}>}`. Paths are
+brain-relative in publication order. The opaque token binds the event,
+config, source inventory and bytes and projections. A preview writes nothing.
+The same already-recorded event is a successful no-op. A reused ID with
+different facts is refused.
+
+Invalid input, unconfirmed facts, clock conflicts, unsafe paths, unknown or
+ambiguous targets or focus, malformed or unsupported sources and stale
+previews exit 1 with `{status: "refused", reason: string, path?: string,
+recovery?: string, applied: []}`. Per-file failures attach the root-relative
+`path` without echoing file or YAML content (pointing to `brain validate` on
+`invalid-source`, `brain registry --check` on `unsupported-registry` or
+`invalid-registry-region`, and showing the relink line on `unlinked-focus`); event-input
+and configuration refusals omit `path`. Publication errors can also carry the
+preview fields and optional `path`. The command checks sources again before
+each file replacement. A later failure exits 1 with the preview fields,
+`status: "interrupted"`, `reason`, optional `path`, optional `warnings` and the
+completed `applied` paths. An `EROFS` error exits 2: if nothing was written it
+emits core's `read_only_brain` envelope, while after a partial write it prints
+the `interrupted` envelope with `reason: "read-only-path"`, `path`, optional
+`warnings` and the completed `applied` paths; non-`EROFS` publication errors
+such as `EACCES` still exit 1 with `publication-failed`. Each file publishes separately, with the status event marker last.
+There is no batch lock or rollback. Inspect completed paths and reconcile
+them with current owner edits before previewing again. A crash can leave a
+partial update without a response.
+
+The separate `brain jobs lifecycle --map '<message>' --json` sends the
+message and tracked slugs to Jev only on explicit request with
+`TYPESAFE_API_KEY`. It returns `{status: "suggestion", kind, opportunity}`
+(exit 0). Either choice may be `none` or `unclear`. No key, an invalid
+response or unavailable advice yields `unclear`. Mapping never writes,
+supplies booking facts or replaces confirmation. Mixing it with write flags
+is refused.
+
+### Jobs scrape report
 
 `brain jobs scrape --json` prints `{ report }` and nothing else. Its per-source
 rows gained a `status` in 0.37.0, additively — every earlier field keeps its

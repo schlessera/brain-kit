@@ -36,6 +36,92 @@ for a job you're interested in (`stage: researching`, `tags: [job-search]`,
 the `research-opportunity` skill's sections), and marks the job `interested` in
 the jobs DB.
 
+### Confirmed lifecycle events
+
+For one confirmed booking, start with the following preview.
+
+```sh
+event='{"kind":"scheduled","id":"wake","on":"2026-07-12","opportunity":"ithaca","roundId":"lookout","round":"Lookout","contact":{"name":"Mentor","role":"Adviser"},"format":"Video, 15 minutes","startsAt":"2026-07-14T06:45:00Z","timeZone":"UTC"}'
+brain jobs lifecycle --input "$event" --dry-run --json
+```
+
+Check the proposed paths and use the returned token with
+`brain jobs lifecycle --input "$event" --apply --expect-preview "$token" --json`.
+Keep the same event ID on a retry. Each new event needs a new ID.
+
+When an event adds or updates a priority, the active focus file must have
+exactly one top-level priority for the opportunity, for example
+`- [[career/opportunities/ithaca/status]] — Waiting to hear back.`.
+The text can also be the recorded next step, “Awaiting next steps” or
+“Offer received, next step unknown”. If a prior cancellation already removed
+the line, a subsequent closure or final cancellation leaves the focus file
+unchanged; a new booking, rebooking or offer refuses with `unlinked-focus`
+instead of inventing a priority — add
+`- [[career/opportunities/ithaca/status]] — Awaiting next steps` and preview
+again. Non-canonical links that can target the opportunity — short wiki suffixes of
+its path (`[[ithaca]]`, `[[ithaca/status]]`), focus-relative `./`/`../` wiki
+paths, `status.md` frontmatter `aliases`, and Markdown links resolving to the
+opportunity from the focus directory or brain root — refuse as
+`unsupported-focus` with recovery guidance to use full paths, and multiple
+links to the opportunity refuse as `ambiguous-focus`. Unrelated paths (such
+as `[[people/ithaca]]`), external/scheme URLs and fragment links are left
+untouched. Known limits: a bare `[[<slug>]]` refuses conservatively even when
+another note shares that basename (use full paths), bare `[[status]]` is not
+detected, and plain unlinked prose cannot be detected automatically. Bookings use the scaffold's
+four-column Contacts table. When a later booking supplies `contact.details` for
+a unique same-role contact whose Notes cell is blank or exact lowercase
+`unknown`, only that Notes cell is enriched in place while preserving
+Relationship, spacing, line endings and other rows; any authored Notes text,
+role mismatch or duplicate row refuses as `conflicting-contact` with recovery
+guidance (omit `contact.details` to keep existing Notes, or edit the row). Preparation can contain owner prose. Its `## Related` section always links the
+opportunity's `status.md` and adds `research.md` only when that file exists in
+the non-excluded inventory (never creating a stub or removing an authored link;
+a later booking or rebooking adds it once the file exists). Its managed
+`## Upcoming calls` section holds one bullet per confirmed round, for
+example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.
+For a rebooking or cancellation use that round ID. On non-closing events, any
+other tracked call dated before `on` moves to `## Previous calls` as
+`- <on> passed [<roundId>] … (outcome not recorded)` without inventing an
+outcome, while same-day calls remain upcoming. Offers and closures retire
+deadlines on every non-archived Markdown file inside the opportunity directory
+regardless of `type`, leaving archived files and notes elsewhere untouched.
+Non-closing events never silently replace a live deadline on `status.md`:
+`stage: offer` refuses as `offer-stage`, `stage: interviewing` (or rebooking or
+cancelling with a deadline) without a tracked call refuses as `untracked-round`,
+and booking onto a pre-offer stage that already has a `deadline` refuses as
+`existing-deadline` with recovery steps to preserve a still-due reminder in a
+sibling file under the opportunity directory, note a finished task in
+`## Timeline`, or record a call under `## Upcoming calls` first.
+Clarify legacy free-form calls and ambiguous focus with
+the owner first.
+
+A refusal changes nothing. Per-file refusals include the root-relative `path`
+(without echoing file content); for `invalid-source`, run `brain validate` to
+inspect and repair that file before previewing again. Valid custom `registry:`
+specs on `<opportunitiesDir>/_index.md` are kept and regenerated from all
+eligible Markdown children under `<opportunitiesDir>` with the same layout as
+`brain jobs pipeline` (a custom `where` filter may hide the opportunity, and
+parent-directory registries are not refreshed); an invalid spec refuses as
+`unsupported-registry` and malformed region markers refuse as
+`invalid-registry-region`, each pointing to `brain registry --check`. Under the
+default pipeline spec, another child with an anomalous non-blank `stage` (such
+as an unsupported value, list stage or non-status note with `stage`) does not
+block the target opportunity: the index matches `brain jobs pipeline` while
+`preview`, `applied` and `interrupted` responses report
+`warnings: [{ path, reason: "review-pipeline-stage" }]` (fixing the file's
+`stage` and running `brain jobs pipeline` or `brain registry` restores or
+removes its generated row; absent/`null`/`""` stages and custom specs emit no
+warnings, target `invalid-stage` and unparseable `invalid-source` still refuse). An interruption lists
+completed paths in `applied` and the failing `path` when applicable. An `EROFS`
+failure exits 2 (emitting core's `read_only_brain` envelope when nothing was
+written, or the `interrupted` envelope with `reason: "read-only-path"`, `path`,
+optional `warnings` and completed `applied` paths after a partial write), while
+other write errors such as `EACCES` still exit 1 with `publication-failed`. Inspect
+those files and preserve newer edits when reconciling, then request a fresh
+preview. There is no multi-file rollback. See the
+[CLI contract](../../docs/integration-contract/cli.md#jobs-lifecycle) for
+all five events, response fields and the separate read-only `--map` option.
+
 ### Pipeline fields
 
 Where an opportunity stands lives in its `status.md` frontmatter, not in prose:
@@ -214,6 +300,7 @@ brain jobs triage                # interactive one-at-a-time review (TTY)
 brain jobs review                # list the review queue
 brain jobs stats                 # database + adapter-health stats
 brain jobs scaffold <id>         # create an opportunity dir from a job
+brain jobs lifecycle             # preview and apply a confirmed event, or request advice
 brain jobs pipeline              # give the opportunities' _index.md its registry
                                  #   spec and regenerate it
 brain jobs show|open|decide|search|gc …

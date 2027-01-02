@@ -2844,6 +2844,25 @@ kit focus/hover paint. `IconButton` supplies mute/danger/overlay tones and
 28px small controls that grow to 44px under a coarse pointer. `TextButton`
 supplies link/meta/inherit tones, with a 44px standalone target or inline reach.
 This is a minor addition; existing button APIs are unchanged.
+### Module document and choice helpers
+
+`@schlessera/brain/module` exposes the same source operations used by the
+jobs lifecycle command. `editFrontmatter(text, updates)` returns surgically
+edited Markdown or null for unsupported layouts. A null value removes a key.
+`topLevelBlocks(body)` reports Markdown block types, optional heading depths
+and start and end offsets. `regenerateRegistry(raw, children, indexDir, asOf)`
+(with `RegistryChild` and `RegenerateRegistryResult`) validates the `registry:`
+spec in `raw`, renders its tables from `children` and rewrites the `registry`
+generated region with `asOf`, returning `{ ok: true, next: null }` when current
+or `{ ok: false, code: "invalid-spec" | "invalid-region", error }` on malformed
+specs or markers. None writes a file.
+
+`askJevChoices(model, state, questions)` accepts explicitly requested Choice
+questions (instructions and named criteria), uses the core TypeSafe client
+and returns a promise for the selected strings keyed by question ID. No key,
+an invalid response or a different returned model yields null. A choice
+does not authorize a write.
+
 **Additive: the module-authoring entry `@schlessera/brain/module` (#1397,
 ruled on #537).** The helpers a module needs to touch the brain's files the
 way core does, `@experimental` until 1.0: path containment and atomic writes

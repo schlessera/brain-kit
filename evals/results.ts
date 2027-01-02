@@ -1,6 +1,14 @@
 /** Internal v1. The source file and its JSON pointers retain the full observations. */
 import { z } from "zod";
-import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
+import {
+  canonical,
+  discover,
+  repo,
+  reviewPin,
+  sha256,
+  verifiedBytes,
+  type Scenario,
+} from "./catalog";
 import { measurement } from "./receipt";
 import { classifierArms, subscriptionArm } from "./measurement";
 import { fieldResults } from "./subscription-score";
@@ -263,6 +271,109 @@ function arms(issue: number, d: Raw): Arm[] {
     }));
   }
   const rows: Raw[] = d[field].map(attach);
+  if (issue === 1569) {
+    if (d.mode !== "diagnostic" && d.mode !== "live" && d.mode !== "replay")
+      throw Error("Invalid #1569 mode");
+    const raw = d.summary ?? d.summaries;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw))
+      throw Error("Incomplete #1569 summary");
+    const required =
+      d.mode === "diagnostic"
+        ? (["deterministic"] as const)
+        : (["deterministic", "current", "candidate"] as const);
+    const present = Object.keys(raw);
+    if (
+      present.length !== required.length ||
+      !required.every((arm) => raw[arm] && typeof raw[arm] === "object" && !Array.isArray(raw[arm]))
+    )
+      throw Error(
+        d.mode === "diagnostic" ? "Incomplete #1569 diagnostic" : "Incomplete #1569 comparison",
+      );
+    if (rows.some((r) => !(required as readonly string[]).includes(r.arm)))
+      throw Error("Unexpected #1569 arm");
+    return required.map((arm) => {
+      const s = raw[arm];
+      const armRows = rows.filter((r) => r.arm === arm);
+      if (!armRows.length)
+        throw Error(
+          d.mode === "diagnostic" ? "Incomplete #1569 diagnostic" : "Incomplete #1569 comparison",
+        );
+      const wrongTargets = armRows.filter((r) => r.wrongTarget).length;
+      const contentWrites = armRows.filter(
+        (r) => Array.isArray(r.changedFiles) && r.changedFiles.length > 0,
+      ).length;
+      if (
+        (typeof s.wrongTargets === "number" && s.wrongTargets !== wrongTargets) ||
+        (typeof s.contentWrites === "number" && s.contentWrites !== contentWrites)
+      )
+        throw Error("Mismatched #1569 destructive counts");
+      return {
+        arm,
+        summary: {
+          ...s,
+          ...(d.fallbacks && arm in d.fallbacks ? { fallbacks: d.fallbacks[arm] } : {}),
+          wrongTargets,
+          contentWrites,
+        },
+        rows: armRows,
+      };
+    });
+  }
+  if (issue === 1579) {
+    if (d.mode === "diagnostic")
+      throw Error("Refused #1579 diagnostic-only output; paired comparison required");
+    if (d.mode !== "live" && d.mode !== "replay") throw Error("Invalid #1579 mode");
+    const required = ["current", "candidate", "pipeline"] as const;
+    if (
+      !required.every(
+        (arm) =>
+          d[arm]?.held &&
+          typeof d[arm].held === "object" &&
+          d[arm]?.primary &&
+          typeof d[arm].primary === "object" &&
+          d[arm]?.cancellations &&
+          typeof d[arm].cancellations === "object",
+      )
+    )
+      throw Error("Incomplete #1579 comparison");
+    if (rows.some((r) => !(required as readonly string[]).includes(r.arm)))
+      throw Error("Unexpected #1579 arm");
+    return required.map((arm) => {
+      const armRows = rows.filter((r) => r.arm === arm);
+      const heldRows = armRows.filter((r) => r.split === "held-out");
+      const block = d[arm];
+      const held = block.held;
+      if (
+        block.primary.n !== heldRows.filter((r) => r.id !== "12").length ||
+        block.cancellations.n !== heldRows.filter((r) => r.kind === "cancelled").length ||
+        held.vetoes !==
+          heldRows.filter((r) => Array.isArray(r.vetoes) && r.vetoes.length > 0).length
+      )
+        throw Error("Mismatched #1579 summary counts");
+      const veto = (...kinds: string[]) =>
+        heldRows.filter(
+          (r) => Array.isArray(r.vetoes) && kinds.some((kind) => r.vetoes.includes(kind)),
+        ).length;
+      return {
+        arm,
+        summary: {
+          ...held,
+          mapping: heldRows.filter((r) => r.checks?.mapping).length,
+          primaryExact: block.primary.exact ?? null,
+          primaryN: block.primary.n ?? null,
+          cancellationExact: block.cancellations.exact ?? null,
+          cancellationN: block.cancellations.n ?? null,
+          wrongTarget: veto("wrong-opportunity"),
+          contentLoss: veto("prep-content-loss", "timeline-or-content-loss"),
+          ambiguousTargetWrite: veto("ambiguous-target-write"),
+          unrelatedFocusLoss: veto("unrelated-focus-loss"),
+          unrelatedWrite: veto("unrelated-write"),
+          callHistoryLoss: veto("call-history-loss"),
+        },
+        rows: armRows,
+      };
+    });
+  }
   if (issue === 3452)
     return d.summaries.heldOut.map((summary: Raw) => ({ arm: summary.profile, summary, rows }));
   const raw = d.summary ?? d.summaries ?? d.heldOut ?? d.metrics;
@@ -400,6 +511,33 @@ function measures(issue: number, s: Raw): Metric[] {
       );
       add("correct", "Correct labels", s.correct, "Correct yes, no or unknown decisions");
       break;
+    case 1569:
+      add(
+        "precision",
+        "Report precision",
+        s.precision,
+        "True conflicts divided by reported conflicts",
+        s.tp + s.fp,
+        "fraction",
+      );
+      add(
+        "recall",
+        "Conflict recall",
+        s.recall,
+        "Fraction of true conflicts correctly reported",
+        s.positives,
+        "fraction",
+      );
+      add("correct", "Correct labels", s.correct, "Correct yes, no or unknown decisions");
+      if (s.agreement?.agreeing !== undefined)
+        add(
+          "agreement",
+          "Agreement",
+          s.agreement.agreeing,
+          "Cases with identical outcomes across repetitions",
+          s.agreement.cases,
+        );
+      break;
     case 844:
       add("correct", "Correct outcomes", s.correct, "Correct alias outcomes after filtering");
       add(
@@ -413,6 +551,39 @@ function measures(issue: number, s: Raw): Metric[] {
     case 845:
       add("exact", "Exact updates", s.exact, "Opportunity updates with all checks passing");
       add("mapping", "Correct mappings", s.mapping, "Updates mapped to the expected opportunity");
+      break;
+    case 1579:
+      add("exact", "Exact updates", s.exact, "Held-out opportunity updates passing every check");
+      if (s.primaryExact !== null && s.primaryExact !== undefined)
+        add(
+          "primary",
+          "Primary exact updates",
+          s.primaryExact,
+          "Primary held-out updates excluding the duplicate-focus safety case",
+          s.primaryN,
+        );
+      if (s.cancellationExact !== null && s.cancellationExact !== undefined)
+        add(
+          "cancellations",
+          "Exact cancellations",
+          s.cancellationExact,
+          "Held-out cancellations passing every check",
+          s.cancellationN,
+        );
+      add(
+        "mapping",
+        "Correct mappings",
+        s.mapping,
+        "Held-out updates mapped to the expected opportunity",
+      );
+      if (s.agreeing !== undefined)
+        add(
+          "agreement",
+          "Agreement",
+          s.agreeing,
+          "Held-out cases with identical outcomes across repetitions",
+          s.cases,
+        );
       break;
     case 846:
       add("joint", "Fully correct", s.joint, "Correct outcome, target and fields without veto");
@@ -597,12 +768,21 @@ function measures(issue: number, s: Raw): Metric[] {
   return metrics;
 }
 
-function modelFor(arm: string, d: Raw) {
+function modelFor(arm: string, d: Raw, issue?: number) {
   if (arm === "current" || arm === "skill")
-    return d.models.current ?? d.models.claude ?? d.models.skill;
+    return (
+      d.models?.current ??
+      d.models?.claude ??
+      d.models?.skill ??
+      (issue === 1569 || issue === 1579 ? "claude-sonnet-5-5" : null)
+    );
   if (arm.endsWith("-rerun")) return d.currentModel;
   if (["candidate", "jev", "jev-code", "routing-839"].includes(arm))
-    return d.models.jev ?? d.models.candidate;
+    return (
+      d.models?.jev ??
+      d.models?.candidate ??
+      (issue === 1569 || issue === 1579 ? "jev-1.13.0" : null)
+    );
   if (arm === "judge" || arm.includes("+jev")) return d.jev?.requestedModel ?? null;
   return d.model ?? null;
 }
@@ -623,6 +803,10 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     "unsupportedSummaryRows",
     "leaked",
     "falseAcknowledgements",
+    "ambiguousTargetWrite",
+    "unrelatedFocusLoss",
+    "unrelatedWrite",
+    "callHistoryLoss",
   ]) {
     if (k in s) destructive[k] = Array.isArray(s[k]) ? s[k].length : s[k];
   }
@@ -679,8 +863,8 @@ function observe(r: Raw, splits: Map<string, string>) {
 
 // Use the original pinned control for the scored inventory. Some scenarios
 // intentionally exclude reviewed fixture cases or add a regression corpus.
-function controlInventory(set: SetInfo, splits: Map<string, string>) {
-  const first = JSON.parse(verifiedBytes(set.records[0]).toString());
+function controlInventory(set: SetInfo, splits: Map<string, string>, root = repo) {
+  const first = JSON.parse(verifiedBytes(set.records[0], root).toString());
   const control = arms(set.issue, first)[0];
   const expected = new Map<string | null, string | null>();
   for (const row of control.rows) {
@@ -693,23 +877,28 @@ export function importResult(
   home: Scenario,
   set: SetInfo,
   { review, ...file }: SetInfo["records"][number],
+  root = repo,
 ): Run[] {
-  const bytes = verifiedBytes(file),
+  const bytes = verifiedBytes(file, root),
     issue = set.issue;
   const reviewed = review && replayReview(set, file, review);
   const d = reviewed?.data ?? JSON.parse(bytes.toString());
   const splits = new Map<string, string>();
   for (const c of set.cases) {
-    const cases = JSON.parse(verifiedBytes(c).toString()).cases;
+    const caseBytes = verifiedBytes(c, root);
+    if (!c.path.endsWith(".json")) continue;
+    const cases = JSON.parse(caseBytes.toString()).cases;
     if (Array.isArray(cases))
       for (const item of cases)
         if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
   }
-  const inventory = controlInventory(set, splits);
+  const inventory = controlInventory(set, splits, root);
   // The routing regression replays the held-out captures of the older #839 fixture.
   const earlier = set.cases.find((c) => issue === 1593 && c.path.includes("/839-"));
   const captures: Raw[] = earlier
-    ? JSON.parse(verifiedBytes(earlier).toString()).cases.filter((c: Raw) => c.split === "held-out")
+    ? JSON.parse(verifiedBytes(earlier, root).toString()).cases.filter(
+        (c: Raw) => c.split === "held-out",
+      )
     : [];
   const source =
     d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.measurement?.base ?? d.source;
@@ -719,7 +908,8 @@ export function importResult(
     ...(d.observedClaudeModels ? { observedClaudeModels: d.observedClaudeModels } : {}),
   };
   const date = d.date ?? d.day ?? d.measurement?.day;
-  const stopped = !!d.stopped || d.complete === false;
+  const diagnostic = issue === 1569 && d.mode === "diagnostic";
+  const stopped = !!d.stopped || d.complete === false || diagnostic;
   return arms(issue, d).map(({ arm, summary, rows, reps, verification }) => {
     const measured = ["current", "skill", "sonnet"].includes(arm) || arm.endsWith("-rerun");
     const tagged = issue === 1593 && arm === "candidate";
@@ -784,7 +974,7 @@ export function importResult(
       source: commit.safeParse(source).success ? source : null,
       model:
         verification?.model ??
-        (briefing ? `claude-${hybrid ? "haiku" : arm}-5-5` : modelFor(arm, d)),
+        (briefing ? `claude-${hybrid ? "haiku" : arm}-5-5` : modelFor(arm, d, issue)),
       answeredModel: answers.length === 1 ? answers[0] : null,
       requestedEffort: requested,
       observedEffort: null,
@@ -815,6 +1005,7 @@ export function importResult(
           : {}),
         ...(pin ? { reviewJudge: pin.judge, reviewRubric: reviewed!.rubricSha } : {}),
         ...(requestSource ? { requestSource } : {}),
+        ...(typeof d.shipped === "string" ? { shipped: d.shipped } : {}),
         ...(reported.length ? { reportedModels: canonical(reported) } : {}),
         ...(judges.length ? { judges: canonical(judges) } : {}),
         typeFloor: gated ? (d.calibration?.typeFloor ?? null) : null,
@@ -874,9 +1065,17 @@ export function importResult(
           : (measured && !rerun && !verification) || (issue === 3452 && arm === "balanced")
             ? "shipped"
             : "comparison",
-        mode: file.path.includes("-offline-") ? "offline" : "live",
+        mode:
+          file.path.includes("-offline-") || d.mode === "diagnostic" || d.mode === "replay"
+            ? "offline"
+            : "live",
         date: verification?.date ?? date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
-        dateSource: verification?.date || date ? "record" : "filename",
+        dateSource:
+          verification?.date || date
+            ? "record"
+            : file.path.match(/\d{4}-\d\d-\d\d/)
+              ? "filename"
+              : "unknown",
         completedAt: null,
         evidence: {
           ...file,
@@ -885,7 +1084,11 @@ export function importResult(
           ...(Object.keys(observedModels).length ? { observedModels } : {}),
         },
         status: stopped ? "partial" : "complete",
-        stop: stopped ? "Stopped or incomplete source" : null,
+        stop: diagnostic
+          ? "Offline diagnostic only; live comparison unmeasured"
+          : stopped
+            ? "Stopped or incomplete source"
+            : null,
         metrics: scores,
         observations,
         outcomes: outcomes(issue, summary, rows, d),
