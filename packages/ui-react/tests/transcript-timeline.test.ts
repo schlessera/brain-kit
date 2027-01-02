@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
+import type { ChatMessage } from "../src/stores/chat-state.js";
 import {
   createTranscriptTimeline,
   transcriptMessage,
@@ -1164,6 +1165,109 @@ test("a sent-message count draws the coverage notice; an empty complete history 
 });
 
 // #4741: the projection is kept per session.
+for (const below of ["last", "above the next prompt"] as const)
+  test(`#6950 a row that history moves below later arrivals is shown there with its text, ${below}`, () => {
+    const root = createBrainUiRoot({ storage: null });
+    try {
+      const store = root.stores.chat;
+      const chat = store.getState();
+      const timeline = transcriptTimelineFor(store).state;
+      const shown = () =>
+        timeline
+          .getState()
+          .entries.flatMap((e) =>
+            e.kind === "message" ? [[e.message.id, e.section, entryText(e)]] : [],
+          );
+      const place = (messages: ChatMessage[]) =>
+        store.setState(({ buffers }) => ({
+          buffers: { ...buffers, ithaca: { ...buffers.ithaca!, messages } },
+        }));
+      // A spoken prompt gives the reply's text a place apart from its row.
+      chat.addUserMessage("ithaca", "Set sail.", "voice-context");
+      chat.startAssistantMessage("ithaca", "voyage");
+      chat.appendText("ithaca", "Oars out.");
+      chat.finishAssistantMessage("ithaca");
+      const [prompt, reply] = store.getState().buffers.ithaca!.messages;
+      const row = (id: string): ChatMessage => ({
+        ...prompt!,
+        source: undefined,
+        id,
+        role: id === "next" ? "user" : "assistant",
+        content: id,
+        parts: [{ kind: "text", text: id }],
+        fromHistory: true,
+      });
+      const next = below === "last" ? [] : [row("next")];
+      place([prompt!, reply!, row("mast"), row("rope"), ...next]);
+      place([prompt!, row("anchor"), row("mast"), row("rope"), row("hull"), reply!, ...next]);
+      expect(shown()).toEqual([
+        [prompt!.id, "whole", "Set sail."],
+        ...["anchor", "mast", "rope", "hull"].flatMap((id) => [
+          [id, "progress", ""],
+          [id, "answer", id],
+        ]),
+        [reply!.id, "progress", ""],
+        [reply!.id, "answer", "Oars out."],
+        ...next.map((m) => [m.id, "whole", m.id]),
+      ]);
+    } finally {
+      root.dispose();
+    }
+  });
+
+test("#6950 a moved row stays below the speech it followed", () => {
+  const root = createBrainUiRoot({ storage: null });
+  try {
+    const store = root.stores.chat;
+    const chat = store.getState();
+    const shown = () => {
+      const { entries } = transcriptTimelineFor(store).state.getState();
+      return entries
+        .map((e) => (e.kind === "message" && e.section === "progress" ? "(row)" : entryText(e)))
+        .filter(Boolean);
+    };
+    const event = {
+      kind: "unassigned_input_fragment" as const,
+      sequence: 1,
+      text: "Wind",
+      timing: { kind: "unavailable" as const },
+    };
+    const wind = { conversationId: "ithaca", epoch: 1, providerId: "gpt-live", event };
+    root.connection.conversation.state.setState({
+      dialogue: {
+        ithaca: {
+          ownerId: "ithaca",
+          sessionId: "ithaca",
+          generation: 1,
+          coverage: "complete",
+          through: 1,
+          records: [
+            { sequence: 1, identity: "wind", evidence: { kind: "voice" as const, ...wind } },
+          ],
+        },
+      },
+    });
+    chat.addUserMessage("ithaca", "Sail", "voice-context");
+    chat.startAssistantMessage("ithaca", "voyage");
+    chat.appendText("ithaca", "East");
+    chat.finishAssistantMessage("ithaca");
+    chat.addUserMessage("ithaca", "Row");
+    expect(shown()).toEqual(["Wind", "Sail", "(row)", "East", "Row"]);
+    store.setState(({ buffers }) => {
+      const [prompt, reply, next] = buffers.ithaca!.messages;
+      return {
+        buffers: {
+          ...buffers,
+          ithaca: { ...buffers.ithaca!, messages: [prompt!, next!, reply!] },
+        },
+      };
+    });
+    expect(shown()).toEqual(["Wind", "Sail", "Row", "(row)", "East"]);
+  } finally {
+    root.dispose();
+  }
+});
+
 test("a write to one session leaves another session's entries and selected array identical", () => {
   const root = createBrainUiRoot({ storage: null });
   try {

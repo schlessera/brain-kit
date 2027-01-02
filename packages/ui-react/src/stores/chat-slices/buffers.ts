@@ -3,8 +3,23 @@
  * constructor, the shared mutators, the buffer bound and the attachment
  * preview URLs a dropped message releases.
  */
+import { isCutNotice } from "../../lib/cut-notice.js";
+import {
+  drawnTurnOf,
+  replyTurnAt,
+  requestReplyIndex,
+  supersededRow,
+  withCalls,
+} from "./turn-reply.js";
 import type { StoreApi } from "zustand/vanilla";
-import type { ChatKey, ChatMessage, ChatState, MessagePart, SessionChat } from "../chat-state.js";
+import type {
+  ChatKey,
+  ChatMessage,
+  ChatState,
+  MessagePart,
+  SessionChat,
+  ToolCall,
+} from "../chat-state.js";
 
 type ChatSet = StoreApi<ChatState>["setState"];
 type ChatGet = StoreApi<ChatState>["getState"];
@@ -20,11 +35,18 @@ export interface ChatSliceContext {
     fn: (chat: SessionChat) => Partial<SessionChat>,
     createIfMissing?: boolean,
   ): void;
-  mutateToolHolder(key: ChatKey, toolUseId: string, fn: (msg: ChatMessage) => ChatMessage): void;
+  mutateToolHolder(
+    key: ChatKey,
+    toolUseId: string,
+    fn: (msg: ChatMessage) => ChatMessage,
+    turnId?: string,
+    turnOf?: (call: ToolCall) => string | undefined,
+  ): void;
   mutateLastAssistant(
     key: ChatKey,
     fn: (msg: ChatMessage) => ChatMessage,
     extra?: (chat: SessionChat) => Partial<SessionChat>,
+    turnId?: string,
   ): void;
 }
 
@@ -35,17 +57,101 @@ export function emptyChat(): SessionChat {
   return { messages: [], isStreaming: false, askUser: null, lastTouched: Date.now() };
 }
 
+/**
+ * A page that missed a turn's end draws the next turn's frames on the same row.
+ * `later` is where they start in this part, so that history can part the two
+ * turns. `asked` are the questions drawn without their call, and how much of
+ * this part was drawn before each: that text is saved above the call. Drawing
+ * ignores both, and they are never sent.
+ */
+type DrawnPart = MessagePart & { later?: number; asked?: { id: string; at: number }[] };
+
+export const askedIn = (part: MessagePart) => (part as DrawnPart).asked ?? [];
+
+/** The row with the place of a question it has just been given. A call has a
+ * place of its own. */
+export function placeAsk(row: ChatMessage, id: string): ChatMessage {
+  const last = row.parts.at(-1);
+  if (!last || last.kind === "tool") return row;
+  const part: DrawnPart = { ...last, asked: [...askedIn(last), { id, at: last.text.length }] };
+  return { ...row, parts: row.parts.with(-1, part) };
+}
+
+export const laterFrom = (part: MessagePart): number | undefined => (part as DrawnPart).later;
+
+/** The part, with the mark that a later turn's frames start at `later` in it. */
+export function markLater<P extends MessagePart>(part: P, later: number | undefined): P {
+  return later === undefined ? part : { ...part, later };
+}
+
+/** Whether `turnId` is another turn than the one the row is drawn for. */
+export function isLaterTurn(row: ChatMessage, turnId: string | undefined): boolean {
+  const own = drawnTurnOf(row);
+  return !!turnId && !!own && own !== turnId;
+}
+
+/** The turn of a call drawn on an earlier turn's reply. Never sent, as `later`. */
+type DrawnCall = ToolCall & { laterTurn?: string };
+
+export const laterTurnOf = (call: ToolCall): string | undefined => (call as DrawnCall).laterTurn;
+
+/** The call, with the later turn it belongs to. */
+export function markLaterCall(call: ToolCall, laterTurn: string | undefined): ToolCall {
+  const drawn: DrawnCall = { ...call, laterTurn };
+  return laterTurn === undefined ? call : drawn;
+}
+
+/**
+ * The page can miss that a turn ended, and draw a later turn's call on its
+ * reply. The request for that call names its turn, so the call comes off the
+ * reply, for the row that shows the request.
+ */
+export function takeLaterCall(rows: ChatMessage[], callId: string): ToolCall | undefined {
+  const later = (m: ChatMessage) =>
+    m.parts.flatMap((p) =>
+      p.kind === "tool" && laterFrom(p) === 0 ? [m.toolCalls[p.toolIndex]!] : [],
+    );
+  const own = (m: ChatMessage) => later(m).find((t) => t.id === callId);
+  const at = rows.findLastIndex(own);
+  if (at === -1) return undefined;
+  const row = rows[at]!;
+  const call = own(row)!;
+  rows[at] = withCalls(
+    row,
+    row.toolCalls.filter((t) => t !== call),
+  );
+  return call;
+}
+
+/** The part of a text from `start` to `end`. A mark keeps its place. */
+export function cutText<P extends Exclude<MessagePart, { kind: "tool" }>>(
+  part: P,
+  start: number,
+  end = part.text.length,
+): P {
+  const { later, asked, ...rest } = part as P & DrawnPart;
+  const text = part.text.slice(start, end);
+  const places = asked?.flatMap(({ id, at }) =>
+    at > start && at <= end ? [{ id, at: at - start }] : [],
+  );
+  const from = later === undefined || later >= end ? undefined : Math.max(later - start, 0);
+  const cut = { ...rest, text, ...(places?.length ? { asked: places } : {}) };
+  return markLater(cut as unknown as P, from);
+}
+
 /** Append text to the last part if it has the same kind, else start a new part. */
 export function appendPart(
   parts: MessagePart[],
   kind: "thinking" | "text",
   text: string,
+  later = false,
 ): MessagePart[] {
   const last = parts[parts.length - 1];
-  if (last && last.kind === kind) {
-    return [...parts.slice(0, -1), { kind, text: last.text + text }];
+  if (last && last.kind === kind && !isCutNotice(last)) {
+    const from = laterFrom(last) ?? (later ? last.text.length : undefined);
+    return [...parts.slice(0, -1), markLater({ ...last, text: last.text + text }, from)];
   }
-  return [...parts, { kind, text }];
+  return [...parts, markLater({ kind, text }, later ? 0 : undefined)];
 }
 
 /** The message with no retry notice: the turn moved on, or ended. */
@@ -160,18 +266,38 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
    * Update the assistant message that holds tool call `toolUseId`, else the
    * last assistant message. A restored approval can sit in a turn shell
    * (#964) while the turn's later output streams into a newer message, and
-   * its decision and result must still reach the card.
+   * its decision and result must still reach the card. `turnOf` names the
+   * turn of a call that is not of its row's turn.
    */
   function mutateToolHolder(
     key: ChatKey,
     toolUseId: string,
     fn: (msg: ChatMessage) => ChatMessage,
+    turnId?: string,
+    turnOf?: (call: ToolCall) => string | undefined,
   ): void {
     mutateBuffer(key, (chat) => {
       let index = chat.messages.findLastIndex(
         (m) => m.role === "assistant" && m.toolCalls.some((t) => t.id === toolUseId),
       );
-      if (index === -1) index = chat.messages.findLastIndex((m) => m.role === "assistant");
+      // A new shell can receive a result before its saved tool arrives.
+      // A matching id in a finished reply does not make it the holder.
+      if (turnId && index !== -1) {
+        const row = chat.messages[index]!;
+        const tool = row.toolCalls.findLast((t) => t.id === toolUseId)!;
+        const owner = tool.approvalTurnId ?? turnOf?.(tool) ?? replyTurnAt(chat.messages, index);
+        if (
+          owner
+            ? owner !== turnId
+            : row.fromHistory &&
+              (tool.output !== undefined ||
+                tool.outputCut ||
+                tool.isError ||
+                supersededRow(chat.messages, index, toolUseId, turnId))
+        )
+          return {};
+      }
+      if (index === -1) index = replyIndex(chat.messages, turnId);
       if (index === -1) return {};
       const message = fn(chat.messages[index]!);
       if (message === chat.messages[index]) return {};
@@ -181,11 +307,23 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
     });
   }
 
-  /** Update the last message of a buffer when it is an assistant message. */
+  /**
+   * The reply a frame of `turnId` writes to. A deferred question's row can sit
+   * below another turn's live reply, and its own turn can still run, so the
+   * last row is not always the frame's own. Without a turn, or a reply that is
+   * its own, it is the last assistant message.
+   */
+  function replyIndex(rows: readonly ChatMessage[], turnId: string | undefined): number {
+    const own = turnId ? requestReplyIndex(rows, turnId) : -1;
+    return own !== -1 ? own : rows.findLastIndex((m) => m.role === "assistant");
+  }
+
+  /** Update the reply of `turnId`, else the last assistant message of a buffer. */
   function mutateLastAssistant(
     key: ChatKey,
     fn: (msg: ChatMessage) => ChatMessage,
     extra?: (chat: SessionChat) => Partial<SessionChat>,
+    turnId?: string,
   ): void {
     mutateBuffer(key, (chat) => {
       const msgs = chat.messages;
@@ -198,13 +336,7 @@ export function createChatSliceContext(set: ChatSet, get: ChatGet): ChatSliceCon
       // was silently discarded — the turn kept running and its output stopped
       // appearing. Scanning backwards costs nothing at these lengths and
       // leaves single-message behaviour identical.
-      let index = -1;
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        if (msgs[i].role === "assistant") {
-          index = i;
-          break;
-        }
-      }
+      const index = replyIndex(msgs, turnId);
       let out: Partial<SessionChat> = {};
       const message = index === -1 ? undefined : fn(msgs[index]);
       // Copied only once a message changed (#4739).

@@ -354,7 +354,10 @@ export function createWsHandlers(
                   host.catalog.readContextSize?.(sid),
                   undefined,
                   null,
-                  { compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true },
+                  {
+                    compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
+                    bridgeToolPrefix: backend.bridgeToolPrefix,
+                  },
                 );
               finishSnapshot();
             },
