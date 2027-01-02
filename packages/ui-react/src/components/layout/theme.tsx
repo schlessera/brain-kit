@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { HTML_THEME_COLOR_META, THEME_COLORS } from "@schlessera/brain-ui-kit/brand";
 import { useColorScheme } from "../../hooks/use-color-scheme.js";
 import { useUIStore, type ThemePreference } from "../../stores/ui-store.js";
@@ -10,18 +10,15 @@ import { cn } from "../../lib/utils.js";
  * and keeps the first theme-color meta tag in sync with the effective
  * canvas, including OS changes under System. Creates the tag if absent.
  *
- * Runs in an effect, so the first paint of a stored non-default preference
- * can still flash the default. A host that cares puts a one-line inline
- * script in its HTML before the stylesheet:
- *   `document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark"`
- * (with the root's storage prefix, if it sets one). The kit's README says the
- * same; the app cannot do it for the host because the host owns the HTML.
+ * ConnectionGate can paint before AppShell mounts. Both apply the preference
+ * before paint so the shell also works alone. Only the host can theme the
+ * document before React starts (see the README's Theme section).
  */
 export function useApplyTheme(): void {
   const theme = useUIStore((s) => s.theme);
   const scheme = useColorScheme();
-  useEffect(() => {
-    if (typeof document === "undefined") return;
+  useLayoutEffect(() => {
+    if (typeof document === "undefined" || document.documentElement.dataset.theme === theme) return;
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   useEffect(() => {

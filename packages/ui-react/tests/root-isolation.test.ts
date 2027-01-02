@@ -154,6 +154,34 @@ test("all persisted choices are namespaced and restore only into their own root"
   expect(b.stores.provider.getState().selectedId).toBe("beta-provider");
 });
 
+test("denied preference methods leave choices usable in memory and other roots persistent", () => {
+  const denied = () => {
+    throw new DOMException("Storage denied", "SecurityError");
+  };
+  const storage = memoryStorage();
+  storage.setItem("other:brain-theme", "light");
+  const a = root({
+    storage: { ...memoryStorage(), getItem: denied, setItem: denied, removeItem: denied },
+    storagePrefix: "restricted",
+  }).stores;
+  const b = root({ storage, storagePrefix: "other" }).stores;
+  expect(a.ui.getState().theme).toBe("dark");
+  a.ui.getState().setTheme("system");
+  a.ui.getState().setSingleKeyShortcuts(false);
+  a.file.getState().toggleFrontmatter();
+  expect(a.file.getState().frontmatterCollapsed).toBe(true);
+  a.file.getState().toggleFrontmatter();
+  a.provider.getState().setSelected("raft");
+  a.chat.getState().setActiveSession("crossing");
+  expect(a.ui.getState()).toMatchObject({ theme: "system", singleKeyShortcuts: false });
+  expect(a.file.getState().frontmatterCollapsed).toBe(false);
+  expect(a.provider.getState().selectedId).toBe("raft");
+  expect(a.chat.getState().activeSessionId).toBe("crossing");
+  expect(b.ui.getState().theme).toBe("light");
+  b.ui.getState().setTheme("dark");
+  expect(storage.getItem("other:brain-theme")).toBe("dark");
+});
+
 test("registering and resetting renderers and ASR factories affects only their root", () => {
   const a = root();
   const b = root();

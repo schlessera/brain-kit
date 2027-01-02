@@ -13,3 +13,25 @@ export interface StoreEnvironment {
    */
   watchSignIn: () => () => boolean;
 }
+
+type PreferenceEnvironment = Pick<StoreEnvironment, "storage"> | undefined;
+
+// Only for optional preferences. Accessing window.localStorage itself can
+// throw, as can individual operations. Ownership checks need their own errors.
+export function readPreference(env: PreferenceEnvironment, key: string): string | null {
+  try {
+    return env?.storage()?.getItem(key) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function writePreference(env: PreferenceEnvironment, key: string, value: string | null) {
+  try {
+    const storage = env?.storage();
+    if (value === null) storage?.removeItem(key);
+    else storage?.setItem(key, value);
+  } catch {
+    // The store keeps the current choice for this page.
+  }
+}

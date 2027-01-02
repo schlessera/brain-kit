@@ -2,8 +2,12 @@ import { useEffect, useState } from "react";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "./lazy-chunk-boundary.js";
 
-const LazyStorageIndicatorInner = eagerLazyChunk(() =>
-  import("./storage-indicator-inner.js").then((m) => ({ default: m.StorageIndicatorInner })),
+// Match the single-line button's 44px minimum plus its bottom border.
+// Only the empty slot has a fixed height. Real warnings can wrap.
+const pending = <div aria-hidden="true" className="shrink-0" style={{ height: 45 }} />;
+const LazyStorageIndicatorInner = eagerLazyChunk(
+  () => import("./storage-indicator-inner.js").then((m) => ({ default: m.StorageIndicatorInner })),
+  () => pending,
 );
 
 /**
@@ -42,10 +46,10 @@ export function StorageIndicator() {
       if (timerId !== undefined) clearTimeout(timerId);
     };
   }, []);
-  if (!ready) return null;
+  if (!ready) return pending;
   return (
     <LazyChunkBoundary label="storage-indicator" silent>
-      <LazyStorageIndicatorInner />
+      <LazyStorageIndicatorInner pending={pending} />
     </LazyChunkBoundary>
   );
 }
