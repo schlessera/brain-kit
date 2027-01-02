@@ -336,8 +336,55 @@ async function event(page: Page, type: Seen["type"], after = 0): Promise<Seen> {
 }
 const last = async (page: Page) => (await log(page)).events.at(-1)?.seq ?? 0;
 
-/** The app with an open socket and an answered probe, in a page of its own. */
-async function withPage(run: (page: Page) => Promise<void>, options = {}) {
+/**
+ * Two frames of the page, then a request of the test's own. Once that is answered, whatever the
+ * page asked for before it has been seen. Returns its URL.
+ */
+const mark = (page: Page) =>
+  page.evaluate(async () => {
+    for (let frame = 0; frame < 2; frame++) await new Promise(requestAnimationFrame);
+    const url = new URL("/kit.css?mark", location.href).href;
+    await (await fetch(url, { cache: "no-store" })).arrayBuffer();
+    return url;
+  });
+/**
+ * Follows every request of a page from its first. The result waits for the app's own reads: the
+ * storage guidance, which the shell asks for only after its first frames and a chunk, then every
+ * answer, until a mark finds that the page asked for nothing more.
+ */
+function traffic(page: Page) {
+  const open = new Set<object>();
+  let count = 0;
+  let guidance = false;
+  page.on("request", (request) => {
+    count++;
+    open.add(request);
+    guidance ||= new URL(request.url()).pathname === "/api/storage/guidance";
+  });
+  page.on("requestfinished", (request) => open.delete(request));
+  page.on("requestfailed", (request) => open.delete(request));
+  // The app may leave the body of a refusal unread, and such a request never finishes.
+  page.on("response", (response) => {
+    if (!response.ok()) open.delete(response.request());
+  });
+  return async () => {
+    await until(() => guidance, "the storage guidance asked for", 20_000);
+    for (let expected = -1; expected !== count;) {
+      await until(() => open.size === 0, "every request answered", 20_000);
+      expected = count + 1;
+      await mark(page);
+    }
+  };
+}
+
+/**
+ * The app with an open socket and an answered probe, in a page of its own. `settled` waits until
+ * the page has no request left to make by itself, for a test that then counts requests.
+ */
+async function withPage(
+  run: (page: Page, settled: () => Promise<void>) => Promise<void>,
+  options = {},
+) {
   const context = await browser!.newContext(options);
   try {
     await context.route("**/*", (route) =>
@@ -347,11 +394,12 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     page.setDefaultTimeout(watchdogMs(20_000));
     await context.setOffline(false);
     expect(await page.evaluate(() => navigator.onLine)).toBe(true);
+    const settled = traffic(page);
     await page.goto(origin);
     await page.waitForFunction("window.__diagnostics");
     await event(page, "open");
     await event(page, "host");
-    await run(page);
+    await run(page, settled);
   } finally {
     fault.refuse = fault.silent = fault.full = false;
     fault.probe = undefined;
@@ -1242,13 +1290,14 @@ describe.skipIf(!executablePath)("connection evidence in the mounted app", () =>
     }));
 
   test("the log stays in memory: nothing stored or requested, gone on reload, silent after dispose", () =>
-    withPage(async (page) => {
+    withPage(async (page, settled) => {
       const before = await log(page);
       expect(before.events.length).toBeGreaterThan(0);
       const stored = await page.evaluate(() =>
         JSON.stringify({ ...localStorage, ...sessionStorage }),
       );
       expect(stored).not.toContain('"mono"');
+      await settled();
       const requests: string[] = [];
       page.on("request", (request) => requests.push(request.url()));
       const cleared = await probe(page, (p) => {
@@ -1256,7 +1305,9 @@ describe.skipIf(!executablePath)("connection evidence in the mounted app", () =>
         return p.log();
       });
       expect(cleared).toMatchObject({ events: [], cleared: true, live: { transport: "open" } });
-      expect(requests).toEqual([]);
+      // Nothing but the test's own mark, two frames on: Clear asked for nothing, then or later.
+      const own = await mark(page);
+      expect(requests).toEqual([own]);
       await page.reload();
       await page.waitForFunction("window.__diagnostics");
       const opened = await event(page, "open");
@@ -1650,7 +1701,7 @@ describe.skipIf(!executablePath)("the connection report", () => {
   ] as const)
     test(`example B is reviewed, copied and saved as the same bytes, with nothing planted, at ${width} ${theme}`, () =>
       withPage(
-        async (page) => {
+        async (page, settled) => {
           await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
           await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
           fault.status = {
@@ -1692,6 +1743,8 @@ describe.skipIf(!executablePath)("the connection report", () => {
           await event(page, "open", closed.seq);
           await inSync(page);
 
+          // The return asks for the probe and the storage guidance again.
+          await settled();
           const requests: string[] = [];
           page.on("request", (request) => requests.push(request.url()));
           const opener = page.getByRole("button", { name: "Copy report", exact: true });
