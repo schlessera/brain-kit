@@ -2116,8 +2116,11 @@ function belowEarlier(drawn: Drawn, history: CutMessage[]): Drawn {
   if (first <= above.length) return drawn;
   if (end < 0) {
     if (history[first - 1]!.role !== "user") return drawn;
-    // An earlier chunk can have ended on a message that has another turn's answer.
-    if (above.length && !replyTurnAt(history, above.length)) return drawn;
+    // A later message can already be in history. Until each earlier message has
+    // a reply with its own turn id, the cancelled reply could belong above it.
+    for (let i = 0; i < first - 1; i++) {
+      if (history[i]!.role === "user" && !replyTurnAt(history, i + 1)) return drawn;
+    }
   }
   const earlier = history.slice(0, first).map((m, i) => {
     const own = above[i];

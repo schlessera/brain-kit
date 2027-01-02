@@ -5460,7 +5460,21 @@ describe("a page opened during a turn whose reply is saved late", () => {
     const asks = () =>
       socket.deliver({ ...requestFrame("ask_user", "mast", "mast-turn"), awaiting: true });
     const drops = () => void (socket = reconnect(root, socket, true));
-    return { root, announce, history, loaded, contents, asks, unread, cancelsNext, drops };
+    const follow = (cancel: boolean) => {
+      const turn = { ...TURN, turnId: "launch-turn" };
+      const started = {
+        id: "fu-launch",
+        requestId: "request-launch",
+        text: LAUNCH.content,
+        queuedAt: 1,
+        turnId: turn.turnId,
+      };
+      socket.deliver({ type: "session_queue", sessionId: "s1", followUps: [], started });
+      socket.deliver({ type: "session_info", ...turn, isNew: false, requestId: started.requestId });
+      socket.deliver({ type: "text_delta", ...turn, text: SHIP });
+      if (cancel) ends(turn);
+    };
+    return { root, announce, history, loaded, contents, asks, unread, cancelsNext, drops, follow };
   }
 
   // The host answers the read it had begun, and then the one that the turn's end asked for.
@@ -5623,6 +5637,36 @@ describe("a page opened during a turn whose reply is saved late", () => {
       page.unread();
       expect(shown(), "when its read fails").toEqual([...earlier, ...asRows([HALL + BEACH])]);
     });
+
+  for (const prior of [[], previous])
+    for (const cancel of [false, true])
+      test(`an unnamed cancelled reply stays off a later message${prior.length ? " below an earlier exchange" : ""} ${cancel ? "also cancelled" : "in progress"}`, () => {
+        const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+        page.follow(cancel);
+        expect(page.contents()).toEqual([HALL + BEACH, LAUNCH.content, SHIP]);
+        page.history([...prior, PROMPT, LAUNCH]);
+        if (cancel) page.loaded();
+        const rows = page.contents();
+        const later = rows.indexOf(LAUNCH.content);
+        expect(rows.slice(later + 1), "the first reply belongs above the follow-up").not.toContain(
+          HALL + BEACH,
+        );
+        expect(rows.filter((text) => text === LAUNCH.content)).toHaveLength(1);
+        if (!cancel) return;
+        page.announce();
+        page.history([
+          ...prior,
+          PROMPT,
+          reply(HALL, OWN),
+          LAUNCH,
+          reply(SHIP, { turnId: "launch-turn" }),
+        ]);
+        page.loaded();
+        expect(page.contents(), "a named read restores both turns").toEqual([
+          ...prior.map((m) => m.content),
+          ...asRows([HALL + BEACH, LAUNCH.content, SHIP]),
+        ]);
+      });
 
   test("keeps a second cancelled turn when the host has only the start of the first", () => {
     const page = cancelledInRead("reconnects", [HALL, BEACH]);
