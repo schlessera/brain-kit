@@ -285,11 +285,11 @@ for (const order of [
     expect(card("nested")).not.toBe(card("main"));
 
     const [first, second] = order;
-    const allow = '[role="button"][aria-label="Allow"]';
+    const allow = ':is(button, [role="button"])[aria-label="Allow"]';
     await userEvent.click(card(first).querySelector<HTMLElement>(allow)!);
     await expect.poll(() => replies.length).toBe(1);
     await expect.poll(() => cards().length).toBe(1);
-    const deny = '[role="button"][aria-label="Deny"]';
+    const deny = ':is(button, [role="button"])[aria-label="Deny"]';
     await userEvent.click(card(second).querySelector<HTMLElement>(deny)!);
     await expect.poll(() => cards().length).toBe(0);
     expect(replies).toMatchObject([
