@@ -67,15 +67,15 @@ export function createReconnectHealing(
     if (!sessionId) return;
     const cutShort = runningReplays.get(sessionId);
     runningReplays.delete(sessionId);
+    const turnId = cutShort?.turnId;
+    const stopped = !!turnId && turnId === cancelled;
+    // The host may never save the end of a cancelled turn, whatever asks for this read.
+    if (stopped) root.stores.chat.getState().noteReadAgain(sessionId, turnId, true);
     if (refreshFollowUpHistory(sessionId)) return;
     if (sessionId === resyncSessionId) resyncSessionId = null;
     else if (!cutShort) return;
     // The host may not have saved the turn yet, and nothing else asked for this read.
-    else {
-      const { turnId } = cutShort;
-      const stopped = !!turnId && turnId === cancelled;
-      root.stores.chat.getState().noteReadAgain(sessionId, turnId, stopped);
-    }
+    else if (!stopped) root.stores.chat.getState().noteReadAgain(sessionId, turnId);
     send({ type: "session_resume", sessionId });
   }
 

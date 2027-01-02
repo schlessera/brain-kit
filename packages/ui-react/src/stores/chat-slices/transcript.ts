@@ -1962,16 +1962,34 @@ interface Apart {
  * turn's end asked for, a reply of that turn, and rows the host names as its own.
  */
 function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Apart } {
-  const rows = drawn.messages;
-  const to = rows.findLastIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
+  let rows = drawn.messages;
+  let to = rows.findLastIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
   const turn = rows[to]?.readAgain?.turnId;
   if (!turn || drawnTurnOf(rows[to]!) !== turn) return { own: drawn };
   const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
   if (end < 0) return { own: drawn };
   const isOther = (m: ChatMessage) =>
     m.role === "user" || ![undefined, turn].includes(drawnTurnOf(m));
-  const from = 1 + rows.slice(0, to).findLastIndex(isOther);
+  let from = 1 + rows.slice(0, to).findLastIndex(isOther);
   const first = 1 + history.slice(0, end).findLastIndex(isOther);
+  const words = (...of: ChatMessage[]) => bare(of).replace(/…\[\d+charselided\]/g, "");
+  // The page can lack the turn's message, and then it drew the reply right below an earlier
+  // answer that names no turn. That one keeps its place, and the message goes below it.
+  const earlier = history.slice(0, first);
+  const asked = earlier.slice(-1);
+  const times = (of: ChatMessage[]) =>
+    of.filter((m) => m.role === "user" && m.content === asked[0]!.content).length;
+  if (asked[0]?.role === "user" && times(rows.slice(0, from)) < times(earlier)) {
+    const isEarlier = (m: ChatMessage) =>
+      !drawnTurnOf(m) && earlier.some((h) => h.role === "assistant" && words(h).includes(words(m)));
+    const start = from;
+    while (from < to && isEarlier(rows[from]!)) from++;
+    if (from > start) {
+      rows = rows.toSpliced(from++, 0, ...asked);
+      to++;
+    }
+  }
+  const own = rows === drawn.messages ? drawn : { ...drawn, messages: rows };
   const mine = rows.slice(from, to + 1);
   const saved = history.slice(first, end + 1);
   if (mine.some(failedHere)) return { own: drawn };
@@ -1979,12 +1997,15 @@ function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Ap
   // They meet if one reply holds all that was drawn and all that is saved, and not just
   // one after the other: the texts share words, or a drawn step that is saved goes on into
   // the rest. A replay that never ended can have set them apart already.
-  const asked = history.slice(0, first).slice(-1);
   const next = [...asked, ...saved];
   const before = placeShells({ messages: [...asked, ...mine], isStreaming: false }, next);
   const joined = keepDrawnMessages(next, before, false).messages.slice(asked.length);
-  const words = (...of: ChatMessage[]) => bare(of).replace(/…\[\d+charselided\]/g, "");
   const text = words(...joined);
+  // Of a clipped text, what is left.
+  const isHeld = (m: ChatMessage) =>
+    bare([m])
+      .split(/…\[\d+charselided\]/)
+      .every((part) => text.includes(part));
   const held = words(...saved);
   const spoken = mine.filter((m) => words(m));
   const rest = spoken.filter((m) => !held.includes(words(m)));
@@ -1993,13 +2014,8 @@ function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Ap
     !rest.length ||
     text.length < held.length + words(...rest).length ||
     (rest.length < spoken.length && text.includes(words(...spoken)));
-  if (
-    !rows[to]!.readAgain!.apart &&
-    meets &&
-    mine.every((m) => text.includes(words(m))) &&
-    saved.every((m) => isClipped(m) || text.includes(words(m)))
-  )
-    return { own: drawn };
+  if (!rows[to]!.readAgain!.apart && meets && mine.every(isHeld) && saved.every(isHeld))
+    return { own };
 
   const calls = new Set(saved.flatMap((m) => m.toolCalls.map((t) => t.id)));
   const ended = {
