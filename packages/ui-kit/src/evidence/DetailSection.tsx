@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type CSSProperties, type ReactNode } from "react";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Placeholder } from "../states/Placeholder.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -267,7 +268,13 @@ export function DetailSection(p: DetailSectionProps) {
 
       {p.state === "idle" ? (
         <>
-          <Button label={p.idleLabel} tone="ghost" size="md" reach={p.reach} onClick={p.onLoad} />
+          <OptionalActionButton
+            label={p.idleLabel}
+            tone="ghost"
+            size="md"
+            reach={p.reach}
+            onClick={p.onLoad}
+          />
           <div style={META}>{`Loads from ${source} when you ask. Brain won't see it.`}</div>
         </>
       ) : null}
@@ -318,7 +325,13 @@ export function DetailSection(p: DetailSectionProps) {
             )}
           </Notice>
           {retry ? (
-            <Button label="Try again" tone="ghost" size="md" reach={p.reach} onClick={p.onRetry} />
+            <OptionalActionButton
+              label="Try again"
+              tone="ghost"
+              size="md"
+              reach={p.reach}
+              onClick={p.onRetry}
+            />
           ) : null}
         </>
       ) : null}
@@ -330,7 +343,7 @@ export function DetailSection(p: DetailSectionProps) {
             {p.resetAt ? ` It resets at ${p.resetAt}${p.resetIn ? ` (in ${p.resetIn})` : ""}.` : ""}
           </Notice>
           {/* Enabled on purpose: a press before the reset shows the same notice. */}
-          <Button
+          <OptionalActionButton
             label={p.resetAt ? `Try again after ${p.resetAt}` : "Try again later"}
             tone="ghost"
             size="md"
@@ -372,7 +385,13 @@ export function DetailSection(p: DetailSectionProps) {
           <Notice tone="amber" icon="approval">
             {grantNote}
           </Notice>
-          <Button label="Try again" tone="ghost" size="md" reach={p.reach} onClick={p.onRetry} />
+          <OptionalActionButton
+            label="Try again"
+            tone="ghost"
+            size="md"
+            reach={p.reach}
+            onClick={p.onRetry}
+          />
         </>
       ) : null}
     </div>

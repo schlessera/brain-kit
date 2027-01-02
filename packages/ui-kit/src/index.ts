@@ -233,6 +233,10 @@ export { TrendChart, type TrendChartProps } from "./blocks/TrendChart.js";
 /* Conversation lifecycle — what wraps an answer, before and after it lands. */
 export { AttachmentRow, type AttachmentRowProps } from "./conversation/AttachmentRow.js";
 export {
+  OriginalFileActions,
+  type OriginalFileActionsProps,
+} from "./conversation/OriginalFileActions.js";
+export {
   HandoffAttachmentList,
   type HandoffAttachmentItem,
   type HandoffAttachmentListProps,
@@ -776,6 +780,7 @@ export {
 } from "./google/GoogleDisconnectFlow.js";
 export {
   GOOGLE_SETTINGS_CLASS_MODES,
+  googleOperationModes,
   type GoogleAccountView,
   type GoogleDisconnectAnswer,
   type GoogleDisconnectChoice,

@@ -116,6 +116,11 @@
       "types": "./dist/safe-path.d.ts",
       "default": "./dist/safe-path.js"
     },
+    "./internal/sqlite-rows": {
+      "bun": "./src/sqlite-rows.ts",
+      "types": "./dist/sqlite-rows.d.ts",
+      "default": "./dist/sqlite-rows.js"
+    },
     "./internal/taint-trust": {
       "bun": "./src/taint-trust.ts",
       "types": "./dist/taint-trust.d.ts",
@@ -125,6 +130,11 @@
       "bun": "./src/google/ledger.ts",
       "types": "./dist/google/ledger.d.ts",
       "default": "./dist/google/ledger.js"
+    },
+    "./internal/tool-result-pairing": {
+      "bun": "./src/tool-result-pairing.ts",
+      "types": "./dist/tool-result-pairing.d.ts",
+      "default": "./dist/tool-result-pairing.js"
     },
     "./internal/module-settings-fields": {
       "bun": "./src/module-settings-fields.ts",

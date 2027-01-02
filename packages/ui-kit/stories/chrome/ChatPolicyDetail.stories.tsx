@@ -723,7 +723,7 @@ async function looksRight(canvasElement: HTMLElement, code: Code) {
   if (s.kind === "rule" && !s.save.disabled)
     groups.push([
       view.querySelector<HTMLElement>("[data-policy-rule]")!,
-      ":scope > [role='button']",
+      ":scope > button, :scope > [role='button']",
     ]);
   if (s.kind === "detail")
     await expect(

@@ -1,7 +1,18 @@
-import type { CSSProperties, KeyboardEvent, Ref } from "react";
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  type AriaAttributes,
+  type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type MouseEvent,
+  type Ref,
+} from "react";
 
-import { Icon, type IconName } from "./Icon.js";
-import { accent, color, font, token } from "../var-tokens.js";
+import { assignRef } from "../internal/assign-ref.js";
+import { buildButtonLayout, renderButtonInner } from "../internal/button-visual.js";
+import type { IconName } from "./Icon.js";
 import type { ButtonTone } from "../types.js";
 
 /**
@@ -12,28 +23,23 @@ import type { ButtonTone } from "../types.js";
  * Interaction states are ported as designed: hover lifts the same surface one
  * step and never changes the tone, pressed is `translateY(1px)` plus a
  * brightness drop with no colour change, focus is a 2px ink ring at +2 offset,
- * and disabled is dimmed and inert. The rules themselves live in `theme.css`,
- * because a pseudo-class cannot be expressed in a React `style` object; the
- * per-tone hover values reach them as `--hv-bg` / `--hv-bd` / `--hv-fg` on this
- * element's own inline style. Default rest paint also travels as private
- * `--hv-rest-*` values, read by the stylesheet rather than applied inline, so
- * hover can override it. Caller-owned paint stays inline and wins in every
- * state. The design uses that indirection because its
- * template engine compiles a bound hole to an empty rule. React has no such
- * constraint — it is kept anyway, because it is what makes the hover palette
- * tokens like everything else instead of a second stylesheet.
+ * and disabled is dimmed and inert. The rules themselves live in
+ * `components.css`, because a pseudo-class cannot be expressed in a React
+ * `style` object; the per-tone hover values reach them as `--hv-bg` / `--hv-bd`
+ * / `--hv-fg` on this element's own inline style. Default rest paint also
+ * travels as private `--hv-rest-*` values, read by the stylesheet rather than
+ * applied inline, so hover can override it. Caller-owned paint stays inline and
+ * wins in every state.
  *
- * **None of it appears unless a handler was passed.** A Button with no
- * `onClick` is not focusable, carries no role, and does not respond to a
- * pointer, so a decorative one never pretends to be pressable. Note the design
- * source sets `role` and `tabIndex` unconditionally; its own README states the
- * handler rule outright and `Toggle` follows it, so this follows the rule.
- *
- * Still a `<div>` rather than a `<button>`, as the source is — with the
- * keyboard activation a `role="button"` obliges, since the design's own table
- * specifies Enter and Space for it.
+ * **Native actionable button (#1474).** Renders a native `<button>` with
+ * default `type="button"`, forwarded `ref` and preserved `buttonRef`, plus
+ * explicit `type="submit"` and `type="reset"` form actions. Every `Button` must
+ * represent an action — either an `onClick` handler or an explicit form action
+ * (`type="submit"` or `type="reset"`). Purely decorative visuals do not use
+ * `Button`; use noninteractive markup instead. Native `<button>` supplies
+ * single Enter and Space activation with no custom keyboard handler.
  */
-export interface ButtonProps {
+export type ButtonProps = {
   label?: string;
   tone?: ButtonTone;
   size?: "sm" | "md" | "lg";
@@ -42,11 +48,12 @@ export interface ButtonProps {
   effect?: string;
   /** A second, quieter line under the label. */
   subtitle?: string;
-  /** Dimmed and inert. The design pairs this with a mono line saying *why*;
-   * that line is the caller's `subtitle`, not something this can invent. */
+  /** Dimmed and natively inert (`disabled`). The design pairs this with a mono
+   * line saying *why*; that line is the caller's `subtitle`, not something this
+   * can invent. Wins over `ariaDisabled` when both are set. */
   disabled?: boolean;
   /**
-   * Announced as dimmed (`aria-disabled`) but still focusable and still
+   * Announced as dimmed (`aria-disabled="true"`) but still focusable and still
    * tappable, and painted with no opacity. For a control whose tap must never
    * be a silent no-op: the caller's `onClick` explains what is missing
    * instead of doing nothing. `disabled` wins when both are set.
@@ -56,23 +63,24 @@ export interface ButtonProps {
    * The accessible name, when the visible label alone does not say what the
    * tap acts on: a list of identical "Approve" buttons is a list of guesses
    * to a screen reader, so a decision bar names each one after its target.
+   * Takes precedence over `aria-label` when both are supplied.
    */
   ariaLabel?: string;
-  /** IDs of the caller's explanation, such as a disabled-action reason. */
+  /** IDs of the caller's explanation, such as a disabled-action reason.
+   * Takes precedence over `aria-describedby` when both are supplied. */
   ariaDescribedBy?: string;
   /** Full width. On by default. */
   block?: boolean;
   /** Centres the content even when `block`. */
   center?: boolean;
-  onClick?: () => void;
-  /** Receives the button's element, for a caller that must move focus to it. */
-  buttonRef?: Ref<HTMLDivElement>;
+  /** Receives the native button element, for a caller that must move focus to it. */
+  buttonRef?: Ref<HTMLButtonElement>;
   /**
    * Under a coarse pointer, extend the tap target to 44px past the paint
    * without changing the visible size (`.bk-hit`, #3252). Use it instead of a
    * `minHeight: 44` that inflates the box. The caller keeps a gap of at least
    * twice the reach to each interactive neighbour: 16px between `sm` Buttons,
-   * 9px between `md` ones. Ignored without `onClick`.
+   * 9px between `md` ones.
    */
   reach?: boolean;
   /** Read by the source's renderVals(), absent from its data-props. */
@@ -93,188 +101,234 @@ export interface ButtonProps {
    * nothing here.
    */
   style?: CSSProperties;
-}
+  id?: string;
+  title?: string;
+  tabIndex?: number;
+  autoFocus?: boolean;
+  /** Native form association and submission attributes. */
+  form?: string;
+  name?: string;
+  value?: string;
+  formAction?: string;
+  formEncType?: string;
+  formMethod?: string;
+  formNoValidate?: boolean;
+  formTarget?: string;
+  /** Forwarded native ARIA attributes. `aria-disabled` is controlled solely by `ariaDisabled`/`disabled`. */
+  "aria-label"?: string;
+  "aria-describedby"?: string;
+  "aria-labelledby"?: string;
+  "aria-expanded"?: AriaAttributes["aria-expanded"];
+  "aria-haspopup"?: AriaAttributes["aria-haspopup"];
+  "aria-controls"?: string;
+  "aria-pressed"?: AriaAttributes["aria-pressed"];
+  "aria-current"?: AriaAttributes["aria-current"];
+  "aria-busy"?: AriaAttributes["aria-busy"];
+  "aria-keyshortcuts"?: string;
+  "aria-live"?: AriaAttributes["aria-live"];
+  "aria-atomic"?: AriaAttributes["aria-atomic"];
+  /** Forwarded `data-*` hooks (`data-bk-button` remains owned by Button). */
+  [data: `data-${string}`]: string | undefined;
+} & (
+  | {
+      /** Native button type. Defaults to `"button"`, which requires `onClick`. */
+      type?: "button";
+      /** Click action. Required unless `type` is `"submit"` or `"reset"`. */
+      onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+    }
+  | {
+      /** Explicit native form action. Valid without `onClick`. */
+      type: "submit" | "reset";
+      /** Optional click action alongside the native form action. */
+      onClick?: (event: MouseEvent<HTMLButtonElement>) => void;
+    }
+);
 
-interface Skin {
-  background: string;
-  color: string;
-  border: string;
-}
-
-const SKINS: Record<ButtonTone, Skin> = {
-  // primary and affirm are filled surfaces taking near-black text, so they take
-  // the `fill` role; the four outline tones are text, and take `ink`.
-  primary: {
-    background: accent.amber.fill,
-    color: color.onFill,
-    border: `1px solid ${token("button-border-primary")}`,
-  },
-  affirm: {
-    background: accent.teal.fill,
-    color: color.onFill,
-    border: `1px solid ${token("button-border-affirm")}`,
-  },
-  ghost: { background: "transparent", color: color.inkDim, border: `1px solid ${color.edge}` },
-  quiet: { background: "transparent", color: color.inkMute, border: `1px solid ${color.edge}` },
-  danger: {
-    background: "transparent",
-    color: accent.red.ink,
-    border: `1px solid ${token("button-border-danger")}`,
-  },
-  suggest: {
-    background: token("button-tint-suggest"),
-    color: accent.amber.ink,
-    border: `1px solid ${token("button-border-suggest")}`,
-  },
+const focusLostToDocument = (doc: Document): boolean => {
+  const active = doc.activeElement;
+  return !active || active === doc.body || active === doc.documentElement;
 };
 
-/**
- * Hover, per tone, as the three custom properties `theme.css` reads.
- *
- * The values are the design's: primary and affirm lift to the next step of
- * their own hue, the two quiet tones lift to `raised` with the hover border,
- * and danger and suggest deepen their own tint. No tone becomes another tone.
- */
-// A custom property is not in React's CSSProperties, so each entry is cast.
-const HOVERS: Record<ButtonTone, CSSProperties> = {
-  primary: {
-    "--hv-bg": token("button-hover-bg-primary"),
-    "--hv-bd": token("button-hover-border-primary"),
-    "--hv-fg": token("button-hover-fg-primary"),
-  } as CSSProperties,
-  affirm: {
-    "--hv-bg": token("button-hover-bg-affirm"),
-    "--hv-bd": token("button-hover-border-affirm"),
-    "--hv-fg": token("button-hover-fg-affirm"),
-  } as CSSProperties,
-  ghost: {
-    "--hv-bg": token("button-hover-bg-ghost"),
-    "--hv-bd": token("button-hover-border-ghost"),
-    "--hv-fg": token("button-hover-fg-ghost"),
-  } as CSSProperties,
-  quiet: {
-    "--hv-bg": token("button-hover-bg-quiet"),
-    "--hv-bd": token("button-hover-border-quiet"),
-    "--hv-fg": token("button-hover-fg-quiet"),
-  } as CSSProperties,
-  danger: {
-    "--hv-bg": token("button-hover-bg-danger"),
-    "--hv-bd": token("button-hover-border-danger"),
-    "--hv-fg": token("button-hover-fg-danger"),
-  } as CSSProperties,
-  suggest: {
-    "--hv-bg": token("button-hover-bg-suggest"),
-    "--hv-bd": token("button-hover-border-suggest"),
-    "--hv-fg": token("button-hover-fg-suggest"),
-  } as CSSProperties,
-};
-
-const PADS = { sm: "6px 12px", md: "9px 13px", lg: "13px 14px" };
-const SIZES = { sm: 11.5, md: 12.5, lg: 13.5 };
-
-export function Button(p: ButtonProps) {
-  return <ButtonView {...p} />;
-}
-
-function ButtonView({ buttonRef, ...p }: ButtonProps) {
-  const tone = p.tone || "primary";
-  // Note the source's own inconsistency, preserved: `data-props` defaults
-  // `size` to "lg" for the editor, while renderVals() falls back to "md". The
-  // fallback is the runtime default; "lg" is a story arg.
-  const size = p.size || "md";
-  const block = p.block !== false;
-  const pads = PADS[size] || PADS.md;
-  const fs = SIZES[size] || SIZES.md;
-  const skin = SKINS[tone] || SKINS.primary;
-  const solid = tone === "primary" || tone === "affirm";
-  const centred = p.center || !block;
-  const disabled = p.disabled === true;
-  const interactive = Boolean(p.onClick);
-
-  const box: CSSProperties = {
-    display: "flex",
-    alignItems: "center",
-    gap: 10,
-    boxSizing: "border-box",
-    width: block ? "100%" : "auto",
-    // Ported as written, and the ternary is a no-op: `none` and `0 0 auto` are
-    // the same computed value. `width` is the whole of what `block` does, which
-    // is why two block Buttons in a flex row overflow rather than sharing it.
-    flex: block ? "none" : "0 0 auto",
-    justifyContent: centred ? "center" : "flex-start",
-    padding: pads,
-    borderRadius: Number(p.radius) || (size === "lg" ? 14 : size === "sm" ? 9 : 12),
-    font: `600 ${fs}px/1.25 ${font.body}`,
-    cursor: p.onClick ? "pointer" : "default",
-    userSelect: "none",
-    ...({
-      "--hv-rest-bg": skin.background,
-      "--hv-rest-border": skin.border,
-      "--hv-rest-fg": skin.color,
-    } as CSSProperties),
-    ...(HOVERS[tone] || HOVERS.primary),
-    ...(disabled ? { opacity: 0.45, cursor: "not-allowed", pointerEvents: "none" } : null),
-    ...p.style,
-  };
-  // `0 1 auto` rather than `none` for the centred case. Both are content-sized
-  // when there is room, and they differ only under pressure -- which is exactly
-  // when it matters: a centred Button sharing a row (`{ flex: "1 1 0" }`, the
-  // even-split seam) is narrower than its own label plus its effect chip at
-  // phone width, and `none` made the content spill out of the button's paint on
-  // both sides rather than wrap inside it. Wave 5's suggestion card is where
-  // that showed up; `minWidth: 0` was already here and was being overridden by
-  // the refusal to shrink.
-  const labelWrap: CSSProperties = { flex: centred ? "0 1 auto" : 1, minWidth: 0 };
-  const subStyle: CSSProperties = {
-    display: "block",
-    // Weight 500 and opaque on-fill since the fourth drop: the .62-alpha
-    // near-black it used to be sat under the floor on every fill (§7).
-    font: `500 10.5px/1.4 ${font.body}`,
-    color: solid ? token("button-ink-on-solid") : color.inkMute,
-    marginTop: 2,
-  };
-  const effectStyle: CSSProperties = {
-    flex: "none",
-    borderRadius: 5,
-    padding: "3px 6px",
-    font: `600 9px/1.3 ${font.mono}`,
-    background: solid ? token("button-effect-bg-on-solid") : "transparent",
-    border: solid ? "none" : `1px solid ${color.edge}`,
-    color: solid ? color.onFill : color.inkMute,
-  };
-
-  // A role="button" that cannot be activated from the keyboard is worse than no
-  // role at all, and the design's own table specifies Enter and Space here.
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+  { buttonRef, ...p },
+  ref,
+) {
+  const type = p.type ?? "button";
+  if (type !== "button" && type !== "submit" && type !== "reset") {
+    throw new Error(
+      `[brain-ui-kit] Button received invalid type "${String(type)}". Use "button", "submit", or "reset".`,
+    );
+  }
+  if (p.onClick !== undefined && typeof p.onClick !== "function") {
+    throw new Error("[brain-ui-kit] Button received a non-function onClick prop.");
+  }
+  if (type === "button" && typeof p.onClick !== "function") {
+    throw new Error(
+      '[brain-ui-kit] Button requires an `onClick` handler or an explicit form action (`type="submit"` or `type="reset"`). Use noninteractive markup for purely decorative labels.',
+    );
   }
 
-  return (
-    <div
-      ref={buttonRef}
-      data-bk-button=""
-      style={box}
-      className={interactive ? (p.reach ? "bk-control bk-hit" : "bk-control") : undefined}
-      role={interactive ? "button" : undefined}
-      tabIndex={interactive ? (disabled ? -1 : 0) : undefined}
-      aria-disabled={interactive && (disabled || p.ariaDisabled === true) ? true : undefined}
-      aria-label={p.ariaLabel}
-      aria-describedby={p.ariaDescribedBy}
-      // `pointer-events: none` stops a real pointer, not a programmatic
-      // `.click()` or a test's synthetic event — and a disabled button that
-      // still fires is worse than one that merely looks dim. Inert means
-      // inert: no click, no key, from anywhere.
-      onClick={disabled ? undefined : p.onClick}
-      onKeyDown={interactive && !disabled ? onKeyDown : undefined}
-    >
-      {p.icon ? <Icon icon={p.icon} size={size === "lg" ? 18 : 15} /> : null}
-      <span style={labelWrap}>
-        {p.label ?? "Approve this edit"}
-        {p.subtitle ? <span style={subStyle}>{p.subtitle}</span> : null}
-      </span>
-      {p.effect ? <span style={effectStyle}>{p.effect}</span> : null}
-    </div>
+  const disabled = p.disabled === true;
+  const ariaDisabled = !disabled && p.ariaDisabled === true;
+  const layout = buildButtonLayout(p, true);
+
+  const elRef = useRef<HTMLButtonElement | null>(null);
+  const armedRef = useRef(false);
+  const sawDisabledRef = useRef(disabled);
+  const disarmFrameRef = useRef<number | null>(null);
+
+  const cancelDisarmFrame = () => {
+    if (disarmFrameRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(disarmFrameRef.current);
+      disarmFrameRef.current = null;
+    }
+  };
+
+  useEffect(() => cancelDisarmFrame, []);
+
+  const setRef = useCallback(
+    (node: HTMLButtonElement | null) => {
+      elRef.current = node;
+      assignRef(ref, node);
+      assignRef(buttonRef, node);
+    },
+    [ref, buttonRef],
   );
-}
+
+  // A focused native <button> drops focus to document.body when disabled.
+  // Restore focus once the transient disabled hold clears only when this
+  // button was pressed while focused, and only if neither the user nor parent
+  // focus management (dialog, error field, etc.) moved focus elsewhere (#1474).
+  useEffect(() => {
+    const button = elRef.current;
+    if (!button) return;
+    const doc = button.ownerDocument;
+
+    if (disabled) {
+      cancelDisarmFrame();
+      sawDisabledRef.current = true;
+      if (!armedRef.current) return;
+      if (!focusLostToDocument(doc) && doc.activeElement !== button) {
+        armedRef.current = false;
+        return;
+      }
+      const onFocusIn = (event: FocusEvent) => {
+        if (event.target instanceof Node && event.target !== elRef.current) {
+          armedRef.current = false;
+        }
+      };
+      const onPointerDown = (event: PointerEvent) => {
+        const current = elRef.current;
+        if (
+          event.target instanceof Node &&
+          (!current || (event.target !== current && !current.contains(event.target)))
+        ) {
+          armedRef.current = false;
+        }
+      };
+      doc.addEventListener("focusin", onFocusIn, true);
+      doc.addEventListener("pointerdown", onPointerDown, true);
+      return () => {
+        doc.removeEventListener("focusin", onFocusIn, true);
+        doc.removeEventListener("pointerdown", onPointerDown, true);
+      };
+    }
+
+    const wasDisabled = sawDisabledRef.current;
+    sawDisabledRef.current = false;
+    const wasArmed = armedRef.current;
+    armedRef.current = false;
+    if (!wasDisabled || !wasArmed) return;
+
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const current = elRef.current;
+      if (!current || !current.isConnected || current.disabled) return;
+      if (focusLostToDocument(current.ownerDocument)) {
+        current.focus({ preventScroll: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [disabled]);
+
+  const dataAttrs: Record<string, string> = {};
+  for (const [key, value] of Object.entries(p)) {
+    if (key.startsWith("data-") && key !== "data-bk-button" && typeof value === "string") {
+      dataAttrs[key] = value;
+    }
+  }
+
+  const disarmIfNotDisabled = () => {
+    disarmFrameRef.current = null;
+    if (!elRef.current?.disabled) {
+      armedRef.current = false;
+    }
+  };
+
+  const handleClick = disabled
+    ? undefined
+    : (event: MouseEvent<HTMLButtonElement>) => {
+        const current = elRef.current;
+        if (current && current.ownerDocument.activeElement === current) {
+          armedRef.current = true;
+          cancelDisarmFrame();
+          if (typeof requestAnimationFrame === "function") {
+            disarmFrameRef.current = requestAnimationFrame(disarmIfNotDisabled);
+          }
+        }
+        if (ariaDisabled && type !== "button") {
+          event.preventDefault();
+        }
+        p.onClick?.(event);
+      };
+
+  const handleBlur = (event: ReactFocusEvent<HTMLButtonElement>) => {
+    if (event.relatedTarget !== null || !elRef.current?.disabled) {
+      armedRef.current = false;
+    }
+  };
+
+  return (
+    <button
+      {...dataAttrs}
+      ref={setRef}
+      type={type}
+      data-bk-button=""
+      style={layout.box}
+      className={p.reach ? "bk-control bk-hit" : "bk-control"}
+      disabled={disabled || undefined}
+      aria-disabled={ariaDisabled ? true : undefined}
+      aria-label={p.ariaLabel ?? p["aria-label"]}
+      aria-describedby={p.ariaDescribedBy ?? p["aria-describedby"]}
+      aria-labelledby={p["aria-labelledby"]}
+      aria-expanded={p["aria-expanded"]}
+      aria-haspopup={p["aria-haspopup"]}
+      aria-controls={p["aria-controls"]}
+      aria-pressed={p["aria-pressed"]}
+      aria-current={p["aria-current"]}
+      aria-busy={p["aria-busy"]}
+      aria-keyshortcuts={p["aria-keyshortcuts"]}
+      aria-live={p["aria-live"]}
+      aria-atomic={p["aria-atomic"]}
+      id={p.id}
+      title={p.title}
+      tabIndex={disabled ? undefined : p.tabIndex}
+      autoFocus={p.autoFocus}
+      form={p.form}
+      name={p.name}
+      value={p.value}
+      formAction={p.formAction}
+      formEncType={p.formEncType}
+      formMethod={p.formMethod}
+      formNoValidate={p.formNoValidate}
+      formTarget={p.formTarget}
+      onBlur={handleBlur}
+      onClick={handleClick}
+    >
+      {renderButtonInner(p, layout)}
+    </button>
+  );
+});

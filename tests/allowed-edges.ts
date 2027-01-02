@@ -187,10 +187,12 @@ export const ALLOWED_EDGES: Record<string, Edges> = {
   // parser. This concrete intake is always installed, independent of optional
   // agent backends; a direct hard edge names that ownership without relying
   // on the SDK's transitive dependency or adding a second measurement stack.
-  // #696 ruling A: core is an optional peer, resolved lazily for the graph
-  // view and index-derived voice vocabulary only (`@schlessera/brain/queries`).
-  // The edge is one way — core never imports the UI protocol — and a host
-  // that uses neither feature does not install core.
+  // #696 and #2488, ruling A: one lazy optional peer. Check
+  // @schlessera/brain/package.json and the requested supported entry:
+  // @schlessera/brain/queries (graph, voice, storage references),
+  // @schlessera/brain/module (scratch), @schlessera/brain/storage (inventory
+  // and attachments), @schlessera/brain/host (capture, index, edits, review,
+  // compute and site permission). Core never imports the UI protocol.
   "@schlessera/brain-ui-server": {
     dependencies: [
       "@schlessera/brain-common",

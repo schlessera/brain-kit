@@ -720,8 +720,8 @@ for (const width of [390, 1280] as const) {
     expect(block.textContent).toContain("Didn't hear back");
     expect(block.textContent).toContain(harbour);
     for (const name of ["Check again", "Send again", "Edit"]) {
-      const control = [...block.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
-        el.textContent?.startsWith(name),
+      const control = [...block.querySelectorAll<HTMLElement>('button, [role="button"]')].find(
+        (el) => el.textContent?.startsWith(name),
       )!;
       expect(control, name).toBeTruthy();
       expect(rect(control).height, `${name} is 44px`).toBeGreaterThanOrEqual(
@@ -742,7 +742,7 @@ for (const width of [390, 1280] as const) {
     });
     await settle(s, 4);
     expect(next.frames("chat_message"), "a reconnect sends nothing").toHaveLength(0);
-    const again = [...block.querySelectorAll<HTMLElement>('[role="button"]')].find((el) =>
+    const again = [...block.querySelectorAll<HTMLElement>('button, [role="button"]')].find((el) =>
       el.textContent?.startsWith("Send again"),
     )!;
     await press(s, again, mode);
@@ -759,7 +759,7 @@ for (const width of [390, 1280] as const) {
     const edit = [
       ...s.host
         .querySelector<HTMLElement>("[data-unconfirmed-send]")!
-        .querySelectorAll<HTMLElement>('[role="button"]'),
+        .querySelectorAll<HTMLElement>('button, [role="button"]'),
     ].find((el) => el.textContent?.startsWith("Edit"))!;
     await press(s, edit, mode);
     await expect.poll(() => composer(s).value, { message: "Edit restores the text" }).toBe(harbour);
@@ -1156,7 +1156,7 @@ test("share actions have names, pointer targets, focus rings and busy state", as
   }
   flushSync(() => ui.stores.share.setState({ busy: true, phase: "uploading" }));
   const adding = page.getByRole("button", { name: "Adding…", exact: true }).element();
-  expect(adding.getAttribute("aria-disabled"), "adding cannot be submitted twice").toBe("true");
+  expect(adding.hasAttribute("disabled"), "adding cannot be submitted twice").toBe(true);
   flushSync(() =>
     ui.stores.share.setState({
       busy: false,

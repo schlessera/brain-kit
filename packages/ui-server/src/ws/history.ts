@@ -58,6 +58,7 @@ function historyPage(
   sessionId: string,
   owner: string | null,
   request: ClientSessionResume,
+  bound: (message: SessionHistoryMessage) => EncodedRow,
 ) {
   const { limit, pageId, beforeIndex, rangeDigest } = request;
   if (!limit || !pageId) return;
@@ -78,7 +79,7 @@ function historyPage(
   let remaining = 4 * HISTORY_CHUNK_BYTES;
   if (next || previous) {
     for (let i = next ? candidateStart : candidateEnd; i < totalMessages; i++) {
-      const row = shrinkAndSerialize(messages[i]!, HISTORY_CHUNK_BYTES - 2);
+      const row = bound(messages[i]!);
       if (i >= candidateEnd) previous?.update(row.json);
       else if (row.bytes <= remaining) {
         measured.set(i, row);
@@ -113,6 +114,8 @@ function historyPage(
  * history still emits one (empty, replacing) frame so the client settles.
  * A tool output the bound cut is marked `outputCut`, and one that was a JSON
  * text is withheld rather than sent cut (#4652, `shrinkAndSerialize`).
+ * A row that is too long keeps its answered questions first (#6960), as
+ * `bridgeToolPrefix` of its backend names them.
  * `messages` is the backend's record and is never written.
  *
  * Every frame carries `sessionId` so a client with multiple sessions open can
@@ -137,16 +140,23 @@ export function sendSessionHistory(
   {
     resume,
     compact = false,
-  }: { resume?: Pick<ClientSessionResume, "sinceIndex" | "headDigest">; compact?: boolean } = {},
+    bridgeToolPrefix,
+  }: {
+    resume?: Pick<ClientSessionResume, "sinceIndex" | "headDigest">;
+    compact?: boolean;
+    bridgeToolPrefix?: string | null;
+  } = {},
 ): void {
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
-  const page = request && historyPage(messages, sessionId, owner, request);
+  const bound = (message: SessionHistoryMessage, maxBytes = HISTORY_CHUNK_BYTES - 2) =>
+    shrinkAndSerialize(message, maxBytes, bridgeToolPrefix);
+  const page = request && historyPage(messages, sessionId, owner, request, bound);
   // A page is not an answer to a proof. One that opens a chat with all of its
   // rows still carries their digest, so a later resume can prove them.
   const digested = page && (page.fields.startIndex || request.beforeIndex) ? undefined : resume;
-  const rows = digested && messages.map((m) => shrinkAndSerialize(m, HISTORY_CHUNK_BYTES - 2));
+  const rows = digested && messages.map((m) => bound(m));
   const reply = rows && incrementalReply(sessionId, rows, page ? {} : digested);
   let chunkIndex = page?.fields.startIndex ?? reply?.startIndex ?? 0;
   let batch: string[] = [];
@@ -182,8 +192,7 @@ export function sendSessionHistory(
 
   for (let i = chunkIndex; i < (page?.end ?? messages.length); i++) {
     const original = messages[i]!;
-    let message =
-      rows?.[i] ?? page?.measured.get(i) ?? shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
+    let message = rows?.[i] ?? page?.measured.get(i) ?? bound(original);
     // A digested row is sent as digested: exceptional metadata on the first
     // frame leaves it to the next one instead of cutting it further. A page
     // has no empty chunk, so there the cut row makes the digest unusable.
@@ -196,7 +205,7 @@ export function sendSessionHistory(
       frame = envelope(false);
     }
     if (message.bytes + 2 > limit() && limit() < HISTORY_CHUNK_BYTES)
-      message = shrinkAndSerialize(original, limit() - 2);
+      message = bound(original, limit() - 2);
     if (message.bytes + 2 > limit()) throw new RangeError("History message exceeds byte limit");
     if (compact) message = compactRow(message);
     batchBytes += message.bytes + (batch.length ? 1 : 0);

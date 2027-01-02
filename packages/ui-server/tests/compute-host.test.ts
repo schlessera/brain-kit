@@ -1083,15 +1083,15 @@ describe("ledger settlement", () => {
     });
 
   async function olderPeer(price: number | null, calls: string[]) {
-    const core = await import("@schlessera/brain/internal");
+    const core = await import("@schlessera/brain/host");
     return {
       core: async () => ({
         ...core,
-        createComputeOps(options: Parameters<typeof core.createComputeOps>[0]) {
+        createHostedComputeOps(options: Parameters<typeof core.createHostedComputeOps>[0]) {
           // The previous peer called the budget with two arguments under
           // the job lock, before returning its provider-priced view.
           const budget = options.hosted!.budget;
-          return core.createComputeOps({
+          return core.createHostedComputeOps({
             ...options,
             hosted: {
               ...options.hosted!,
@@ -2342,7 +2342,7 @@ describe("ledger settlement", () => {
       clock: () => now,
       core: async () => {
         if (!available) throw new Error("optional core unavailable");
-        return import("@schlessera/brain/internal");
+        return import("@schlessera/brain/host");
       },
     });
     second.tick(60_000);
@@ -3545,7 +3545,7 @@ test("failed compute visits keep their slow cadence while other jobs make progre
 });
 
 test("concurrent compute driver passes join the active pass without overlapping visits", async () => {
-  const core = await import("@schlessera/brain/internal");
+  const core = await import("@schlessera/brain/host");
   const entered = Promise.withResolvers<void>(),
     resume = Promise.withResolvers<void>();
   const visits: string[] = [];
@@ -3556,8 +3556,8 @@ test("concurrent compute driver passes join the active pass without overlapping 
       driver: { initialDelayMs: 60_000, maxDelayMs: 120_000 },
       core: async () => ({
         ...core,
-        createComputeOps(...args: Parameters<typeof core.createComputeOps>) {
-          const ops = core.createComputeOps(...args);
+        createHostedComputeOps(...args: Parameters<typeof core.createHostedComputeOps>) {
+          const ops = core.createHostedComputeOps(...args);
           return {
             ...ops,
             async status(input: Parameters<typeof ops.status>[0]) {

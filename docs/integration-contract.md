@@ -157,6 +157,20 @@ viewer of a photo set, and the set's one composer item (#6583). They are
 presentational; no tool, wire or storage contract changes with them.
 See [the package API](integration-contract/package-api.md#ui-kit-photo-capture-and-photo-sets).
 
+## Sent image row and its original in the UI kit (additive, 0.47.0, #4015)
+
+`AttachmentRow` takes a preview's state, a larger thumbnail and `openLabel`,
+and `OriginalFileActions` is the original in a viewer's head. They are
+presentational; no tool, wire or storage contract changes with them.
+See [the package API](integration-contract/package-api.md#ui-kit-sent-image-row-and-its-original-additive-0470-4015).
+
+## Sent images and their originals in the transcript (additive, 0.47.0, #3988)
+
+`MessageAttachment` in `@schlessera/brain-ui-react` takes the `fileId` of its
+original and `ZoomViewer` a `detail` line. No route, wire or storage contract
+changes with them. See
+[the package API](integration-contract/package-api.md#sent-images-and-their-originals-in-the-transcript-additive-0470-3988).
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"
@@ -202,9 +216,8 @@ the bridge's `inputSafety`, which both first-party backends now call. See
 `schema_version` goes from 15 to 16. The migration adds only the index
 `idx_documents_indexed_at`, built from the rows already there, so the newest
 index run is a lookup instead of a read of every document body. No table or
-column changed: a direct SQL reader that accepts 15 reads 16 unchanged, and an
-upgraded brain needs no reindex. As with every bump, a reader from an older
-package refuses a database at the newer version. See
+column changed and an upgraded brain needs no reindex. As with every bump,
+a reader from an older package refuses a database at the newer version. See
 [the index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads).
 This ships in a minor.
 
@@ -1387,10 +1400,10 @@ commands retain their original availability versions.
 
 The disposable index moves from `<brain>/brain.db` into its own directory:
 `<brain>/.brain-index/brain.db`, with every SQLite sidecar (`-wal`, `-shm`,
-`-journal`) and the `index --embeddings` lock database beside it. A direct SQL
-reader opens the new path; the [index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads)
-states it. The schema, `schema_version` and every CLI, MCP and HTTP shape are
-unchanged; no `--json` field carries the path.
+`-journal`) and the `index --embeddings` lock database beside it. The
+[index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads)
+specifies the location. The schema, `schema_version` and every CLI, MCP and
+HTTP shape are unchanged. No `--json` field carries the path.
 
 The maintainer ruled this layout on #1668 (option B, 2026-10-22): a directory can
 be retained and replaced as a whole inside a worker's mount namespace, where a
@@ -1477,7 +1490,9 @@ whose message starts `provider_masked: <tool> is unavailable to this turn`.
 The activity record and inbox items keep free text from earlier runs that may
 quote a masked document. The tools stay registered with the same names and
 schemas; a turn without masked folders and the owner's UI read them as before.
-No governance event is recorded for these refusals.
+No governance event is recorded for these refusals. The three
+[schedule tools](integration-contract/mcp.md#schedule-tools) are refused the
+same way (#916), as `{ ok: false, error: { code: "provider_masked", message } }`.
 
 Additive (#2741, maintainer ruling C): an autonomous turn whose provider rules
 mask a folder starts only when host provenance shows every item and checkpoint
@@ -1868,7 +1883,7 @@ Original fragment identities remain available at this entry point.
 
 <a id="braindb-direct-sql-reads"></a>
 
-- [brain.db (direct SQL reads)](integration-contract/frontmatter.md#braindb-direct-sql-reads) (original line 2249).
+- [brain.db and supported index reads](integration-contract/frontmatter.md#braindb-direct-sql-reads) (original line 2249).
 
 <a id="revision-negotiation"></a>
 

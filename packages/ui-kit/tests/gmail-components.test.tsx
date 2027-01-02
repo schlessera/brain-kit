@@ -425,7 +425,10 @@ describe("message body", () => {
 
   test("a cut body says how much Brain read, and the rest is offered with its size", () => {
     const doc = draw(
-      <GmailMessage view="content" message={{ ...herdsMessage, detail: { state: "idle" } }} />,
+      <GmailMessage
+        view="content"
+        message={{ ...herdsMessage, detail: { state: "idle", onLoad: () => {} } }}
+      />,
     );
     expect(doc.querySelector("[data-brain-read]")!.textContent).toBe(
       "Brain read the first 32,768 of 49,152 characters.",
@@ -497,7 +500,10 @@ describe("message body", () => {
     const doc = draw(
       <GmailMessage
         view="content"
-        message={{ ...herdsMessage, detail: { state: "needs-grant", errorStatus: 403 } }}
+        message={{
+          ...herdsMessage,
+          detail: { state: "needs-grant", errorStatus: 403, onRetry: () => {} },
+        }}
       />,
     );
     const section = doc.querySelector("[data-gmail-detail='needs-grant']");
@@ -548,7 +554,7 @@ describe("a cut body whose length the payload did not give (F4)", () => {
   const partial = (body: string, bodyLength: number | null): GmailContentMessage => ({
     ...herdsMessage,
     untrusted: { ...herdsMessage.untrusted, body, bodyLength },
-    detail: { state: "idle" },
+    detail: { state: "idle", onLoad: () => {} },
   });
   /** The read line and the rest's button: asserted present, so a body shown as uncut fails here, by name. */
   const cutParts = (doc: Document) => {

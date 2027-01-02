@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-react": patch
+---
+
+Fix how questions and approvals are restored when a chat reconnects. One that arrives before the chat has saved its turn is shown with that turn, or on a row of its own, instead of on another turn's reply. A choice made while waiting stays selected as the prompt and tool appear, and drafts, dismissals and closed approvals survive a reconnect that is cut off. A second question of one step, a decided approval beside a follow-up and a compute run waiting for approval are each shown once. A question whose turn ended while the page was away joins the empty reply that was waiting for it. When a turn goes on after its question is deferred, its later tool calls, results and Retry belong to its own reply. A question from an earlier turn no longer hides a later turn's Retry. A question that ends keeps its draft for Send as message and does not take focus from the one still waiting. Text typed in the composer after a reconnect answers the question the chat is asking now, not an older one that still waits.

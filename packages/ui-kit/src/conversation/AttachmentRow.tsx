@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 
-import { PreviewThumb } from "../internal/PreviewThumb.js";
+import { PreviewThumb, type PreviewState } from "../internal/PreviewThumb.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { AttachmentKind, AttachmentTone } from "../types.js";
@@ -32,6 +32,10 @@ import type { AttachmentKind, AttachmentTone } from "../types.js";
  *
  * **`preview` shows the picture itself** in place of the hatched placeholder
  * (#6583). A row without it is drawn as before.
+ *
+ * **One image is one row** (#4015): its preview, its original's facts and one
+ * action. The row opens the viewer, and the ways to the original are in there
+ * (`OriginalFileActions`), because a button can't hold another button.
  */
 export interface AttachmentRowProps {
   kind: AttachmentKind;
@@ -57,7 +61,22 @@ export interface AttachmentRowProps {
    * stays. `stack` draws two edges behind it, for one row that stands for
    * several pictures.
    */
-  preview?: { src?: string; stack?: boolean };
+  preview?: {
+    src?: string;
+    stack?: boolean;
+    /**
+     * `loading` draws a ring, `failed` the kind's glyph, both without the
+     * picture. Say a failure in `meta` too: the thumbnail is decoration.
+     */
+    state?: PreviewState;
+    /** 64px on a phone, 96px from 768px, instead of `thumbSize`. */
+    large?: boolean;
+  };
+  /**
+   * What a press does, such as "Open preview". It ends the row's accessible
+   * name: "raft-at-ithaca.jpg, Image, 2.4 MB. Open preview."
+   */
+  openLabel?: string;
   onClick?: () => void;
 }
 
@@ -67,6 +86,15 @@ const KINDS: Record<AttachmentKind, { icon: IconName; tone: AttachmentTone; acti
   audio: { icon: "mic", tone: "amber", action: "run" },
   doc: { icon: "file", tone: "teal", action: "next" },
   link: { icon: "link", tone: "purple", action: "next" },
+};
+
+const HEAD: CSSProperties = { display: "flex", gap: 11, alignItems: "center" };
+const TEXT: CSSProperties = {
+  flexGrow: 1,
+  minWidth: 0,
+  display: "flex",
+  flexDirection: "column",
+  gap: 5,
 };
 
 const THUMB_TINTS: Record<AttachmentTone, string> = {
@@ -132,21 +160,28 @@ export function AttachmentRow(p: AttachmentRowProps) {
 
   const act = Boolean(p.onClick);
   // A row with a preview is read as a list: "29 photos, 14.2 MB".
-  const name =
-    act && p.preview
-      ? [label, duration, ...meta, extract, p.trust].filter(Boolean).join(", ")
-      : undefined;
+  const facts = [label, duration, ...meta, extract, p.trust].filter(Boolean).join(", ");
+  const name = !act
+    ? undefined
+    : p.openLabel
+      ? `${facts.replaceAll(" \u00b7 ", ", ").replace(/\.$/, "")}. ${p.openLabel}.`
+      : p.preview
+        ? facts
+        : undefined;
   const glyph = <Icon icon={k.icon} size={18} color={ink} />;
 
   const content = (
     <>
-      <span style={{ display: "flex", gap: 11, alignItems: "center", width: "100%" }}>
+      <span
+        className={p.preview?.large ? "bk-attach-large" : undefined}
+        style={{ ...HEAD, width: "100%" }}
+      >
         {p.preview ? (
           <PreviewThumb {...p.preview} size={size} placeholder={glyph} />
         ) : (
           <span style={thumb}>{glyph}</span>
         )}
-        <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 5 }}>
+        <span className="bk-attach-text" style={TEXT}>
           <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
             <b
               style={{

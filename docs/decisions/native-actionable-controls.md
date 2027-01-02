@@ -18,8 +18,9 @@
 
 The `row` and `surface` raw-button reasons in D55 are dropped for new controls:
 actionable rows and surfaces are native controls rather than justified raw
-buttons. (Existing legacy `row` and `surface` markers in `packages/ui-react/src`
-and the kit `Button`, `Disclosure` and `ItemCard` exceptions remain tracked
+buttons. (`Button` migrated separately under [native-button.md](native-button.md)
+(#1474); existing legacy `row` and `surface` markers in `packages/ui-react/src`
+and the `Disclosure` (#2584) and `ItemCard` (D57) exceptions remain tracked
 separately outside #2586.)
 
 ## Context

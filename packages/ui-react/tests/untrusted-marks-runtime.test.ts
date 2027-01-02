@@ -331,7 +331,11 @@ describe.skipIf(!executablePath)("untrusted marks in the real Files panel", () =
         expect(body).toContain("Only the owner can see or clear it then.");
         expect(body).toContain("Only the owner can clear a mark.");
         await noHorizontalScroll(page, "reader mark dialog");
-        await targetsAtLeast44(page, "[data-untrusted-body] [role=button]", "reader mark dialog");
+        await targetsAtLeast44(
+          page,
+          "[data-untrusted-body] :is(button, [role=button])",
+          "reader mark dialog",
+        );
         // Escape returns to the button.
         await page.keyboard.press("Escape");
         await page.waitForFunction(() => !document.querySelector("dialog[open]"));
@@ -488,8 +492,12 @@ describe.skipIf(!executablePath)("untrusted marks in the real Files panel", () =
           "brain-kit doesn't follow moves, so a moved copy is not marked.",
         );
         await noHorizontalScroll(page, "missing dialog");
-        await targetsAtLeast44(page, "[data-untrusted-body] [role=button]", "missing dialog");
-        await page.locator("[data-missing-close] [role=button]").click();
+        await targetsAtLeast44(
+          page,
+          "[data-untrusted-body] :is(button, [role=button])",
+          "missing dialog",
+        );
+        await page.locator("[data-missing-close] :is(button, [role=button])").click();
         await page.waitForFunction(
           (path) => document.activeElement?.getAttribute("data-mark-row") === path,
           LETTER,

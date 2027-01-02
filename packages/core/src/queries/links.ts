@@ -1,5 +1,16 @@
 import type { Database } from "bun:sqlite";
 import type { LinkWalk } from "./types.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const outgoingLinkRow = rowShape("outgoing link", { source: text, target: text, resolved: number });
+const incomingLinkRow = rowShape("incoming link", { source: text, target: text });
+const linkedDocumentRow = rowShape<LinkWalk["nodes"][number]>("linked document", {
+  path: text,
+  title: text,
+  type: text,
+  summary: nullable(text),
+  updated: nullable(text),
+});
 /**
  * The wiki-link walk behind the `brain_graph` MCP tool (through `walkLinks`)
  * and the query API: the edges reached from a starting document, and the
@@ -21,10 +32,7 @@ export function linkWalk(
   let frontier = new Set<string>([opts.path]);
   const outgoingStmt =
     opts.direction === "outgoing" || opts.direction === "both"
-      ? db.query<
-          { source: string; target: string; resolved: number },
-          [string]
-        >(`SELECT d.path AS source, COALESCE(t.path, l.target) AS target,
+      ? db.query<unknown, [string]>(`SELECT d.path AS source, COALESCE(t.path, l.target) AS target,
           t.id IS NOT NULL AS resolved
        FROM links l
        JOIN documents d ON d.id = l.source_id
@@ -33,10 +41,7 @@ export function linkWalk(
       : null;
   const incomingStmt =
     opts.direction === "incoming" || opts.direction === "both"
-      ? db.query<
-          { source: string; target: string },
-          [string]
-        >(`SELECT d2.path AS source, d.path AS target
+      ? db.query<unknown, [string]>(`SELECT d2.path AS source, d.path AS target
        FROM links l
        JOIN documents d ON d.id = l.target_id
        JOIN documents d2 ON d2.id = l.source_id
@@ -61,7 +66,7 @@ export function linkWalk(
       outBySource = new Map();
       // A target_id whose document is gone reads as unresolved, with
       // the raw link text as its target.
-      for (const row of outgoingStmt.all(batchJson)) {
+      for (const row of outgoingLinkRow.all(outgoingStmt.all(batchJson))) {
         const list = outBySource.get(row.source);
         if (list) list.push(row);
         else outBySource.set(row.source, [row]);
@@ -70,7 +75,7 @@ export function linkWalk(
     let inByTarget: Map<string, Array<{ source: string; target: string }>> | null = null;
     if (incomingStmt) {
       inByTarget = new Map();
-      for (const row of incomingStmt.all(batchJson)) {
+      for (const row of incomingLinkRow.all(incomingStmt.all(batchJson))) {
         const list = inByTarget.get(row.target);
         if (list) list.push(row);
         else inByTarget.set(row.target, [row]);
@@ -112,10 +117,12 @@ export function linkWalk(
   const nodes =
     touched.size === 0
       ? []
-      : (db
-          .query(`SELECT path, title, type, summary, updated FROM documents
+      : linkedDocumentRow.all(
+          db
+            .query(`SELECT path, title, type, summary, updated FROM documents
      WHERE path IN (SELECT value FROM json_each(?))
      ORDER BY path`)
-          .all(JSON.stringify([...touched])) as LinkWalk["nodes"]);
+            .all(JSON.stringify([...touched])),
+        );
   return { edges: uniqueEdges, nodes };
 }

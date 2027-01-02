@@ -128,7 +128,7 @@ export const FactsBeforeAnythingAsks = MorningDigest.extend({
     // The card is the FYI kind, and no card on the screen is a kind that asks.
     // (A control nested inside the card is refused by the axe gate already.)
     const card = (await canvas.findByText(fyi.title)).closest(
-      '[role="button"]',
+      ".bk-stretched-card",
     ) as HTMLElement | null;
     await expect(card).not.toBeNull();
     await expect(within(card!).getByText("FYI")).toBeVisible();

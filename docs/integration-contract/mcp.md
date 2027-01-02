@@ -533,7 +533,7 @@ changeCount }` naming it, failure once and success once, before the turn's
 terminal record. No earlier result or provider message is rewritten. A failed
 turn-end update is on that record, and its paths are retried by the next reader. A refused result is visible to
 the agent and recorded as a server-authored `brain_application` activity event;
-policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
+policy denial, provider-mask refusal (`provider_masked`, #2690; whole-tool for `query_activity`, `inbox_list` and `inbox_get`, #2698, and the schedule tools, #916; an autonomous origin thread without compatible provenance, #2741), alias denial, topology change, stale base, revoked authority,
 membership, permission, invalid request, unsupported kind/host, payload and
 cancellation errors never silently merge or replay. Error codes are additive;
 consumers tolerate unknown codes. Claude wraps the result in MCP text with
@@ -720,19 +720,22 @@ See [the package API](package-api.md#stable-hosted-application-roster-2048).
 **Per-deployment capabilities (breaking, 0.46.0, #6503 for Claude, #6511 for
 pi).** On both first-party backends, a new interactive session's roster
 includes external compute, Apify,
-the host GitHub tools and Gmail with Calendar only for the capabilities the
+the host GitHub tools, Gmail with Calendar and, since 0.47.0 (#916), the
+[schedule tools](#schedule-tools) only for the capabilities the
 deployment has configured when the session is created
-(`StartTurnRequest.configuredCapabilities`; omitted, all four). The UI server
+(`StartTurnRequest.configuredCapabilities`; omitted, the first four). The UI server
 counts one as configured when the server setting it cannot work without is
 present: a credential bound by `BRAIN_UI_COMPUTE_KEYS`, `APIFY_TOKEN`,
-`BRAIN_UI_GITHUB_TOOLS_TOKEN` or `BRAIN_UI_GOOGLE_HOME`. The session keeps
+`BRAIN_UI_GITHUB_TOOLS_TOKEN`, `BRAIN_UI_GOOGLE_HOME` or
+`BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS`. The session keeps
 that set for its life: on resume its tools, auto-allow list and brief stay
 what they were, whatever the configuration says now, so a capability
 configured mid-chat reaches new chats only. A session opened before 0.46.0
-keeps all four. A tool outside the session's set is neither registered nor
+keeps the first four and never gains the schedule tools. A tool outside the session's set is neither registered nor
 auto-allowed, and every permission path refuses it (on pi, its permission
 decision). The per-turn capabilities fact names none of the others as
-available. Inside a retained capability, policy, account and provider checks
+available; it mentions the schedule tools only in a session that has them.
+Inside a retained capability, policy, account and provider checks
 still refuse at call time, as before. The roster never changes within a
 session; it is chosen once, at creation
 ([the ruling](../decisions/configured-capability-roster.md)).
@@ -751,6 +754,13 @@ remain on the owner-facing Activity API and stream. A lifecycle-only run query
 returns its `runId` without the envelope. This also removes the pre-existing
 admission/journal lifecycle fields from recent, full and pruned run queries;
 already recorded provider messages are never rewritten.
+Host maintenance receipt spans are left out of a `run` result too, so a retained
+run of nothing but receipts, such as `native-stage:<stage>`, answers with
+`spans: []`. Once retention has removed a run's spans and it has neither a
+rollup nor a lifecycle, `run` answers `{ error: "unknown run <id>" }`, as for a
+run nobody recorded (#5924); one with only a lifecycle left still answers its
+`runId`. [The REST read](http.md#activity-host-timing-envelopes-additive)
+answers `404` for the same missing record.
 A turn's `query_activity` reads only what the principal that started the turn
 may read, by the rule the Activity stream and REST reads follow
 ([the run's account](http.md#activity-reads-reach-the-runs-account-5933)): the
@@ -852,6 +862,20 @@ tool's result is meant to be rendered as a component rather than read as text:
 | `query_activity` | **none** | prose in a nonce-delimited data block |
 | `turn_temp` (0.42.0) | **none** | JSON usage or purge receipt |
 | `show_block` | `{ block }`, the validated input echoed | the block, inline at the call's position in the answer; `suggestions` alone is drawn under the answer instead |
+
+**Pending ask IDs.** `ask_user`, `ask_user_list`, `ask_user_rank` and
+`ask_user_form` share one request ID space across turns. While an ID is
+pending, including a deferred question still awaiting its answer or whose late
+answer has not reached the backend yet, the host
+rejects a second call with `Duplicate ask-user request id` and logs one ERROR
+with `request.id`. It emits no second card or waiting status. Only the original
+request receives its answer or cancellation.
+
+Backends that retried `ask_user` or `ask_user_list` by opening the same ID
+again in the same turn must keep the original pending promise instead.
+Use a fresh tool-call ID for each distinct question. A client retrying
+delivery of an answer keeps the original request and submission IDs under
+the [receipt rules](wire.md#interactive-answer-receipts-breaking-910).
 
 **A deferred ask (additive, 0.46.0, #5691).** Each of the four ask tools may
 instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
@@ -1700,6 +1724,10 @@ bytes per call so that the cursor stays inline. Other reads allow 65,536
 bytes per call. All reads share the 262,144-byte turn budget. Past that budget the result is `partial` with an empty text and a
 `next` for a later turn.
 
+**SVG (since 0.47.0, #3986).** An SVG original is `kind: "image"`, and its
+source is read as text, as before. A new message's `<brain-attachments>` block
+says so. Other images are `unavailable`.
+
 **Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
 is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
 and, when present, `word/comments.xml`. A recorded size past 32 MiB each or
@@ -1709,7 +1737,10 @@ never starts, lists or returns another member. A ZIP64 archive, a member whose l
 the central directory, an encrypted member or one that does not match its
 recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
 `#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and
-`| a | b |` for a table row. Tracked insertions are plain text, deletions and
+`| a | b |` for a table row. A row of a table nested in a cell is `[a; b]`
+inside that cell, and a literal `|` in a cell is `\|`, with any backslashes right
+before it doubled (#6492): each unescaped `|` separates two cells of the
+document's own row. A `;` or `]` in a nested cell is not escaped. Tracked insertions are plain text, deletions and
 moved-away text are dropped, and one line `[tracked changes: N insertions, M
 deletions]` follows the body when either is non-zero. Comments come last, one
 `[comment N] text` line each. Headers, footers, footnotes, endnotes, text boxes,
@@ -2016,6 +2047,74 @@ autonomous turns do not register it.
 - **Brief.** A new session's retained append gains the fixed
   credentials text. It names the tool and the secret relay, says where a
   credential must not go, and says what to do when one is pasted.
+
+## Schedule tools
+
+Since 0.47.0 (#916, [decision](../decisions/schedule-tools.md)), a new
+interactive session on a deployment that sets
+`BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS` carries three tools on both first-party
+backends (Claude: with the `mcp__brain-ui__` prefix). They use the same store
+and the same rules as [`brain schedule` and the HTTP
+routes](package-api.md#scheduled-tasks-additive-914). **No tool runs a task.**
+Every task still reports `executionAvailable: false`, `blockedReason:
+"dispatch_disabled"`.
+
+| Tool | Description | Input | Result |
+| --- | --- | --- | --- |
+| `schedule_task` | Propose one exact task, ask the operator on a card, then store it | `{ key, definition }` | `{ ok: true, created, task }` |
+| `list_scheduled_tasks` | Read the stored tasks and their last results | `{ state?, id?, limit?, cursor? }`; `limit` is 1 to 100, default 25 | `{ ok: true, tasks, nextCursor }` |
+| `cancel_scheduled_task` | End a task's future runs after the operator confirms on a card | `{ id, key }` | `{ ok: true, changed, task, runningOccurrences }` |
+
+`definition`, `task` and the occurrence are the
+[shared schedule types](package-api.md#shared-definition-and-response-types).
+The inputs are strict: an unknown field at any level is `invalid_request`,
+which includes an approval, an actor, an execution policy, a profile, a trust
+level and a billing identity. There is no approval tool.
+
+- **Creator.** The principal of the authenticated turn.
+- **Approver.** Whoever answered the host's card, as the host verified them;
+  the store applies the same operator rule as the HTTP approval route. The
+  card shows the complete materialized task: prompt, timing with the zone and
+  where it came from, scope, limits, notification choice, execution policy and
+  the proposal's fingerprint. The stored approval records `card` as its
+  channel; one given over the HTTP route records `http`. The host sets it, and
+  no request can name it. A remembered grant, an expired card, a spoken
+  answer or an edited card approves nothing.
+- **Time zone.** A zone in the definition wins. Without one the host uses the
+  zone the device reported with the message, then UTC, and `zoneSource` says
+  which. That fallback is settled once, by the first request with its `key`.
+- **Retry.** The same `key` with the same definition returns the same task
+  (`created: false`) without a second card, from any device: without a zone in
+  the definition it keeps the zone it first got. The same `key` with another
+  definition is `key_conflict`, which includes a zone added or removed. A declined proposal can be asked again with
+  the same `key` until it expires. A cancel retry changes nothing, and a
+  cancel `key` used for another task is `key_conflict`.
+- **Cancelling** a task that has already ended raises no card and answers
+  `changed: false`. Cancelling never stops a run that already started.
+- **Visibility.** As on the other routes: a delegated agent sees and cancels
+  only the tasks it created, and another's is `not_found`.
+- **Masked folders.** A turn whose provider rules mask a folder is refused all
+  three with `provider_masked`, before the store is reached. Every result
+  carries stored tasks, whose prompts and results may quote a masked document.
+  The tools stay registered, and the message names `brain schedule list`, with
+  which the user still reads the tasks. The message is at most 1,024
+  characters: a longer folder list names the first folders that fit and counts
+  the rest, or gives only the number of folders when no name fits.
+- **Voice and unattended turns.** Voice turns refuse all three. A turn that
+  can show no card refuses `schedule_task` and `cancel_scheduled_task` before
+  the host is reached. Autonomous turns register none of them.
+
+A refusal is a tool error whose text is
+`{ ok: false, error: { code, message } }`. The codes are `invalid_request`,
+`invalid_cursor`, `unauthorized`, `not_found`, `key_conflict`,
+`approval_required`, `approval_expired`, `definition_conflict`,
+`server_unavailable`, `unsupported_capability` and `provider_masked`, which
+only these tools return. A refusal stores no task.
+A declined card leaves its unapproved proposal, which expires.
+
+A session that carries the tools gains one brief in its retained append. A
+session opened without them keeps its roster, append and capabilities fact
+byte for byte.
 
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
@@ -3079,7 +3178,7 @@ preparation read declined, or its chosen answer withheld, only because a
 transient hold stops the write's turn has `reason` `held`; the write waits
 the hold out and asks again, and its engine's own reason for a hold never
 appears. Optional `confirmations` entries (#4213), at most
-26, record Google's confirmations of the call's writes, metadata only: `tool`,
+51 (26 before #6003), record Google's confirmations of the call's writes, metadata only: `tool`,
 the `choices` Google offered, `answeredBy` (`card` once Allow once was sent
 for the call's own card, `undo`, additively since #4217, once it was sent
 for the owner's undo's own request, either also for one chosen and withheld as
@@ -4026,10 +4125,12 @@ inverse recorded before the fence stays as it was, for the purge.
 
 `brain_google_gmail_send` and `brain_google_gmail_trash` run over Google's
 Gmail MCP write tools `send_message` and `trash_message` inside the #4211
-write engine. Both are irreversible: they always need the owner's exact,
-unedited card, which offers no standing choice, and `brain google` refuses
-both at the decision (`policy_denied/standalone_irreversible`) before any
-credential, ledger or request. Names and inputs are unchanged on Claude and
+write engine. A send is irreversible: it always needs the owner's exact,
+unedited card. A trash is reversible when its undo can restore every label its
+messages held, and irreversible otherwise (#6003, below). Neither card offers a
+standing choice, and `brain google` refuses both at the decision
+(`policy_denied/standalone_irreversible`) before any credential, ledger or
+request. Names and inputs are unchanged on Claude and
 pi. The live shapes of both tools are NOT-CHECKED until a disposable account
 exists; inputs and results follow Google's public reference.
 
@@ -4125,10 +4226,33 @@ exists; inputs and results follow Google's public reference.
   unproven, and draft deletion left the catalog. A failed call stops the rest: the refusal
   adds `partial: { changed_message_ids, unchanged_message_ids,
   unknown_message_ids }`, with the failed call's message unknown and the error
-  `outcome_unknown` when that call may have run; once a message has moved, a
-  refusal says no further changes were made. Trash records no inverse:
-  whether `untrash_message` plus the labels the pre-read saw restores a
-  message exactly is unproven (#4214 scope 3).
+  `outcome_unknown` when that call may have run; once a message has moved, a refusal says no further changes were made.
+- **A trash's class** (#6003, `trashEscalation`,
+  `packages/common/src/google/classify.ts`) comes from that pre-read. It is
+  `reversible` when every target was read and every label it held is one
+  `update_message_labels` can add back or `SENT`, which an untrash keeps, at
+  most as many as one call adds. A message in Spam, an unrecognised system
+  label or a missing read makes the whole call `irreversible`, with its card
+  and no inverse. So does a trash by `thread_ids` where a message's own read
+  names no thread or one not asked for, or a thread no message names. The same
+  class decides the card, the inverse and whether each move is recorded
+  (`prepareGmailTrash`): an approved irreversible trash still moves every
+  message. Being reversible makes undo possible and authorizes nothing:
+  `modes.irreversible` governs a trash of either class (`mode_class`,
+  `packages/common/src/google/catalog.ts`), never `modes.reversible`, and an
+  `ask` or `deny` override replaces it for either, so every policy accepted
+  before #6003 asks or denies as it did. `operations["gmail.trash"]: allow`,
+  accepted since #6003, is the only way to skip the card: it holds for a
+  reversible trash, in a session that has read no untrusted content and within
+  `limits`; an irreversible one uses `modes.irreversible`, its card or its
+  denial. A trash is never
+  remembered or allowed for a session. A reversible one records each message's labels as its
+  inverse before the first `trash_message`, and each moved message before the
+  next call, under the modify inverse's expiry and unknown-outcome rules. The
+  owner's undo is in [the HTTP component](http.md#gmail-undo-additive-4217).
+- **The tool description** says the host's policy decides each call. A session
+  opened before #6003 keeps the description it opened with, that the owner
+  approves each call, though the policy decides for it too.
 - **Google's confirmation** of a send or a trash is answered as for the
   reversible writes ([#4213](#reversible-gmail-writes-4213)): Allow once only
   for the call's own approved, unedited card, after the final live check.

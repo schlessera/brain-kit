@@ -1,9 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-import { readFileSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 // Drive the real writer and status reader; fixture SQL only seeds history.
 import { recordCronRun, createCronScheduler } from "../src/cron/scheduler";
+import { createUiDb } from "../src/db/client";
+import { queryPlan, recordStatements } from "./helpers/statement-recorder";
+import { vmSteps } from "./helpers/vm-steps";
 
 describe("cron scheduler logic", () => {
   let db: Database;
@@ -87,6 +92,168 @@ describe("cron scheduler logic", () => {
   test("no runs returns a null lastRunAt", () => {
     const status = createCronScheduler({ db }).getCronStatus();
     expect(status.find((job) => job.name === "sync")!.lastRunAt).toBeNull();
+  });
+});
+
+describe("the report over a long history (#6946)", () => {
+  const HOUR = 60 * 60 * 1000;
+  /** July 2026, UTC. */
+  const at = (day: number, hour: number) => Date.UTC(2026, 6, day, hour);
+  const NOW = at(12, 10);
+  const STATUSES = ["success", "error", "running"] as const;
+
+  const ran = (db: Database, job: string, startedAt: number, i: number) => {
+    const status = STATUSES[i % 3]!;
+    db.query(
+      `INSERT INTO cron_runs (job_name, started_at, finished_at, status, duration_ms, error_message)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(
+      job,
+      startedAt,
+      status === "running" ? null : startedAt + i,
+      status,
+      status === "running" ? null : i,
+      status === "error" ? `exit code ${i}` : null,
+    );
+  };
+  const expected = (db: Database, job: string, schedule: string) =>
+    db
+      .query(
+        "INSERT INTO cron_expected_jobs (job_name, schedule, time_zone, emitted_at) VALUES (?, ?, 'UTC', ?)",
+      )
+      .run(job, schedule, at(1, 0));
+
+  /**
+   * One job with `history` runs beside jobs with few: two of them expected,
+   * one expected that never ran, one that left the crontab and its new name.
+   */
+  function voyage(history: number) {
+    const db = createUiDb(":memory:");
+    db.transaction(() => {
+      for (let i = 0; i < history; i++) ran(db, "argos-watch", at(12, 2) - i * 60_000, i);
+      for (let i = 0; i < 7; i++) ran(db, "sync", at(3 + i, 2), i);
+      ran(db, "tide", at(9, 2), 1);
+      ran(db, "loom-old", at(2, 2), 2);
+      ran(db, "loom", at(11, 2), 0);
+    })();
+    for (const job of ["argos-watch", "sync", "never-ran"]) expected(db, job, "0 2 * * *");
+    return db;
+  }
+  const report = (db: Database) => createCronScheduler({ db, now: () => NOW }).getCronReport();
+
+  test("reads two index entries per job, however many runs any of them recorded", () => {
+    const read = (history: number) => {
+      const db = voyage(history);
+      try {
+        const recorder = recordStatements(db);
+        report(recorder.db);
+        return {
+          plans: recorder.statements.map((statement) =>
+            queryPlan(db, statement).filter((step) => step.includes("cron_runs")),
+          ),
+          steps: vmSteps(db, recorder.statements).map(({ steps }) => steps),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const small = read(3);
+    const name = "SEARCH cron_runs USING COVERING INDEX idx_cron_runs_job";
+    // The latest runs, the expected jobs' last starts and the last discovery.
+    expect(small.plans, "REPORT_SEEKS_EACH_JOB").toEqual([
+      [name, `${name} (job_name>?)`, `${name} (job_name=?)`],
+      [`${name} (job_name=?)`],
+      [`${name} (job_name=?)`],
+    ]);
+    expect(read(4000), "RUNS_ADD_NO_REPORT_WORK").toEqual(small);
+  });
+
+  test("answers as a ranking of every run would, for each kind of history", () => {
+    /** The latest run of each job by definition: every run ranked within its job. */
+    const ranked = (db: Database) =>
+      db
+        .query(
+          `SELECT job_name AS name, started_at AS lastRunAt, status AS lastStatus,
+             duration_ms AS lastDurationMs, error_message AS lastError
+           FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY job_name ORDER BY started_at DESC) AS rn
+             FROM cron_runs) WHERE rn = 1 ORDER BY job_name`,
+        )
+        .all() as Array<{ name: string }>;
+    const never = { lastRunAt: null, lastStatus: null, lastDurationMs: null, lastError: null };
+    const check = (db: Database, only: string[] = []) => {
+      const { cronJobs } = report(db);
+      const rows = cronJobs.map(({ schedule: _schedule, ...row }) => row);
+      const runs = ranked(db);
+      const names = [...new Set(["sync", "validate", ...runs.map((run) => run.name), ...only])];
+      expect(rows, "SAME_REPORT_AS_RANKING_EVERY_RUN").toEqual(
+        names.map(
+          (job) => (runs.find((run) => run.name === job) ?? { name: job, ...never }) as never,
+        ),
+      );
+      return cronJobs;
+    };
+    const db = voyage(9);
+    try {
+      const jobs = check(db, ["never-ran"]);
+      expect(jobs.map((job) => [job.name, job.lastStatus, job.schedule?.state])).toEqual([
+        ["sync", "success", "missed"],
+        ["validate", null, undefined],
+        ["argos-watch", "success", "on_schedule"],
+        ["loom", "success", undefined],
+        ["loom-old", "running", undefined],
+        ["tide", "error", undefined],
+        ["never-ran", null, "missed"],
+      ]);
+      // Runs of one job that started in the same millisecond: the first recorded stands.
+      for (const i of [1, 0, 2]) ran(db, "tide", at(10, 2), i);
+      ran(db, "validate", 0, 0);
+      ran(db, "", at(10, 2), 1);
+      ran(db, "Ω-raft", at(10, 2), 1);
+      expect(check(db, ["never-ran"]).find((job) => job.name === "tide")?.lastError).toBe(
+        "exit code 1",
+      );
+    } finally {
+      db.close();
+    }
+    const empty = createUiDb(":memory:");
+    try {
+      expect(check(empty)).toEqual([
+        { name: "sync", ...never },
+        { name: "validate", ...never },
+      ]);
+    } finally {
+      empty.close();
+    }
+  });
+
+  test("a run another connection records while the report is read is in all of it or none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "odysseus-cron-report-"));
+    const db = createUiDb(join(dir, "ui.db"));
+    const other = createUiDb(join(dir, "ui.db"));
+    try {
+      ran(db, "argos-watch", at(8, 2), 0);
+      expected(db, "argos-watch", "0 2 * * *");
+      const recorder = recordStatements(db);
+      // Right after the report's first statement, the wrapper starts the job.
+      const interleaved = new Proxy(recorder.db, {
+        get(target, key) {
+          if (key === "query" && recorder.statements.length === 1)
+            ran(other, "argos-watch", NOW - HOUR, 2);
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const entry = (from: Database) => {
+        const job = report(from).cronJobs.find(({ name }) => name === "argos-watch")!;
+        return [job.lastRunAt, job.schedule?.state];
+      };
+      expect(entry(interleaved), "ONE_SNAPSHOT").toEqual([at(8, 2), "missed"]);
+      expect(entry(db)).toEqual([NOW - HOUR, "on_schedule"]);
+    } finally {
+      other.close();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

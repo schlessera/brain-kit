@@ -239,9 +239,7 @@ for (const width of [320, 1280])
         "the shell the Chat page picks at this width",
       ).toBe(width < 480 ? "sheet" : "popover");
       expect(placement(panel, column, list), "GOOGLE_CHAT_INSIDE_POLICY_PANEL").toEqual(PLACED);
-      const revokes = () => [
-        ...list.querySelectorAll<HTMLElement>("[data-bk-button][role=button]"),
-      ];
+      const revokes = () => [...list.querySelectorAll<HTMLElement>("button[data-bk-button]")];
       expect(
         revokes().map((button) => button.getAttribute("aria-label")),
         "GOOGLE_CHAT_BROWSER_ROWS",

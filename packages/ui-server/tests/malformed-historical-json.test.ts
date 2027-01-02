@@ -416,7 +416,7 @@ describe("malformed historical JSON containment (#5132)", () => {
         }),
         retainedTree.id,
       );
-      const core = await import("@schlessera/brain/internal");
+      const core = await import("@schlessera/brain/host");
       const hygiene = createReferenceWorktreeHygiene({
         db,
         worktrees,

@@ -6,6 +6,7 @@ import { Composer } from "../../src/chrome/Composer.js";
 import { TabBar } from "../../src/chrome/TabBar.js";
 import { ActionCard } from "../../src/decisions/ActionCard.js";
 import { SideRail } from "../../src/desktop/SideRail.js";
+import { DecorativeButtonVisual } from "../../src/internal/button-visual.js";
 import { Button } from "../../src/primitives/Button.js";
 import type { IconName } from "../../src/primitives/Icon.js";
 import { Toggle } from "../../src/primitives/Toggle.js";
@@ -158,7 +159,7 @@ export const TheWholeTable = meta.story({
       "tab:All",
       "button:First light tomorrow05",
       "treeitem:omens86",
-      "button:ApprovalRename the eag",
+      "button:Rename the eagle note",
       "button:Why this answer",
       // SideRail: ONE stop, on the active destination, and ↑↓ from there.
       "tab:Actions",
@@ -221,6 +222,14 @@ export const TheWholeTable = meta.story({
         });
       } else if (classes.includes("bk-row")) {
         await expect({ el: shape(stop), ...ring(stop) }).toEqual({ el: shape(stop), ...ROW_RING });
+      } else if (classes.includes("bk-stretched-trigger")) {
+        const after = getComputedStyle(stop, "::after");
+        await expect({
+          el: shape(stop),
+          width: after.outlineWidth,
+          offset: after.outlineOffset,
+          style: after.outlineStyle,
+        }).toEqual({ el: shape(stop), ...ROW_RING });
       } else if (stop.tagName === "TEXTAREA") {
         const field = stop.closest(".bk-field")!;
         await expect(ring(field)).toEqual(CONTROL_RING);
@@ -249,7 +258,7 @@ export const NothingIsReachableWithoutAHandler = meta.story({
     <div
       style={{ display: "flex", flexDirection: "column", gap: 14, width: "100%", maxWidth: 420 }}
     >
-      <Button label="Approve this edit" effect="enqueue" tone="affirm" />
+      <DecorativeButtonVisual label="Approve this edit" effect="enqueue" tone="affirm" />
       <Toggle />
       <ChoiceOption title="omens/day-3651-eagle.md" selected mono mark />
       <FilterRow items={["All", "Waiting"].map((label) => ({ label }))} active={0} mono />
@@ -264,7 +273,9 @@ export const NothingIsReachableWithoutAHandler = meta.story({
     </div>
   ),
   play: async ({ canvasElement, userEvent }) => {
-    await expect(canvasElement.querySelectorAll("[tabindex]")).toHaveLength(0);
+    await expect(
+      canvasElement.querySelectorAll("button, [role='button'], [tabindex]"),
+    ).toHaveLength(0);
     await expect(canvasElement.querySelectorAll(".bk-control, .bk-row, .bk-switch")).toHaveLength(
       0,
     );

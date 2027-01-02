@@ -1,7 +1,8 @@
 import { BaseAdapter, UNKNOWN_COMPANY } from "./base.js";
+import { htmlToText } from "../html-text.js";
 import { salaryFields } from "../salary.js";
 import type { RawJob } from "../types.js";
-import { stripHtml, type AdapterRunOptions } from "@schlessera/brain-scrape";
+import type { AdapterRunOptions } from "@schlessera/brain-scrape";
 
 // SimplyHired uses Chakra UI with consistent class patterns
 const BASE_URL = "https://www.simplyhired.com/search";
@@ -25,9 +26,13 @@ function withoutSkills(html: string): string {
     );
 }
 
-/** An amount, a separator and a second amount, in any form `parseSalaryRange` may read. */
+/**
+ * An amount, a separator and a second amount, in any form `parseSalaryRange`
+ * may read. Each optional part takes the space after it, so a gap can be read
+ * one way only and a padded card costs no more than another.
+ */
 const AMOUNTS_RE =
-  />([^<>]*\$\s*\d[\d,.]*\s*k?\s*(?:(?:\/|per\b|an?\b)\s*[a-z]+)?\s*(?:[-–—]|to\b)\s*[a-z]{0,3}\s*\$?\s*\d[^<>]*)</i;
+  />([^<>]*\$\s*\d[\d,.]*\s*(?:k\s*)?(?:(?:\/|per\b|an?\b)\s*[a-z]+\s*)?(?:[-–—]|to\b)\s*(?:[a-z]{1,3}\s*)?(?:\$\s*)?\d[^<>]*)</i;
 
 /**
  * The text a card shows as its pay: the salary chip, or without one the first
@@ -37,7 +42,7 @@ const AMOUNTS_RE =
 function salaryText(card: string): string | undefined {
   const shown =
     card.match(/data-testid="salaryChip-[^"]*"[^>]*>([\s\S]*?)<\/span>/i) ?? card.match(AMOUNTS_RE);
-  return shown ? stripHtml(shown[1]) : undefined;
+  return shown ? htmlToText(shown[1]) : undefined;
 }
 
 export class SimplyHiredAdapter extends BaseAdapter {
@@ -115,7 +120,7 @@ export class SimplyHiredAdapter extends BaseAdapter {
 
     while ((match = linkRegex.exec(html)) !== null) {
       const [, href, id, titleHtml] = match;
-      const title = stripHtml(titleHtml).trim();
+      const title = htmlToText(titleHtml).trim();
 
       if (id) starts.push({ id, at: match.index });
       // Skip navigation/filter links, only want actual job titles
@@ -145,13 +150,13 @@ export class SimplyHiredAdapter extends BaseAdapter {
         context.match(/class="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/<span[^>]*data-testid="[^"]*company[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/class="[^"]*employer[^"]*"[^>]*>([\s\S]*?)<\//);
-      const company = (companyMatch && stripHtml(companyMatch[1]).trim()) || UNKNOWN_COMPANY;
+      const company = (companyMatch && htmlToText(companyMatch[1]).trim()) || UNKNOWN_COMPANY;
 
       // Extract location
       const locationMatch =
         context.match(/class="[^"]*location[^"]*"[^>]*>([\s\S]*?)<\//) ||
         context.match(/Remote[^<]*/i);
-      const location = locationMatch ? stripHtml(locationMatch[0]) : "Remote";
+      const location = locationMatch ? htmlToText(locationMatch[0]) : "Remote";
 
       const pay = salaryText(card);
       // Only dollar pay is taken. `salaryFields` leaves out other dollars.

@@ -1110,6 +1110,16 @@ no new wire contract, telemetry or extension seam is introduced.
 
 ## 2026-10-09 — D55: native icon and text actions (#1379)
 
+> **Partially superseded (2026-10-10 [#1474](https://github.com/schlessera/brain-kit/issues/1474); 2026-10-24 [#2586](https://github.com/schlessera/brain-kit/issues/2586), [#2762](https://github.com/schlessera/brain-kit/issues/2762), [#2764](https://github.com/schlessera/brain-kit/issues/2764)):**
+> The clause "`Button` retains its existing API and element" is superseded by
+> [native-button.md](../native-button.md): `Button` renders a native actionable
+> `<button>` with `type="button"` by default. Actionable rows, cards, Composer
+> controls and `ZoomableImage` are also native `<button type="button">` controls
+> and the `row` and `surface` raw-button reasons are dropped for new controls
+> ([native-actionable-controls.md](../native-actionable-controls.md)).
+> `IconButton`, `TextButton`, `DiscButton`, and the remaining `raw-button`
+> codes stand unchanged.
+
 The [design ruling](https://github.com/schlessera/brain-kit/issues/1379#issuecomment-6087751547)
 adopts `IconButton` for icon-only controls and `TextButton` for inline text
 actions. Both render native `button type="button"`, forward refs for React 18,

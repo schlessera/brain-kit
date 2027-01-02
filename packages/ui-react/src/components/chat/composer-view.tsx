@@ -328,7 +328,7 @@ export const ComposerView = memo(function ComposerView({
           role="status"
           data-capture-notice="local"
           onPointerDown={(event) => {
-            const button = (event.target as HTMLElement).closest('[role="button"]');
+            const button = (event.target as HTMLElement).closest('button, [role="button"]');
             if (button && button !== document.activeElement) event.preventDefault();
           }}
         >

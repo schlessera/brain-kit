@@ -242,13 +242,13 @@ export const TheWholeScreenByKeyboard = ActionsTriage.extend({
       "button:Skip it",
       // The blocked edit, then the dead letter and the fetch it dead-lettered.
       "button:blockededit · voyage",
-      "button:Dead letter2 blocked",
+      "button:source-watch failed ",
       "button:failedfetch · winds.",
       // The stale premise, struck through.
-      "button:Premise unverifiedpr",
+      "button:The west wind holds ",
       // The hall's one choice, and the policy under its own label.
-      "button:Chooseuntrusted · re",
-      "button:Quarantinedpolicyine",
+      "button:Two places this omen",
+      "button:An edit to oaths/hel",
       // The FYI strip.
       "button:1 FYI · no reply nee",
       // The tab bar: one stop, on Actions.

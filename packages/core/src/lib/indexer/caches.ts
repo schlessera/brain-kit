@@ -39,6 +39,25 @@ import {
   CONTEXT_CACHE_PATH,
   LEGACY_SIDECAR_CACHES,
 } from "@schlessera/brain-common/internal/cache-location";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const describedAssetRow = rowShape("described asset", {
+  content_hash: text,
+  title: text,
+  content: text,
+});
+const assetHashRow = rowShape("asset hash", { content_hash: text });
+const chunkRow = rowShape("chunk", {
+  heading: text,
+  content: text,
+  title: text,
+});
+const chunkContextRow = rowShape("chunk context", {
+  heading: text,
+  content: text,
+  context: text,
+  title: text,
+});
 
 // Committed sidecar cache of LLM-generated chunk contexts, keyed by content
 // hash. brain.db is gitignored, so without this a fresh clone (or db loss)
@@ -310,15 +329,17 @@ export function assetDescriptionLookup(
 }
 
 export function saveAssetCache(db: Database, root: string): void {
-  const rows = db
-    .prepare(
-      `SELECT content_hash, title, content
+  const rows = describedAssetRow.all(
+    db
+      .prepare(
+        `SELECT content_hash, title, content
        FROM documents
        WHERE asset_type != 'markdown'
          AND content_hash IS NOT NULL
          AND content NOT LIKE '[Image:%' AND content NOT LIKE '[PDF:%'`,
-    )
-    .all() as { content_hash: string; title: string; content: string }[];
+      )
+      .all(),
+  );
 
   appendSidecar(
     root,
@@ -447,12 +468,14 @@ export function pruneSidecarCaches(
 
   try {
     if (options.assets) {
-      const assetRows = db
-        .prepare(
-          `SELECT content_hash FROM documents
+      const assetRows = assetHashRow.all(
+        db
+          .prepare(
+            `SELECT content_hash FROM documents
            WHERE asset_type != 'markdown' AND content_hash IS NOT NULL`,
-        )
-        .all() as { content_hash: string }[];
+          )
+          .all(),
+      );
       const liveHashes = new Set(assetRows.map((r) => r.content_hash));
       removed.assets = removeSidecarLines(
         root,
@@ -466,12 +489,12 @@ export function pruneSidecarCaches(
     // no context cache scans none.
     removed.contexts = removeSidecarLines(root, contextCachePath(root), (keys) => {
       const live = new Set<string>();
-      const chunks = db.prepare<{ heading: string; content: string; title: string }, []>(
+      const chunks = db.prepare<unknown, []>(
         `SELECT c.heading, c.content, d.title
          FROM chunks c JOIN documents d ON d.id = c.document_id
          WHERE d.asset_type = 'markdown'`,
       );
-      for (const r of chunks.iterate()) {
+      for (const r of chunkRow.each(chunks.iterate())) {
         const key = chunkContextKey(r.title, r.heading, r.content);
         if (keys.has(key)) live.add(key);
       }
@@ -485,14 +508,16 @@ export function pruneSidecarCaches(
 }
 
 export function saveContextCache(db: Database, root: string): void {
-  const rows = db
-    .prepare(
-      `SELECT c.heading, c.content, c.context, d.title
+  const rows = chunkContextRow.all(
+    db
+      .prepare(
+        `SELECT c.heading, c.content, c.context, d.title
        FROM chunks c
        JOIN documents d ON d.id = c.document_id
        WHERE d.asset_type = 'markdown' AND c.context IS NOT NULL AND c.context != ''`,
-    )
-    .all() as { heading: string; content: string; context: string; title: string }[];
+      )
+      .all(),
+  );
 
   appendSidecar(
     root,

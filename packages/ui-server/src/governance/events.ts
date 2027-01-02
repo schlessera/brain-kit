@@ -614,7 +614,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             withheld: z.literal(true).optional(),
           }),
         )
-        .max(26)
+        // Two per message of a trash's undo, and one asked again (#6003): it was 26.
+        .max(51)
         .optional(),
       omitted: z
         .strictObject({
@@ -698,6 +699,21 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
       .refine((change) => change.reason?.startsWith("home_") || change.previous !== null, {
         message: "a change neither enters nor leaves a home check refusal",
       }),
+  ),
+  /**
+   * Additive (#6616): why a deleted chat's cleanup could not finish. The chat stays deleted and what is left is found
+   * again at the next start; this keeps the cause past a redeploy. `lifecycleId` names the deletion and `store` what
+   * was being cleaned, each null when the failure came before it was known. A server event, in no session. It carries
+   * the error's class and message, never chat text.
+   */
+  chat_cleanup_failed: kind(
+    1,
+    z.strictObject({
+      lifecycleId: z.string().min(1).max(2048).nullable(),
+      store: z.enum(["dialogue", "tasks", "projections", "drafts"]).nullable(),
+      errorClass: z.string().min(1).max(64),
+      message: z.string().max(512),
+    }),
   ),
   /** A provider a worker command needed but could not reach without a key (#1666). */
   provider_unavailable: kind(

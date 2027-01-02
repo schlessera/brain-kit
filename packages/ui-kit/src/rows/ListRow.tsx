@@ -1,5 +1,6 @@
 import { useRef, type CSSProperties } from "react";
 
+import { DecorativeButtonVisual } from "../internal/button-visual.js";
 import { useListRowTrailingDiagnostic } from "../internal/native-button-dev.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Toggle } from "../primitives/Toggle.js";
@@ -155,20 +156,6 @@ function StandardRow(p: ListRowProps) {
     font: p.valueMono !== false ? `500 10.5px/1 ${font.mono}` : `600 11px/1 ${font.body}`,
     color: accent[p.valueTone || "neutral"]?.ink || color.inkMute,
   };
-  const decorativeActionStyle: CSSProperties = {
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    boxSizing: "border-box",
-    flex: "0 0 auto",
-    padding: "6px 12px",
-    borderRadius: 9,
-    font: `600 11.5px/1.25 ${font.body}`,
-    background: "transparent",
-    border: `1px solid ${color.edge}`,
-    color: color.inkDim,
-    userSelect: "none",
-  };
 
   const content = (
     <>
@@ -191,7 +178,9 @@ function StandardRow(p: ListRowProps) {
       {p.toggle !== undefined ? (
         <Toggle on={p.toggle === true} tone={p.toggleTone || "amber"} />
       ) : null}
-      {p.actionLabel ? <span style={decorativeActionStyle}>{p.actionLabel}</span> : null}
+      {p.actionLabel ? (
+        <DecorativeButtonVisual label={p.actionLabel} tone="ghost" size="sm" block={false} />
+      ) : null}
       {p.chevron === true ? <Icon icon="next" size={16} color={color.inkMute} /> : null}
     </>
   );

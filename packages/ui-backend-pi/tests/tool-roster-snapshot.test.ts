@@ -43,6 +43,8 @@ const VARIANTS: Record<string, Partial<BrainToolDeps>> = {
   markup: { capabilities: { mask: true, markup: true } },
   // The secret capture card (#5703) follows the bridge tools in a new session; nothing else moves.
   secret: { capabilities: { secretTools: true } },
+  // The schedule tools (#916) follow the bridge tools in a session opened with them; nothing else moves.
+  schedules: { capabilities: { schedules: true } },
 };
 
 function roster(): string {

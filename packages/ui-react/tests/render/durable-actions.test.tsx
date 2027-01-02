@@ -131,8 +131,10 @@ function mount(item = decision(), compact = false) {
 }
 const click = (m: ReturnType<typeof mount>, name: string | RegExp) =>
   fireEvent.click(m.view.getByRole("button", { name }));
-const disabled = (m: ReturnType<typeof mount>, name: string | RegExp) =>
-  m.view.getByRole("button", { name }).getAttribute("aria-disabled") === "true";
+const disabled = (m: ReturnType<typeof mount>, name: string | RegExp) => {
+  const button = m.view.getByRole("button", { name });
+  return button.hasAttribute("disabled") || button.getAttribute("aria-disabled") === "true";
+};
 const approve = /^Approve:/;
 
 test("pending approval previews the stored effect and sends once, then records", () => {

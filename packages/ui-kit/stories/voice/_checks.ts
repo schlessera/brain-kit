@@ -47,6 +47,16 @@ export async function voiceA11y(root: HTMLElement) {
       button.classList.contains("bk-voice-talk-live")
     )
       continue;
+    if (button.classList.contains("bk-hit")) {
+      await expect(button.style.minHeight, `${nameOf(button)} is not inflated`).not.toBe("44px");
+      if (matchMedia("(any-pointer: coarse)").matches) {
+        await expect(
+          getComputedStyle(button, "::after").position,
+          `${nameOf(button)} reach is active`,
+        ).toBe("absolute");
+      }
+      continue;
+    }
     const box = targetOf(button);
     await expect(Math.round(box.width), `${nameOf(button)} target width`).toBeGreaterThanOrEqual(
       44,

@@ -228,9 +228,9 @@ async function scene(
   await import("../../src/components/settings/accounts-tab.js");
   if (width < 900) {
     await expect
-      .poll(() => document.querySelector('[data-google-drill] [role="button"]'))
+      .poll(() => document.querySelector("[data-google-drill] button.bk-row"))
       .toBeTruthy();
-    document.querySelector<HTMLElement>('[data-google-drill] [role="button"]')!.click();
+    document.querySelector<HTMLElement>("[data-google-drill] button.bk-row")!.click();
   }
   await expect
     .poll(() =>
@@ -389,7 +389,7 @@ for (const width of [320, 1280])
         )
         .toBe("ready");
       const controls = () =>
-        [...s.section.querySelectorAll<HTMLElement>("[role='button']")].map(
+        [...s.section.querySelectorAll<HTMLElement>("button, [role='button']")].map(
           (el) => el.getAttribute("aria-label") ?? el.textContent?.trim(),
         );
       const [purge, ...rest] = controls();
@@ -418,7 +418,7 @@ for (const width of [320, 1280])
         "3 Doesn't train on your data",
       ]);
       expect(s.section.textContent).toContain("Google refused to renew Brain's access");
-      [...s.section.querySelectorAll<HTMLElement>("[role='button']")][0]!.click();
+      [...s.section.querySelectorAll<HTMLElement>("button, [role='button']")][0]!.click();
       await expect
         .poll(() =>
           s.section

@@ -90,7 +90,7 @@ function PermissionCard({
   // A Google request that fails the parse has an unknown effect: no single-key allow.
   const boundKeys =
     toolCall.approvalKind === "google"
-      ? googleApprovalKeys(google?.effect ?? "irreversible")
+      ? googleApprovalKeys(google?.effect ?? "irreversible", google?.operation)
       : { allow: "a", deny: "d" };
   const label =
     typeof renderer.label === "function"

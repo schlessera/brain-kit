@@ -36,6 +36,22 @@ export const GOOGLE_SETTINGS_CLASS_MODES: Readonly<
   irreversible: Object.freeze(["deny", "ask"] as const),
 });
 
+/**
+ * The modes one operation's override may take: its class's, and `allow` too
+ * for `gmail.trash` (#6003), which follows its class's mode until the owner
+ * sets it. This restates the schema's rule, as {@link GOOGLE_SETTINGS_CLASS_MODES} does.
+ */
+export const googleOperationModes = (
+  operation: Pick<GoogleOperationOverrideView, "id" | "base">,
+): readonly GooglePolicyModeView[] =>
+  GOOGLE_SETTINGS_CLASS_MODES[operation.id === "gmail.trash" ? "reversible" : operation.base];
+
+/** What an operation's row adds about its Allow, or null when Allow needs no more words. */
+export const operationNote = (id: string): string | null =>
+  id === "gmail.trash"
+    ? "Allow skips the card only for mail Brain can put back. Any other trash follows its class."
+    : null;
+
 /** The policy's three class modes, as the resolved block holds them. */
 export interface GooglePolicyModesView {
   read: "deny" | "allow";
@@ -43,7 +59,7 @@ export interface GooglePolicyModesView {
   irreversible: "deny" | "ask";
 }
 
-/** One catalog operation: its id, its base class and its override, `null` when the policy sets none. */
+/** One catalog operation: its id, the class whose mode it follows and its override, `null` when the policy sets none. */
 export interface GoogleOperationOverrideView {
   id: string;
   base: GoogleEffectClassView;
@@ -99,7 +115,7 @@ export const CLASS_WORDS: Record<GoogleEffectClassView, { title: string; text: s
   },
   irreversible: {
     title: "Changes that can't be undone",
-    text: "Sending and trashing. Each one asks on its card, or is denied.",
+    text: "Sending and trashing, even where Brain can undo the trash. Each one asks on its card, or is denied.",
   },
 };
 
@@ -416,6 +432,13 @@ const PURGE_WORDS: Record<string, string> = {
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
   google_write_receipts: "Google write receipts in chats you delete",
+  google_note_prints: "Marks that keep mail from entering notes unasked",
+  google_training_confirmations: "Your confirmations about model training",
+  google_inverses: "Undo records of Google changes",
+  google_session_allowances: "Google changes you allowed for a chat",
+  google_send_locks: "Holds on drafts waiting to be sent",
+  google_remembered_approvals: "Google approvals you asked Brain to remember",
+  google_sent_digests: "Marks of drafts already sent",
 };
 
 /** A store's words; one the kit has no words for is shown as itself. */

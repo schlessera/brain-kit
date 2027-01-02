@@ -16,13 +16,13 @@ import type {
   WorkerStateHandle,
 } from "@schlessera/brain-host-runtime/internal";
 
-import type { SessionEnv } from "../src/backend-options";
+import type { BackendLogFn, SessionEnv } from "../src/backend-options";
 import { readPiSession, savePiSession } from "../src/session-storage";
 import { createTurnContext } from "../src/turn-context";
 import { superviseWorker } from "../src/worker-launch";
 import { PiInputSafetyUnavailableError, sendPipe } from "../src/worker-protocol";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "../src/worker-reader";
-import { createPiWorkerReceipts } from "../src/worker-receipts";
+import { createPiWorkerReceipts, probeAnswer, probeCall } from "../src/worker-receipts";
 
 const SESSION = "22222222-2222-4222-8222-222222222222";
 let root: string, brain: string, sessionDir: string;
@@ -51,7 +51,7 @@ const toolCall = (id: string) => ({
   },
 });
 
-function receipts(autonomous = false) {
+function receipts(autonomous = false, log?: BackendLogFn) {
   return createPiWorkerReceipts({
     sessionDir,
     brainPath: brain,
@@ -60,7 +60,7 @@ function receipts(autonomous = false) {
     entries: undefined,
     resumedIds: new Set(),
     turn: createTurnContext(),
-    backend: {},
+    backend: { log },
   });
 }
 
@@ -138,8 +138,40 @@ test("receipt searches skip the saved prefix until a replacement snapshot arrive
   expect(readPiSession(path)).toHaveLength(5);
 });
 
+test("a transcript probe tells a malformed entry from one that does not match (#2518)", () => {
+  const entry = (message: unknown) => ({ type: "message", id: "m1", message });
+  const calls: [unknown, string][] = [
+    [toolCall("call-1"), "match"],
+    [toolCall("call-2"), "other"],
+    [header(), "other"],
+    [entry({ role: "user", content: "Sail" }), "other"],
+    [entry({ role: "assistant", content: "Sailing." }), "malformed"],
+    [entry({ role: "assistant", content: [null] }), "malformed"],
+    [entry({ role: "assistant", content: [{ type: "toolCall" }] }), "malformed"],
+    [entry({ role: "assistant", content: [7, { type: "toolCall", id: "call-1" }] }), "match"],
+    [entry({ content: [] }), "malformed"],
+    [entry(null), "malformed"],
+    [entry([]), "malformed"],
+  ];
+  expect(calls.map(([value]) => probeCall(value as never, "call-1"))).toEqual(
+    calls.map(([, probe]) => probe) as never,
+  );
+  const answers: [unknown, string][] = [
+    [entry({ role: "toolResult", toolCallId: "call-1" }), "match"],
+    [entry({ role: "toolResult", toolCallId: "call-2" }), "other"],
+    [toolCall("call-1"), "other"],
+    [header(), "other"],
+    [entry({ role: "toolResult" }), "malformed"],
+    [entry("Sailing."), "malformed"],
+  ];
+  expect(answers.map(([value]) => probeAnswer(value as never, "call-1"))).toEqual(
+    answers.map(([, probe]) => probe) as never,
+  );
+});
+
 test("malformed assistant content anchors nothing and never throws (#5250)", () => {
-  const store = receipts();
+  const logged: unknown[] = [];
+  const store = receipts(false, (...line) => logged.push(line));
   store.applications.set("call-1", {
     name: "brain_add",
     input: { content: "Ithaca" },
@@ -168,6 +200,13 @@ test("malformed assistant content anchors nothing and never throws (#5250)", () 
     role: "toolResult",
     toolCallId: "call-1",
   });
+  expect(logged, "MALFORMED_ENTRIES_ARE_REPORTED_ONCE").toEqual([
+    [
+      "warn",
+      "a pi transcript entry has a shape this version cannot read; tool receipts skip it",
+      { "session.id": SESSION },
+    ],
+  ]);
 });
 
 test("an autonomous session persists nothing", () => {

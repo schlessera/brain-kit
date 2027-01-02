@@ -90,6 +90,202 @@ describe("getHistory normalization", () => {
     ).resolves.toBeDefined();
   });
 
+  describe("a transcript whose shape changed upstream (#1370)", () => {
+    const read = async (transcript: unknown[]) => {
+      const logged: string[] = [];
+      const history = createHistory({
+        brainPath: brain,
+        getSessionMessagesFn: messagesFn(transcript as SessionMessage[]),
+        log: (level, message, attrs) =>
+          logged.push(`${level} ${String(attrs?.["session.id"])}: ${message}`),
+      });
+      return { replayed: await history.getHistory("sess"), logged };
+    };
+    const kept = entry("assistant", [{ type: "text", text: "West." }]);
+    const keptMessage = {
+      role: "assistant" as const,
+      content: "West.",
+      toolCalls: [],
+      parts: [{ kind: "text" as const, text: "West." }],
+    };
+
+    test("a renamed field is logged once per read and the rest of the chat replays", async () => {
+      const { replayed, logged } = await read([
+        { ...entry("user", []), message: { body: "Which way to Ithaca?" } },
+        { ...entry("user", []), message: { body: "Past the Sirens?" } },
+        entry("assistant", [
+          { type: "text", words: "By the Sirens' rock." },
+          { type: "tool_use", id: "oar", tool: "Read", input: {} },
+        ]),
+        kept,
+      ]);
+      expect(logged, "RENAMED_FIELDS_ARE_REPORTED").toEqual([
+        "warn sess: chat history left out transcript content it cannot read: " +
+          'malformed "user" entry (2), malformed "text" block (1), malformed "tool_use" block (1)',
+      ]);
+      // Transcript text never reaches the log.
+      expect(logged.join()).not.toMatch(/Ithaca|Sirens/);
+      expect(replayed).toEqual([keptMessage]);
+    });
+
+    test.each([
+      ["no name", { type: "tool_use", id: "sail", input: {} }],
+      ["unreadable input", { type: "tool_use", id: "sail", name: "Bash", input: "row" }],
+    ])(
+      "a call with %s keeps its result from an earlier call with its ID (#6960)",
+      async (_, unreadable) => {
+        const step = (id: string, ...content: unknown[]) => ({
+          ...entry("assistant", content),
+          message: { id, content },
+        });
+        const call = (id: string) => ({ type: "tool_use", id, name: "Read", input: {} });
+        const got = (id: string, content: string) =>
+          entry("user", [{ type: "tool_result", tool_use_id: id, content }]);
+        const { replayed, logged } = await read([
+          entry("user", "Is the sail mended?"),
+          step("look", call("sail")),
+          // One step, saved as two entries. Its first call is unreadable.
+          step("mend", unreadable, call("oar")),
+          step("mend", call("sail")),
+          got("sail", "Torn"),
+          got("oar", "Rowed"),
+          entry("user", "And the mast?"),
+          step("mast", call("sail")),
+          got("sail", "Standing"),
+          step("again", unreadable),
+          got("sail", "Fallen"),
+          entry("user", "And the anchor?"),
+          step("anchor", call("sail")),
+          step("weigh", unreadable),
+          got("sail", "Aweigh"),
+        ]);
+        expect(
+          replayed.map((message) => message.toolCalls.map((made) => [made.id, made.output])),
+          "EACH_CALL_KEEPS_ITS_OWN_RESULT",
+        ).toEqual([
+          [],
+          [
+            ["sail", undefined],
+            ["oar", "Rowed"],
+            ["sail", undefined],
+          ],
+          [],
+          [["sail", "Standing"]],
+          [],
+          [["sail", undefined]],
+        ]);
+        expect(logged).toEqual([
+          "warn sess: chat history left out transcript content it cannot read: " +
+            'malformed "tool_use" block (3)',
+        ]);
+      },
+    );
+
+    test.each([
+      ["content", { content: 7 }],
+      ["error flag", { content: "Torn", is_error: "yes" }],
+    ])(
+      "a result with an unreadable %s leaves its call without one and the next result to the next call (#6960)",
+      async (_, unreadable) => {
+        // One step, saved as an entry for each of its calls.
+        const calls = (step: string, count: number) =>
+          Array.from({ length: count }, () => {
+            const content = [{ type: "tool_use", id: "sail", name: "Read", input: {} }];
+            return { ...entry("assistant", content), message: { id: step, content } };
+          });
+        const got = (content: string | null) => ({
+          type: "tool_result",
+          tool_use_id: "sail",
+          content,
+        });
+        const bad = { type: "tool_result", tool_use_id: "sail", ...unreadable };
+        const { replayed, logged } = await read([
+          entry("user", "Two sails, the first result unreadable"),
+          ...calls("both", 2),
+          entry("user", [bad]),
+          entry("user", [got("Mended")]),
+          entry("user", "Three sails, in one entry"),
+          ...calls("three", 3),
+          entry("user", [got(null), bad, got("Stowed")]),
+          entry("user", "An answered call"),
+          ...calls("answered", 1),
+          entry("user", [got("Standing")]),
+          entry("user", [bad]),
+          entry("user", "A corrected result"),
+          ...calls("corrected", 1),
+          entry("user", [bad]),
+          entry("user", [got("Aweigh")]),
+          entry("user", "Results that name no call"),
+          ...calls("unnamed", 1),
+          entry("user", [
+            { ...bad, tool_use_id: "oar" },
+            { ...bad, tool_use_id: 7 },
+            got("Hauled"),
+          ]),
+        ]);
+        expect(
+          replayed
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.toolCalls.map((made) => [made.output, made.isError])),
+          "AN_UNREADABLE_RESULT_KEEPS_ITS_PLACE",
+        ).toEqual([
+          [
+            [undefined, undefined],
+            ["Mended", false],
+          ],
+          [
+            ["", false],
+            [undefined, undefined],
+            ["Stowed", false],
+          ],
+          [["Standing", false]],
+          [["Aweigh", false]],
+          [["Hauled", false]],
+        ]);
+        expect(logged).toEqual([
+          "warn sess: chat history left out transcript content it cannot read: " +
+            'malformed "tool_result" block (6)',
+        ]);
+      },
+    );
+
+    test("an unknown entry kind is skipped and logged, without repeating text found in its place", async () => {
+      const { replayed, logged } = await read([
+        entry("summary", "The voyage so far"),
+        entry("The voyage so far", []),
+        null,
+        kept,
+      ]);
+      expect(replayed).toEqual([keptMessage]);
+      expect(logged, "UNKNOWN_KINDS_ARE_REPORTED").toEqual([
+        "warn sess: chat history left out transcript content it cannot read: " +
+          'unknown "summary" entry (1), unknown unnamed entry (2)',
+      ]);
+    });
+
+    test("fields and block kinds history does not read are no reason to log", async () => {
+      const { replayed, logged } = await read([
+        entry("system", undefined),
+        {
+          ...entry("assistant", [
+            { type: "redacted_thinking", data: "opaque" },
+            { type: "text", text: "West.", citations: null },
+          ]),
+          added: true,
+        },
+      ]);
+      expect(replayed).toEqual([keptMessage]);
+      expect(logged).toEqual([]);
+    });
+
+    test("an entry without a uuid still shows its text", async () => {
+      const { uuid: _uuid, ...unnamed } = entry("user", "Which way home?");
+      const { replayed, logged } = await read([unnamed]);
+      expect(replayed).toEqual([{ role: "user", content: "Which way home?", toolCalls: [] }]);
+      expect(logged).toEqual([]);
+    });
+  });
+
   test("a tool result of several text blocks replays with the separator it had live", async () => {
     // Live and replay join the same blocks the same way (#4720).
     const blocks = [
