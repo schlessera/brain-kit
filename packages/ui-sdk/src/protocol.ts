@@ -1685,6 +1685,8 @@ export type ConsumerServerMessage = Exclude<ServerMessage, ServerPong>;
  * existing chat flow on the client having seen this frame.
  */
 export interface ServerHello {
+  /** Currently running sessions of this login, if freshly verified. Missing proves nothing. */
+  runningSessionIds?: string[];
   /** Read sidecar only; absent means unavailable. */
   safetyCapabilities?: SafetyCapabilities;
   /**

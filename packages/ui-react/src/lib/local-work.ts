@@ -4,6 +4,7 @@ import type { AttachmentFile, SharedFileMeta } from "@schlessera/brain-ui-sdk/pr
 import { attachmentFileSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainStores } from "../stores/create-stores.js";
 import {
+  draftSessionIds,
   hasContent,
   holdsSnapshots,
   type ComposerDraft,
@@ -81,7 +82,9 @@ export interface WorkRestore {
   /**
    * Files that were still uploading when the page closed, per draft
    * (#3155): their chips are gone, and the composer of that draft says so
-   * until dismissed. Only after a cold restore; optional for older callers.
+   * until dismissed. They stay in every snapshot until then, or until the
+   * draft of a new chat is sent or deleted. Only after a cold restore;
+   * optional for older callers.
    */
   uploads?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
   /**
@@ -127,6 +130,16 @@ export interface LocalWorkStatus {
 }
 
 export interface LocalWork {
+  /**
+   * @internal Remove a retired chat's bound copies in this account only, and what is kept for
+   * `drafts`: the ids its drafts had in the draft store.
+   */
+  retire?(sessionId: string, drafts?: ReadonlySet<string>): void;
+  /**
+   * @internal The login is about to change: what it typed last is written as
+   * it stands, and nothing more is until the host names the new account.
+   */
+  loginChanged?(): void;
   status: StoreApi<LocalWorkStatus>;
   restore: StoreApi<WorkRestore>;
   /** Write everything now. Resolves after the transaction commits; rejects when it could not. */
@@ -146,6 +159,8 @@ export interface LocalWork {
   changed(): void;
   /** Resolves once a restore for the held account has finished, if one is under way. */
   restoring(): Promise<void>;
+  /** @internal The chats a draft kept on this device waits for, before it can be shown. */
+  deferred?(draftId: string): readonly string[];
   /** Pause writes and drop the in-memory account payload after the gate unmounts. */
   lock(): void;
   /** @internal Stop scheduling writes and wait for every started write before sign-out clearing. */
@@ -274,6 +289,9 @@ export function parseDraft(raw: unknown): LocalDraft | null {
     b && isStr(b.sessionId) && isStr(b.requestId)
       ? { sessionId: b.sessionId, requestId: b.requestId }
       : null;
+  const spoken = (Array.isArray(r.spoken) ? r.spoken : []).filter(
+    (s) => s && isStr(s.chat) && isStr(s.text) && s.text,
+  );
   return {
     draftId: r.draftId,
     sessionId: r.sessionId ?? null,
@@ -288,6 +306,7 @@ export function parseDraft(raw: unknown): LocalDraft | null {
     isStrOrNull(r.deviceConflict.sessionId)
       ? { deviceConflict: r.deviceConflict }
       : {}),
+    ...(spoken.length ? { spoken } : {}),
     ...(r.uncertain === true ? { uncertain: true } : {}),
     ...(bind ? { bind } : {}),
     ...(isStr(r.refused) && r.refused ? { refused: r.refused } : {}),
@@ -375,6 +394,7 @@ export function storeDraft(d: ComposerDraft): StoredDraft {
     editedAt: d.editedAt,
     deviceOnly: d.deviceOnly === true,
     ...(d.deviceConflict ? { deviceConflict: d.deviceConflict } : {}),
+    ...(d.spoken?.length ? { spoken: d.spoken } : {}),
     host: d.host
       ? {
           revision: d.host.revision,
@@ -464,6 +484,131 @@ async function lockWork(name: string, work: () => Promise<void>): Promise<void> 
 
 export function createLocalWork(options: LocalWorkOptions): LocalWork {
   const { stores, partitions, scope } = options;
+  const closed = (key: string | null | undefined) => !!key && stores.deletions.known(key);
+  const retiredDraft = (d: LocalDraft | ComposerDraft) => draftSessionIds(d).some(closed);
+  const unavailable = (key: string) =>
+    stores.deletions.hidden(key) || stores.deletions.getState().validating.has(key);
+  // A context combines the selected view and independent work in other
+  // views. An empty draft id keeps the latter without reopening a selection.
+  function filterContext(
+    ctx: WorkContext,
+    exclude: (key: string) => boolean,
+    gone?: ReadonlySet<string>,
+  ): WorkContext {
+    const clear = ctx.sessionId && exclude(ctx.sessionId);
+    const live = (lost: { draftId: string; sessionId: string | null }) =>
+      !(lost.sessionId && exclude(lost.sessionId)) && !gone?.has(lost.draftId);
+    const uploading = ctx.uploading?.filter(live);
+    const photos = ctx.photos?.filter(live);
+    const stagedTracks = ctx.stagedTracks?.filter(
+      (t) => !t.key.startsWith("session:") || !exclude(t.key.slice(8)),
+    );
+    if (
+      !clear &&
+      uploading?.length === ctx.uploading?.length &&
+      photos?.length === ctx.photos?.length &&
+      stagedTracks?.length === ctx.stagedTracks?.length
+    )
+      return ctx;
+    return {
+      ...(clear
+        ? {
+            sessionId: null,
+            draftId: "",
+            selectionStart: null,
+            selectionEnd: null,
+            focusId: null,
+            scroll: null,
+            reviewText: "",
+            tracks: [],
+          }
+        : ctx),
+      uploading,
+      ...(photos?.length ? { photos } : { photos: undefined }),
+      stagedTracks,
+    };
+  }
+  // Keep only identifiers while ownership is uncertain. A late successful
+  // check must read the device's current record, never replay the old view.
+  const deferredDrafts = new Map<string, string[]>();
+  function contextSessions(ctx: WorkContext) {
+    return [
+      ...(ctx.sessionId ? [ctx.sessionId] : []),
+      ...[...(ctx.uploading ?? []), ...(ctx.photos ?? [])].flatMap((u) =>
+        u.sessionId ? [u.sessionId] : [],
+      ),
+      ...(ctx.stagedTracks ?? []).flatMap((t) =>
+        t.key.startsWith("session:") ? [t.key.slice(8)] : [],
+      ),
+    ];
+  }
+  // The selection and each staged view can be released independently.
+  // Remember where to reread them, not the unverified review or file names.
+  let deferredContext: {
+    source: string;
+    keys: Set<string>;
+    selected: string | null;
+    draftId: string;
+    warm: boolean;
+    navigate: boolean;
+  } | null = null;
+
+  /** Lets go of what the page before this one lost for these. */
+  function forgetLost(lost: (note: { draftId: string; sessionId: string | null }) => boolean) {
+    const { uploads, photos } = restore.getState();
+    if (uploads?.some(lost) || photos?.some(lost))
+      restore.setState({
+        uploads: uploads?.filter((note) => !lost(note)),
+        photos: photos?.filter((note) => !lost(note)),
+      });
+  }
+  function retire(sessionId: string, drafts: ReadonlySet<string> = new Set()) {
+    deferredContext?.keys.delete(sessionId);
+    if (!deferredContext?.keys.size) deferredContext = null;
+    // A draft of a new chat can belong to the deleted one too, and its notes name no chat.
+    const gone = new Set(drafts);
+    for (const [id, keys] of deferredDrafts)
+      if (keys.includes(sessionId)) {
+        deferredDrafts.delete(id);
+        gone.add(id);
+      }
+    const handle = partition ?? (held() ? partitions.open(accountPartition(held()!)) : null);
+    if (!handle) return;
+    if (restore.getState().scroll?.sessionId === sessionId) restore.setState({ scroll: null });
+    forgetLost((note) => note.sessionId === sessionId || gone.has(note.draftId));
+    // A snapshot which already captured the old draft finishes first. Use
+    // the same cross-tab lock and read the actual committed rows inside it.
+    void lockWork(`brain-ui:work:${held()}:${scope}`, () =>
+      handle.mutate(`${scope}/`, (rows) => {
+        const changes: PartitionWrite[] = [];
+        for (const { key, value } of rows) {
+          const d = key.startsWith(`${scope}/draft/`) ? parseDraft(value) : null;
+          if (d && retiredDraft(d)) gone.add(d.draftId);
+        }
+        for (const { key, value } of rows) {
+          if (key.startsWith(`${scope}/draft/`)) {
+            const d = parseDraft(value);
+            // Without a sign of the chat in the record: only what this page wrote or read, never
+            // another tab's own version.
+            const ours =
+              gone.has(d?.draftId ?? "") && draftVersion(value) === versions.get(d!.draftId);
+            if (!d || !(retiredDraft(d) || ours)) continue;
+            changes.push({ delete: key });
+            written.delete(d.draftId);
+            committed.delete(d.draftId);
+            versions.delete(d.draftId);
+            retained.delete(d.draftId);
+          } else if (key === sharedContextKey || key.startsWith(`${scope}/context/`)) {
+            const ctx = parseContext(value);
+            if (!ctx) continue;
+            const filtered = filterContext(ctx, closed, gone);
+            if (filtered !== ctx) changes.push({ put: key, value: { v: 1, ...filtered } });
+          }
+        }
+        return { changes, result: undefined };
+      }),
+    ).catch(() => status.setState({ failed: true }));
+  }
   const draftKey = (id: string) => `${scope}/draft/${id}`;
   const sharedContextKey = `${scope}/context`;
   // The drafts are shared; a tab's selection/branch belongs to that tab.
@@ -486,7 +631,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           const claim = () => {
             void navigator.locks
               .request(`brain-ui:work-tab:${scope}:${tab}`, { ifAvailable: true }, (lock) => {
-                if (!lock && !tabDisposed) {
+                // A replacement view can already own this tab's session key.
+                if (tabDisposed) {
+                  ready();
+                  return;
+                }
+                if (!lock) {
                   tab = crypto.randomUUID();
                   claim();
                   return;
@@ -496,10 +646,6 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
                   sessionStorage.setItem(`brain-ui:work-tab:${scope}`, tab);
                 } catch {
                   /* editing still works without session storage */
-                }
-                if (tabDisposed) {
-                  ready();
-                  return;
                 }
                 return new Promise<void>((release) => {
                   releaseTab = release;
@@ -547,6 +693,10 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   let generation = 0;
   let revision = 0;
   let committedRevision = 0;
+  /** Bumped by each login change: a write begun before it never touches the next login's drafts. */
+  let logins = 0;
+  /** What the previous login last typed, as it was when the login changed. */
+  type Frozen = { drafts: Record<string, ComposerDraft>; ctx: WorkContext; revision: number };
   const receiptKey = (id: string) => `recording:accepted:${id}`;
   // A provisional commit can be redirected only while this root still knows
   // the activation's identity. Reload must not guess a lost session owner.
@@ -592,23 +742,23 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       tracks: options.tracks(sessionId, drafts.originOf(draftId)),
       stagedTracks: options.allTracks?.(),
     };
-    const uploading = options.uploading?.();
-    if (uploading?.length) ctx.uploading = uploading;
+    const uploading = [...(options.uploading?.() ?? []), ...(restore.getState().uploads ?? [])];
+    if (uploading.length) ctx.uploading = uploading;
     const photos = [...(options.photos?.() ?? []), ...(restore.getState().photos ?? [])];
     if (photos.length) ctx.photos = photos;
     for (const probe of probes) Object.assign(ctx, probe());
-    return ctx;
+    return filterContext(ctx, closed);
   }
 
   /** One write of everything that changed since the last commit. */
-  async function flush(acceptance?: Acceptance): Promise<void> {
+  async function flush(acceptance?: Acceptance, frozen?: Frozen): Promise<void> {
     const writingGeneration = generation;
     const writingAccount = bound;
     try {
       await lockWork(`brain-ui:work:${writingAccount}:${scope}`, () => {
         if (writingGeneration !== generation || (acceptance && locked))
           throw new PartitionRefusedError(accountPartition(writingAccount ?? ""));
-        return flushLocked(acceptance);
+        return flushLocked(acceptance, frozen);
       });
     } catch (error) {
       if (!(error instanceof PartitionRefusedError))
@@ -616,7 +766,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       throw error;
     }
   }
-  async function flushLocked(acceptance?: Acceptance): Promise<void> {
+  async function flushLocked(acceptance?: Acceptance, frozen?: Frozen): Promise<void> {
     // A snapshot asked for and then cancelled by the root going is not a receipt.
     if (disposed) throw new Error("The work context was disposed before it was written");
     if (locked || bound === null || partition === null) {
@@ -624,7 +774,11 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       return;
     }
     if (held() !== bound) throw new PartitionRefusedError(accountPartition(bound));
-    const writingRevision = revision;
+    // Until the host names the new login's account, its words are nobody's here.
+    if (stores.drafts.getState().unverified && !frozen)
+      throw new PartitionRefusedError(accountPartition(bound));
+    const writingRevision = frozen?.revision ?? revision;
+    const writingLogin = frozen ? -1 : logins;
     const writingGeneration = generation;
     const writingAccount = bound;
     const writingPartition = partition;
@@ -632,7 +786,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (disposed || locked || writingGeneration !== generation)
         throw new PartitionRefusedError(accountPartition(writingAccount));
     };
-    const drafts = { ...stores.drafts.getState().drafts };
+    const drafts = { ...(frozen?.drafts ?? stores.drafts.getState().drafts) };
+    if (acceptance && retiredDraft(acceptance.draft))
+      throw new PartitionRefusedError(accountPartition(writingAccount));
     if (acceptance) drafts[acceptance.draft.draftId] = acceptance.draft;
     const changes: PartitionWrite[] = acceptance
       ? [
@@ -650,6 +806,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const next = new Map<string, ComposerDraft | null>();
     const nextCommitted = new Map<string, string>();
     for (const d of Object.values(drafts)) {
+      if (retiredDraft(d)) continue;
       // An emptied draft the host still holds is kept too: its deletion is still owed.
       // So is one whose first save got no answer: the host may hold it (#1214).
       if (!hasContent(d) && d.host === null && !d.deviceConflict && !d.uncertain) continue;
@@ -674,6 +831,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         next.set(id, null);
         nextCommitted.set(id, serialized);
       }
+    // An earlier login's work is out of view, not deleted.
+    for (const work of Object.values(stores.drafts.getState().parked))
+      for (const id of Object.keys(work.drafts)) {
+        const baseline = committed.get(id);
+        if (next.has(id) || baseline === undefined) continue;
+        next.set(id, null);
+        nextCommitted.set(id, baseline);
+      }
     for (const id of written.keys())
       if (!next.has(id)) {
         const baseline = committed.get(id);
@@ -684,7 +849,39 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           nextCommitted.set(id, baseline!);
         } else changes.push({ delete: draftKey(id) });
       }
-    const ctx = context();
+    let ctx = frozen?.ctx ?? context();
+    const waiting = deferredContext;
+    if (waiting) {
+      // A scheduled snapshot can precede hello or a later Check again.
+      // Keep just the pending parts of this tab's saved view on disk.
+      const saved = parseContext(await writingPartition.get(waiting.source));
+      checkGeneration();
+      if (saved && waiting === deferredContext) {
+        const keep = (id: string) => waiting.keys.has(id) && !closed(id);
+        const selected =
+          saved.sessionId &&
+          keep(saved.sessionId) &&
+          saved.sessionId === waiting.selected &&
+          saved.draftId === waiting.draftId;
+        ctx = {
+          ...(selected ? saved : ctx),
+          uploading: [
+            ...(saved.uploading ?? []).filter((u) => u.sessionId && keep(u.sessionId)),
+            ...(ctx.uploading ?? []),
+          ],
+          photos: [
+            ...(saved.photos ?? []).filter((lost) => lost.sessionId && keep(lost.sessionId)),
+            ...(ctx.photos ?? []),
+          ],
+          stagedTracks: [
+            ...(ctx.stagedTracks ?? []),
+            ...(saved.stagedTracks ?? []).filter(
+              (v) => v.key.startsWith("session:") && keep(v.key.slice(8)),
+            ),
+          ],
+        };
+      }
+    }
     const text = JSON.stringify(ctx);
     // Draft mutations may need to retarget an otherwise unchanged context
     // inside this native transaction, before any later snapshot can run.
@@ -931,7 +1128,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       throw error;
     }
     checkGeneration();
+    // Retirement queues a purge under this same lock. Do not publish a
+    // branch or its retained original in the interval before that purge.
+    if (acceptance && retiredDraft(acceptance.draft))
+      throw new PartitionRefusedError(accountPartition(writingAccount));
     committedRevision = writingRevision;
+    // The branch is safe on the device, but the drafts in view are another
+    // login's now. The old baselines stay, so the next write finds it again.
+    if (forks.length && writingLogin !== logins) return;
     const previousCommitted = committed;
     const previousVersions = versions;
     written = next;
@@ -964,7 +1168,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     // Protect every pending source before applying any fork. Another fork's
     // notice must not restore over content that a later fork still needs.
-    for (const fork of forks)
+    for (const fork of forks) {
+      const source = drafts[fork.source];
+      if (closed(fork.sessionId) || (source && retiredDraft(source))) continue;
       stores.drafts
         .getState()
         .keepDeviceBranch(
@@ -974,10 +1180,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           fork.sessionId,
           protectedOwners.has(fork.other?.draftId ?? ""),
         );
+    }
     for (const [id, saved] of kept) {
       const d = parseDraft(saved);
       if (
         !d ||
+        retiredDraft(d) ||
         (!d.text && !d.attachments.length && !(d.host && !d.host.clean) && !d.deviceConflict)
       )
         continue;
@@ -1003,23 +1211,53 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   }
 
   /**
-   * Lost photos are named in the chat they were taken in. A new chat is known by its draft only: they
-   * go when that is sent or deleted, and with none stored the new chat on screen names them.
+   * What the page lost is named in the chat it was for. A new chat is known by its draft only: its
+   * notes go when that is sent or deleted, and with none stored the new chat on screen names them.
+   * One draft's notes are one note, so that dismissing it dismisses only what it named.
    */
-  function placeLostPhotos(before: Record<string, ComposerDraft>) {
-    const { photos } = restore.getState();
-    if (!photos?.length) return;
-    const { drafts, fresh, resolveId } = stores.drafts.getState();
-    const next = photos.flatMap((lost) => {
-      let draftId = resolveId(lost.draftId);
-      if (lost.sessionId === null && !drafts[draftId] && draftId !== fresh) {
-        if (before[draftId]) return [];
-        if (!drafts[fresh]) draftId = fresh;
+  function placeLost(before: Record<string, ComposerDraft>) {
+    const { photos, uploads } = restore.getState();
+    const { drafts, fresh, resolveId, unverified } = stores.drafts.getState();
+    // Whose new chat this is comes with the account.
+    if (unverified || !(photos?.length || uploads?.length)) return;
+    function place<T extends { draftId: string; sessionId: string | null }>(
+      lost: T[] | undefined,
+      join: (a: T, b: T) => T,
+    ): T[] | undefined {
+      const next = new Map<string, T>();
+      for (const note of lost ?? []) {
+        let draftId = resolveId(note.draftId);
+        // A draft that waits for the check of its chat is stored, though not shown.
+        if (
+          note.sessionId === null &&
+          !drafts[draftId] &&
+          draftId !== fresh &&
+          !deferredDrafts.has(draftId)
+        ) {
+          if (before[note.draftId] || before[draftId]) continue;
+          if (!drafts[fresh]) draftId = fresh;
+        }
+        const placed = draftId === note.draftId ? note : { ...note, draftId };
+        const key = note.sessionId === null ? `draft:${draftId}` : `session:${note.sessionId}`;
+        const other = next.get(key);
+        next.set(key, other ? join(other, placed) : placed);
       }
-      return draftId === lost.draftId ? [lost] : [{ ...lost, draftId }];
-    });
-    if (next.length !== photos.length || next.some((lost, i) => lost !== photos[i]))
-      restore.setState({ photos: next });
+      const all = [...next.values()];
+      return all.length === (lost?.length ?? 0) && all.every((note, i) => note === lost![i])
+        ? lost
+        : all;
+    }
+    const next = {
+      photos: place(photos, (a, b) => ({
+        ...a,
+        numbers: [...new Set([...a.numbers, ...b.numbers])].sort((x, y) => x - y),
+      })),
+      uploads: place(uploads, (a, b) => ({
+        ...a,
+        names: [...new Set([...a.names, ...b.names])],
+      })),
+    };
+    if (next.photos !== photos || next.uploads !== uploads) restore.setState(next);
   }
 
   let photosKnown = new Set<string>();
@@ -1036,6 +1274,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   function changed(atOnce = false) {
     if (disposed || locked || bound === null) return;
     revision++;
+    if (stores.drafts.getState().unverified) return;
     if (atOnce) {
       if (timer !== null) clearTimeout(timer);
       timer = null;
@@ -1059,6 +1298,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   async function bind(key: string, warm = false): Promise<boolean> {
     const binding = generation;
     const initialSession = stores.chat.getState().activeSessionId;
+    const login = stores.deletions.getState().loginEpoch;
+    const signIn = logins;
     await tabReady;
     if (disposed || held() !== key || binding !== generation) return false;
     const handle = partitions.open(accountPartition(key));
@@ -1075,23 +1316,65 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     const ownContext = ctx !== null;
     if (!ctx) ctx = parseContext(records.find((r) => r.key === sharedContextKey)?.value);
+    const sessions = ctx ? contextSessions(ctx) : [];
+    await stores.deletions.validate([...kept.flatMap(draftSessionIds), ...sessions], "restore");
+    if (disposed || held() !== key || binding !== generation) return false;
+    if (login !== stores.deletions.getState().loginEpoch || signIn !== logins) {
+      // The old read cannot publish, but the same account can still save new work.
+      if (!warm) {
+        partition = handle;
+        bound = key;
+        changed();
+      }
+      return false;
+    }
+    for (const d of kept) for (const id of draftSessionIds(d)) if (closed(id)) retire(id);
     const canRestoreView = warm || !Object.values(stores.drafts.getState().drafts).some(hasContent);
+    const keys = new Set(sessions.filter((id) => unavailable(id) && !closed(id)));
+    if (ctx && keys.size) {
+      const navigate =
+        warm || (ownContext && stores.chat.getState().activeSessionId === initialSession);
+      deferredContext = {
+        source: ownContext ? contextKey : sharedContextKey,
+        keys,
+        selected:
+          canRestoreView && (navigate || ctx.sessionId === stores.chat.getState().activeSessionId)
+            ? ctx.sessionId
+            : null,
+        draftId: ctx.draftId,
+        warm,
+        navigate,
+      };
+    }
+    if (ctx)
+      ctx = filterContext(
+        ctx,
+        unavailable,
+        new Set(kept.filter(retiredDraft).map((d) => d.draftId)),
+      );
     // Shared navigation is only a fallback. A cold tab resumes its own
     // committed view unless the reader already navigated or started typing.
     let restoredSession = false;
     if (
-      ctx &&
+      ctx?.draftId &&
       (warm ||
         (ownContext && stores.chat.getState().activeSessionId === initialSession && canRestoreView))
     ) {
       restoredSession = !warm && ctx.sessionId !== initialSession;
       stores.chat.getState().setActiveSession(ctx.sessionId);
     }
-    stores.drafts.getState().restoreLocal(kept);
-    if (warm && ctx?.stagedTracks) options.restoreAllTracks?.(ctx.stagedTracks);
-    // A new chat whose first photo was still on its way has no draft here. The host may have
-    // stored that photo since, so the new-chat view goes on under the same id.
-    const unsaved = ctx?.photos?.find((lost) => lost.sessionId === null);
+    for (const d of kept) {
+      const keys = draftSessionIds(d);
+      if (!retiredDraft(d) && keys.some(unavailable)) deferredDrafts.set(d.draftId, keys);
+    }
+    stores.drafts
+      .getState()
+      .restoreLocal(kept.filter((d) => !retiredDraft(d) && !deferredDrafts.has(d.draftId)));
+    // A new chat whose first photo or file was still on its way has no draft here. The host may
+    // have stored it since, so the new-chat view goes on under the same id. A warm page has its files.
+    const unsaved = [...(ctx?.photos ?? []), ...(warm ? [] : (ctx?.uploading ?? []))].find(
+      (lost) => lost.sessionId === null && !deferredDrafts.has(lost.draftId),
+    );
     if (unsaved) {
       const { drafts, fresh, openUnbound } = stores.drafts.getState();
       if (!drafts[unsaved.draftId] && !hasContent(drafts[fresh])) openUnbound(unsaved.draftId);
@@ -1102,6 +1385,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     for (const { key: k, value } of records)
       if (k.startsWith(`${scope}/draft/`)) {
         const id = k.slice(`${scope}/draft/`.length);
+        const heldDraft = parseDraft(value);
+        if (deferredDrafts.has(id) || (heldDraft && retiredDraft(heldDraft))) continue;
         written.set(id, null);
         committed.set(id, serializedDraft(value)!);
         versions.set(id, draftVersion(value));
@@ -1114,96 +1399,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         )
           retained.set(id, serializedDraft(value)!);
       }
-    if (ctx) {
-      const activeSession = stores.chat.getState().activeSessionId;
-      if (ctx.sessionId === activeSession && canRestoreView) {
-        // A new chat's own draft goes back into the new-chat view.
-        // Not over a new chat the reader has already started typing in.
-        if (
-          ctx.sessionId === null &&
-          (drafts.drafts[ctx.draftId] || (warm && ctx.tracks.length)) &&
-          !hasContent(drafts.drafts[drafts.fresh])
-        )
-          drafts.openUnbound(ctx.draftId);
-        if (
-          activeSession !== null &&
-          drafts.drafts[ctx.draftId]?.sessionId === null &&
-          drafts.drafts[ctx.draftId]?.deviceConflict
-        )
-          drafts.showDeviceBranch(activeSession, ctx.draftId);
-        const now = stores.drafts.getState();
-        const draftId = now.idFor(activeSession);
-        // The selection is the kept draft's: a draft this page holds instead keeps its own.
-        // A sign-out's reset gives the new-chat view a new id (#5412): an
-        // empty new-chat composer is still the one the reader left, so a warm
-        // resume gives it back its caret and focus under that id.
-        const same =
-          now.resolveId(ctx.draftId) === draftId ||
-          (warm &&
-            ctx.sessionId === null &&
-            activeSession === null &&
-            !now.drafts[now.resolveId(ctx.draftId)] &&
-            !hasContent(now.drafts[draftId]));
-        if (warm && !ctx.stagedTracks)
-          options.restoreTracks?.(ctx.sessionId, drafts.originOf(ctx.draftId), ctx.tracks);
-        const restoredFocusId =
-          (same || ctx.focusId !== "composer") && !isEphemeralFocusId(ctx.focusId)
-            ? ctx.focusId
-            : null;
-        restore.setState({
-          selection:
-            same && ctx.selectionStart !== null && ctx.selectionEnd !== null
-              ? { draftId, start: ctx.selectionStart, end: ctx.selectionEnd }
-              : null,
-          focusId: restoredFocusId,
-          scroll: ctx.scroll ? { sessionId: ctx.sessionId, ...ctx.scroll } : null,
-        });
-        // The composer refocuses its own field with the selection; anything
-        // else is focused once it has mounted, if it does within a moment.
-        if (
-          restoredFocusId &&
-          restoredFocusId !== "composer" &&
-          typeof requestAnimationFrame !== "undefined"
-        ) {
-          const id = restoredFocusId;
-          const until = Date.now() + 1_000;
-          const attempt = () => {
-            if (disposed || restore.getState().focusId !== id) return;
-            if (document.querySelector("dialog[open]")) {
-              restore.setState({ focusId: null });
-              return;
-            }
-            const el = findByFocusId(id);
-            if (el) {
-              el.focus({ preventScroll: true });
-              restore.setState({ focusId: null });
-              return;
-            }
-            if (Date.now() < until) requestAnimationFrame(attempt);
-            else restore.setState({ focusId: null });
-          };
-          requestAnimationFrame(attempt);
-        }
-      }
-      if (ctx.reviewText && !stores.voice.getState().reviewText)
-        stores.voice.getState().setReviewText(ctx.reviewText);
-      // A cold page has no queue: what was uploading is gone, and the
-      // composer names it (rev 5 §1). A warm restore keeps its queue.
-      if (!warm && ctx.uploading?.length) {
-        const ids = stores.drafts.getState();
-        restore.setState({
-          uploads: ctx.uploading.map((u) => ({
-            draftId: ids.resolveId(u.draftId),
-            sessionId: u.sessionId,
-            names: u.names,
-          })),
-        });
-      }
-      if (ctx.photos?.length) {
-        restore.setState({ photos: ctx.photos });
-        placeLostPhotos({});
-      }
-    }
+    if (ctx) applyContext(ctx, warm, canRestoreView);
     partition = handle;
     bound = key;
     if (restoredSession && ctx?.sessionId !== null && ctx?.sessionId !== undefined)
@@ -1213,10 +1409,106 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     return ctx !== null;
   }
 
+  function applyContext(ctx: WorkContext, warm: boolean, canRestoreView: boolean) {
+    const drafts = stores.drafts.getState();
+    if (warm && ctx.stagedTracks?.length) options.restoreAllTracks?.(ctx.stagedTracks);
+    const activeSession = stores.chat.getState().activeSessionId;
+    if (ctx.draftId && ctx.sessionId === activeSession && canRestoreView) {
+      // A new chat's own draft goes back into the new-chat view.
+      // Not over a new chat the reader has already started typing in.
+      if (
+        ctx.sessionId === null &&
+        (drafts.drafts[ctx.draftId] || (warm && ctx.tracks.length)) &&
+        !hasContent(drafts.drafts[drafts.fresh])
+      )
+        drafts.openUnbound(ctx.draftId);
+      if (
+        activeSession !== null &&
+        drafts.drafts[ctx.draftId]?.sessionId === null &&
+        drafts.drafts[ctx.draftId]?.deviceConflict
+      )
+        drafts.showDeviceBranch(activeSession, ctx.draftId);
+      const now = stores.drafts.getState();
+      const draftId = now.idFor(activeSession);
+      // The selection is the kept draft's: a draft this page holds instead keeps its own.
+      // A sign-out's reset gives the new-chat view a new id (#5412): an
+      // empty new-chat composer is still the one the reader left, so a warm
+      // resume gives it back its caret and focus under that id.
+      const same =
+        now.resolveId(ctx.draftId) === draftId ||
+        (warm &&
+          ctx.sessionId === null &&
+          activeSession === null &&
+          !now.drafts[now.resolveId(ctx.draftId)] &&
+          !hasContent(now.drafts[draftId]));
+      if (warm && !ctx.stagedTracks)
+        options.restoreTracks?.(ctx.sessionId, drafts.originOf(ctx.draftId), ctx.tracks);
+      const restoredFocusId =
+        (same || ctx.focusId !== "composer") && !isEphemeralFocusId(ctx.focusId)
+          ? ctx.focusId
+          : null;
+      restore.setState({
+        selection:
+          same && ctx.selectionStart !== null && ctx.selectionEnd !== null
+            ? { draftId, start: ctx.selectionStart, end: ctx.selectionEnd }
+            : null,
+        focusId: restoredFocusId,
+        scroll: ctx.scroll ? { sessionId: ctx.sessionId, ...ctx.scroll } : null,
+      });
+      // The composer refocuses its own field with the selection; anything
+      // else is focused once it has mounted, if it does within a moment.
+      if (
+        restoredFocusId &&
+        restoredFocusId !== "composer" &&
+        typeof requestAnimationFrame !== "undefined"
+      ) {
+        const id = restoredFocusId;
+        const until = Date.now() + 1_000;
+        const attempt = () => {
+          if (disposed || restore.getState().focusId !== id) return;
+          if (document.querySelector("dialog[open]")) {
+            restore.setState({ focusId: null });
+            return;
+          }
+          const el = findByFocusId(id);
+          if (el) {
+            el.focus({ preventScroll: true });
+            restore.setState({ focusId: null });
+            return;
+          }
+          if (Date.now() < until) requestAnimationFrame(attempt);
+          else restore.setState({ focusId: null });
+        };
+        requestAnimationFrame(attempt);
+      }
+    }
+    if (ctx.sessionId === activeSession && ctx.reviewText && !stores.voice.getState().reviewText)
+      stores.voice.getState().setReviewText(ctx.reviewText);
+    // A cold page has no queue: what was uploading is gone, and the
+    // composer names it (rev 5 §1). A warm restore keeps its queue.
+    if (!warm && ctx.uploading?.length) {
+      const ids = stores.drafts.getState();
+      restore.setState({
+        uploads: [
+          ...(restore.getState().uploads ?? []),
+          ...ctx.uploading.map((u) => ({
+            draftId: ids.resolveId(u.draftId),
+            sessionId: u.sessionId,
+            names: u.names,
+          })),
+        ],
+      });
+    }
+    const { photos } = ctx;
+    if (photos?.length) restore.setState((s) => ({ photos: [...(s.photos ?? []), ...photos] }));
+    placeLost({});
+  }
+
   function onAccount() {
     const key = held();
     // The first account this page holds is the one it restores for; it never rebinds to another.
     if (locked || key === null || bound !== null || disposed) return;
+    if (stores.drafts.getState().unverified) return;
     restoreDone = bind(key)
       .then(() => {})
       .catch(() => {
@@ -1228,7 +1520,129 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       });
   }
 
+  function restoreDeferred() {
+    const handle = partition;
+    const binding = generation;
+    if (!handle || locked || disposed || held() !== bound) return;
+    const before = chain;
+    for (const [id, keys] of deferredDrafts) {
+      if (keys.some(closed)) {
+        deferredDrafts.delete(id);
+        continue;
+      }
+      if (keys.some(unavailable)) continue;
+      chain = chain
+        .then(async () => {
+          if (deferredDrafts.get(id) !== keys || disposed || binding !== generation) return;
+          const raw = await handle.get(draftKey(id));
+          if (
+            disposed ||
+            binding !== generation ||
+            held() !== bound ||
+            deferredDrafts.get(id) !== keys
+          )
+            return;
+          const d = parseDraft(raw);
+          const currentKeys = d ? draftSessionIds(d) : [];
+          if (
+            !d ||
+            d.draftId !== id ||
+            retiredDraft(d) ||
+            currentKeys.length !== keys.length ||
+            currentKeys.some((key, index) => keys[index] !== key)
+          ) {
+            deferredDrafts.delete(id);
+            // Deleted or sent in another tab meanwhile, or its chat was deleted.
+            if (!d || retiredDraft(d)) forgetLost((note) => note.draftId === id);
+            return;
+          }
+          if (keys.some(unavailable)) return;
+          deferredDrafts.delete(id);
+          // restoreLocal also preserves a different draft edited in this
+          // session while the read was outstanding.
+          if (stores.drafts.getState().drafts[id]) return;
+          stores.drafts.getState().restoreLocal([d]);
+          if (!stores.drafts.getState().drafts[id]) return;
+          written.set(id, null);
+          committed.set(id, serializedDraft(raw)!);
+          versions.set(id, draftVersion(raw));
+        })
+        .catch(() => {
+          if (!disposed && binding === generation) status.setState({ failed: true });
+        });
+    }
+    // A positive check starts another device restore. An older host copy
+    // must meet the recovered draft, just as on the initial bind.
+    if (chain !== before) restoreDone = chain;
+    const waiting = deferredContext;
+    if (!waiting) return;
+    const ready = [...waiting.keys].filter((id) => !unavailable(id));
+    if (!ready.length) return;
+    // Run after the saved drafts: the caret belongs to the restored draft,
+    // never to an unrelated edit made while validation was outstanding.
+    chain = chain
+      .then(async () => {
+        const saved = parseContext(await handle.get(waiting.source));
+        if (disposed || binding !== generation || held() !== bound || waiting !== deferredContext)
+          return;
+        const live = new Set(ready.filter((id) => waiting.keys.has(id) && !unavailable(id)));
+        for (const id of live) waiting.keys.delete(id);
+        if (!waiting.keys.size) deferredContext = null;
+        if (!saved || !live.size) return;
+        const ctx = filterContext(saved, (id) => !live.has(id));
+        const drafts = stores.drafts.getState();
+        const active = stores.chat.getState().activeSessionId;
+        const id = drafts.idFor(ctx.sessionId);
+        const same = id === drafts.resolveId(ctx.draftId);
+        // This tab's own version of a draft another tab changed. The chat's
+        // draft beside it came from the device just now, not from the reader.
+        const branch =
+          !!drafts.drafts[ctx.draftId]?.deviceConflict &&
+          drafts.drafts[ctx.draftId]?.sessionId === null &&
+          written.get(id) === null &&
+          drafts.drafts[id]?.edit === 1;
+        const selected =
+          ctx.sessionId !== null &&
+          ctx.sessionId === waiting.selected &&
+          ctx.draftId === waiting.draftId &&
+          (same || branch || !hasContent(drafts.drafts[id])) &&
+          (active === ctx.sessionId || !hasContent(drafts.drafts[drafts.idFor(active)]));
+        if (
+          selected &&
+          waiting.navigate &&
+          stores.chat.getState().activeSessionId !== ctx.sessionId
+        ) {
+          stores.chat.getState().setActiveSession(ctx.sessionId);
+          if (!waiting.warm && ctx.sessionId) options.onSessionRestore?.(ctx.sessionId);
+        }
+        applyContext(
+          {
+            ...ctx,
+            reviewText: selected ? ctx.reviewText : "",
+            uploading: ctx.uploading?.filter((u) => u.sessionId && live.has(u.sessionId)),
+            photos: ctx.photos?.filter((lost) => lost.sessionId && live.has(lost.sessionId)),
+            stagedTracks: ctx.stagedTracks?.filter(
+              (v) => v.key.startsWith("session:") && live.has(v.key.slice(8)),
+            ),
+          },
+          waiting.warm,
+          selected && (same || branch),
+        );
+      })
+      .catch(() => {
+        if (!disposed && binding === generation) status.setState({ failed: true });
+      });
+  }
+
   const unsubscribers = [
+    stores.deletions.subscribe((next, previous) => {
+      if (next.loginEpoch !== previous.loginEpoch) {
+        deferredDrafts.clear();
+        deferredContext = null;
+      }
+      if ((deferredDrafts.size || deferredContext) && next.validating !== previous.validating)
+        restoreDeferred();
+    }),
     stores.connection.subscribe((s, prev) => {
       // Another account while this page holds the first one's work: the page
       // starts again, as a sign-in as another account does (#578 §1).
@@ -1241,15 +1655,22 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (s.accountKey !== null && s.accountKey === bound && prev.accountKey !== bound) changed();
     }),
     stores.drafts.subscribe((s, prev) => {
-      if (s.drafts === prev.drafts && s.fresh === prev.fresh) return;
-      placeLostPhotos(prev.drafts);
+      if (prev.unverified && !s.unverified) onAccount();
+      const known = prev.unverified && !s.unverified;
+      if (s.drafts === prev.drafts && s.fresh === prev.fresh && !known) return;
+      // Another login's drafts are out of view, not gone.
+      placeLost(s.parked === prev.parked ? prev.drafts : {});
       changed();
     }),
     restore.subscribe((s, prev) => {
-      if (s.photos !== prev.photos) changed();
+      // A note that was read or dismissed must not come back with the next page.
+      if (s.photos !== prev.photos || s.uploads !== prev.uploads) changed();
     }),
     stores.voice.subscribe((s, prev) => {
-      if (s.reviewText !== prev.reviewText) changed();
+      if (s.reviewText !== prev.reviewText) {
+        if (deferredContext) deferredContext.selected = null;
+        changed();
+      }
     }),
     stores.chat.subscribe((s, prev) => {
       if (s.activeSessionId === prev.activeSessionId) return;
@@ -1257,6 +1678,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       // one-shot restore, even if the reader switches straight back.
       if (restore.getState().scroll?.sessionId === prev.activeSessionId)
         restore.setState({ scroll: null });
+      if (deferredContext) deferredContext.selected = null;
       changed();
     }),
     options.watchTracks(changed),
@@ -1273,6 +1695,20 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   return {
     status,
     restore,
+    retire,
+    loginChanged() {
+      logins++;
+      if (disposed || locked || bound === null) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (committedRevision === revision || stores.drafts.getState().unverified) return;
+      const frozen = {
+        drafts: { ...stores.drafts.getState().drafts },
+        ctx: context(),
+        revision,
+      };
+      chain = chain.then(() => flush(undefined, frozen)).catch(() => {});
+    },
     async snapshotNow() {
       if (bound === null) throw new PartitionRefusedError("account:");
       // Changes made while a transaction commits belong to this snapshot too.
@@ -1305,6 +1741,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         if (signal?.aborted) return;
         const unchanged = sameEditableSnapshot(stores.drafts.getState().drafts[draftId], before);
         const saved = unchanged ? parseDraft(raw) : null;
+        if (saved && draftSessionIds(saved).some(unavailable)) return;
         if (saved) {
           written.set(draftId, null);
           committed.set(draftId, serializedDraft(raw)!);
@@ -1393,7 +1830,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             deviceOnly: true,
           };
           await flush({ id, draft, textHash });
-          if (locked || acceptanceGeneration !== generation)
+          if (
+            locked ||
+            acceptanceGeneration !== generation ||
+            retiredDraft(draft) ||
+            closed(target.current().sessionId)
+          )
             throw new PartitionRefusedError(accountPartition(account));
           activation = { ...target.current() };
           pendingAcceptances.set(id, activation);
@@ -1470,6 +1912,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     },
     changed,
     restoring: () => restoreDone,
+    deferred: (draftId) => deferredDrafts.get(draftId) ?? [],
     lock() {
       generation++;
       for (const controller of finalizing) controller.abort();
@@ -1485,6 +1928,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       committed.clear();
       versions.clear();
       retained.clear();
+      deferredDrafts.clear();
+      deferredContext = null;
       writtenContext = "";
       restore.setState({ selection: null, focusId: null, scroll: null, uploads: [], photos: [] });
       status.setState({ pending: false });

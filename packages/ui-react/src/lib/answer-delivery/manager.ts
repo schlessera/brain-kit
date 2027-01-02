@@ -89,6 +89,7 @@ function frozenPayload(payload: AnswerPayload): AnswerPayload | undefined {
 }
 
 interface AnswerDeliveryOptions {
+  deletions?: import("../../root.js").BrainUiServices["stores"]["deletions"];
   chat: StoreApi<ChatState>;
   /** null: this page cannot store answers, so it cannot queue them either. */
   storage: AnswerStorage | null;
@@ -137,15 +138,30 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     const key = options.activePrincipal?.();
     return key === undefined ? principal : key;
   };
+  /** The login a new answer belongs to. */
+  const submitter = () =>
+    options.activePrincipal ? login() : (transport.principalKey() ?? principal);
   const admitted = (key: string) => !options.activePrincipal || login() === key;
 
+  const blocked = (id: string | null) =>
+    !!id && (options.deletions?.hidden(id) || options.deletions?.getState().validating.has(id));
+  // An inconclusive read retains only identities. Never replay a payload
+  // from a snapshot taken before another tab could settle or cancel it.
+  const deferred = new Map<string, { sessionId: string; principalKey: string }>();
+  function defer(item: QueuedAnswer) {
+    if (item.sessionId && !entries.has(item.submissionId))
+      deferred.set(item.submissionId, {
+        sessionId: item.sessionId,
+        principalKey: item.principalKey,
+      });
+  }
   const entries = new Map<string, Entry>();
   // The Web Lock may be granted before the owner's final broadcast. Keep
   // authority only for the exact mirror still on screen, never a new answer.
   const awaitingRemoval = new WeakMap<AnswerDelivery, { principalKey: string; epoch: number }>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
   const cancelled = new Map<string, QueuedAnswer>();
-  /** Answers refused admission, kept so `Try again` can resubmit them. */
+  /** Answers refused admission, by request: `Try again` resubmits them, and a login change ends them. */
   const refused = new Map<string, SubmitAnswer>();
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
   const saving = new Set<SubmitAnswer>();
@@ -155,6 +171,20 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     turnId,
   }: Pick<BoundDelivery, "requestId" | "sessionId" | "turnId">) =>
     JSON.stringify([sessionId, turnId, requestId]);
+  // A failed admission has no queue row to recover. Keep its existing
+  // saving card until a positive check can return the refusal to the
+  // original caller, or retirement or a login change ends the attempt.
+  const waiting = new Map<SubmitAnswer, () => void>();
+  function releaseAdmissions(sessionId?: string) {
+    for (const [input, resume] of waiting)
+      if (!sessionId || input.sessionId === sessionId) {
+        waiting.delete(input);
+        resume();
+      }
+  }
+  // An admission can span a principal change and even a return to the
+  // original login. Storage restoration has a separate logout boundary.
+  let admissionLogin = 0;
   let principal: string | null = null;
   /**
    * The login the latest hello proved, once this tab has recorded it as the
@@ -182,15 +212,33 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
   let loaded = false;
-  /** Bumped by logout; an admission or restore that started before it is void. */
+  /** A logout invalidates outstanding storage and replay work. */
   let epoch = 0;
   /** The last restore could not read storage; try again on reconnect. */
   let restoreFailed = false;
 
   // ---------------------------------------------------------------- views
 
-  function show(delivery: AnswerDelivery, broadcast: boolean): void {
+  /**
+   * A chat that is being checked is masked and is given no answer. A card it
+   * already holds still learns how its own submission stands, because nothing
+   * repeats an outcome later. That card keeps its own payload.
+   */
+  function update(delivery: BoundDelivery): void {
+    const card = Object.values(chat.getState().deliveries).find(
+      (d) => d.submissionId === delivery.submissionId && sameRequest(d, delivery),
+    );
+    if (card)
+      chat.getState().setDelivery(delivery.requestId, {
+        ...delivery,
+        turnId: delivery.turnId ?? card.turnId,
+        payload: card.payload,
+      });
+  }
+
+  function show(delivery: BoundDelivery, broadcast: boolean): void {
     if (disposed) return;
+    if (blocked(delivery.sessionId)) return update(delivery);
     chat.getState().setDelivery(delivery.requestId, delivery);
     if (broadcast)
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
@@ -362,7 +410,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   function askStatus(entry: Entry): void {
-    if (entry.cancelling || overdue(entry)) return;
+    if (entry.cancelling || blocked(entry.item.sessionId) || overdue(entry)) return;
     const { item } = entry;
     entry.checking = true;
     const sent = transport.send({
@@ -387,6 +435,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** Can this tab talk to the host about receipts at all? Shows why not. */
   function usable(entry: Entry): boolean {
+    if (blocked(entry.item.sessionId)) return false;
     if (disposed || entry.cancelling) return false;
     if (overdue(entry)) return false;
     if (!transport.ready()) {
@@ -427,7 +476,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   async function send(entry: Entry, learnedTurnId?: string): Promise<void> {
-    if (entry.cancelling || overdue(entry)) return;
+    if (entry.cancelling || blocked(entry.item.sessionId) || overdue(entry)) return;
     if (entry.sending) {
       entry.pendingSend = { learnedTurnId: learnedTurnId ?? entry.pendingSend?.learnedTurnId };
       return;
@@ -475,6 +524,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             const live = () =>
               !disposed &&
               epoch === sentIn &&
+              !blocked(item.sessionId) &&
               entries.get(submissionId) === entry &&
               entry.owned &&
               !entry.cancelling &&
@@ -596,21 +646,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // claiming, displaying or broadcasting them (#910: a login change clears the
   // old queue). Only the newest login may drop unexpired ones, so a tab still
   // on an older login cannot delete what the new one saved. Expired records can
-  // never be sent, and any login may drop those.
-  async function loadHeld(store: AnswerStorage): Promise<unknown[]> {
+  // never be sent, and any login may drop those. `admitting` is the login a new
+  // answer is for, whose own expired records make room for it.
+  async function loadHeld(store: AnswerStorage, admitting?: string): Promise<unknown[]> {
     const held: unknown[] = [];
     const newest = await newestLogin(store);
     for (const raw of await store.load()) {
       const item = parseQueuedAnswer(raw);
+      const expired = !!item && now() - item.submittedAt >= MAX_REPLAY_AGE_MS;
       if (
         item &&
         !disposed &&
-        login() &&
-        !admitted(item.principalKey) &&
-        ((newest && login() === claimed) || now() - item.submittedAt >= MAX_REPLAY_AGE_MS)
+        (admitting === item.principalKey
+          ? expired
+          : login() && !admitted(item.principalKey) && ((newest && login() === claimed) || expired))
       ) {
         try {
           await store.remove(item.submissionId);
+          deferred.delete(item.submissionId);
           continue;
         } catch {
           // A failed deletion still consumes space. Retry on the next load.
@@ -646,6 +699,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
+    const admittedIn = admissionLogin;
     const copied = frozenPayload(input.payload);
     const copyable = !input.payload || !!copied;
     input = { ...input, payload: copied ?? input.payload };
@@ -653,8 +707,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // answer goes on to be refused in view, and is never stored or sent.
     const unknown = options.activePrincipal?.() === null && !transport.ready();
     if (!loaded && !unknown) await start();
-    if (disposed) return "ignored";
+    if (disposed || admittedIn !== admissionLogin) return "ignored";
     const { requestId } = input;
+    if (blocked(input.sessionId)) return "ignored";
     if ([...saving].some((candidate) => sameRequest(candidate, input))) return "ignored";
     const existing = deliveryFor(chat.getState().deliveries, input);
     // One submission per request while one may still arrive. A refused
@@ -668,15 +723,15 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       return "ignored";
     if ([...entries.values()].some((entry) => sameRequest(entry.item, input))) return "ignored";
     refused.delete(refusalKey(input));
-    // Logout during admission voids it: no principal may find this answer.
-    const admittedIn = epoch;
     const focus = input.focus !== false;
     const view = (
       state: "full" | "notSaved" | "update" | "invalid" | "tooLong",
       details: Pick<AnswerDelivery, "full" | "answerLength"> = {},
     ) => {
-      if (disposed || epoch !== admittedIn) return "refused" as const;
-      if (state === "full" || state === "notSaved") refused.set(refusalKey(input), input);
+      if (blocked(input.sessionId)) return "ignored" as const;
+      if (disposed || admissionLogin !== admittedIn) return "refused" as const;
+      // Each of them, so that a login change can end its card.
+      refused.set(refusalKey(input), input);
       chat.getState().setDelivery(requestId, {
         requestId,
         submissionId: "",
@@ -709,7 +764,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (length > MAX_ANSWER_CHARS) return view("tooLong", { answerLength: length });
     }
     if (!valid) return view("invalid");
-    const key = options.activePrincipal ? login() : (transport.principalKey() ?? principal);
+    const key = submitter();
     // A host known not to do receipts cannot take this answer now. Kept on
     // the device it survives `Reload app` (and replays, status first, once
     // the host is updated); with nowhere to keep it, say Update needed
@@ -719,6 +774,13 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (!storage || !key) return view("notSaved");
     const store = storage;
 
+    const current = () => {
+      if (disposed || admissionLogin !== admittedIn) return false;
+      const now = submitter();
+      // While the page is being locked no login is active, yet the answer is
+      // still the one that was submitted, and is saved like the rest of the work.
+      return now === key || (now === null && !!options.activePrincipal);
+    };
     saving.add(input);
     chat.getState().setDelivery(requestId, {
       requestId,
@@ -740,10 +802,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       let held: unknown[];
       try {
         if (!transport.ready() && !(await mayWait(store, key))) return "notSaved" as const;
-        held = await loadHeld(store);
+        held = await loadHeld(store, key);
       } catch {
         return "notSaved" as const;
       }
+      if (!current()) return "changed" as const;
       if (held.length >= MAX_QUEUED_ANSWERS) return "count" as const;
       item = {
         v: 1,
@@ -760,32 +823,51 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (used + queuedBytes(item) > MAX_QUEUED_BYTES) return "bytes" as const;
       try {
         await store.put(item);
+        // A hello can queue a restore behind this write. Roll back under
+        // the same lock before even a returning login can read the row.
+        if (!current()) {
+          await store.remove(item.submissionId);
+          return "changed" as const;
+        }
       } catch {
         return "notSaved" as const;
       }
       return "saved" as const;
       // A lock that fails, say: whatever it was came before the write.
     }).catch(() => "notSaved" as const);
+    if (outcome !== "saved" && outcome !== "changed") {
+      const session = input.sessionId;
+      while (current() && session && blocked(session) && !options.deletions?.known(session))
+        await new Promise<void>((resume) => waiting.set(input, resume));
+    }
     saving.delete(input);
+    if (outcome === "changed" || !current()) {
+      if (outcome === "saved")
+        await exclusive(() => store.remove(item!.submissionId)).catch(() => {});
+      return "refused";
+    }
+    if (outcome !== "saved") {
+      const card = deliveryFor(chat.getState().deliveries, input);
+      if (card?.state !== "saving" || card.payload !== input.payload) return "ignored";
+    }
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", { full: outcome });
     const saved = item!;
-    if (disposed || epoch !== admittedIn) {
-      // Signed out (or torn down) while this was being written: take it back.
+    if (saved.sessionId && options.deletions?.known(saved.sessionId)) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
-      if (!disposed && epoch !== admittedIn) {
-        chat.getState().setDelivery(requestId, {
-          requestId,
-          submissionId: saved.submissionId,
-          sessionId: saved.sessionId,
-          turnId: saved.turnId,
-          state: "signedOut",
-          payload: saved.payload,
-          submittedAt: saved.submittedAt,
-          settledAt: now(),
-        });
+      return "ignored";
+    }
+    // A check began while this was stored. The card still showing this Submit
+    // takes its submission now: until the check passes nothing is sent, yet a
+    // login change, an expiry or another tab can still end it. A chat that
+    // shows something else keeps it, and gets this answer after the check.
+    const checked = blocked(saved.sessionId);
+    if (checked) {
+      const card = deliveryFor(chat.getState().deliveries, input);
+      if (card?.submissionId !== "" || card.payload !== input.payload) {
+        defer(saved);
+        return "admitted";
       }
-      return "refused";
     }
     chat.getState().setDelivery(requestId, {
       requestId,
@@ -808,7 +890,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // for its own submission and the lock is granted to it at once.
     entry.letGo = tabs.claim(saved.submissionId, () => {
       entry.owned = true;
-      void deliver(entry);
+      // Held back by a check, it asks where it stands before it goes out, also
+      // when the lock arrives only after that check has passed.
+      if (checked) replay(entry);
+      else void deliver(entry);
     });
     tabs.post({ type: "item", item: saved });
     return "admitted";
@@ -938,15 +1023,35 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** `Try again` after Full or Not saved. */
   async function retry(requestId: string): Promise<void> {
     const current = displayed(requestId);
-    if (!current) return;
+    // Only these two take the same answer again. The others need an edit or an update first.
+    if (!current || (current.state !== "full" && current.state !== "notSaved")) return;
     const input = refused.get(refusalKey(current));
-    if (!input) return;
+    if (!input || blocked(input.sessionId) || current.payload !== input.payload) return;
     chat.getState().setDelivery(deliveryKey(chat.getState().deliveries, current), null);
     await submit(input);
   }
 
   function signOut(entry: Entry): void {
     settle(entry, { state: "signedOut" });
+  }
+
+  /** In-flight and refused submissions have no queue entry yet. End only
+   * their own visible cards and remove the old login's permission to retry. */
+  function endAdmissions() {
+    admissionLogin++;
+    releaseAdmissions();
+    const pending = [...saving, ...refused.values()];
+    saving.clear();
+    refused.clear();
+    for (const input of pending) {
+      const card = deliveryFor(chat.getState().deliveries, input);
+      if (card?.submissionId === "" && card.payload === input.payload)
+        chat.getState().setDelivery(input.requestId, {
+          ...card,
+          state: "signedOut",
+          settledAt: now(),
+        });
+    }
   }
 
   /**
@@ -958,13 +1063,15 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   async function logout(device: boolean = true, login?: string): Promise<void> {
     ended = true;
     epoch++;
+    endAdmissions();
+    deferred.clear();
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
     principal = claimed = null;
     if (device) tabs?.post({ type: "cleared" });
     try {
       // Under the admission lock: a Submit already writing either finishes
-      // first and is cleared here, or sees the new epoch and takes it back.
+      // first and is cleared here, or sees the new login and takes it back.
       const store = storage;
       if (store)
         await exclusive(async () => {
@@ -990,17 +1097,18 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** The connection is up and its hello known: revalidate, then replay. */
   function connected(): void {
     if (disposed) return;
-    if (restoreFailed && loaded) {
-      restoreFailed = false;
-      started = null;
-      loaded = false;
-      // A successful restore replays what it finds, as at startup.
-      void start();
-    }
+    let revalidate = false;
     const key = transport.principalKey();
     if (key) {
       for (const entry of [...entries.values()]) {
         if (entry.item.principalKey !== key) signOut(entry);
+      }
+      if (principal !== key) {
+        // The offline pass may have skipped this login's rows, even if it
+        // is still awaiting a different login's lifecycle check.
+        revalidate = !!options.deletions && (loaded || principal !== null);
+        if (principal) endAdmissions();
+        for (const [id, item] of deferred) if (item.principalKey !== key) deferred.delete(id);
       }
       principal = proved = key;
       ended = false;
@@ -1008,6 +1116,13 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // between, and the cookie of the newest hello decides.
       if (storage) void claimDevice(storage, key);
     }
+    if (restoreFailed && loaded) {
+      restoreFailed = false;
+      started = null;
+      loaded = false;
+      // A successful restore replays what it finds, as at startup.
+      void start();
+    } else if (revalidate) void restore();
     for (const entry of entries.values()) replay(entry);
     // A cancel made offline still owes the user an honest Edit: ask now.
     if (!transport.supportsReceipts()) return;
@@ -1029,11 +1144,22 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   function onTabMessage(message: TabMessage): void {
     if (disposed || (options.activePrincipal && !login())) return;
+    if (message.type === "removed") deferred.delete(message.submissionId);
+    // Before a hello, or during its chat's check, another tab may only update
+    // a card this one already holds.
+    const mirror = (delivery: BoundDelivery) => {
+      const card = { ...delivery, mirror: true, focus: false };
+      if (delivery.sessionId && (options.deletions?.awaitingHello() || blocked(delivery.sessionId)))
+        update(card);
+      else chat.getState().setDelivery(delivery.requestId, card);
+    };
     switch (message.type) {
       case "item": {
-        const known = entries.get(message.item.submissionId);
         const item = parseQueuedAnswer(message.item);
-        if (!item || !admitted(item.principalKey)) return;
+        if (!item || !admitted(item.principalKey) || (principal && item.principalKey !== principal))
+          return;
+        if (item.sessionId && options.deletions?.known(item.sessionId)) return;
+        const known = entries.get(item.submissionId);
         if (known) {
           if (
             !known.owned &&
@@ -1041,6 +1167,15 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             known.item.principalKey === item.principalKey
           )
             known.item = item;
+          return;
+        }
+        if (item.sessionId && options.deletions?.awaitingHello()) {
+          defer(item);
+          void options.deletions.validate([item.sessionId], "restore");
+          return;
+        }
+        if (blocked(item.sessionId)) {
+          defer(item);
           return;
         }
         const entry = track(item, false);
@@ -1055,14 +1190,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (
           entry?.owned ||
           (entry && !sameRequest(entry.item, message.delivery)) ||
-          (options.activePrincipal && (!entry || !admitted(entry.item.principalKey)))
+          ((options.activePrincipal || options.deletions) &&
+            (!entry || !admitted(entry.item.principalKey)))
         )
           return;
-        chat.getState().setDelivery(message.delivery.requestId, {
-          ...message.delivery,
-          mirror: true,
-          focus: false,
-        });
+        mirror(message.delivery);
         return;
       }
       case "removed": {
@@ -1090,15 +1222,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
           entry.removed = true;
           forget(entry);
         }
-        if (message.delivery && current?.mirror && current.submissionId === message.submissionId) {
-          chat
-            .getState()
-            .setDelivery(message.requestId, { ...message.delivery, mirror: true, focus: false });
-        }
+        if (message.delivery && current?.mirror && current.submissionId === message.submissionId)
+          mirror(message.delivery);
         return;
       }
       case "cleared": {
         epoch++;
+        endAdmissions();
+        deferred.clear();
         for (const entry of [...entries.values()]) {
           if (entry.owned) signOut(entry);
           else {
@@ -1132,11 +1263,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // A logout (here or in another tab) while this reads makes the snapshot
     // stale: what it holds was just cleared, and must not come back.
     const readIn = epoch;
+    const login = admissionLogin;
+    const stale = () =>
+      disposed || epoch !== readIn || (!!options.deletions && login !== admissionLogin);
     let raws: unknown[];
     try {
       if (principal === null) {
         const storedPrincipal = await store.getPrincipalKey();
-        if (disposed || epoch !== readIn) return;
+        if (stale()) return;
         // A hello may have established a newer principal while storage was
         // reading. Recheck after the await; its older snapshot cannot replace
         // that principal, including with an empty first-visit value.
@@ -1147,11 +1281,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // Unreadable for now. Nothing is restored, a Submit still tries the
       // store itself (and says Not saved if it fails), and the next
       // connection tries restoring again.
-      restoreFailed = true;
+      if (!stale()) restoreFailed = true;
       return;
     }
+    if (stale()) return;
     restoreFailed = false;
-    if (epoch !== readIn) return;
+    const keys = new Set<string>();
     for (const raw of raws) {
       if (disposed) return;
       const item = parseQueuedAnswer(raw);
@@ -1161,21 +1296,72 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (typeof id === "string") void storage.remove(id).catch(() => {});
         continue;
       }
-      if (!admitted(item.principalKey) || entries.has(item.submissionId)) continue;
-      const entry = track(item, false);
-      if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
-        entry.owned = true;
-        settle(entry, { state: "expired" });
+      if (
+        !admitted(item.principalKey) ||
+        (options.deletions && item.principalKey !== principal) ||
+        entries.has(item.submissionId)
+      )
         continue;
-      }
-      applyToExchange(item);
-      show(viewOf(entry), false);
-      if (!tabs) {
-        entry.owned = true;
-        if (transport.ready()) replay(entry);
-        continue;
-      }
-      claim(entry);
+      if (options.deletions && item.sessionId) {
+        if (options.deletions.known(item.sessionId)) {
+          void store.remove(item.submissionId).catch(() => {});
+          continue;
+        }
+        defer(item);
+        keys.add(item.sessionId);
+      } else adopt(item);
+    }
+    if (!keys.size || !options.deletions) return;
+    await options.deletions.validate(keys, "restore");
+    if (stale()) return;
+    // A legacy host may already be known when storage finishes loading.
+    for (const key of keys) if (!blocked(key)) await resumeDeferred(key);
+  }
+
+  function adopt(item: QueuedAnswer) {
+    if (entries.has(item.submissionId)) return;
+    const entry = track(item, false);
+    if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
+      entry.owned = true;
+      settle(entry, { state: "expired" });
+      return;
+    }
+    applyToExchange(item);
+    show(viewOf(entry), false);
+    if (!tabs) {
+      entry.owned = true;
+      if (transport.ready()) replay(entry);
+      return;
+    }
+    claim(entry);
+  }
+
+  async function resumeDeferred(key: string) {
+    const store = storage;
+    const pending = [...deferred].filter(([, item]) => item.sessionId === key);
+    if (!store || !pending.length) return;
+    const readIn = epoch;
+    try {
+      await exclusive(async () => {
+        const rows = (await store.load()).map(parseQueuedAnswer);
+        if (disposed || epoch !== readIn || blocked(key)) return;
+        const login = options.deletions?.getState().principal ?? principal;
+        for (const [id, expected] of pending) {
+          if (deferred.get(id) !== expected) continue;
+          deferred.delete(id);
+          const item = rows.find((row) => row?.submissionId === id);
+          if (
+            item &&
+            item.sessionId === key &&
+            item.principalKey === expected.principalKey &&
+            item.principalKey === login &&
+            item.principalKey === principal
+          )
+            adopt(item);
+        }
+      });
+    } catch {
+      restoreFailed = true;
     }
   }
 
@@ -1190,11 +1376,36 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     logout,
     connected,
     disconnected,
+    validated(key: string) {
+      releaseAdmissions(key);
+      void resumeDeferred(key);
+      // Offline, this only redraws the card. replay() sends nothing then.
+      for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
+    },
+    /** @internal Drop only answers and cancellations bound to this chat. */
+    retire(sessionId: string) {
+      releaseAdmissions(sessionId);
+      for (const [id, item] of deferred)
+        if (item.sessionId === sessionId) {
+          deferred.delete(id);
+          if (item.principalKey === principal) void storage?.remove(id).catch(() => {});
+        }
+      for (const entry of entries.values())
+        if (entry.item.sessionId === sessionId) {
+          entry.removed = true;
+          forget(entry);
+          void storage?.remove(entry.item.submissionId).catch(() => {});
+        }
+      for (const [id, item] of refused) if (item.sessionId === sessionId) refused.delete(id);
+      for (const [id, item] of cancelled) if (item.sessionId === sessionId) cancelled.delete(id);
+    },
     /** Submissions held on this device, for tests and measurement. */
     held: () => [...entries.values()].map((e) => ({ ...e.item, owned: e.owned })),
     dispose() {
       disposed = true;
+      releaseAdmissions();
       epoch++;
+      deferred.clear();
       saving.clear();
       principal = null;
       unsubscribe?.();

@@ -120,7 +120,12 @@ export function createSessionReadiness(
     sessions = new Map();
   }
 
-  function note(msg: ServerMessage): void {
+  /**
+   * What a frame says by its place among all the host sent. A chat that is
+   * checked for deletion (#3231) has its frames applied later, or never, while
+   * other chats' frames and a request for its whole history go on.
+   */
+  function arrive(msg: ServerMessage): void {
     const { sessionId, requestId, turnId } = msg as {
       sessionId?: string;
       requestId?: string;
@@ -130,21 +135,38 @@ export function createSessionReadiness(
       if (msg.type === "status") greeted = true;
       return;
     }
+    if (msg.type !== "session_info" || msg.isNew || requestId) return;
+    const replays = of(sessionId);
+    if (turnId) {
+      // Later ones announce a turn of their own, and no history follows them.
+      if (!greeted) replays.snapshot = true;
+      greeted = true;
+    } else {
+      const asked = replays.asked.find((one) => !one.announced);
+      if (asked) asked.announced = true;
+    }
+  }
+
+  /** `discarded`: the frame was never applied, so a history in it is not drawn. */
+  function note(msg: ServerMessage, discarded = false): void {
+    const { sessionId, requestId, turnId } = msg as {
+      sessionId?: string;
+      requestId?: string;
+      turnId?: string;
+    };
+    if (!sessionId) return;
     if (msg.type === "session_info") {
-      const replays = of(sessionId);
-      if (msg.isNew) replays.proven = true;
-      else if (requestId) return;
-      else if (turnId) {
-        // Later ones announce a turn of their own, and no history follows them.
-        if (!greeted) replays.snapshot = true;
-        greeted = true;
-      } else {
-        const asked = replays.asked.find((one) => !one.announced);
-        if (asked) asked.announced = true;
-      }
+      if (msg.isNew) of(sessionId).proven = true;
     } else if (msg.type === "session_history") {
-      if (msg.append || msg.mode === "prepend") return;
+      if (msg.mode === "prepend") return;
       const replays = of(sessionId);
+      if (msg.append) {
+        const cut = replays.drawn
+          ? replays.drawn.answers
+          : replays.asked.find((one) => one.announced && !one.superseded);
+        if (discarded && cut) cut.superseded = true;
+        return;
+      }
       const answers = msg.pageId
         ? replays.asked.find((one) => one.pageId === msg.pageId)
         : replays.snapshot
@@ -157,6 +179,7 @@ export function createSessionReadiness(
       // A failed snapshot is closed before anything else is sent, so a history
       // that comes while one is due shows the resume was the one that failed.
       replays.doubted = undefined;
+      if (discarded && answers) answers.superseded = true;
       replays.drawn = { answers };
     } else if (msg.type === "status" && msg.status !== "queued") {
       const replays = of(sessionId);
@@ -254,6 +277,29 @@ export function createSessionReadiness(
     superseded(sessionId: string, pageId: string): void {
       const asked = sessions.get(sessionId)?.asked.find((one) => one.pageId === pageId);
       if (asked) asked.superseded = true;
+    },
+    /** A frame came from the host, before anything decides whether it is applied. */
+    arrived(msg: ServerMessage): void {
+      if (open) arrive(msg);
+    },
+    /**
+     * A frame was thrown away because its chat is being deleted, or nothing
+     * said whether it still exists (#3231). A replay it was part of is over
+     * without its state, and only a later one that comes whole makes up for it.
+     */
+    discarded(msg: ServerMessage): void {
+      const { sessionId } = msg as { sessionId?: string };
+      // An earlier range says nothing about the newest state.
+      if (!open || !sessionId || (msg.type === "session_history" && msg.mode === "prepend")) return;
+      note(msg, true);
+      const replays = of(sessionId);
+      replays.proven = false;
+      replays.failed = true;
+      publish();
+    },
+    /** A chat was closed (#3231): nothing it was asked for is answered any more. */
+    forget(sessionId: string): void {
+      sessions.delete(sessionId);
     },
     /** Apply one inbound frame, and read its effect once everything it set off has run. */
     frame(msg: ServerMessage, apply: () => void): void {

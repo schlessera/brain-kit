@@ -70,6 +70,9 @@ export type Host = {
   server: ReturnType<typeof Bun.serve>;
 };
 
+type Websocket = Host["app"]["websocket"];
+type SocketData = Parameters<NonNullable<Websocket["open"]>>[0]["data"];
+
 export async function startAccountHost(options: {
   brain: string;
   assets: string;
@@ -84,9 +87,16 @@ export async function startAccountHost(options: {
   /** In place of the turn that ends at once in the chat it was sent to. */
   startTurn?: AgentBackend["startTurn"];
   afterFetch?: (req: Request, response: Response) => Promise<Response>;
+  /** What one suite adds to the scripted backend. */
+  extendBackend?: (backend: AgentBackend) => AgentBackend;
+  /** Runs before the host sees a request, so a suite can hold it. */
+  beforeFetch?: (req: Request) => Promise<void> | void;
+  /** Wraps the host's socket handlers, so a suite can count or drop connections. */
+  extendWebsocket?: (websocket: Websocket) => Bun.WebSocketHandler<SocketData>;
 }): Promise<Host> {
-  const { brain, db, assets, port, passwordHash, cookieSecret, sessions, afterFetch } = options;
-  const backend: AgentBackend = {
+  const { brain, db, assets, port, passwordHash, cookieSecret, sessions } = options;
+  const { beforeFetch, afterFetch } = options;
+  const scripted: AgentBackend = {
     id: "local-scripted",
     bridgeToolPrefix: "",
     capabilities: {
@@ -124,6 +134,7 @@ export async function startAccountHost(options: {
       });
     },
   };
+  const backend = options.extendBackend?.(scripted) ?? scripted;
   const app = await createApp({
     config: testServerConfig(
       { brain, db },
@@ -143,13 +154,15 @@ export async function startAccountHost(options: {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port,
-      fetch: afterFetch
-        ? async (req, server) => {
-            const response = await app.fetch(req, server);
-            return response ? afterFetch(req, response) : response;
-          }
-        : app.fetch,
-      websocket: app.websocket,
+      fetch:
+        beforeFetch || afterFetch
+          ? async (req, server) => {
+              await beforeFetch?.(req);
+              const response = await app.fetch(req, server);
+              return response && afterFetch ? afterFetch(req, response) : response;
+            }
+          : app.fetch,
+      websocket: options.extendWebsocket?.(app.websocket) ?? app.websocket,
     });
     return { app, server };
   } catch (error) {

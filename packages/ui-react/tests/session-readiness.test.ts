@@ -6,6 +6,7 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import {
+  CHAT_DELETION_CAPABILITY,
   HISTORY_PAGING_CAPABILITY,
   PROTOCOL_REV,
   type ClientMessage,
@@ -13,6 +14,7 @@ import {
 import { connectionMetrics } from "../src/lib/connection-metrics.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { connectionLogOf } from "../src/ws-client/connection-log.js";
+import { until } from "../../../tests/helpers/until.js";
 
 class Socket {
   static instances: Socket[] = [];
@@ -104,19 +106,27 @@ const result = {
   isError: false,
 };
 
-function open(capabilities = {}, greet: unknown = greeting): Socket {
+function open(capabilities = {}, greet: unknown = greeting, login = {}): Socket {
   const socket = Socket.instances.at(-1)!;
   socket.readyState = 1;
   socket.onopen?.();
-  socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities }, greet);
+  const hello = { type: "server_hello", protocolRev: PROTOCOL_REV, capabilities, ...login };
+  socket.deliver(hello, greet);
   return socket;
 }
-/** The voyage in view, replayed and ready. */
-function ready() {
+/** The voyage in view, replayed and ready. `host` is what every hello says and HTTP answers. */
+function ready(
+  host: {
+    capabilities?: Record<string, boolean>;
+    login?: { principalKey: string };
+    request?: (url: string) => Promise<Response>;
+  } = {},
+) {
   globalThis.WebSocket = Socket as unknown as typeof WebSocket;
   const root = createBrainUiRoot({
     storage: null,
     config: { backendUrl: "https://ithaca-harbour.example" },
+    ...(host.request && { request: host.request }),
   });
   roots.push(root);
   const log = connectionLogOf(root);
@@ -126,7 +136,7 @@ function ready() {
   const recovery = () =>
     connectionMetrics(log.store.getState(), performance.now()).outages.at(-1)?.recovery.state;
   root.connection.connect();
-  const socket = open();
+  const socket = open(host.capabilities, greeting, host.login);
   expect(now()).toBe("none");
   root.stores.chat.getState().setActiveSession(VOYAGE);
   expect(now()).toBe("resync");
@@ -136,7 +146,7 @@ function ready() {
     Socket.instances.at(-1)!.drop();
     expect(now()).toBe("none");
     root.connection.reconnectNow();
-    return open({}, greet);
+    return open(host.capabilities, greet, host.login);
   };
   return { root, socket, log, now, states, recovery, reconnect };
 }
@@ -877,4 +887,53 @@ test("a chat missed while the socket was gone is ready once it was opened and re
   expect(now()).toBe("resync");
   socket.deliver(info(LOOM), history(LOOM), { ...loaded, sessionId: LOOM });
   expect(now()).toBe("ready");
+});
+
+describe("a replay withheld while the host is asked whether its chat was deleted", () => {
+  /** A reconnect whose whole replay came before the host's list of chats did. */
+  function withheld() {
+    const lists: Array<(response: Response) => void> = [];
+    const page = ready({
+      capabilities: { [CHAT_DELETION_CAPABILITY]: true },
+      login: { principalKey: "odysseus" },
+      request: (url) =>
+        new URL(url, "https://ithaca-harbour.example").pathname.endsWith("/sessions")
+          ? new Promise((resolve) => lists.push(resolve))
+          : Promise.resolve(new Response(null, { status: 503 })),
+    });
+    /** The list arrives. A chat that is not in it is neither live nor deleted: its read fails. */
+    const list = async (...ids: string[]) => {
+      await until(() => lists.length > 0, "the list is asked for");
+      const sessions = ids.map((id) => ({ id }));
+      for (const answer of lists.splice(0)) answer(Response.json({ sessions }));
+    };
+    const socket = page.reconnect();
+    socket.deliver(info(), history(), loaded);
+    expect(page.root.stores.deletions.getState().validating.has(VOYAGE)).toBe(true);
+    expect([page.now(), page.recovery()]).toEqual(["resync", "pending"]);
+    return { ...page, socket, list };
+  }
+
+  test("is ready once the chat is found and the replay is drawn", async () => {
+    const { socket, list, now, recovery } = withheld();
+    await list(VOYAGE);
+    await until(() => now() !== "resync", "the replay is drawn");
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+    expect(socket.resumes()).toHaveLength(1);
+  });
+
+  test("is over when it is thrown away, and a later whole one makes the chat ready", async () => {
+    const { root, socket, list, now, recovery } = withheld();
+    await list();
+    await until(() => now() !== "resync", "the thrown-away replay is no longer waited for");
+    expect([now(), recovery()]).toEqual(["none", "unreported"]);
+    const checked = root.stores.deletions.recheck();
+    await list(VOYAGE);
+    await checked;
+    expect(now(), "a live chat is not yet a drawn one").toBe("none");
+    root.connection.send({ type: "session_resume", sessionId: VOYAGE });
+    expect(now()).toBe("resync");
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
 });

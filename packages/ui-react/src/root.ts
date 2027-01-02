@@ -151,21 +151,24 @@ export function createRoot(
   registerBuiltinContentRenderers();
   const apiBase = () => apiBaseFor(config);
   let authLock: ReturnType<typeof createAuthLock> | undefined;
-  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
+  // A socket can identify a replacement login without an intervening
+  // auth lock. Invalidate the earlier login before handling even a 401.
+  let rootStores: BrainStores | undefined;
+  const context = () => `${authLock?.epoch()}:${rootStores?.deletions.getState().loginEpoch ?? 0}`;
   const scope = () => {
-    if (!authLock || !connectionStore) return null;
+    if (!authLock || !rootStores) return null;
     const phase = authLock.state.getState().phase;
     if (phase !== "active" && phase !== "restoring") return null;
-    const conn = connectionStore.getState();
+    const conn = rootStores.connection.getState();
     if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
-    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
+    return `${phase}:${context()}:${conn.accountKey ?? ""}`;
   };
   const transport = bootstrapTransport(options.request ?? browserRequest, apiBase, scope);
   const request = async (url: string, init?: ProgressRequestInit): Promise<Response> => {
     const path = new URL(url, "http://localhost").pathname;
     const authRoute =
       /\/api\/auth\/(?:login|logout|methods|passkey\/login-(?:options|verify))$/.test(path);
-    const epoch = authLock?.epoch();
+    const epoch = context();
     const phase = authLock?.state.getState().phase;
     if (
       !authRoute &&
@@ -176,13 +179,13 @@ export function createRoot(
     )
       throw new DOMException("Sign in again", "AbortError");
     const response = await transport(url, init);
-    if (!authRoute && epoch !== authLock?.epoch())
+    if (!authRoute && epoch !== context())
       throw new DOMException("Account context changed", "AbortError");
     // The poller first checks whether a newer socket made its probe stale.
     if (!authRoute && path !== VPN_CHECK_PATH && response.status === 401) await authLock?.expire();
     // A body can still be decoding when auth is lost. Refuse that old
     // account payload before an async store callback can publish it.
-    const responseEpoch = authLock?.epoch();
+    const responseEpoch = context();
     return new Proxy(response, {
       get(target, property) {
         const value = Reflect.get(target, property, target);
@@ -190,7 +193,7 @@ export function createRoot(
         if (["json", "text", "blob", "arrayBuffer", "formData"].includes(String(property)))
           return async (...args: unknown[]) => {
             const result = await value.apply(target, args);
-            if (!authRoute && responseEpoch !== authLock?.epoch())
+            if (!authRoute && responseEpoch !== context())
               throw new DOMException("Account context changed", "AbortError");
             return result;
           };
@@ -216,7 +219,7 @@ export function createRoot(
               "passkeyLoginOptions",
               "passkeyLoginVerify",
             ].includes(String(property));
-            const epoch = authLock?.epoch();
+            const epoch = context();
             const phase = authLock?.state.getState().phase;
             if (!auth && phase && phase !== "active" && phase !== "restoring") {
               if (recovery) return unavailable;
@@ -224,7 +227,7 @@ export function createRoot(
             }
             try {
               const result = await value.apply(target, args);
-              if (!auth && epoch !== authLock?.epoch()) {
+              if (!auth && epoch !== context()) {
                 if (recovery) return unavailable;
                 throw new DOMException("Account context changed", "AbortError");
               }
@@ -236,7 +239,7 @@ export function createRoot(
                 await authLock?.expire();
               return result;
             } catch (error) {
-              if (!auth && epoch !== authLock?.epoch()) {
+              if (!auth && epoch !== context()) {
                 if (recovery) return unavailable;
                 throw new DOMException("Account context changed", "AbortError");
               }
@@ -277,11 +280,12 @@ export function createRoot(
         : typeof localStorage === "undefined"
           ? null
           : localStorage,
+    stableStorage: options.storagePrefix !== undefined,
     storageKey: (key) => (prefix ? `${prefix}:${key}` : key),
     // Only called once the root is built, so the auth lock is there.
     watchSignIn: () => watchSignIn(authLock!),
   });
-  connectionStore = stores.connection;
+  rootStores = stores;
   // A roster change invalidates known old ratios and dismissal even while
   // their conversation/page is not visible. The persisted preference carries
   // only the identity/time needed to reconcile a dismissal before history loads.

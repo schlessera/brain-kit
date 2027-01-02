@@ -331,7 +331,8 @@ import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
 import { WsHost } from "./ws/host.js";
 import { handoffInherits } from "./ws/handoff-links.js";
-import { answerQueueKey, createWsUpgrade, websocket } from "./ws/connection.js";
+import { createWsUpgrade, websocket } from "./ws/connection.js";
+import { principalKey } from "./principal-key.js";
 import { createSessionCatalog } from "./ws/session-catalog.js";
 import { createJevClient, createTurnClassifier } from "./classification/index.js";
 import { createLabeller, type LabellerOptions } from "./labels/labeller.js";
@@ -2570,6 +2571,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             "Idempotency-Key",
             "Content-SHA256",
             "Speech-Provider",
+            // Every custom header the client sends belongs here: a deletion names
+            // its login, and an upload its file (#3231).
+            "X-Brain-Principal-Key",
+            "X-File-Name",
           ],
           credentials: true,
         }),
@@ -2618,7 +2623,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const refresh = path === "/api/sessions" && c.req.header("X-Brain-Login") === "1";
         if (principal && c.req.method === "GET" && (startup || refresh)) {
           if (startup) c.header("Cache-Control", "private, no-store");
-          c.header("X-Brain-Principal", answerQueueKey(principal.id));
+          c.header("X-Brain-Principal", principalKey(principal.id));
         }
         await next();
       });

@@ -186,6 +186,7 @@ import {
   bindableFiles,
   draftFiles as draftFilesOf,
   draftSnapshots,
+  joinTake,
   type DraftFile,
 } from "../../stores/draft-state.js";
 import { insertSuggestion } from "../../lib/answer-suggestions.js";
@@ -440,10 +441,32 @@ export const Composer = memo(function Composer({
       ? (s.drafts[draftId]?.text ?? "")
       : null,
   );
+  const validating = useRootStore("deletions", (s) => !!sessionId && s.validating.has(sessionId));
+  // Capture before the browser blurs the inert subtree. Restore only in
+  // this same view, and only if focus has not moved to another control.
+  const heldFocus = useRef<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    heldFocus.current = null;
+    if (!sessionId) return;
+    return root.stores.deletions.subscribe((s, prev) => {
+      if (s.validating.has(sessionId) && !prev.validating.has(sessionId)) {
+        const field = frameRef.current?.querySelector("textarea");
+        if (field && field === document.activeElement) heldFocus.current = field;
+      }
+    });
+  }, [root, sessionId, draftId]);
+  useLayoutEffect(() => {
+    if (validating) return;
+    const field = heldFocus.current;
+    heldFocus.current = null;
+    if (field?.isConnected && document.activeElement === document.body)
+      field.focus({ preventScroll: true });
+  }, [validating]);
   useLayoutEffect(() => {
     const work = root.localWork;
     if (
       !work ||
+      validating ||
       !restoreSelection ||
       restoreSelection.draftId !== draftId ||
       restoreSelectionText === null
@@ -453,15 +476,26 @@ export const Composer = memo(function Composer({
     if (!field || field.value !== restoreSelectionText) return;
     const { start, end } = restoreSelection;
     if (end <= restoreSelectionText.length && start <= end) {
-      if (restoreFocus === "composer") field.focus({ preventScroll: true });
+      if (restoreFocus === "composer" && document.activeElement === document.body)
+        field.focus({ preventScroll: true });
       field.setSelectionRange(start, end);
     }
     work.restore.setState({
       selection: null,
       ...(restoreFocus === "composer" ? { focusId: null } : {}),
     });
-  }, [root, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
-  const [lastPrompt, setLastPrompt] = useState("");
+  }, [root, validating, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
+  // Prompt recall is local to this draft and this login. The same
+  // composer can remain mounted when either of them changes.
+  const loginEpoch = useRootStore("deletions", (s) => s.loginEpoch);
+  const lastPrompt = useRef<{ text: string; draftId: string } | null>(null);
+  useLayoutEffect(() => {
+    lastPrompt.current = null;
+  }, [root, sessionId, loginEpoch]);
+  function remember(text: string) {
+    if (text)
+      lastPrompt.current = { text, draftId: root.stores.drafts.getState().idFor(sessionId) };
+  }
   const [effort, setEffort] = useState<DraftEffort>({ key: null });
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -824,8 +858,7 @@ export const Composer = memo(function Composer({
     const drafts = root.stores.drafts.getState();
     const current = drafts.drafts[draftId]?.text ?? "";
     drafts.edit(draftId, sessionId, {
-      text:
-        current === "" ? heard : /\s$/.test(current) ? `${current}${heard}` : `${current} ${heard}`,
+      text: joinTake(current, heard),
     });
     setDictatedDraft(draftId);
     heardTake.current = true;
@@ -963,7 +996,7 @@ export const Composer = memo(function Composer({
   /** Bumped when Send is pressed in a full chat: the notice is spoken again. */
   const [fullNotice, setFullNotice] = useState(0);
   useEffect(() => {
-    if (!composerInsert) return;
+    if (!composerInsert || root.stores.chat.getState().composerInsert !== composerInsert) return;
     root.stores.chat.getState().clearComposerInsert(composerInsert.seq);
     const currentText = readInput();
     const hadDraft = Boolean(currentText.trim());
@@ -972,6 +1005,12 @@ export const Composer = memo(function Composer({
     if (next.startsWith("/")) setPaletteDismissed(true);
     setInsertNotice(hadDraft ? "Added below your draft" : "Added to the composer");
     setTimeout(() => {
+      if (
+        root.stores.chat.getState().activeSessionId !== sessionId ||
+        root.stores.drafts.getState().idFor(sessionId) !== draftId ||
+        root.stores.deletions.getState().loginEpoch !== loginEpoch
+      )
+        return;
       const field = frameRef.current?.querySelector("textarea");
       if (!field) return;
       field.focus();
@@ -1220,7 +1259,6 @@ export const Composer = memo(function Composer({
     // and nothing goes out as `chat_message`. Attachments are not an answer
     // to a question, so a send that carries one stays a message.
     if (hold.kind === "answer") return submitTypedAnswer(text);
-    if (text) setLastPrompt(text);
     // Image originals travel with their frames, after any legacy inline image (#3155).
     const frames = framesFor(
       root,
@@ -1357,6 +1395,7 @@ export const Composer = memo(function Composer({
           .reportError("CHAT_NOT_SENT", "The message could not be sent. Your draft is kept.");
         return;
       }
+      remember(text);
       endReview();
       setAttachErrors([]);
       return;
@@ -1366,6 +1405,7 @@ export const Composer = memo(function Composer({
     // rendered user message (revoked later by the chat store) — not revoked here.
     drafts.transfer(attachments);
     drafts.edit(draftId, sessionId, { text: "", attachments: [] });
+    remember(text);
     endReview();
     for (const track of currentTracks) trackUploads.remove(track.id);
     setAttachErrors([]);
@@ -1410,9 +1450,9 @@ export const Composer = memo(function Composer({
     };
     const sent = ({ requestId, text: said }: { requestId: string; text: string }) => {
       setPendingSend({ requestId, key: sessionId, effort });
-      if (said) setLastPrompt(said);
       // A send that waited may go out while another draft is on screen: that one's review is not over.
       if (!onScreen()) return;
+      remember(said);
       endReview();
       setAttachErrors([]);
       setEffortNotice("");
@@ -1439,7 +1479,7 @@ export const Composer = memo(function Composer({
     // As written: only the answer itself is trimmed.
     const written = readInput();
     takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
-      const giveBack = holdAnswerDraft(root, draftId, sessionId);
+      const giveBack = holdAnswerDraft(root, draftId, answer);
       void root.answers.submit(answer).then((result) => {
         // The queue may already have the request by the time admission
         // runs. Keep unsent text in the draft that supplied it, ahead of
@@ -1691,8 +1731,8 @@ export const Composer = memo(function Composer({
   }, [liveNotice]);
 
   function handleRecall() {
-    if (lastPrompt && !readInput().trim()) {
-      setInput(lastPrompt);
+    if (lastPrompt.current?.draftId === draftId && !readInput().trim()) {
+      setInput(lastPrompt.current.text);
       setTimeout(focusField, 50);
     }
   }

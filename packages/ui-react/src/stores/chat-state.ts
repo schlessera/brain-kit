@@ -899,11 +899,15 @@ export interface ChatState {
   markGoogleReadGrantsUnverified: (sessionId: string) => void;
   /** A tool result arrived: kept when it settles a call that caused a session-grant card and is not a flat tool call (#5215). */
   noteGoogleGrantCallResult: (key: ChatKey, toolUseId: string) => void;
-  /** `ending` while this screen's end is on its way, `ended` once the host answered it, `live` when it failed. */
+  /**
+   * `ending` while this screen's end is on its way, `ended` once the host answered it, `live` when it
+   * failed. `unsettled`: its answer says nothing here, so the next list does. That one also applies
+   * while the chat is blocked, and never brings back a view that is gone.
+   */
   markGoogleReadGrant: (
     sessionId: string,
     grantId: string,
-    state: "ending" | "ended" | "live",
+    state: "ending" | "ended" | "live" | "unsettled",
   ) => void;
   markNetworkApprovalSending: (
     key: ChatKey,
@@ -1336,15 +1340,16 @@ export function createChatStore(
   env: StoreEnvironment,
   provider: StoreApi<ProviderState>,
   composerDrafts?: StoreApi<{ newChat(): void }>,
+  blocked?: (id: string) => boolean,
 ) {
   const persistence = createChatPersistence(env);
   return createStore<ChatState>((set, get) => {
     const ctx = createChatSliceContext(set, get);
     return {
       ...createStatusSlice(ctx, persistence),
-      ...createSessionSlice(ctx, persistence, provider, composerDrafts),
+      ...createSessionSlice(ctx, persistence, provider, composerDrafts, blocked),
       ...createMessagesSlice(ctx),
-      ...createApprovalsSlice(ctx),
+      ...createApprovalsSlice(ctx, blocked),
       ...createAskUserSlice(ctx),
       ...createStreamingSlice(ctx),
       ...createTranscriptSlice(ctx),

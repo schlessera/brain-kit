@@ -28,6 +28,7 @@ export function createAuthLock(
   const state = createStore(() => ({
     phase: "active" as "active" | "saving" | "locked" | "restoring",
     revoked: false,
+    deletionNotice: null as string | null,
     snapshotFailed: false,
     savedThroughMs: null as number | null,
   }));
@@ -120,7 +121,13 @@ export function createAuthLock(
         return Promise.resolve();
       lockedKey = connection.accountKey;
       epoch++;
-      state.setState({ phase: "saving", snapshotFailed: false, savedThroughMs: null });
+      const deletionNotice = root.stores.deletions.beforeLock();
+      state.setState({
+        phase: "saving",
+        snapshotFailed: false,
+        savedThroughMs: null,
+        deletionNotice,
+      });
       // Stop immediately, including permission/session requests still opening.
       // The durable store accepts at most its one already-started chunk write.
       transition = (async () => {
@@ -167,7 +174,7 @@ export function createAuthLock(
         dropped = false;
         lockedKey = null;
         snapshot = false;
-        state.setState({ phase: "active", revoked: false });
+        state.setState({ phase: "active", revoked: false, deletionNotice: null });
         return true;
       })().finally(() => {
         restoring = null;

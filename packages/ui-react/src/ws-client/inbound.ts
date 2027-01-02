@@ -39,11 +39,12 @@ type InboundConversation = Pick<
 interface InboundDeps {
   disposed: () => boolean;
   conversation: InboundConversation;
+  adoption: ReturnType<typeof createConversationClient>["adoption"];
   deltas: DeltaBuffer;
-  pages?: Pick<HistoryPages, "receive">;
+  pages?: Pick<HistoryPages, "receive" | "discard">;
   healing: ReconnectHealing;
-  restoration: Pick<RestorationDriver, "restoreIfNeeded">;
-  readiness: Pick<ReturnType<typeof createSessionReadiness>, "frame">;
+  restoration: Pick<RestorationDriver, "restoreIfNeeded" | "onDiscard">;
+  readiness: Pick<ReturnType<typeof createSessionReadiness>, "arrived" | "frame" | "discarded">;
   retries: Pick<TurnRetries, "receipt">;
   followUps: FollowUpPlacement;
   services: AccountServices;
@@ -356,17 +357,96 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     return true;
   }
 
+  /** A frame of this socket that is never applied. */
+  function discarded(msg: ServerMessage): void {
+    deps.readiness.discarded(msg);
+    // It may have said which turn runs, or that none does.
+    const { sessionId } = msg as { sessionId?: string };
+    if (sessionId) runningTurns.delete(sessionId);
+  }
+
+  /**
+   * A frame for a chat being deleted is dropped, and one for a chat still
+   * being checked waits: `again` runs once the host says it is live.
+   */
+  function withheld(msg: ServerMessage, again: () => void, adopted?: string): boolean {
+    const deletions = root.stores.deletions;
+    const scope = msg as { sessionId?: string; ownerId?: string };
+    if (deletions.fencedFrame(scope)) {
+      discarded(msg);
+      return true;
+    }
+    const key = deletions.validatingFrame(scope);
+    if (!key || key === adopted) return false;
+    const opens = root.stores.connection.getState().socketOpens;
+    const history =
+      msg.type === "session_history" || (msg.type === "status" && msg.status === "idle");
+    const asked = history ? deps.restoration.onDiscard(key) : undefined;
+    const pageId = msg.type === "session_history" ? msg.pageId : undefined;
+    const current = () => opens === root.stores.connection.getState().socketOpens;
+    deletions.defer(
+      key,
+      () => {
+        if (current()) again();
+      },
+      () => {
+        asked?.();
+        if (pageId) deps.pages?.discard(pageId);
+        if (current()) discarded(msg);
+      },
+    );
+    return true;
+  }
+
   function handleServerMessage(msg: ServerMessage): void {
-    const deliver = (frame: ServerMessage) => deps.readiness.frame(frame, () => dispatch(frame));
+    // Once, in the order the host sent them: what waits for a check is applied later.
+    deps.readiness.arrived(msg);
+    route(msg);
+  }
+
+  function route(msg: ServerMessage): void {
+    if (deps.disposed() || root.authLock.state.getState().phase !== "active") return;
+    // Retire before a non-delta frame could flush the retired chat's queued
+    // text, or an earlier read's staged history.
+    if (msg.type === "chat_retired") {
+      dispatchConnectionWide(msg);
+      deps.services.safety.frame(msg);
+      return;
+    }
+    const deletions = root.stores.deletions;
+    let adopted: string | undefined;
+    if (msg.type === "server_hello") deletions.hello(msg);
+    else {
+      if (deletions.fencedFrame(msg as { sessionId?: string; ownerId?: string })) {
+        discarded(msg);
+        return;
+      }
+      // A retained owner can disappear from the list when its first
+      // native session adopts it. Only the matching snapshot read on
+      // this socket can prove that transition. Publish the native binding
+      // before releasing any work that was waiting on its old key.
+      if (msg.type === "dialogue_history") adopted = deps.adoption(msg);
+      if (adopted && (deletions.blocked(adopted) || deletions.known(adopted))) return;
+      if (adopted && !deletions.mine(adopted)) adopted = undefined;
+      // Before paging stages it: the read a page belongs to must still be
+      // open when the frame comes back.
+      if (withheld(msg, () => route(msg), adopted)) return;
+    }
+    // Paging can hand on a transcript it staged from earlier frames, whose
+    // chat may have been closed or put under a check since.
+    const deliver = (frame: ServerMessage): void => {
+      if (frame !== msg && withheld(frame, () => deliver(frame))) return;
+      deps.readiness.frame(frame, () => dispatch(frame, frame === msg ? adopted : undefined));
+    };
     if (deps.pages) deps.pages.receive(msg, deliver);
     else deliver(msg);
   }
 
-  function dispatch(msg: ServerMessage): void {
-    if (deps.disposed() || root.authLock.state.getState().phase !== "active") return;
+  function dispatch(msg: ServerMessage, adopted?: string): void {
     // The SDK client consumes `pong` for liveness and never hands one on, so
     // the map has no entry for it (#3389). Neither does a frame fed in here.
     if (msg.type === "pong") return;
+    const deletions = root.stores.deletions;
     // Voice frames bypass handleFrame; flush earlier backend text before observing them.
     if (msg.type.startsWith("conversation_")) deps.deltas.flush();
     const routed = deps.conversation.frame(msg);
@@ -374,6 +454,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     msg = routed;
     if (CONVERSATION_OWNED.has(msg.type)) {
       dispatchConnectionWide(msg);
+      if (adopted) deletions.adopted(adopted);
       return;
     }
     if (deps.services.safety.frame(msg)) return;
@@ -741,6 +822,11 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
 
   return {
     handleServerMessage,
+    /** A chat was closed: its frames are dropped from here on, and the next read sends it again. */
+    forget(sessionId: string): void {
+      runningTurns.delete(sessionId);
+      heldQuestions.delete(sessionId);
+    },
     /** A new socket: turns ended on the previous one no longer filter its frames. */
     resetTurns(): void {
       endedTurns.clear();

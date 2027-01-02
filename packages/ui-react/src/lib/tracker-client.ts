@@ -27,6 +27,8 @@ export function createTrackerClient(root: BrainUiServices) {
   let disposed = false;
   /** Reads asked for while one was in flight: run once more when it lands. */
   const again = new Set<string>();
+  const reads = new Map<string, AbortController>();
+  const paused = new Set<string>();
 
   /** The newest send in a session that the host has neither accepted nor refused. */
   function unconfirmedRequest(state: ChatState, sessionId: string): string | null {
@@ -188,11 +190,14 @@ export function createTrackerClient(root: BrainUiServices) {
       openRestoredCards(chat.getState().buffers[sessionId]).length === 0
     )
       return;
+    if (root.stores.deletions.blocked(sessionId)) return;
     if (!store.beginRead(sessionId)) {
       again.add(sessionId);
       return;
     }
     const epoch = store.epoch;
+    const read = new AbortController();
+    reads.set(sessionId, read);
     // Only cards restored before the read began: a request raised after the
     // host took its snapshot is not in it, and its absence proves nothing.
     const cards = openRestoredCards(chat.getState().buffers[sessionId]);
@@ -200,9 +205,12 @@ export function createTrackerClient(root: BrainUiServices) {
     // forever: a timeout reads as host unreachable, and the next end of a
     // turn or hello asks again.
     void root.api
-      .sessionRecovery(sessionId, { signal: AbortSignal.timeout(RECOVERY_READ_TIMEOUT_MS) })
+      .sessionRecovery(sessionId, {
+        signal: AbortSignal.any([read.signal, AbortSignal.timeout(RECOVERY_READ_TIMEOUT_MS)]),
+      })
       .then((result) => {
-        if (disposed) return;
+        if (disposed || reads.get(sessionId) !== read) return;
+        reads.delete(sessionId);
         const current = trackers.getState().epoch === epoch;
         // Whether the evidence accepts the envelope itself, judged before the
         // frames held behind it are replayed: live proof clears a rollback
@@ -337,6 +345,29 @@ export function createTrackerClient(root: BrainUiServices) {
     const now = trackers.getState();
     for (const a of announcer.observe(trackerViews(now, chat.getState().queueNotes)))
       now.announce(a);
+  });
+
+  // A temporarily closed chat rejects live frames. Replace any overlapping
+  // recovery read after validation, even if its old reply is still in flight.
+  const deletions = root.stores.deletions;
+  const stopValidation = deletions.subscribe((next, prev) => {
+    if (next.validating === prev.validating) return;
+    for (const id of next.validating) {
+      if (!deletions.blocked(id)) continue;
+      paused.add(id);
+      again.delete(id);
+      const read = reads.get(id);
+      if (!read) continue;
+      reads.delete(id);
+      read.abort();
+      const { [id]: _discarded, ...reading } = trackers.getState().reading;
+      trackers.setState({ reading });
+    }
+    for (const id of paused)
+      if (!next.validating.has(id)) {
+        paused.delete(id);
+        if (!deletions.hidden(id) && next.loginEpoch === prev.loginEpoch) refresh(id);
+      }
   });
 
   // Another tab of this root stored its trackers: take them in.
@@ -477,6 +508,9 @@ export function createTrackerClient(root: BrainUiServices) {
       disposed = true;
       unsubscribe();
       unsubscribeReads();
+      stopValidation();
+      for (const read of reads.values()) read.abort();
+      reads.clear();
       again.clear();
       if (typeof window !== "undefined") window.removeEventListener("pagehide", leavePage);
       if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
