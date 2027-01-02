@@ -4799,12 +4799,21 @@ describe("a page opened during a turn whose reply is saved late", () => {
 
   /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled.
    * `seen` are the steps saved when it opened. `call` is where it draws a call, if at all.
-   * `end` has what else the turn's last frame says, and `ask` a question it asks before. */
+   * `end` has what else the turn's last frame says, and `ask` a question it asks before.
+   * With `drop` the page reconnects below the first text. */
   function cancelledTurn(
     texts: readonly string[],
     seen: readonly SessionHistoryMessage[] = [],
     call?: "above" | "below",
-    { end = {}, ask }: { end?: { outcome?: "success"; outcomeDetail?: string }; ask?: Kind } = {},
+    {
+      end = {},
+      ask,
+      drop = false,
+    }: {
+      end?: { outcome?: "success"; outcomeDetail?: string };
+      ask?: Kind;
+      drop?: boolean;
+    } = {},
   ) {
     globalThis.WebSocket = Socket as unknown as typeof WebSocket;
     const root = createBrainUiRoot({
@@ -4813,7 +4822,7 @@ describe("a page opened during a turn whose reply is saved late", () => {
     });
     roots.push(root);
     root.connection.connect();
-    const socket = Socket.instances.at(-1)!;
+    let socket = Socket.instances.at(-1)!;
     socket.open();
     socket.deliver(ECHO_HOST_HELLO);
     root.stores.chat.getState().setActiveSession("s1");
@@ -4828,14 +4837,17 @@ describe("a page opened during a turn whose reply is saved late", () => {
     const loaded = () =>
       socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
     const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
-    announce();
-    history([PROMPT, ...seen]);
-    socket.deliver({
-      type: "status",
-      ...TURN,
-      status: "thinking",
-      detail: "Session in progress",
-    });
+    const joins = () => {
+      announce();
+      history([PROMPT, ...seen]);
+      socket.deliver({
+        type: "status",
+        ...TURN,
+        status: "thinking",
+        detail: "Session in progress",
+      });
+    };
+    joins();
     const draws = (at: typeof call) => {
       if (!at || at !== call) return;
       const use = { ...TURN, toolUseId: CALL.id, toolName: CALL.name };
@@ -4844,7 +4856,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
       socket.deliver({ type: "tool_result", ...use, output: "Two oars.", isError: false });
     };
     draws("above");
-    for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
+    for (const [at, text] of texts.entries()) {
+      if (drop && at === 1) {
+        socket = reconnect(root, socket, true);
+        joins();
+      }
+      socket.deliver({ type: "text_delta", ...TURN, text });
+    }
     draws("below");
     if (ask) {
       const use = { ...TURN, toolUseId: "sail", toolName: TOOL[ask] };
@@ -5212,4 +5230,78 @@ describe("a page opened during a turn whose reply is saved late", () => {
       expect(page.contents()).toEqual(asRows([OTHER, HALL + BEACH]));
       expect(buffer(page.root).messages.map((m) => m.runtimeNotice?.cause)).toEqual([...expected]);
     });
+
+  // A page that lost its socket during the turn has asked for the read already.
+  for (const [name, saved, end, expected] of [
+    ["nothing", [], {}, [HALL + BEACH]],
+    ["only the start", [reply(HALL, OWN)], {}, [HALL + BEACH]],
+    ["other words", [reply(OTHER, OWN)], {}, [OTHER, HALL + BEACH]],
+    ["other words and no cancellation", [reply(OTHER, OWN)], { outcome: "success" }, [OTHER]],
+  ] as const)
+    test(`reads a turn that it reconnected to, for which the host has ${name}`, () => {
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end, drop: true });
+      page.announce();
+      page.history([PROMPT, ...saved]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows(expected));
+    });
+
+  // The page opened before the host had the turn's message, right below an earlier answer.
+  for (const [name, drawn, prompt, saved, expected] of [
+    ["the whole reply", [BEACH], LAUNCH, BEACH, [BEACH]],
+    ["the whole reply to the same words", [BEACH], PROMPT, BEACH, [BEACH]],
+    ["only its start", [HALL, BEACH], LAUNCH, HALL, [HALL + BEACH]],
+    ["other words", [BEACH], LAUNCH, HALL, [HALL, BEACH]],
+  ] as const)
+    for (const split of [false, true])
+      test(`leaves an earlier answer in its place when the host has ${name}${split ? " in a later chunk" : ""}`, () => {
+        const page = cancelledTurn(drawn, [reply(OTHER)]);
+        const earlier = [PROMPT, reply(OTHER)];
+        const later = [prompt, reply(saved, OWN)];
+        page.announce();
+        page.history(split ? earlier : [...earlier, ...later]);
+        if (split) page.history(later, true);
+        const rows = asRows([OTHER, prompt.content, ...expected]);
+        expect(page.contents(), "history alone").toEqual(rows);
+        page.loaded();
+        expect(page.contents(), "and the status that ends the read").toEqual(rows);
+        const ids = buffer(page.root).messages.map((m) => m.id);
+        expect(new Set(ids).size, "each row is its own").toBe(ids.length);
+      });
+
+  // A long row comes without some of its calls, or without the end of its text.
+  const CUT_CALLS = "\n…[3 tool calls elided]";
+  const CUT_TEXT = " Three ships wait.\n…[900 chars elided]";
+  for (const [name, call, saved] of [
+    ["calls", undefined, HALL + CUT_CALLS],
+    ["calls, and the page drew one", "below", HALL + CUT_CALLS],
+    ["text that starts alike", undefined, CUT_TEXT],
+  ] as const)
+    test(`keeps the host's text when its copy of a cancelled reply lacks ${name}`, () => {
+      const page = cancelledTurn([BEACH], [], call);
+      const cut = saved !== CUT_TEXT;
+      const row = cut
+        ? {
+            toolCalls: [HALL_CALL],
+            parts: [
+              { kind: "tool" as const, toolIndex: 0 },
+              { kind: "text" as const, text: HALL },
+              { kind: "text" as const, text: CUT_CALLS },
+            ],
+          }
+        : {};
+      page.announce();
+      page.history([PROMPT, reply(saved, { ...OWN, ...row })]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([saved, BEACH]));
+      expect(page.calls()).toEqual([...(cut ? [IN_HALL] : []), ...(call ? [ON_BEACH] : [])]);
+    });
+
+  test("goes on from the host's text when its copy of a cancelled reply lacks the end", () => {
+    const page = cancelledTurn([HALL, BEACH]);
+    page.announce();
+    page.history([PROMPT, reply(`${HALL}\n…[${BEACH.length} chars elided]`, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL + BEACH]));
+  });
 });
