@@ -21,7 +21,7 @@ import {
   SENT_AS_MESSAGE_NOTE,
   type DeliveryAction,
 } from "../../lib/answer-delivery/copy.js";
-import type { AnswerDelivery } from "../../lib/answer-delivery/types.js";
+import { deliveryFor, type BoundDelivery } from "../../lib/answer-delivery/types.js";
 
 const LABELS: Record<DeliveryAction, string> = {
   cancel: "Cancel sending",
@@ -37,7 +37,7 @@ export function AnswerDeliveryStatus({
   answerText,
   onSendAsMessage,
 }: {
-  delivery: AnswerDelivery;
+  delivery: BoundDelivery;
   /** The submitted answer as plain text, for Copy and Send as message. */
   answerText: () => string;
   /** Sends `text` as a new ordinary chat message. */
@@ -46,15 +46,23 @@ export function AnswerDeliveryStatus({
   const root = useBrainUiRoot();
   const tagRef = useRef<HTMLHeadingElement>(null);
   const copy = deliveryCopy(delivery);
+  // Mount the polite region empty. Only its words trigger a mutation, so
+  // editing a rejected answer never announces the changing count.
+  const live = useRef<HTMLParagraphElement>(null);
+  const announcement = copy.announce ? [copy.tag, copy.body].filter(Boolean).join(". ") : "";
+  useEffect(() => {
+    if (live.current && live.current.textContent !== announcement)
+      live.current.textContent = announcement;
+  }, [announcement]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!delivery.focus || delivery.mirror) return;
     tagRef.current?.focus();
     const chat = root.stores.chat.getState();
-    const current = chat.deliveries[delivery.requestId];
+    const current = deliveryFor(chat.deliveries, delivery);
     if (current?.focus) chat.setDelivery(delivery.requestId, { ...current, focus: false });
-  }, [delivery.focus, delivery.mirror, delivery.requestId, root]);
+  }, [delivery, root]);
 
   const awaitingFirstFrame = useConnectionStore((s) => s.awaitingFirstFrame);
   const queue = root.answers;
@@ -85,7 +93,7 @@ export function AnswerDeliveryStatus({
         // Once (#3356): consume the action only after a successful send. Focus
         // stays on this card's outcome rather than on a removed button.
         const chat = root.stores.chat.getState();
-        const current = chat.deliveries[delivery.requestId];
+        const current = deliveryFor(chat.deliveries, delivery);
         if (
           !onSendAsMessage ||
           current?.sentAsMessage ||
@@ -120,9 +128,7 @@ export function AnswerDeliveryStatus({
       >
         {copy.tag}
       </h4>
-      <p className="sr-only" aria-live="polite" role="status">
-        {copy.announce ? [copy.tag, copy.body].filter(Boolean).join(". ") : ""}
-      </p>
+      <p ref={live} className="sr-only" aria-live="polite" role="status" />
       {copy.body ? <p className="text-sm text-foreground/90">{copy.body}</p> : null}
       {actions.length > 0 || copy.meta ? (
         <div className="flex flex-wrap items-center gap-2 any-pointer-coarse:gap-y-4">

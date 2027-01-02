@@ -19,6 +19,7 @@ import { artifactParityRoute } from "./tests/visual/artifact-parity-route.ts";
 import { photoHost, photoRequests } from "../ui-react/tests/browser/photo-host-command.ts";
 import { storageServer } from "../ui-react/tests/browser/storage-server-command.ts";
 import { safetyServer } from "../ui-react/tests/browser/safety-server-command.ts";
+import { historyFrames } from "../ui-react/tests/browser/history-frames-command.ts";
 import { policyServer } from "../ui-react/tests/browser/policy-server-command.ts";
 import { hygieneLoop } from "../ui-react/tests/browser/hygiene-loop-command.ts";
 import { hygieneLifecycleFailures } from "../ui-react/tests/browser/hygiene-lifecycle-failures.ts";
@@ -343,6 +344,7 @@ const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
           overlayMouse,
           dictationMotion,
           policyServer,
+          historyFrames,
           storageServer,
           photoHost,
           photoRequests,

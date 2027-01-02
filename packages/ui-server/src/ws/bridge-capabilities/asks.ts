@@ -113,8 +113,6 @@ export function createAsks(
   return {
     askUser: (requestId, questions, options) => {
       return new Promise<AskUserResult | AskDeferredResult>((resolve, reject) => {
-        const drained = coordinator.refuseDrainedAsk({ turn, turnId, requestId });
-        if (drained !== undefined) return reject(new Error(drained));
         const settle = deferral<AskUserResult>(requestId, options, resolve, reject);
         if (
           !coordinator.openAsk("ask_user", {
@@ -125,10 +123,8 @@ export function createAsks(
             resolve: settle.resolve,
             reject: settle.reject,
           })
-        ) {
-          reject(new Error("Duplicate ask-user request id"));
+        )
           return;
-        }
         host.sendToTurnAudience(
           principalId,
           withTurnScope({ type: "ask_user_request", requestId, questions }, turn, turnId),
@@ -139,11 +135,7 @@ export function createAsks(
     },
     askUserList: (requestId, request, options) => {
       return new Promise<AskUserListResult | AskDeferredResult>((resolve, reject) => {
-        const drained = coordinator.refuseDrainedAsk({ turn, turnId, requestId });
-        if (drained !== undefined) return reject(new Error(drained));
         const settle = deferral<AskUserListResult>(requestId, options, resolve, reject);
-        // One id space across all ask kinds: a single `ask_user_cancel`
-        // dismisses any of them, so an id pending as one must not open as the other.
         if (
           !coordinator.openAsk("ask_user_list", {
             turn,
@@ -153,10 +145,8 @@ export function createAsks(
             resolve: settle.resolve,
             reject: settle.reject,
           })
-        ) {
-          reject(new Error("Duplicate ask-user request id"));
+        )
           return;
-        }
         host.sendToTurnAudience(
           principalId,
           withTurnScope({ type: "ask_user_list_request", requestId, ...request }, turn, turnId),
@@ -166,22 +156,19 @@ export function createAsks(
       });
     },
     askUserRank: (requestId, request, options) => {
-      // Cancellation shares one id space across all four ask kinds.
-      if (coordinator.pendingAsk(requestId)) {
-        return Promise.reject(new Error("Duplicate ask-user request id"));
-      }
       return new Promise<AskUserRankResult | AskDeferredResult>((resolve, reject) => {
-        const drained = coordinator.refuseDrainedAsk({ turn, turnId, requestId });
-        if (drained !== undefined) return reject(new Error(drained));
         const settle = deferral<AskUserRankResult>(requestId, options, resolve, reject);
-        coordinator.openAsk("ask_user_rank", {
-          turn,
-          turnId,
-          requestId,
-          request,
-          resolve: settle.resolve,
-          reject: settle.reject,
-        });
+        if (
+          !coordinator.openAsk("ask_user_rank", {
+            turn,
+            turnId,
+            requestId,
+            request,
+            resolve: settle.resolve,
+            reject: settle.reject,
+          })
+        )
+          return;
         host.sendToTurnAudience(
           principalId,
           withTurnScope({ type: "ask_user_rank_request", requestId, ...request }, turn, turnId),
@@ -193,21 +180,19 @@ export function createAsks(
     askUserFormLimits: host.askUserFormLimits,
     askUserForm: (requestId, request, options) => {
       const validated = askUserFormSpec(request, host.askUserFormLimits);
-      if (coordinator.pendingAsk(requestId)) {
-        return Promise.reject(new Error("Duplicate ask-user request id"));
-      }
       return new Promise<AskUserFormResult | AskDeferredResult>((resolve, reject) => {
-        const drained = coordinator.refuseDrainedAsk({ turn, turnId, requestId });
-        if (drained !== undefined) return reject(new Error(drained));
         const settle = deferral<AskUserFormResult>(requestId, options, resolve, reject);
-        coordinator.openAsk("ask_user_form", {
-          turn,
-          turnId,
-          requestId,
-          request: validated,
-          resolve: settle.resolve,
-          reject: settle.reject,
-        });
+        if (
+          !coordinator.openAsk("ask_user_form", {
+            turn,
+            turnId,
+            requestId,
+            request: validated,
+            resolve: settle.resolve,
+            reject: settle.reject,
+          })
+        )
+          return;
         host.sendToTurnAudience(
           principalId,
           withTurnScope({ type: "ask_user_form_request", requestId, ...validated }, turn, turnId),
