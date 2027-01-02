@@ -179,7 +179,12 @@ for (const width of [320, 1280]) {
     expect(image.getBoundingClientRect().width, "SENT_IMAGE_ZOOM_TARGET").toBe(80);
     expect(image.getBoundingClientRect().height).toBe(80);
     expect(host.querySelectorAll("[data-kit-attachment-row]")).toHaveLength(0);
-    image.focus();
+    const trigger = image.closest<HTMLButtonElement>('button[type="button"]')!;
+    expect(trigger, "SENT_IMAGE_NATIVE_TRIGGER").not.toBeNull();
+    expect(image.hasAttribute("role")).toBe(false);
+    expect(image.hasAttribute("tabindex")).toBe(false);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(1);
     await userEvent.keyboard("{Escape}");

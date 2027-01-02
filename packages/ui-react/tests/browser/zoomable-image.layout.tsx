@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
+import { BrainMarkdown } from "../../src/components/chat/brain-markdown.js";
 import { ZoomableImage } from "../../src/components/images/zoomable-image.js";
 
 const SAMPLE_SRC =
@@ -106,5 +107,172 @@ describe("ZoomableImage native button (#2764)", () => {
     expect(img).not.toBeNull();
     expect(img!.hasAttribute("role")).toBe(false);
     expect(img!.hasAttribute("tabindex")).toBe(false);
+  });
+
+  test("in a live FileLink, zoom contains activation while anchor opens the file", async () => {
+    const stage = mount(
+      <BrainMarkdown content={`[![Hull](${SAMPLE_SRC}) Plan](notes/plan.md)`} fileLinks />,
+    );
+
+    const link = stage.querySelector<HTMLAnchorElement>("a.brain-file-link")!;
+    expect(link, "live FileLink renders").not.toBeNull();
+    const img = link.querySelector<HTMLImageElement>("img")!;
+    const trigger = img.parentElement as HTMLButtonElement;
+    expect(trigger.tagName).toBe("BUTTON");
+    const expand = link.querySelector<HTMLButtonElement>('button[aria-label="Open image"]')!;
+
+    // Enter, Space and pointer click on the image button open only the zoom viewer.
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen, "Enter does not open file panel").toBe(false);
+    expect(root!.stores.file.getState().currentPath, "Enter does not open file").toBeNull();
+
+    // Clicking inside the portaled viewer does not bubble to the enclosing FileLink.
+    const zoomIn = document.querySelector<HTMLButtonElement>(
+      '[role="dialog"] button[aria-label="Zoom in"]',
+    )!;
+    await userEvent.click(zoomIn);
+    expect(root!.stores.ui.getState().filePanelOpen).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    trigger.focus();
+    await userEvent.keyboard(" ");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen, "Space does not open file panel").toBe(false);
+    expect(root!.stores.file.getState().currentPath, "Space does not open file").toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    await userEvent.click(trigger);
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen, "click does not open file panel").toBe(false);
+    expect(root!.stores.file.getState().currentPath, "click does not open file").toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Hover expand IconButton opens only the zoom viewer.
+    expand.focus();
+    await userEvent.click(expand);
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen).toBe(false);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Activating the FileLink anchor itself opens the file panel and file without zooming.
+    link.focus();
+    expect(document.activeElement).toBe(link);
+    await userEvent.keyboard("{Enter}");
+    expect(root!.stores.ui.getState().filePanelOpen, "link Enter opens file panel").toBe(true);
+    expect(root!.stores.file.getState().currentPath, "link Enter opens file").toBe("notes/plan.md");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  test("in a live DirLink, zoom contains activation while anchor opens the dir", async () => {
+    const stage = mount(
+      <BrainMarkdown content={`[![Voyages](${SAMPLE_SRC}) Folder](notes/voyages/)`} fileLinks />,
+    );
+
+    const link = stage.querySelector<HTMLAnchorElement>("a.brain-file-link--dir")!;
+    expect(link, "live DirLink renders").not.toBeNull();
+    const trigger = link.querySelector("img")!.parentElement as HTMLButtonElement;
+
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen).toBe(false);
+    expect(root!.stores.file.getState().highlightedDir).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    await userEvent.click(trigger);
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(root!.stores.ui.getState().filePanelOpen).toBe(false);
+    expect(root!.stores.file.getState().highlightedDir).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    link.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(root!.stores.ui.getState().filePanelOpen).toBe(true);
+    expect(root!.stores.file.getState().highlightedDir).toBe("notes/voyages");
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  test("in an external ProseLink, zoom cancels navigation while suffix follows it", async () => {
+    const stage = mount(
+      <BrainMarkdown content={`[![Chart](${SAMPLE_SRC})](https://ithaca.example/voyage)`} />,
+    );
+
+    const link = stage.querySelector<HTMLAnchorElement>("a.bk-plink")!;
+    expect(link, "external ProseLink renders").not.toBeNull();
+    const trigger = link.querySelector("img")!.parentElement as HTMLButtonElement;
+    const suffix = link.querySelector<HTMLElement>(".bk-plink-host")!;
+    expect(suffix.textContent).toContain("ithaca.example");
+
+    const observed: boolean[] = [];
+    const onWindowClick = (e: MouseEvent) => {
+      observed.push(e.defaultPrevented);
+      e.preventDefault();
+    };
+    window.addEventListener("click", onWindowClick);
+    try {
+      // Keyboard Enter, Space, and pointer click on image button cancel anchor navigation.
+      trigger.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(observed.at(-1), "Enter on image prevents ProseLink navigation").toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+      trigger.focus();
+      await userEvent.keyboard(" ");
+      await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(observed.at(-1), "Space on image prevents ProseLink navigation").toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+      await userEvent.click(trigger);
+      await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(observed.at(-1), "pointer click on image prevents ProseLink navigation").toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Clicking the host suffix or pressing Enter on the anchor still allows link navigation.
+      await userEvent.click(suffix);
+      expect(observed.at(-1), "host suffix click leaves link navigation unprevented").toBe(false);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      link.focus();
+      await userEvent.keyboard("{Enter}");
+      expect(observed.at(-1), "Enter on anchor leaves link navigation unprevented").toBe(false);
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      window.removeEventListener("click", onWindowClick);
+    }
+  });
+
+  test("in a withheld ProseLink, no anchor renders and the image stays zoomable", async () => {
+    const stage = mount(
+      <BrainMarkdown content={`[![Chart](${SAMPLE_SRC})](javascript:alert(1))`} />,
+    );
+
+    expect(stage.querySelector("a")).toBeNull();
+    expect(stage.querySelector(".bk-plink-withheld")?.textContent).toContain("link withheld");
+    const trigger = stage.querySelector("img")!.parentElement as HTMLButtonElement;
+    expect(trigger.tagName).toBe("BUTTON");
+
+    await userEvent.click(trigger);
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
+
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector('[role="dialog"]')).toBeNull();
   });
 });

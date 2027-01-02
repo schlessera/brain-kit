@@ -18,10 +18,27 @@
 
 The `row` and `surface` raw-button reasons in D55 are dropped for new controls:
 actionable rows and surfaces are native controls rather than justified raw
-buttons. (`Button` migrated separately under [native-button.md](native-button.md)
-(#1474); existing legacy `row` and `surface` markers in `packages/ui-react/src`
-and the `Disclosure` (#2584) and `ItemCard` (D57) exceptions remain tracked
-separately outside #2586.)
+buttons.
+
+## Scope boundary: approved five groups vs surviving exceptions
+
+This companion covers the five approved `#2586` groups (`#2759`, `#2760`,
+`#2761`, `#2762`, `#2764`) listed below. Controls outside `#2586` remain
+tracked separately:
+
+- **Migrated separately:** kit `Button` ([native-button.md](native-button.md),
+  `#1474`).
+- **Out-of-scope kit patterns:** `Disclosure` (`#2584`), `ItemCard` (D57), and
+  `FeedbackRow` removal (`#4700`).
+- **Surviving post-ruling kit row (`#6894`):** `ApprovalRow` in
+  `packages/ui-kit/src/google/GoogleApprovalList.tsx` still handles activation
+  on a `div` with `role="button"`; its migration is tracked in `#6894` rather
+  than `#2586`.
+- **Surviving `row` / `surface` raw-button markers and lint codes (`#6895`):**
+  existing `raw-button: row` and `raw-button: surface` annotations in
+  `packages/ui-react/src` and the accepted `row`/`surface` codes in the lint
+  gate (`scanSource`, `scripts/checks/check-raw-buttons.ts`) remain until
+  `#6895` retires them.
 
 ## Context
 
@@ -72,8 +89,8 @@ display their disabled reason inline (`why` / `blockedWhy`).
      card shell and render their title as `<button type="button">` with a
      `::after` overlay spanning the card (`.bk-stretched-card` /
      `.bk-stretched-trigger`, `packages/ui-kit/src/components.css`). Inner
-     interactive controls sit at `position: relative; z-index: 2` above the
-     overlay.
+     interactive controls and scrollable/selectable `<pre>` blocks sit at
+     `position: relative; z-index: 2` above the overlay.
    - **Whole-button cards:** `LinkPreviewCard`
      (`packages/ui-kit/src/blocks/LinkPreviewCard.tsx`, non-URL preview mode),
      `SearchResultCard` (`packages/ui-kit/src/evidence/SearchResultCard.tsx`),
@@ -92,7 +109,13 @@ display their disabled reason inline (`why` / `blockedWhy`).
    (`packages/ui-react/src/components/images/zoomable-image.tsx`) wraps its
    `<img>` in a native `<button type="button">` and removes `role`, `tabIndex`,
    and keydown handlers from the `<img>`, keeping the hover expand `IconButton`
-   as a sibling outside the image button.
+   as a sibling outside the image button. Activation on the image button and
+   expand button contains bubbling and default anchor navigation so zooming an
+   image nested inside a live Markdown link (`FileLink`, `DirLink`, or
+   `ProseLink`) does not simultaneously activate the enclosing link, while
+   expired scratch links (`ExpiredFileLink`,
+   `packages/ui-react/src/components/chat/brain-markdown-links.tsx`) continue
+   to render a plain `<img>`.
 
 ## Alternatives rejected
 

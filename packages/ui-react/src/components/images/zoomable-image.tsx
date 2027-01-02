@@ -70,6 +70,11 @@ export function ZoomableImage({
   const filename = imageFilenameFromSrc(src, mime);
 
   const label = alt?.trim() ? undefined : "Open image preview";
+  const openZoom = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setZoomed(true);
+  };
 
   return (
     <span className="group relative inline-block max-w-full align-top">
@@ -77,7 +82,7 @@ export function ZoomableImage({
         // raw-button: canvas — wraps the zoomable inline image preview in a native button
         type="button"
         aria-label={label}
-        onClick={() => setZoomed(true)}
+        onClick={openZoom}
         className="block max-w-full cursor-pointer border-0 bg-transparent p-0 text-left align-top focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--bk-focus-ring)]"
       >
         <img {...imgProps} src={src} alt={alt ?? ""} className={className} />
@@ -89,19 +94,21 @@ export function ZoomableImage({
             tone="overlay"
             name="Open image"
             glyph={<Expand />}
-            onClick={() => setZoomed(true)}
+            onClick={openZoom}
           />
         </span>
       )}
       {zoomed && (
-        <ImageViewerDialog
-          src={src}
-          alt={alt}
-          filename={filename}
-          mime={mime}
-          bytes={bytes}
-          onClose={() => setZoomed(false)}
-        />
+        <span onClick={(e) => e.stopPropagation()}>
+          <ImageViewerDialog
+            src={src}
+            alt={alt}
+            filename={filename}
+            mime={mime}
+            bytes={bytes}
+            onClose={() => setZoomed(false)}
+          />
+        </span>
       )}
     </span>
   );
