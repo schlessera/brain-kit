@@ -3118,6 +3118,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/causal-claude-runtime.test.ts": [
         "tests/helpers/offline-claude-suite.ts",
       ],
+      "packages/ui-server/tests/chat-deletion.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/chat-lifecycle.test.ts": ["tests/helpers/until.ts"],
       "packages/ui-server/tests/chat-session-owner.test.ts": [
         "tests/helpers/settled-cases.ts",
