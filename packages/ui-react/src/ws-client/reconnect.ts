@@ -69,6 +69,8 @@ export function createReconnectHealing(
     if (refreshFollowUpHistory(sessionId)) return;
     if (sessionId === resyncSessionId) resyncSessionId = null;
     else if (!cutShort) return;
+    // The host may not have saved the turn yet, and nothing else asked for this read.
+    else root.stores.chat.getState().noteReadAgain(sessionId);
     send({ type: "session_resume", sessionId });
   }
 

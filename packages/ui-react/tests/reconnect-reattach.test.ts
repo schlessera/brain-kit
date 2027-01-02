@@ -16,6 +16,7 @@ import { resolveObjectURL } from "node:buffer";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import { ASK_DEFERRED_PAYLOAD, askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
+  type ClientMessage,
   type SessionHistoryMessage,
   PROTOCOL_REV,
   PROTOCOL_REV_CLIENT_ECHO,
@@ -4664,4 +4665,123 @@ describe("a message sent before the turn before it has closed", () => {
     expect(rows(root)).toEqual(WHOLE.slice(0, 2));
     expect(buffer(root).isStreaming).toBe(false);
   });
+});
+
+/**
+ * A page that opens during a turn reads history that stops before the turn's
+ * reply, so the turn's end reads it again (#577). A backend can save the reply
+ * later than that. The reply was drawn whole, and only this page shows it.
+ */
+describe("a page opened during a turn whose reply is saved late", () => {
+  const TURN = { sessionId: "s1", turnId: "oar-turn" };
+  const PROMPT = { role: "user", content: "Count the oars", toolCalls: [] };
+  const TEXT = "Completed the count.";
+  const CALL = { id: "oars-1", name: "Bash", input: { command: "count --oars" } };
+
+  for (const approved of [true, false])
+    for (const [saved, lagging] of [
+      ["only its message", [PROMPT]],
+      ["nothing of it", []],
+    ] as const)
+      test(`keeps the ${approved ? "approved" : "denied"} call and its reply when the host has ${saved}`, () => {
+        globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+        const root = createBrainUiRoot({
+          storage: null,
+          config: { backendUrl: "https://ithaca-harbour.example" },
+        });
+        roots.push(root);
+        root.connection.connect();
+        const socket = Socket.instances.at(-1)!;
+        socket.open();
+        socket.deliver(ECHO_HOST_HELLO);
+        root.stores.chat.getState().setActiveSession("s1");
+        const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
+        const read = (messages: readonly unknown[]) => {
+          socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+          socket.deliver({ type: "session_history", sessionId: "s1", messages });
+        };
+        const loaded = {
+          type: "status",
+          sessionId: "s1",
+          status: "idle",
+          detail: "Session loaded",
+        };
+        const rows = () =>
+          buffer(root).messages.map(({ id, role, content, toolCalls }) => ({
+            id,
+            role,
+            content,
+            tools: toolCalls.map((t) => [t.id, t.status, t.output]),
+          }));
+        const call = () =>
+          buffer(root)
+            .messages.flatMap((m) => m.toolCalls)
+            .find((t) => t.id === CALL.id)!;
+
+        // The cold read joins the turn while its approval waits.
+        read(lagging);
+        socket.deliver({
+          type: "tool_approval_request",
+          ...TURN,
+          toolUseId: CALL.id,
+          toolName: CALL.name,
+          input: CALL.input,
+          kind: "command",
+        });
+        socket.deliver({
+          type: "status",
+          ...TURN,
+          status: "thinking",
+          detail: "Session in progress",
+        });
+        expect(call().status, "the restored request waits").toBe("pending_approval");
+        const send = (message: ClientMessage) => root.connection.send(message);
+        expect(replyToToolApproval(root, "s1", send, call(), approved)).toBe(true);
+        const output = approved ? "Twenty oars." : "Denied by user";
+        socket.deliver({
+          type: "tool_result",
+          ...TURN,
+          toolUseId: CALL.id,
+          output,
+          isError: !approved,
+        });
+        socket.deliver({ type: "text_delta", ...TURN, text: TEXT });
+        const asked = resumes();
+        socket.deliver({
+          type: "result",
+          ...TURN,
+          outcome: "success",
+          isError: false,
+          durationMs: 1,
+          numTurns: 1,
+        });
+        expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+        const drawn = rows();
+        expect(drawn.at(-1)!.content).toBe(TEXT);
+        expect(call().output).toBe(output);
+
+        // The host answers before the backend has saved the reply.
+        read(lagging);
+        expect(rows(), "history alone does not take the reply").toEqual(drawn);
+        socket.deliver(loaded);
+        expect(rows(), "nor does the status that ends the read").toEqual(drawn);
+        expect(buffer(root).isStreaming, "the reply stays ended").toBe(false);
+        expect(resumes() - asked, "and nothing asks again").toBe(1);
+
+        // Once saved, the host's copy takes its place.
+        read([
+          PROMPT,
+          {
+            role: "assistant",
+            content: TEXT,
+            toolCalls: [{ ...CALL, output, isError: !approved }],
+          },
+        ]);
+        socket.deliver(loaded);
+        expect(rows().map((m) => [m.role, m.content])).toEqual([
+          ["user", PROMPT.content],
+          ["assistant", TEXT],
+        ]);
+        expect(rows().flatMap((m) => m.tools.map(([id]) => id))).toEqual([CALL.id]);
+      });
 });

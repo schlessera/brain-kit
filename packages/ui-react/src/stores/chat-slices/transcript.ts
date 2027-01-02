@@ -1849,6 +1849,7 @@ type TranscriptSliceSlice = Pick<
   | "applyOlderHistory"
   | "setMessages"
   | "appendMessages"
+  | "noteReadAgain"
   | "finishHistoryReplay"
 >;
 
@@ -1867,6 +1868,25 @@ function markRestoredNetworkApprovals(
     return { ...rest, restored: true as const };
   });
 }
+
+/**
+ * Whether history ends just before a turn whose end asked for it (`noteReadAgain`):
+ * all that it lacks of `rows` is that turn's, and it has none of the turn's reply.
+ */
+const lacksReadAgain = (rows: ChatMessage[], received: number): boolean => {
+  const above = rows[received - 1];
+  return (
+    received < rows.length &&
+    rows.slice(received).every((row) => row.readAgain) &&
+    !(above?.readAgain && above.role === "assistant")
+  );
+};
+
+/** That read is over, so a later one is compared as any other. */
+const withoutReadAgain = (rows: ChatMessage[]): ChatMessage[] =>
+  rows.some((row) => row.readAgain)
+    ? rows.map((row) => (row.readAgain ? { ...row, readAgain: undefined } : row))
+    : rows;
 
 type Drawn = Pick<SessionChat, "messages" | "isStreaming">;
 
@@ -2209,6 +2229,25 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
+    noteReadAgain: (key) =>
+      mutateBuffer(key, ({ messages }) => {
+        const reply = messages.findLastIndex((m) => m.role === "assistant");
+        // `keepUnsaved` places a turn that failed here.
+        if (reply < 0 || failedHere(messages[reply])) return {};
+        const turn = drawnTurnOf(messages[reply]!);
+        // A request's card can stand in a row of its own above the text.
+        const own = (m?: ChatMessage) =>
+          m?.role === "assistant" && !!turn && drawnTurnOf(m) === turn;
+        let first = reply;
+        while (own(messages[first - 1])) first--;
+        if (messages[first - 1]?.role === "user") first--;
+        return {
+          messages: messages.map((m, i) =>
+            i >= first && i <= reply ? { ...m, readAgain: true as const } : m,
+          ),
+        };
+      }),
+
     finishHistoryReplay: (key, keepRunning, turnId, sent) =>
       mutateBuffer(key, (replaying) => {
         if (!replaying.replay) return {};
@@ -2228,7 +2267,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const next = keepUnsaved(messages, before, received, running);
           const kept = next === messages ? messages : showNotices(next, received);
           revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
-          return kept;
+          return withoutReadAgain(kept);
         };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.
@@ -2248,12 +2287,12 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // message afterward is live, not an unreceived history suffix. A
         // lagging backend can also omit just the answer that was live before
         // the replay; retain that answer even if this status ends its turn.
+        // It can omit a turn that has just ended too, when that end asked for it.
         if (
           received.length >= rest.length ||
           now?.id !== live?.id ||
-          (base.isStreaming &&
-            live?.isStreaming &&
-            received.length === rest.length - 1 &&
+          (((base.isStreaming && live?.isStreaming && received.length === rest.length - 1) ||
+            lacksReadAgain(rest, received.length)) &&
             existing.messages.slice(0, received.length).every((m, i) => m.id === rest[i]!.id))
         ) {
           return { messages: keep(existing.messages), ...settled };
