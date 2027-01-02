@@ -19,11 +19,11 @@ import { inside as poolInside } from "../src/server/native-reference-pool";
 import { within as observerWithin } from "../src/server/worker-file-observer";
 import {
   holds as launcherHolds,
-  prepareWorkerSandbox,
   within as launcherWithin,
   workerCommand,
   type WorkerLaunch,
 } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import { within as rtkWithin } from "../src/server/worker-rtk";
 import { within as turnTempWithin } from "../src/server/worker-turn-temp";
 

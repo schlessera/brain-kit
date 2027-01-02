@@ -143,6 +143,9 @@ somebody already learn the hard way?*
 | [bridge-tool-availability.md](bridge-tool-availability.md) | Why the check that keeps visual and interactive tools out of voice and no-grant turns is one public SDK function, and which entries each backend adds. |
 | [host-and-one-backend-helpers.md](host-and-one-backend-helpers.md) | Where helpers the host and one backend share live: the spawn option and probe timeout on the SDK, mask naming in each backend's own package. |
 | [sdk-geo-aliases-removed.md](sdk-geo-aliases-removed.md) | Why the SDK server entry stopped repeating geo names, and which geo uses the SDK keeps. |
+| [sdk-protocol-entries.md](sdk-protocol-entries.md) | Why protocol and tool-contract names are exported from one UI SDK entry each, and no longer from the root, client and server entries. |
+| [http-payload-types.md](http-payload-types.md) | Why HTTP payload types have one home: `/http` when a supported route or public signature carries them, the SDK's internal entries otherwise, and how each graph, activity and file type was sorted. |
+| [omitted-kit-data.md](omitted-kit-data.md) | Why a UI kit component draws nothing for data its caller left out, and which defaults remain. Supersedes the runtime-fallback half of D26 and D29. |
 | [bash-command-toolkit.md](bash-command-toolkit.md) | Why `bashCommand` joined the backend toolkit while the loaded-manifest reader stays private to the SDK. |
 | [extension-public-imports.md](extension-public-imports.md) | Which helpers a single extension borrowed are public on their owning package, which moved, and why the native startup input stays private. |
 | [extension-import-gate.md](extension-import-gate.md) | Why lint refuses another package's private entries in module and backend source, and why `brain-common` is the only exception. |

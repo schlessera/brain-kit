@@ -9,11 +9,8 @@ import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
 
 import { describe, expect, test } from "bun:test";
 import type { Options, query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  BackendBridge,
-  ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 
 import { createClaudeBackend, createClaudeBackendWithTimers } from "../src/backend";

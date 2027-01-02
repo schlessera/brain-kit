@@ -141,7 +141,10 @@ export type {
   InferenceTimingMark,
 } from "./server/egress-proxy.js";
 export { restrictedReadPaths } from "./server/worker-launcher.js";
-export { prepareWorkerSandbox, prepareWorkerSandboxAsync } from "./server/worker-launcher.js";
+export {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "./server/worker-sandbox-prepare.js";
 export {
   resolveWorkspacesMount,
   workerProfile,

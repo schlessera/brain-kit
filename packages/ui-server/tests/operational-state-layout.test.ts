@@ -1,10 +1,8 @@
 import { tmpdir } from "node:os";
 import { text as streamText } from "node:stream/consumers";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import {
-  launchAgentWorker,
-  prepareWorkerSandbox,
-} from "../../host-runtime/src/server/worker-launcher";
+import { launchAgentWorker } from "../../host-runtime/src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare";
 import { Database } from "bun:sqlite";
 import {
   existsSync,

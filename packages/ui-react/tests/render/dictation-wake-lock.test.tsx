@@ -6,7 +6,8 @@ import {
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { AsrClient, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { AsrClient } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";

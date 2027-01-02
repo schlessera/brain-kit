@@ -1,6 +1,7 @@
 /** The fixed system brief sends GitHub through the host tools (#3791, #3799). */
 import { expect, test } from "bun:test";
-import { buildSystemPromptAppend, GITHUB_TOOL_NAMES } from "../src/server/index.js";
+import { buildSystemPromptAppend } from "../src/server/index.js";
+import { GITHUB_TOOL_NAMES } from "../src/tool-contracts/index.js";
 import type { GithubToolsBrief } from "../src/server/system-prompt.js";
 
 const PI: GithubToolsBrief = {

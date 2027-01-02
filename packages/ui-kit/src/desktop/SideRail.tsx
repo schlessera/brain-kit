@@ -10,9 +10,9 @@ import { accent, color, font, token } from "../var-tokens.js";
 /**
  * Desktop navigation: the mobile {@link TabBar} unrolled into a vertical rail.
  *
- * Same five destinations, same amber-means-here rule. What a rail can afford
- * that a tab bar cannot is a keyboard shortcut per destination and the day's
- * spend in the footer, both always visible rather than behind a tap.
+ * The caller supplies the destinations through `items`. Amber marks the
+ * current one. The expanded rail can also show a keyboard shortcut for each
+ * destination and the day's spend in the footer when supplied.
  *
  * Per D22 it is the nav for every width above phone: `expanded={false}`
  * collapses it to a **60px** icon rail for 480-899px, and expanded it is
@@ -123,9 +123,8 @@ export interface SideRailProps {
    * rail that has to say the connection is gone or on its way back. */
   statusTone?: "teal" | "amber" | "red";
   /**
-   * 0-100, the day's spend against its cap. `null` means the app has no spend
-   * to show and draws no meter; `undefined` keeps the fixture default, which
-   * is what the stories and the parity harness render.
+   * 0-100, the day's spend against its cap. Omitted or `null`, no meter is
+   * drawn.
    */
   spendPct?: number | null;
   /** The spend as the user reads it. */
@@ -141,19 +140,11 @@ export interface SideRailProps {
   width?: number;
 }
 
-const FALLBACK: RailItem[] = [
-  { icon: "brain", label: "Chat", shortcut: "1" },
-  { icon: "resolved", label: "Actions", badge: "6", shortcut: "2" },
-  { icon: "files", label: "Files", shortcut: "3" },
-  { icon: "graph", label: "Graph", shortcut: "4" },
-  { icon: "settings", label: "Settings", shortcut: "5" },
-];
-
 export function SideRail(p: SideRailProps) {
   const expanded = p.expanded !== false;
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
   const active = Number(p.active ?? 1);
-  const showSpend = p.spendPct !== null;
+  const showSpend = p.spendPct !== null && p.spendPct !== undefined;
   const showPalette = p.hint !== null;
   const statusInk =
     p.statusTone === "red"
@@ -265,7 +256,7 @@ export function SideRail(p: SideRailProps) {
                 color: statusInk,
               }}
             >
-              {p.status ?? "connected"}
+              {p.status}
             </span>
           </span>
         ) : null}
@@ -410,8 +401,8 @@ export function SideRail(p: SideRailProps) {
           <Meter
             variant="row"
             label="today"
-            value={Number(p.spendPct ?? 38)}
-            valueText={p.spendText ?? "$1.90/5"}
+            value={Number(p.spendPct)}
+            valueText={p.spendText}
             tone="teal"
             labelWidth={38}
           />

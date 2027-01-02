@@ -2,12 +2,12 @@ import { createPiAskDeferral, type PiAskDeferral } from "./ask-deferral.js";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import type { ImageContent } from "@earendil-works/pi-ai";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type {
   ChatImageAttachment,
   ServerMessage,
-  StartTurnRequest,
   TurnFailure,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   assertTurnPosture,
   autonomousYieldLatch,

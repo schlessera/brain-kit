@@ -3,7 +3,7 @@ import {
   runAsrClientContract,
   type AsrClientContractHarness,
 } from "@schlessera/brain-ui-sdk/testing";
-import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { DeepgramClient } from "../src/voice/asr-deepgram";
 import { WebSpeechClient } from "../src/voice/asr-webspeech";
 

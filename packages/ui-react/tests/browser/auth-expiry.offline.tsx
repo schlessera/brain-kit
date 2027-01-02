@@ -9,7 +9,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { createStore } from "zustand/vanilla";
 import type { LocalWorkStatus, WorkRestore } from "../../src/lib/local-work.js";
-import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { watchMicrophone } from "./offline/fake-microphone.ts";

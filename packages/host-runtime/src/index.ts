@@ -34,12 +34,14 @@ export {
   launchAgentWorker,
   launchAgentWorkerAsync,
   launchLimits,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
   requireWorkerHost,
   requireWorkerHostAsync,
   WORKER_SCRATCH,
 } from "./server/worker-launcher.js";
+export {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "./server/worker-sandbox-prepare.js";
 export type { LaunchedWorker, WorkerStateHandle } from "./server/worker-launcher.js";
 export {
   workerSandboxNote,
@@ -171,12 +173,12 @@ export type { Controller, WorkerCgroupHost } from "./server/worker-cgroup.js";
 export type { ObservedWorkerFile, WorkerFileArea } from "./server/worker-file-observer.js";
 export type {
   MaintenanceEnvelope,
-  PrepareWorkerSandboxOptions,
   RestrictedEnvelope,
   WorkerHostProbe,
   WorkerHostProbeOptions,
   WorkerLaunch,
 } from "./server/worker-launcher.js";
+export type { PrepareWorkerSandboxOptions } from "./server/worker-sandbox-prepare.js";
 export type {
   RlimitName,
   WorkerLimitHit,

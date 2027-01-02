@@ -115,50 +115,6 @@ export interface CommandPaletteProps {
 const DEFAULT_PLACEHOLDER = "Where to, what to ask, what to run…";
 const DEFAULT_FOOT_HINT = "↑↓ move · ⏎ run · home/end ends · esc closes";
 
-/** The source's fallback names a real city, a plausible real person and a real
- * company as a client. All three are replaced per D19; the shape is the
- * design's exactly — four jumps, three questions, three runs, with one write,
- * one spend and three rows the host cannot serve. */
-const FALLBACK: PaletteGroup[] = [
-  {
-    label: "Jump to",
-    items: [
-      { icon: "thread", label: "New chat", tone: "amber", shortcut: "⌘N" },
-      { icon: "file", label: "knowledge/scylla.md", tone: "teal" },
-      { icon: "history", label: "Sessions", tone: "neutral" },
-      { icon: "graph", label: "The graph around Ithaca", tone: "purple", shortcut: "⌘4" },
-    ],
-  },
-  {
-    label: "Ask",
-    items: [
-      { icon: "ask", label: "What did I promise Penelope?", tone: "neutral" },
-      { icon: "search", label: "Search the brain for “crew count”", tone: "neutral" },
-      { icon: "activity", label: "Brain statistics", tone: "neutral", why: "needs the host" },
-    ],
-  },
-  {
-    label: "Run",
-    items: [
-      {
-        icon: "retry",
-        label: "Sync the brain",
-        tone: "amber",
-        effect: "sync",
-        why: "needs the host",
-      },
-      {
-        icon: "digest",
-        label: "Daily briefing",
-        tone: "gold",
-        cost: "~$0.12",
-        why: "needs the host",
-      },
-      { icon: "edit", label: "Add a note", tone: "neutral" },
-    ],
-  },
-];
-
 /** The label's line in a row without a chip: `minHeight: 34` less 8px of
  * padding top and bottom. Under a coarse pointer `.bk-palette-row` pads the
  * same line 13px top and bottom instead, to the 44px target D20 requires: the
@@ -170,7 +126,7 @@ const ENABLED_OPTION = '[role="option"]:not([aria-disabled="true"])';
 export function CommandPalette(p: CommandPaletteProps) {
   if (p.groups && !Array.isArray(p.groups))
     warnOnce("CommandPalette: `groups` is not an array; no rows will render.");
-  const src = p.groups || FALLBACK;
+  const src = p.groups || [];
   const root = useRef<HTMLDivElement>(null);
   const baseId = useId();
   const listId = `${baseId}-list`;
@@ -538,9 +494,7 @@ export function CommandPalette(p: CommandPaletteProps) {
         <span className="bk-keyboard-hint" style={{ ...footText, flex: 1, minWidth: 0 }}>
           {p.footHint ?? DEFAULT_FOOT_HINT}
         </span>
-        <span style={{ ...footText, flex: "none", marginLeft: "auto" }}>
-          {p.footMeta ?? "4,812 docs · 0.2s"}
-        </span>
+        <span style={{ ...footText, flex: "none", marginLeft: "auto" }}>{p.footMeta}</span>
       </div>
     </div>
   );

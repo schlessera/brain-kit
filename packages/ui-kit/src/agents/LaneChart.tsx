@@ -99,33 +99,11 @@ const FADE: Record<Tone, string> = {
   neutral: token("lane-fade-neutral"),
 };
 
-const FALLBACK: Lane[] = [
-  { name: "researcher", tone: "purple", segments: [{ start: 2, width: 76, fade: true }] },
-  {
-    name: "note-filer",
-    tone: "teal",
-    segments: [
-      { start: 8, width: 34 },
-      { start: 44, width: 20, hatch: true },
-    ],
-  },
-  { name: "source-watch", tone: "blue", segments: [{ start: 0, width: 26 }] },
-  { name: "ledger", tone: "red", segments: [{ start: 30, width: 9 }] },
-];
-
-const FALLBACK_TICKS = ["0s", "30s", "60s", "90s"];
-
-const FALLBACK_LEGEND: LaneLegendItem[] = [
-  { label: "running", tone: "teal" },
-  { label: "waiting on you", tone: "teal", glyph: HATCH_GLYPH },
-  { label: "failed", tone: "red" },
-];
-
 export function LaneChart(p: LaneChartProps) {
   if (p.lanes && !Array.isArray(p.lanes))
     warnOnce("LaneChart: `lanes` is not an array; no lanes will render.");
   const labelW = Number(p.labelWidth) || 88;
-  const src = p.lanes || FALLBACK;
+  const src = p.lanes || [];
 
   const track: CSSProperties = {
     flex: 1,
@@ -158,7 +136,7 @@ export function LaneChart(p: LaneChartProps) {
           color: color.inkMute,
         }}
       >
-        {(p.ticks || FALLBACK_TICKS).map((t, i) => (
+        {(p.ticks || []).map((t, i) => (
           <span key={`${t}-${i}`}>{t}</span>
         ))}
       </div>
@@ -244,7 +222,7 @@ export function LaneChart(p: LaneChartProps) {
           color: color.inkMute,
         }}
       >
-        {(p.legend || FALLBACK_LEGEND).map((l, i) => {
+        {(p.legend || []).map((l, i) => {
           const tone = l.tone || "teal";
           const hatched = l.glyph === HATCH_GLYPH;
           return (

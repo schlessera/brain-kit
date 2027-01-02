@@ -3,14 +3,10 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
-import {
-  FastOutputUnavailableError,
-  type ServerMessage,
-  type StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import { FastOutputUnavailableError, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
 import { INFERENCE_PLACEHOLDER } from "@schlessera/brain-host-runtime/internal";
-import type { OutputSpeed } from "@schlessera/brain-ui-sdk/protocol";
+import type { OutputSpeed, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { installTestHome } from "../../../scripts/test-home.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 import { promptGateCheck } from "../src/turn-prompt-gate.js";

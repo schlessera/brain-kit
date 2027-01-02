@@ -201,7 +201,13 @@ export const Loading = Default.extend({ args: { state: "loading" } });
 
 export const Empty = Default.extend({ args: { state: "empty" } });
 
-export const ErrorState = Default.extend({ args: { state: "error", onStateAction: fn() } });
+export const ErrorState = Default.extend({
+  args: {
+    state: "error",
+    stateDetail: "The queue could not be reached.",
+    onStateAction: fn(),
+  },
+});
 
 export const EmptyOverridden = Default.extend({
   args: {

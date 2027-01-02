@@ -1,8 +1,6 @@
-// The bridge tools' server half: the handlers that talk to the host bridge and
-// the filesystem. Their names, descriptions, input schemas, payload schemas
-// and prompt briefs live in `../../tool-contracts/`, which the browser imports
-// too; `../index.ts` re-exports those alongside these, so a backend keeps one
-// import site for both halves.
+// The SDK's `/server` entry exposes the handlers that talk to the host bridge
+// and the filesystem. Backends and browsers share the names, descriptions,
+// schemas and prompt briefs from `/tool-contracts`.
 
 export { handleAskUser } from "./ask-user.js";
 export { handleAskUserList } from "./ask-user-list.js";

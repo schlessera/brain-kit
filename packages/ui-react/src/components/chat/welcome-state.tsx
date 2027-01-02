@@ -31,7 +31,6 @@ export function WelcomeState({
           tone="amber"
           title="What do you need to know?"
           body="Ask in your own words. The brain reads its files, cites what it used, and asks before it writes."
-          meta=""
           titleSize={26}
           pad={8}
         />

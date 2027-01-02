@@ -86,7 +86,7 @@ function draw(section: StatsSection, wide: boolean): ReactNode {
           titleTone="teal"
           rows={section.rows}
           keyWidth={RECEIPT_KEY_WIDTH}
-          footnote={section.footnote ?? ""}
+          footnote={section.footnote}
           footIcon="scope"
           footTone={section.footTone ?? "teal"}
         />

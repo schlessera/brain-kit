@@ -2,7 +2,7 @@ import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
 import { expect, test, describe } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import type { query, Options } from "@anthropic-ai/claude-agent-sdk";
-import type { ProviderInfo, ServerMessage } from "@schlessera/brain-ui-sdk";
+import type { ProviderInfo, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   BackendBridge,
   PermissionDecision,

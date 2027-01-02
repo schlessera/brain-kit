@@ -1460,7 +1460,7 @@ test.each([false, true])(
       });
       try {
         const { prepareWorkerSandbox } =
-          await import("../../host-runtime/src/server/worker-launcher.js");
+          await import("../../host-runtime/src/server/worker-sandbox-prepare.js");
         const sandbox = {
           ...prepareWorkerSandbox(brain, { profile: "strict", codeChanges: false }),
           dataTree: { ...tree.mount!, masked: [] },

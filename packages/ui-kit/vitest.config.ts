@@ -1,84 +1,22 @@
-import { clientTurnServer } from "../ui-react/tests/browser/client-turn-server-command.ts";
-import { recordingProof } from "../ui-react/tests/browser/offline/recording-proof.ts";
-import { conversationServer } from "../ui-react/tests/browser/conversation-server-command.ts";
-import {
-  diagramArtifact,
-  diagramFontStyles,
-  diagramRasterComparison,
-  diagramRepaintParity,
-  fullRasterChromiumArgs,
-} from "../ui-react/tests/browser/diagram-export-command.ts";
-import { diagramCapture, diagramFixture } from "../ui-react/tests/browser/diagram-proof-command.ts";
-import {
-  mermaidMedia,
-  mermaidOutput,
-  mermaidScreenComparison,
-} from "../ui-react/tests/browser/mermaid-proof-command.ts";
 import { consumerParityViewport } from "./tests/visual/consumer-parity-viewport.ts";
 import { artifactParityRoute } from "./tests/visual/artifact-parity-route.ts";
-import { photoHost, photoRequests } from "../ui-react/tests/browser/photo-host-command.ts";
-import { storageServer } from "../ui-react/tests/browser/storage-server-command.ts";
-import { safetyServer } from "../ui-react/tests/browser/safety-server-command.ts";
-import { historyFrames } from "../ui-react/tests/browser/history-frames-command.ts";
-import { policyServer } from "../ui-react/tests/browser/policy-server-command.ts";
-import { hygieneLoop } from "../ui-react/tests/browser/hygiene-loop-command.ts";
-import { hygieneLifecycleFailures } from "../ui-react/tests/browser/hygiene-lifecycle-failures.ts";
-import {
-  hygieneContextLifecycle,
-  hygieneLifecycle,
-  hygieneLifecycleCleanup,
-} from "../ui-react/tests/browser/hygiene-lifecycle-command.ts";
-import { hygieneServer } from "../ui-react/tests/browser/hygiene-server-command.ts";
-import { dispatchActions } from "../ui-react/tests/browser/dispatch-actions-command.ts";
-import { safetyGapChats } from "../ui-react/tests/browser/safety-gap-command.ts";
-import { keyboardHintsLive } from "../ui-react/tests/browser/keyboard-hints-live-command.ts";
-import { transcriptionHttp } from "../ui-react/tests/browser/offline/transcription-http.ts";
 import path from "node:path";
-import { MeasuredBrowserSequencer } from "../../scripts/browser-sequencer.ts";
 import { fileURLToPath } from "node:url";
 
 import { storybookTest } from "@storybook/addon-vitest/vitest-plugin";
-import { playwright } from "@vitest/browser-playwright";
-import { defineConfig, mergeConfig } from "vitest/config";
 
 import { requestLog, startRequestLog } from "./tests/visual/request-log.ts";
-import { grantMicrophone } from "./tests/visual/microphone-permission.ts";
 import {
   formViewport,
   formConsumerStyles,
   htmlPreviewFixture,
   overlayImageFixture,
   overlayImageRelease,
-  codeHighlightFailure,
-  codeHighlightFailureCount,
 } from "./tests/visual/form-browser.ts";
-import {
-  browserIsolationSnapshot,
-  browserIsolationCheckViewport,
-  browserIsolationRestoreMotion,
-  parkPointer,
-} from "./tests/visual/browser-isolation-command.ts";
-import { chromiumTextArgs } from "./tests/visual/chromium-text-args.ts";
+import { chromiumProvider, fakeMicrophoneArgs } from "./tests/visual/browser-project.ts";
+import { suiteConfig, suiteProjects } from "./tests/visual/browser-suite.ts";
+import { fakeMicrophoneFile, keyboardHintsLive } from "./tests/visual/consumer-pointer.ts";
 
-/**
- * Every Chromium browser draws text with grayscale antialiasing (#5291).
- * Otherwise Chromium chooses LCD subpixel or grayscale text per composited
- * layer, so the same glyphs can come out in either mode depending on what the
- * compositor did before a capture. In `browser_determinism`, a second pass of
- * `subjects.visual.tsx` in the same browser drew two phone screens' text with
- * LCD colour fringes where the first pass and the baselines were grayscale:
- * 8,053 pixels apart, at a tolerance of about 240. With LCD text off there is
- * one mode whatever the layer tree does, and every baseline is taken in it.
- * WebKit takes no Chromium flags and keeps the bare provider.
- */
-const chromiumProvider = (options: NonNullable<Parameters<typeof playwright>[0]> = {}) =>
-  playwright({
-    ...options,
-    launchOptions: {
-      ...options.launchOptions,
-      args: [...chromiumTextArgs, ...(options.launchOptions?.args ?? [])],
-    },
-  });
 import { dictationThemeStyles, dictationMotion } from "./tests/visual/dictation-motion.ts";
 import {
   moduleSettingsScreenshot,
@@ -108,14 +46,8 @@ import {
   rankFooterDrag,
   rankFooterCapture,
 } from "./tests/visual/rank-footer-browser.ts";
-import { designFontUsage } from "./tests/visual/design-font-browser.ts";
 import { canvasEncodingLoad } from "./tests/visual/canvas-encoding-load.ts";
-import { coldCapture } from "../ui-react/tests/browser/offline/cold-capture/commands.ts";
-import { shareReview } from "../ui-react/tests/browser/share-review/commands.ts";
-import { offlineScene } from "../ui-react/tests/browser/offline/scene-commands.ts";
-import { fakeMicrophoneFile } from "../ui-react/tests/browser/offline/fake-microphone-file.ts";
 import browserProjects from "./tests/browser-projects.json" with { type: "json" };
-import viteConfig, { createViteBaseConfig } from "./vite.config.ts";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectManifest = browserProjects.projects;
@@ -123,92 +55,14 @@ const projectManifest = browserProjects.projects;
 let cachedFakeMicrophone: string | undefined;
 const getFakeMicrophoneFile = () => (cachedFakeMicrophone ??= fakeMicrophoneFile());
 
-// The story addon inserts preview-head.html into its runner HTML. Its
-// network font links would compete with the shared locked offline faces.
-const lockedPreviewFonts = () => ({
-  name: "locked-preview-fonts",
-  transformIndexHtml: {
-    order: "post" as const,
-    handler: (html: string) =>
-      html.replace(
-        /<link\b[^>]*href="https:\/\/fonts\.(?:googleapis|gstatic)\.com(?:\/[^\"]*)?"[^>]*>/g,
-        "",
-      ),
-  },
-});
-
-const sharedTestBase = () => ({
-  sequence: { sequencer: MeasuredBrowserSequencer },
-  provide: {
-    proofWorkerMode: "selected-zero-v1",
-    browserIsolation: "full" as const,
-    expectedReducedMotion: "no-preference" as const,
-  },
+const inlineProject = suiteProjects(dirname, {
   setupFiles: [
     "./tests/visual/worker-boundary-setup.ts",
     "./tests/visual/design-font-setup.ts",
     "./tests/visual/browser-isolation-setup.ts",
-    "../ui-react/tests/browser/deferred-chunk-setup.ts",
+    "./tests/visual/consumer-chunks-setup.ts",
   ],
-  browser: {
-    commands: {
-      designFonts: rankFooterFonts,
-      designFontUsage,
-      browserIsolationSnapshot,
-      browserIsolationCheckViewport,
-      browserIsolationRestoreMotion,
-      parkPointer,
-    },
-    // A screenshot mismatch writes its reference, actual and diff images
-    // to `<root>/<attachmentsDir>/<spec dir relative to root>`. A
-    // `../ui-react` spec's directory climbs out of the attachments
-    // directory (packages/ui-kit/ui-react/...), where CI's diagnostic
-    // upload never looks. Name the spec directory from packages/ instead,
-    // so every mismatch lands under .vitest-attachments (#4969).
-    expect: {
-      toMatchScreenshot: {
-        resolveDiffPath: ({
-          arg,
-          ext,
-          root,
-          attachmentsDir,
-          browserName,
-          platform,
-          testFileDirectory,
-          testFileName,
-        }: {
-          arg: string;
-          ext: string;
-          root: string;
-          attachmentsDir: string;
-          browserName: string;
-          platform: string;
-          testFileDirectory: string;
-          testFileName: string;
-        }) =>
-          path.resolve(
-            root,
-            attachmentsDir,
-            path.relative(path.resolve(root, ".."), path.resolve(root, testFileDirectory)),
-            testFileName,
-            `${arg}-${browserName}-${platform}${ext}`,
-          ),
-      },
-    },
-  },
 });
-
-// Share evaluated root settings directly in-memory instead of `extends: true`,
-// which caused Vitest 4 to re-bundle and re-execute this config file once per
-// inline project (#4159).
-const inlineProject = (config: Record<string, unknown>) =>
-  mergeConfig(
-    mergeConfig(createViteBaseConfig(), {
-      plugins: [lockedPreviewFonts()],
-      test: sharedTestBase(),
-    }),
-    config,
-  );
 
 // Every story becomes a Vitest test — a render smoke test plus its play
 // function — running in a real Chromium through Playwright, not happy-dom.
@@ -297,10 +151,7 @@ const railProject = (mode: "fine" | "coarse" | "mixed") =>
         provider: chromiumProvider({
           launchOptions: {
             args: [
-              "--use-fake-ui-for-media-stream",
-              "--use-fake-device-for-media-stream",
-              `--use-file-for-fake-audio-capture=${getFakeMicrophoneFile()}`,
-              "--autoplay-policy=no-user-gesture-required",
+              ...fakeMicrophoneArgs(getFakeMicrophoneFile()),
               `--blink-settings=availablePointerTypes=${mode === "mixed" ? 6 : mode === "coarse" ? 2 : 4},primaryPointerType=${mode === "coarse" ? 2 : 4}`,
             ],
           },
@@ -312,332 +163,176 @@ const railProject = (mode: "fine" | "coarse" | "mixed") =>
     },
   });
 
-// Two complementary layout projects so each layout shard runs two Chromium
-// contexts concurrently while preserving `--browser.fileParallelism=false`
-// (capping per-runner concurrency deterministically at 2).
-const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
+export default suiteConfig([
+  storyProject("storybook", "dark"),
+  storyProject("storybook-light", "light"),
+  railProject("fine"),
+  railProject("coarse"),
+  railProject("mixed"),
   inlineProject({
     test: {
-      name,
-      provide: {
-        proofWorkerMode: "fresh-worker-runtime-v1",
-        expectedReducedMotion: "reduce" as const,
-      },
-      // Measurements of the real consumer, kept out of Bun's test glob,
-      // and the offline fault harness's self-tests (#1016).
-      include: projectManifest[name].include,
-      exclude: projectManifest[name].exclude,
+      name: "visual",
+      // `.visual.tsx`, deliberately NOT `.test.tsx`: the repo's `bun run test`
+      // globs `packages/**` for `*.test.ts(x)` and would claim these, then
+      // fail on the first story import because bun's runner has no Vite and
+      // cannot resolve `#.storybook/preview`. Two runners, two extensions.
+      include: projectManifest.visual.include,
+      exclude: projectManifest.visual.exclude,
       browser: {
         enabled: true,
-        screenshotFailures: false,
+        // The link card's no-request proof reads the network from
+        // Playwright (`tests/visual/request-log.ts`).
         commands: {
-          clientTurnServer,
-          safetyServer,
-          recordingProof,
-          rankTap,
-          rankTouch,
-          conversationServer,
-          mermaidMedia,
-          mermaidOutput,
-          mermaidScreenComparison,
-          buttonCapture,
-          overlayMouse,
-          dictationMotion,
-          policyServer,
-          historyFrames,
-          storageServer,
-          photoHost,
-          photoRequests,
-          hygieneLoop,
-          hygieneServer,
-          hygieneLifecycle,
-          hygieneContextLifecycle,
-          hygieneLifecycleCleanup,
-          hygieneLifecycleFailures,
-          dispatchActions,
-          safetyGapChats,
           sheetInput,
-          focusCapture,
-          formViewport,
-          formConsumerStyles,
-          overlayImageFixture,
-          overlayImageRelease,
-          destinationSafeArea,
-          destinationMotion,
-          destinationPaint,
-          rankFooterFonts,
-          codeHighlightFailure,
-          codeHighlightFailureCount,
-          offlineScene,
-          coldCapture,
-          shareReview,
-          transcriptionHttp,
           startRequestLog,
           requestLog,
-          grantMicrophone,
+          rankTouch,
+          statusCapture,
+          rankFooterFonts,
+          rankFooterDrag,
+          rankFooterCapture,
+          formViewport,
+          formConsumerStyles,
+          buttonPointer,
+          buttonCapture,
+          focusCapture,
+          ghostMedia,
+          ghostPixels,
+          ghostMaskPixels,
+          ghostTrace,
+          canvasEncodingLoad,
+          dictationMotion,
         },
-        // The fake microphone plays the generated 10-second fixture
-        // (#1016). Chromium reads the file at launch, so it is written
-        // when this config loads; the fake UI grants the permission.
-        // Audio contexts start without a gesture, as the injected
-        // microphone and the tone check need.
+        // Chromium's own web-test mode retains native encoding without
+        // waiting for idle periods that can exceed a functional poll (#940).
         provider: chromiumProvider({
-          launchOptions: {
-            args: [
-              "--use-fake-ui-for-media-stream",
-              "--use-fake-device-for-media-stream",
-              `--use-file-for-fake-audio-capture=${getFakeMicrophoneFile()}`,
-              "--autoplay-policy=no-user-gesture-required",
-            ],
-          },
-          contextOptions: { reducedMotion: "reduce" },
+          launchOptions: { args: ["--enable-blink-features=NoIdleEncodingForWebTests"] },
         }),
         headless: true,
-        instances: [{ browser: "chromium" as const }],
+        instances: [{ browser: "chromium" }],
       },
     },
-  });
-
-export default mergeConfig(
-  viteConfig,
-  defineConfig({
-    plugins: [lockedPreviewFonts()],
+  }),
+  inlineProject({
     test: {
-      ...sharedTestBase(),
-      projects: [
-        inlineProject({
-          test: {
-            name: "diagrams-chromium",
-            provide: { expectedReducedMotion: "reduce" as const },
-            include: projectManifest["diagrams-chromium"].include,
-            browser: {
-              enabled: true,
-              screenshotFailures: false,
-              commands: {
-                diagramRasterComparison,
-                diagramRepaintParity,
-                diagramFontStyles,
-                diagramArtifact,
-                mermaidScreenComparison,
-                diagramCapture,
-                diagramFixture,
-                overlayMouse,
-                mermaidMedia,
-                mermaidOutput,
-                formConsumerStyles,
-                formViewport,
-              },
-              provider: chromiumProvider({
-                contextOptions: { reducedMotion: "reduce" },
-                launchOptions: { args: fullRasterChromiumArgs },
-              }),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            name: "diagrams-webkit",
-            provide: { expectedReducedMotion: "reduce" as const },
-            include: projectManifest["diagrams-webkit"].include,
-            browser: {
-              enabled: true,
-              screenshotFailures: false,
-              commands: {
-                diagramRasterComparison,
-                diagramRepaintParity,
-                diagramFontStyles,
-                diagramArtifact,
-                mermaidScreenComparison,
-                diagramCapture,
-                diagramFixture,
-                overlayMouse,
-                mermaidMedia,
-                mermaidOutput,
-                formConsumerStyles,
-                formViewport,
-              },
-              provider: playwright({ contextOptions: { reducedMotion: "reduce" } }),
-              headless: true,
-              instances: [{ browser: "webkit" }],
-            },
-          },
-        }),
-        layoutProject("ui-react-layout-a"),
-        layoutProject("ui-react-layout-b"),
-        storyProject("storybook", "dark"),
-        storyProject("storybook-light", "light"),
-        railProject("fine"),
-        railProject("coarse"),
-        railProject("mixed"),
-        inlineProject({
-          test: {
-            name: "visual",
-            // `.visual.tsx`, deliberately NOT `.test.tsx`: the repo's `bun run test`
-            // globs `packages/**` for `*.test.ts(x)` and would claim these, then
-            // fail on the first story import because bun's runner has no Vite and
-            // cannot resolve `#.storybook/preview`. Two runners, two extensions.
-            include: projectManifest.visual.include,
-            exclude: projectManifest.visual.exclude,
-            browser: {
-              enabled: true,
-              // The link card's no-request proof reads the network from
-              // Playwright (`tests/visual/request-log.ts`).
-              commands: {
-                sheetInput,
-                startRequestLog,
-                requestLog,
-                rankTouch,
-                statusCapture,
-                rankFooterFonts,
-                rankFooterDrag,
-                rankFooterCapture,
-                formViewport,
-                formConsumerStyles,
-                buttonPointer,
-                buttonCapture,
-                focusCapture,
-                ghostMedia,
-                ghostPixels,
-                ghostMaskPixels,
-                ghostTrace,
-                canvasEncodingLoad,
-                dictationMotion,
-              },
-              // Chromium's own web-test mode retains native encoding without
-              // waiting for idle periods that can exceed a functional poll (#940).
-              provider: chromiumProvider({
-                launchOptions: { args: ["--enable-blink-features=NoIdleEncodingForWebTests"] },
-              }),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            // Chromium's touch-emulation disable does not restore a fine
-            // pointer. Keep this complete consumer fixture in its own provider
-            // lifetime, even when files in another project reuse their page.
-            name: "dictation",
-            include: projectManifest.dictation.include,
-            browser: {
-              enabled: true,
-              commands: {
-                sheetInput,
-                formViewport,
-                formConsumerStyles,
-                dictationPointer,
-                dictationThemeStyles,
-                dictationMotion,
-                rankTouch,
-              },
-              provider: chromiumProvider({}),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            // A failure screenshot in another file changes Chromium's used
-            // monospace fallback even after that file restores its DOM/viewport.
-            // Keep incumbent subject pixels in a separate browser process (#879).
-            // All split subject files share `__screenshots__/subjects.visual.tsx/`
-            // so existing curated baselines stay in place without churn.
-            name: "subjects",
-            include: projectManifest.subjects.include,
-            browser: {
-              enabled: true,
-              // Three subject files share this browser; a failure screenshot in
-              // one must not move the others' pixels (#879).
-              screenshotFailures: false,
-              commands: { formViewport },
-              expect: {
-                toMatchScreenshot: {
-                  resolveScreenshotPath: ({
-                    arg,
-                    ext,
-                    root,
-                    testFileDirectory,
-                    browserName,
-                    platform,
-                  }: {
-                    arg: string;
-                    ext: string;
-                    root: string;
-                    testFileDirectory: string;
-                    browserName: string;
-                    platform: string;
-                  }) =>
-                    path.resolve(
-                      root,
-                      testFileDirectory,
-                      "__screenshots__",
-                      "subjects.visual.tsx",
-                      `${arg}-${browserName}-${platform}${ext}`,
-                    ),
-                },
-              },
-              provider: chromiumProvider({}),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            // Consumer styles, viewport changes and font fallback must not
-            // share the kit baseline project's browser process.
-            name: "module-settings",
-            include: projectManifest["module-settings"].include,
-            browser: {
-              enabled: true,
-              commands: {
-                formViewport,
-                formConsumerStyles,
-                moduleSettingsScreenshot,
-                moduleSettingsImportGate,
-              },
-              provider: chromiumProvider({}),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            name: "rank-footer-touch",
-            include: projectManifest["rank-footer-touch"].include,
-            browser: {
-              enabled: true,
-              commands: { rankTouch, rankFooterFonts, rankFooterDrag, rankFooterCapture },
-              provider: chromiumProvider({ contextOptions: { hasTouch: true } }),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-        inlineProject({
-          test: {
-            name: "keyboard-hints-live",
-            include: projectManifest["keyboard-hints-live"].include,
-            provide: {
-              railPointer: "fine",
-              keyboardHintsLive: true,
-              expectedReducedMotion: "reduce" as const,
-            },
-            browser: {
-              enabled: true,
-              commands: { keyboardHintsLive },
-              provider: chromiumProvider({ contextOptions: { reducedMotion: "reduce" } }),
-              headless: true,
-              instances: [{ browser: "chromium" }],
-            },
-          },
-        }),
-      ],
+      // Chromium's touch-emulation disable does not restore a fine
+      // pointer. Keep this complete consumer fixture in its own provider
+      // lifetime, even when files in another project reuse their page.
+      name: "dictation",
+      include: projectManifest.dictation.include,
+      browser: {
+        enabled: true,
+        commands: {
+          sheetInput,
+          formViewport,
+          formConsumerStyles,
+          dictationPointer,
+          dictationThemeStyles,
+          dictationMotion,
+          rankTouch,
+        },
+        provider: chromiumProvider({}),
+        headless: true,
+        instances: [{ browser: "chromium" }],
+      },
     },
   }),
-);
+  inlineProject({
+    test: {
+      // A failure screenshot in another file changes Chromium's used
+      // monospace fallback even after that file restores its DOM/viewport.
+      // Keep incumbent subject pixels in a separate browser process (#879).
+      // All split subject files share `__screenshots__/subjects.visual.tsx/`
+      // so existing curated baselines stay in place without churn.
+      name: "subjects",
+      include: projectManifest.subjects.include,
+      browser: {
+        enabled: true,
+        // Three subject files share this browser; a failure screenshot in
+        // one must not move the others' pixels (#879).
+        screenshotFailures: false,
+        commands: { formViewport },
+        expect: {
+          toMatchScreenshot: {
+            resolveScreenshotPath: ({
+              arg,
+              ext,
+              root,
+              testFileDirectory,
+              browserName,
+              platform,
+            }: {
+              arg: string;
+              ext: string;
+              root: string;
+              testFileDirectory: string;
+              browserName: string;
+              platform: string;
+            }) =>
+              path.resolve(
+                root,
+                testFileDirectory,
+                "__screenshots__",
+                "subjects.visual.tsx",
+                `${arg}-${browserName}-${platform}${ext}`,
+              ),
+          },
+        },
+        provider: chromiumProvider({}),
+        headless: true,
+        instances: [{ browser: "chromium" }],
+      },
+    },
+  }),
+  inlineProject({
+    test: {
+      // Consumer styles, viewport changes and font fallback must not
+      // share the kit baseline project's browser process.
+      name: "module-settings",
+      include: projectManifest["module-settings"].include,
+      browser: {
+        enabled: true,
+        commands: {
+          formViewport,
+          formConsumerStyles,
+          moduleSettingsScreenshot,
+          moduleSettingsImportGate,
+        },
+        provider: chromiumProvider({}),
+        headless: true,
+        instances: [{ browser: "chromium" }],
+      },
+    },
+  }),
+  inlineProject({
+    test: {
+      name: "rank-footer-touch",
+      include: projectManifest["rank-footer-touch"].include,
+      browser: {
+        enabled: true,
+        commands: { rankTouch, rankFooterFonts, rankFooterDrag, rankFooterCapture },
+        provider: chromiumProvider({ contextOptions: { hasTouch: true } }),
+        headless: true,
+        instances: [{ browser: "chromium" }],
+      },
+    },
+  }),
+  inlineProject({
+    test: {
+      name: "keyboard-hints-live",
+      include: projectManifest["keyboard-hints-live"].include,
+      provide: {
+        railPointer: "fine",
+        keyboardHintsLive: true,
+        expectedReducedMotion: "reduce" as const,
+      },
+      browser: {
+        enabled: true,
+        commands: { keyboardHintsLive },
+        provider: chromiumProvider({ contextOptions: { reducedMotion: "reduce" } }),
+        headless: true,
+        instances: [{ browser: "chromium" }],
+      },
+    },
+  }),
+]);

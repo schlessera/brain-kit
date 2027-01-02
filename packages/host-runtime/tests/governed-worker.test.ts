@@ -15,11 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-  prepareWorkerSandbox,
-  workerCommand,
-  launchAgentWorker,
-} from "../src/server/worker-launcher.js";
+import { workerCommand, launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 import {
   createFixtureWorkerStartupView as createWorkerStartupView,
   launchFixtureAgentWorker,

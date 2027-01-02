@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "nod
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { browserPinUsesProducer, parseBrowserPin, resolveBrowserPin } from "../captures/provenance";
+import { listPublishablePackages } from "../publishable-packages";
 const root = resolve(import.meta.dir, "../.."),
   image =
     "mcr.microsoft.com/playwright@sha256:eff16c30e6f3f4af0a03fa4b706120d5e9b0891c344a27d64559aff5900a4a27";
@@ -15,6 +16,20 @@ afterEach(() => {
 test("actual shared runner resolves the immutable execution image and installed Playwright", async () => {
   expect(await resolveBrowserPin(root)).toEqual({ image, playwright: "1.63.0" });
   expect(parseBrowserPin(runner, producer)).toEqual({ image, playwright: "1.63.0" });
+});
+test("every package that declares Playwright or Vitest declares the pinned version", async () => {
+  const { playwright } = await resolveBrowserPin(root);
+  const manifests = listPublishablePackages(root).map(
+    ({ dir, manifest }) => [dir, manifest.devDependencies ?? {}] as const,
+  );
+  const kit = Object.fromEntries(manifests)["ui-kit"];
+  const owners = manifests.filter(([, declared]) => declared.playwright).map(([dir]) => dir);
+  expect(owners).toEqual(expect.arrayContaining(["ui-kit", "ui-react"]));
+  for (const [dir, declared] of manifests) {
+    if (declared.playwright) expect(declared.playwright, dir).toBe(playwright);
+    for (const name of ["vitest", "@vitest/browser", "@vitest/browser-playwright"])
+      if (declared[name]) expect(declared[name], `${dir}: ${name}`).toBe(kit[name]);
+  }
 });
 test("historical literal source remains explicit and comment/string pin lookalikes never execute", () => {
   const tag = "mcr.microsoft.com/playwright:v1.63.0-noble";

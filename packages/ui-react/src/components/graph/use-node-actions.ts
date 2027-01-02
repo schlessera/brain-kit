@@ -1,4 +1,4 @@
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import { useFileStore } from "../../stores/file-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useGraphStore } from "../../stores/graph-store.js";

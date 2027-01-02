@@ -7,7 +7,7 @@ import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import { savePiSession } from "../src/session-storage.js";
 import { createPiBackend } from "../src/backend.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 for (const mode of ["none", "header", "late", "cancel", "multiple", "resume"])
   test(`direct authorized application receipt: ${mode}`, async () => {

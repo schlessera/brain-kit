@@ -25,16 +25,13 @@ import {
 } from "@testing-library/react";
 import * as framerMotion from "framer-motion";
 import type { ReactElement, ReactNode } from "react";
-import {
-  visibleToolName,
-  type ToolCallView,
-  type ToolRenderer,
-} from "@schlessera/brain-ui-sdk/client";
+import type { ToolCallView, ToolRenderer } from "@schlessera/brain-ui-sdk/client";
 import { revealInvisibles } from "@schlessera/brain-ui-kit";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   GMAIL_TOOL_NAMES,
   type GmailContentMessagePayload,
+  visibleToolName,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { drawnText } from "../../../ui-kit/tests/_drawn-text.js";
 import { resetToolRenderers, resolveToolRenderer } from "../../../ui-sdk/src/client/renderers.js";

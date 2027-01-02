@@ -26,11 +26,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  launchAgentWorker,
-  prepareWorkerSandbox,
-  workerCommand,
-} from "../../host-runtime/src/server/worker-launcher";
+import { launchAgentWorker, workerCommand } from "../../host-runtime/src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare";
 import { runMaintenanceWorkerSync } from "../../host-runtime/src/server/maintenance-worker";
 import { createUiDb } from "../src/db/client";
 import { createHostExecution } from "../src/brain/host-execution";

@@ -7,12 +7,14 @@ import { describe, expect, test } from "bun:test";
 import {
   buildSystemPromptAppend,
   handleScheduleTool,
+  type BackendBridge,
+} from "../src/server/index.js";
+import {
   SCHEDULE_TOOL_CONTRACTS,
   SCHEDULE_TOOL_NAMES,
-  type BackendBridge,
   type ScheduledTask,
   type ScheduleToolCall,
-} from "../src/server/index.js";
+} from "../src/tool-contracts/index.js";
 
 const definition = {
   prompt: "Read notes/ithaca.md and report the outstanding checks.",

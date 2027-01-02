@@ -2,8 +2,8 @@ import { IMAGE_MARKUP_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import {
   BRAIN_MARKUP_MAX_BYTES,
   type BrainApplicationPolicy,
-  type ImageMarkupPayload,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ImageMarkupPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   createMarkupApplication,
   MarkupRefusal,

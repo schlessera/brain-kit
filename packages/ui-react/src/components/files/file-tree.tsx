@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect } from "react";
 import { useFileStore } from "../../stores/file-store.js";
-import type { FileEntry } from "@schlessera/brain-ui-sdk/protocol";
+import type { FileEntry } from "@schlessera/brain-ui-sdk/internal/client";
 import { FileTreeView, TreeRow, fileKind } from "./file-tree-view.js";
 import { ageInDays, isStale } from "./staleness.js";
 import { useUntrustedMarks } from "./untrusted-marks.js";

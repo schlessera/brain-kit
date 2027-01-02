@@ -92,13 +92,13 @@ import {
   knownPrice,
   priceCoverage,
 } from "./measurement-results.ts";
+import { buildSystemPromptAppend } from "@schlessera/brain-ui-sdk/server";
+import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/protocol";
 import {
   BRIDGE_TOOL_CONTRACTS,
-  buildSystemPromptAppend,
   SHOW_BLOCK_CONTRACT,
   type BridgeToolName,
-  type ClientEnvironment,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { planClassification } from "@schlessera/brain-ui-sdk/internal";
 import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
 

@@ -104,7 +104,7 @@ route's shape. `BrainApi.activityRuns` in `@schlessera/brain-ui-react` accepts
 
 ## Stable, scoped network approvals (additive, 0.45.0, #4966, #3595, #4967)
 
-- `@schlessera/brain-ui-sdk/protocol` (and `.` / `./client` re-exports) adds
+- `@schlessera/brain-ui-sdk/protocol` adds
   `APPROVAL_UPDATES_CAPABILITY`, `NETWORK_APPROVAL_SCOPES_CAPABILITY`,
   `NETWORK_GRANTS_CAPABILITY`, `NetworkApprovalScope`, `NetworkApprovalOffer`,
   `NetworkGrantView`, `SessionNetworkGrantsResponse`,
@@ -675,8 +675,7 @@ whose relay never reports keeps its profile's class.
 
 ## Consumer frames without `pong` (breaking before 1.0, #3389)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that
-re-export it) exports `ConsumerServerMessage`, defined as
+`@schlessera/brain-ui-sdk/protocol` exports `ConsumerServerMessage`, defined as
 `Exclude<ServerMessage, ServerPong>`: the frames `BrainUiClient` hands its
 consumer. `ServerFrameHandlers` is keyed on `ConsumerServerMessage["type"]`
 and its `onAny` takes a `ConsumerServerMessage`. Before, both were keyed on
@@ -705,9 +704,8 @@ unchanged.
 
 ## Reading a chat deletion's outcome (additive, #3455)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that
-re-export it) exports `ChatDeletionNotAdmitted`, the 404 body of
-`GET /api/chat-deletions/:operationId` when nothing is retired under that
+`@schlessera/brain-ui-sdk/protocol` exports `ChatDeletionNotAdmitted`, the 404
+body of `GET /api/chat-deletions/:operationId` when nothing is retired under that
 operation for the caller. In `@schlessera/brain-ui-server`, the chat deletion
 service gains `read(operationId, principalId)`, which returns the caller's
 current receipt or null and never admits or cleans up. Semantics are in the
@@ -717,7 +715,7 @@ current receipt or null and never admits or cleans up. Semantics are in the
 
 ## Explicit chat deletion (additive, #3230)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that re-export it) exports `CHAT_DELETION_CAPABILITY`
+`@schlessera/brain-ui-sdk/protocol` exports `CHAT_DELETION_CAPABILITY`
 (`"chatDeletion"`), `ChatDeletionRequest`, `ChatDeletionReceipt`,
 `ChatDeletionStore`, `ChatDeletionOutcome`, `ChatDeletionRetained`,
 `ChatDeletionRefusal` and `ServerChatRetired`, now a member of `ServerMessage`.
@@ -910,7 +908,7 @@ prop.
 
 ## Reading composer attachments (additive, 0.45.0, #3154)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (and `/server`, which re-exports it)
+`@schlessera/brain-ui-sdk/tool-contracts`
 gains `READ_ATTACHMENT_TOOL_NAME`, `READ_ATTACHMENT_INPUT_SCHEMA`,
 `READ_ATTACHMENT_DESCRIPTION`, `READ_ATTACHMENT_CONTRACT`,
 `ATTACHMENT_READ_MAX_PAGES` (20), `ATTACHMENT_READ_MAX_CALL_BYTES` (65,536),
@@ -924,7 +922,7 @@ toolkit helpers `handleReadAttachment(input, bridge)` and
 
 ## Host-owned web tools (additive, 0.45.0, #3685)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (and `/server`, which re-exports it)
+`@schlessera/brain-ui-sdk/tool-contracts`
 gains `WEB_TOOL_NAMES`, `WEB_TOOL_NAME_LIST`, `isWebToolName`,
 `WEB_TOOL_PROVIDERS`, `WEB_TOOL_LIMITS`, `WEB_TOOL_ERROR_CODES`, the four input
 schemas `WEB_SEARCH_INPUT_SCHEMA`, `FETCH_CONTENT_INPUT_SCHEMA`,
@@ -1216,8 +1214,7 @@ its frames in [the wire component](wire.md#markup-requests-additive-0450-3975),
 and its upload in the [HTTP API](../http-api.md#markup-layer-upload-additive-0450-3975).
 The packages gain only these exports, and no existing export changes:
 
-- `@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server` and
-  `/client`): `REQUEST_IMAGE_MARKUP_TOOL_NAME`, `REQUEST_IMAGE_MARKUP_DESCRIPTION`,
+- `@schlessera/brain-ui-sdk/tool-contracts`: `REQUEST_IMAGE_MARKUP_TOOL_NAME`, `REQUEST_IMAGE_MARKUP_DESCRIPTION`,
   `REQUEST_IMAGE_MARKUP_INPUT_SCHEMA`, `REQUEST_IMAGE_MARKUP_INSTRUCTION_MAX`
   (200), `IMAGE_MARKUP_PAYLOAD_SCHEMA`, `REQUEST_IMAGE_MARKUP_CONTRACT` and the
   types `RequestImageMarkupInput`, `ImageMarkupPayload` and `ImageMarkupCounts`.
@@ -1260,7 +1257,7 @@ re-exports it under its existing names, so its behaviour is unchanged.
 Since 0.46.0 (#5703), the packages export what the
 [`request_secret` tool](mcp.md#secret-capture-tool) needs:
 
-- `@schlessera/brain-ui-sdk` (`/server` and `/client`):
+- `@schlessera/brain-ui-sdk/tool-contracts`:
   - `REQUEST_SECRET_TOOL_NAME`, `REQUEST_SECRET_DESCRIPTION`,
     `REQUEST_SECRET_INPUT_SCHEMA`, `REQUEST_SECRET_PAYLOAD_SCHEMA` and
     `REQUEST_SECRET_CONTRACT`;
@@ -1907,7 +1904,7 @@ for storage and supported-host requirements.
 
 ## Apify bridge tools (additive, 0.45.0, #3162)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) adds
+`@schlessera/brain-ui-sdk/tool-contracts` adds
 `APIFY_TOOL_CONTRACTS`, the seven `brain_apify_*` contracts, with
 `APIFY_OPERATIONS`, `APIFY_TOOL_NAMES`, `APIFY_ERROR_CODES`, `APIFY_GUIDANCE`,
 `apifyOperationOf` and the `ApifyToolCall`, `ApifyToolResult`,
@@ -1924,7 +1921,7 @@ Both first-party backends register the tools in every interactive session
 
 ## Host GitHub tools (additive, 0.45.0, #3797)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) adds
+`@schlessera/brain-ui-sdk/tool-contracts` adds
 the four GitHub tool contracts (`GITHUB_TOOL_CONTRACTS`,
 `GITHUB_READ_TOOL_CONTRACTS` and each `GITHUB_ISSUE_*_CONTRACT`), their names
 (`GITHUB_TOOL_NAMES`, `GITHUB_TOOL_NAME_LIST`, `GITHUB_READ_TOOL_NAMES`,
@@ -1981,7 +1978,7 @@ valid if split into the two [availability calls](mcp.md#reading-calendar).
 
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) adds
+`@schlessera/brain-ui-sdk/tool-contracts` adds
 the six Gmail tool contracts (`GOOGLE_TOOL_CONTRACTS` and each
 `GMAIL_*_CONTRACT`), their names (`GMAIL_TOOL_NAMES`, `GOOGLE_TOOL_NAMES`,
 `GMAIL_READ_TOOL_NAMES`, `GMAIL_WRITE_TOOL_NAMES`, `isGoogleToolName`,
@@ -2037,8 +2034,7 @@ thread reads. These exports carry that payload and draw it; what the host
 sends and accepts is in [the wire component](wire.md#google-read-approvals-additive-4207),
 and the grant list's routes are in [the HTTP component](http.md#google-read-grants-additive-4207).
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server` and
-`/client`) exports the payload:
+`@schlessera/brain-ui-sdk/tool-contracts` exports the payload:
 
 - The read operations (`GOOGLE_READ_OPERATIONS`,
   `packages/ui-sdk/src/tool-contracts/google.ts`): `"gmail.search"`,
@@ -2094,7 +2090,7 @@ Other `@schlessera/brain-ui-sdk` entry points carry the card and the answered
 reads:
 
 - `ServerGoogleReadAnswered` (`ServerGoogleReadAnswered`,
-  `packages/ui-sdk/src/protocol.ts`), from `/protocol` and `/server`: a
+  `packages/ui-sdk/src/protocol.ts`), from `/protocol`: a
   `ServerMessage` member, `{ type: "google_read_answered", answer }` with the
   session scope, where `answer` is a `GoogleReadAnswered`. It is display only.
   `/schemas` parses it with `serverGoogleReadAnsweredSchema`
@@ -2118,9 +2114,9 @@ reads:
   it, or on a read card that offers no `DENY_ONCE`, is declined as unanswered.
   A mail card's deny declines the write whether or not it carries `userDenied`.
 - A Google request the client cannot read (`UnreadableGoogleApproval`,
-  `packages/ui-sdk/src/protocol.ts`), from `/protocol`, `/client`, `/server`
-  and the root: `{ type: "tool_approval_request", kind: "google", toolUseId,
-  toolName, input, sessionId?, turnId?, revision? }`, what a client keeps of a
+  `packages/ui-sdk/src/protocol.ts`), from `/protocol`:
+  `{ type: "tool_approval_request", kind: "google", toolUseId, toolName,
+  input, sessionId?, turnId?, revision? }`, what a client keeps of a
   `google` request whose `input` parses as neither the read nor the mail
   schema (#5478, additive in 0.46.0). `parseServerMessage` still refuses that
   frame. `BrainUiClientOptions.onUnreadableGoogleApproval(approval)`
@@ -2140,8 +2136,7 @@ reads:
   host to announce the request again with its turn: with `approval_resend`,
   for that request alone, where the host's hello advertises `approvalResend`,
   and otherwise by resuming the request's session.
-  `@schlessera/brain-ui-sdk/protocol` (and its `.`, `./client` and `./server`
-  re-exports) adds `APPROVAL_RESEND_CAPABILITY` and `ClientApprovalResend` (a
+  `@schlessera/brain-ui-sdk/protocol` adds `APPROVAL_RESEND_CAPABILITY` and `ClientApprovalResend` (a
   member of `ClientMessage`), and
   `@schlessera/brain-ui-sdk/schemas` adds `clientApprovalResendSchema`
   (additive, #5599; [wire](wire.md#pending-approval-re-announcement-additive-5599)).
@@ -2285,8 +2280,7 @@ on their data (ruling 7, Nov 30 Q7). What the host sends and accepts is in
 [the wire component](wire.md#google-training-warning-additive-5127), and the
 confirmation routes are in [the HTTP component](http.md#google-training-confirmations-additive-5127).
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server` and
-`/client`) exports, from `packages/ui-sdk/src/tool-contracts/google.ts`:
+`@schlessera/brain-ui-sdk/tool-contracts` exports, from `packages/ui-sdk/src/tool-contracts/google.ts`:
 
 - `GoogleTrainingModelRecipient` (`GOOGLE_TRAINING_MODEL_RECIPIENT_SCHEMA`):
   strict `{ kind: "model", backend, origin, billing, vendor }`, where
@@ -2433,7 +2427,7 @@ No existing export changes.
 
 ## GitHub detail-page types (additive, 0.45.0, #3796)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) adds
+`@schlessera/brain-ui-sdk/tool-contracts` adds
 the item and page types the internal
 [GitHub detail route](../http-api.md#github-detail-pages-internal-0450-3796)
 returns: `GITHUB_DETAIL_PARTS` with `isGithubDetailPart` and the
@@ -3099,6 +3093,88 @@ paths, are listed in [the boundary decision](../decisions/public-export-boundary
 Lineage: this is the public successor of the `INTEGRATION.md` that lived in
 the private brain's `scripts` directory; shapes are unchanged unless marked.
 
+<a id="protocol-and-tool-contract-names-have-one-entry-2529"></a>
+
+### Protocol and tool-contract names have one entry (#2529)
+
+Breaking import migration. The root, `/client` and `/server` entries of
+`@schlessera/brain-ui-sdk` no longer repeat the protocol or the tool contracts.
+Names, types and behaviour are unchanged at their own entries. There is no
+deprecated alias.
+
+| Removed from | Names | Import them from |
+| --- | --- | --- |
+| `@schlessera/brain-ui-sdk` | every protocol name | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/client` | every protocol name | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/client` | every tool-contract name | `@schlessera/brain-ui-sdk/tool-contracts` |
+| `@schlessera/brain-ui-sdk/server` | every protocol name except the four below | `@schlessera/brain-ui-sdk/protocol` |
+| `@schlessera/brain-ui-sdk/server` | every tool-contract name | `@schlessera/brain-ui-sdk/tool-contracts` |
+
+The export lists of those two entries in
+[`api-report/ui-sdk.txt`](../../api-report/ui-sdk.txt) name each one. The eleven
+`AskUserForm*` types are on both entries; either import works.
+
+`/server` keeps `subscriptionAuthAction`, `SubscriptionAuthAction`,
+`SUBSCRIPTION_AUTH_INSTRUCTIONS` and `SUBSCRIPTION_RELOGIN_PROCEDURE`. It exports
+them by name for its sign-in helpers, not through the removed lines.
+
+```ts
+// Before
+import { ASK_USER_CONTRACT, type AgentBackend, type ClientMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk";
+
+// After
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_USER_CONTRACT } from "@schlessera/brain-ui-sdk/tool-contracts";
+```
+
+<a id="http-payload-types-2533"></a>
+
+### HTTP payload types have one home (#2533)
+
+`@schlessera/brain-ui-sdk/http` declares the HTTP payloads the server sends and
+the public client returns. It has types only. No response body changes.
+
+| Type | Payload of |
+| --- | --- |
+| `BrainSearchResponse`, `BrainSearchResult` | `GET /api/brain/search` |
+| `BrainStats`, with `BrainStatsTrends`, `BrainStatsTrend` and `BrainStatsTrendWindow` | `GET /api/brain/stats` |
+| `BrainStatsHistory` | `GET /api/brain/stats/history` |
+| `PricingState` | `BrainApi.pricingState()` |
+| `PiAuthProviderStatus`, `PiLoginFlow` | the `BrainApi` pi sign-in methods |
+| `SkillEntry`, `SkillDetail`, `SkillInstallOutcome` | the `BrainApi` skill methods |
+| `WebSearchConfig`, `WebSearchProvider` | the `BrainApi` web-search methods |
+
+The routes behind the last four rows stay internal; their types are supported
+because `BrainApi` returns them.
+
+**Breaking import migration.** These names left `@schlessera/brain-ui-sdk/protocol`:
+
+| Name | Now |
+| --- | --- |
+| `BrainSearchResult` | `@schlessera/brain-ui-sdk/http`; gains `tags: string \| null`, which the route always sent |
+| `BrainStats` | `@schlessera/brain-ui-sdk/http`; gains `trends?`, `byRelevance`, `embeddings`, `health` and `size`, which the route always sent |
+| `GraphNodePayload`, `GraphEdgePayload`, `GraphBrokenLink`, `GraphCommunityPayload`, `GraphMetaResponse`, `GraphSubgraphResponse`, `GraphMaintenanceResponse` | internal: only the paired UI reads `/api/graph/*` |
+| `FileEntry`, `FileTreeResponse`, `FileResolveResponse`, `WikilinkMapResponse` | internal: only the paired UI reads `/api/files/tree`, `/resolve` and `/wikilinks` |
+
+```ts
+// Before
+import type { BrainStats } from "@schlessera/brain-ui-sdk/protocol";
+// After
+import type { BrainStats } from "@schlessera/brain-ui-sdk/http";
+```
+
+The internal names have no supported replacement. First-party packages import
+them from `/internal` or `/internal/client`, which promise no compatibility.
+A client that read those internal routes should declare the fields it uses.
+
+Every other protocol name stays, including `FileContentResponse`,
+`FileContentKind` and the file-size limits (`GET /api/files/content` is
+supported), the Activity run, rollup and statistics types (supported routes),
+and `ActivityDigest`, `ActionDigestState`, `ActionDigestSummary`,
+`ActionDigestEntry` and `ActivityIntent` (`BrainApi` returns them).
+
 <a id="interactive-main-model-identity-additive-2037"></a>
 
 ## Interactive main-model identity (additive, #2037)
@@ -3363,6 +3439,38 @@ formatted output carries no score. Incompatible, ambiguous, clipped and
 failed tool output retains a readable original-text fallback. File opening
 uses the current root's authenticated file viewer; unsafe paths have no
 open action.
+
+<a id="omitted-kit-data-2537"></a>
+
+## Omitted kit data renders empty (approved pre-1.0 break, #2537)
+
+A `@schlessera/brain-ui-kit` component draws nothing for a data prop its caller
+leaves out, one prop at a time or with no props at all. An explicit `""` or `[]`
+draws the same as leaving the prop out, except that `AskUserCard` treats an
+empty `answer` as a given answer. Every such prop stays optional, and a render
+with all values passed is unchanged. Control words, placeholders, sizes, tones
+and the title of a state the caller chose are still defaults.
+
+**Breaking behaviour migration.** Pass the values you want drawn:
+
+| Component | No longer supplied |
+| --- | --- |
+| `Receipt` | the grant title, rows and scope line |
+| `AgentRunCard`, `QueueItemRow` | a state: without one the dot is neutral and still |
+| `EmptyState` | `body`, `meta`, and the title when there is no `variant` |
+| `SideRail`, `TabBar` | the destinations; `SideRail` also the connection status and the spend meter |
+| `InlineToast` | `text`, `target` and `effect` |
+| `AskUserCard` | the question, options and answer, a time in the default `answerMeta`, and "0 chosen" on an answered `multi` card with no answers: its head is "Answered" |
+| `AskUserCard`, `AskUserGroupCard` | the reason a `dismissed` card lapsed: pass `lapsedNote`. With neither that nor `onAskAgain`, the lapsed row is not drawn |
+| `MapView` | a position, title, subtitle and meta: without one only the caller's words are drawn. Pins merged onto one with no label show only their count (`+1`) |
+| `ActionCard`, `FileRow`, `QueueItemRow`, `SearchResultCard` | the cause in the error view (pass `stateDetail`), and the document count in the empty one |
+| `HygieneCard` | a cause for `refused` or `check_failed` when `reason` or `code` is absent |
+| `PolicyDisc`, `PolicyBand`, `ChatPolicyPanel`, `chatPolicyTitle`, `chatPolicyName`, `policyBandTitle` | "0" in the `review` state when `count` is absent: "Inputs to review". A given `0` is still drawn |
+| the other list, card, row and text components | their example items and text |
+
+`Meter` without a `value` draws an empty track. A `""` or `[]` passed only to
+suppress a demo value can be removed. See
+[the ruling](../decisions/omitted-kit-data.md).
 
 <a id="streaming-waiting-status-approved-pre-10-break-1144"></a>
 
@@ -4160,7 +4268,7 @@ reference.
 
 ### Hosted external compute (additive, 0.45.0, #3108)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) gains
+`@schlessera/brain-ui-sdk/tool-contracts` gains
 `COMPUTE_TOOL_CONTRACTS`, one contract per tool (`COMPUTE_HEALTH_CONTRACT`
 through `COMPUTE_COLLECT_CONTRACT`), their names, the strict input schemas
 `COMPUTE_HEALTH_INPUT_SCHEMA`, `COMPUTE_REQUEST_INPUT_SCHEMA` and
@@ -4208,7 +4316,7 @@ sandbox release evidence even when the host loads an earlier core peer.
 This helper is internal to the lockstep packages.
 
 **Hosted compute budget coverage (additive, #3349).** The UI SDK exports
-`BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
+`BUDGET_COMPUTE_CAPABILITY` from `/protocol`. The shipped
 `BrainUiClient` declares it. `TurnBudgetCoverage` and receipt validation accept
 the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
 
@@ -4888,7 +4996,7 @@ compensation, Undo and recovery, in the bounded change journal (Rollback A).
   recovered copy removes an entry its lost step 6b receipt may have written
   the same way.
 
-Additive shapes in `@schlessera/brain-ui-sdk`:
+Additive shapes in `@schlessera/brain-ui-sdk/protocol`, with schemas in `/schemas`:
 
 | Surface | Change |
 | --- | --- |
@@ -5963,7 +6071,7 @@ occurrence. No route, CLI command or core runner reaches this code, and the
 production app constructs none of it.
 
 **Exports for the chat tools (additive, 0.47.0, #916).**
-`@schlessera/brain-ui-sdk` (`/server` and `/client`) exports the shared request
+`@schlessera/brain-ui-sdk/tool-contracts` exports the shared request
 and response shapes and the three contracts: `SCHEDULE_TOOL_NAMES`,
 `SCHEDULE_TOOL_CONTRACTS`, `SCHEDULE_TASK_CONTRACT`,
 `LIST_SCHEDULED_TASKS_CONTRACT`, `CANCEL_SCHEDULED_TASK_CONTRACT`, their
@@ -5972,8 +6080,8 @@ and response shapes and the three contracts: `SCHEDULE_TOOL_NAMES`,
 `SCHEDULE_ERROR_SCHEMA`, `SCHEDULE_ERROR_CODES`, `SCHEDULE_TASK_STATES`,
 `SCHEDULE_ID_PATTERN` and `SCHEDULE_MAX_LIMITS`, with their types. Like the
 secret card's, the contracts are not in `BRIDGE_TOOL_CONTRACTS`: a session is
-opened with them or never has them. `/server` adds the optional
-`BackendBridge.schedules?(call)`, which receives a tool name and its parsed
+opened with them or never has them. `@schlessera/brain-ui-sdk/server` adds the
+optional `BackendBridge.schedules?(call)`, which receives a tool name and its parsed
 input and nothing about who asked, and the experimental helper
 `handleScheduleTool(name, input, bridge)`, which validates both directions.
 `buildSystemPromptAppend` takes `scheduleTools`, the backend's spelling of
@@ -7136,7 +7244,7 @@ unchanging charge. The rationale is in
 
 ### Immutable reference read (additive, 0.45.0, #3613)
 
-`/tool-contracts` and `/server` add `REFERENCE_READ_TOOL_NAME`,
+`/tool-contracts` adds `REFERENCE_READ_TOOL_NAME`,
 `REFERENCE_READ_INPUT_SCHEMA`, `REFERENCE_READ_CONTRACT`, `ReferenceReadInput`
 and `ReferenceReadView`. The contract joins `REFERENCE_TOOL_CONTRACTS` and
 `BRIDGE_TOOL_CONTRACTS`. `SurfaceTools` adds optional `referenceRead`.
@@ -7161,7 +7269,7 @@ provider tools, system and earlier messages unchanged across later turns.
 
 ### Reference and worktree tools (additive, 0.44.0, #2432)
 
-`@schlessera/brain-ui-sdk/tool-contracts` (re-exported from `/server`) gains
+`@schlessera/brain-ui-sdk/tool-contracts` gains
 `REFERENCE_SOURCE_CONTRACT`, `REFERENCE_WORKTREE_CONTRACT`,
 `REFERENCE_TOOL_CONTRACTS`, their tool names and strict input schemas,
 `REFERENCE_WORKTREE_ACTIONS`, `REFERENCE_WORKTREE_LIST_LIMIT` (20) and the types
@@ -7526,7 +7634,7 @@ authentication epoch; forbidden responses clear it.
 
 ### Storage pressure policy constants (additive, #4539)
 
-`@schlessera/brain-ui-sdk/protocol` (and the package root) exports the pressure
+`@schlessera/brain-ui-sdk/protocol` exports the pressure
 policy from the [storage guidance decision](../decisions/storage-guidance.md) as
 named numeric constants. The host's severity computation reads them, so a client
 drawing threshold ticks, bands or recovery copy stays in step with the severity

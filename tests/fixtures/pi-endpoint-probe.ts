@@ -6,7 +6,8 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPiBackend } from "../../packages/ui-backend-pi/src/backend.js";
 import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import type { AgentBackend, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 const [scenario, root] = process.argv.slice(2) as [string, string];
 const brainPath = join(root, "brain");

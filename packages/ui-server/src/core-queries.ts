@@ -20,7 +20,7 @@ import type {
   GraphMaintenanceResponse,
   GraphMetaResponse,
   GraphSubgraphResponse,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal";
 
 export const CORE_QUERIES_RANGE = coreRange("queries");
 

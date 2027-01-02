@@ -4,7 +4,8 @@ import type { CSSProperties } from "react";
 import { DiscButton } from "./DiscButton.js";
 import { CHAT_POLICY_GLYPH, type ChatPolicyState } from "./chat-policy-state.js";
 
-const inputs = (count: number) => `${count} ${count === 1 ? "input" : "inputs"} to review`;
+const inputs = (count?: number) =>
+  `${count === undefined ? "" : `${count} `}${count === 1 ? "input" : "inputs"} to review`;
 
 /** The state in words: the panel's title. */
 export function chatPolicyTitle(
@@ -15,7 +16,7 @@ export function chatPolicyTitle(
     state === "normal"
       ? "Normal policy"
       : state === "review"
-        ? inputs(opts.count ?? 0)
+        ? inputs(opts.count).replace(/^\w/, (c) => c.toUpperCase())
         : state === "recording"
           ? "Recording input…"
           : state === "restricted"
@@ -32,15 +33,14 @@ export function chatPolicyName(
   state: ChatPolicyState,
   opts: { count?: number; strict?: boolean } = {},
 ): string {
-  const count = opts.count ?? 0;
   const parts = [
     state === "review"
-      ? inputs(count)
+      ? inputs(opts.count)
       : chatPolicyTitle(state)
           .replace(/…$/, "")
           .replace(/^\w/, (c) => c.toLowerCase()),
   ];
-  if (state !== "review" && count > 0) parts.push(inputs(count));
+  if (state !== "review" && opts.count && opts.count > 0) parts.push(inputs(opts.count));
   if (opts.strict) parts.push("Strict");
   return `Chat policy: ${parts.join(", ")}`;
 }
@@ -70,7 +70,7 @@ export interface PolicyDiscProps {
  */
 export const PolicyDisc = forwardRef<HTMLButtonElement, PolicyDiscProps>(
   function PolicyDisc(p, ref) {
-    const count = Math.max(0, Math.floor(p.count ?? 0));
+    const count = p.count === undefined ? undefined : Math.max(0, Math.floor(p.count));
     const amber = p.state === "review" || p.state === "recording" || p.state === "restricted";
     return (
       <DiscButton
@@ -80,7 +80,7 @@ export const PolicyDisc = forwardRef<HTMLButtonElement, PolicyDiscProps>(
         tone={amber ? "amber" : "mute"}
         label="Chat policy"
         anchor="start"
-        badge={count > 0 ? badge(count) : undefined}
+        badge={count ? badge(count) : undefined}
         pip={p.strict ? "scope" : undefined}
         ring={p.state === "recording" ? "pending" : p.state === "unknown" ? "dashed" : undefined}
         expanded={p.expanded}

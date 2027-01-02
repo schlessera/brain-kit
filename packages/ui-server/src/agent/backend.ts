@@ -1,6 +1,10 @@
 import type { Logger } from "@opentelemetry/api-logs";
-import type { BillingMode, ProviderInfo, UnavailableProfileInfo } from "@schlessera/brain-ui-sdk";
-import { isProfileUnavailableReason } from "@schlessera/brain-ui-sdk";
+import type {
+  BillingMode,
+  ProviderInfo,
+  UnavailableProfileInfo,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { isProfileUnavailableReason } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   AgentBackend,
   BackendCapabilities,

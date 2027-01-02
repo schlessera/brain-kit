@@ -1,4 +1,17 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  BRIDGE_MCP_PREFIX,
+  APIFY_TOOL_NAMES,
+  COMPUTE_TOOL_CONTRACTS,
+  GITHUB_READ_TOOL_NAMES,
+  GITHUB_TOOL_NAMES,
+  CALENDAR_TOOL_NAMES,
+  GMAIL_TOOL_NAMES,
+  GOOGLE_TOOL_NAMES,
+  READ_ATTACHMENT_TOOL_NAME,
+  REQUEST_SECRET_TOOL_NAME,
+  SCHEDULE_TOOL_NAMES,
+  visibleToolName,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
@@ -41,13 +54,8 @@ import { describeClient } from "@schlessera/brain-ui-sdk/server";
 import { autonomousSystemPrompt } from "./autonomous-prompt.js";
 import { ASK_USER_FORM_TOOL_NAME } from "./ask-user-form-tool.js";
 import type { Options, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  CalendarRoster,
-  ChatImageAttachment,
-  ClientEnvironment,
-  StartTurnRequest,
-  TurnFailure,
-} from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { CalendarRoster } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   buildSystemPromptAppend,
   FastOutputUnavailableError,
@@ -58,23 +66,17 @@ import {
   stateRoomCopy,
   stateRoomWarning,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { HostContextMiss } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  HostContextMiss,
+  ChatImageAttachment,
+  ClientEnvironment,
+  TurnFailure,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { QUERY_ACTIVITY_TOOL_NAME } from "./activity-tool.js";
 import {
-  APIFY_TOOL_NAMES,
-  COMPUTE_TOOL_CONTRACTS,
   DEPLOYMENT_CAPABILITIES,
   type DeploymentCapability,
-  GITHUB_READ_TOOL_NAMES,
-  GITHUB_TOOL_NAMES,
-  CALENDAR_TOOL_NAMES,
-  GMAIL_TOOL_NAMES,
-  GOOGLE_TOOL_NAMES,
-  READ_ATTACHMENT_TOOL_NAME,
-  REQUEST_SECRET_TOOL_NAME,
-  SCHEDULE_TOOL_NAMES,
   UNNAMED_DEPLOYMENT_CAPABILITIES,
-  visibleToolName,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   HOSTED_APPLICATION_TOOL_NAMES,

@@ -3,7 +3,8 @@ import {
   type ActivityTurnLifecycle,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AccountInfo, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { safeStartupTiming, isMcpTimingServerName } from "@schlessera/brain-ui-sdk/server";
 
 import type { StreamAdapter } from "./stream-adapter.js";

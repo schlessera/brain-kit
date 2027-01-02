@@ -17,8 +17,11 @@ import {
   reserveMaintenanceTemp,
   type MaintenanceTempReservation,
 } from "../src/server/maintenance-temp-budget";
-import { prepareWorkerSandbox, prepareWorkerSandboxAsync } from "../src/server/worker-launcher";
-import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/server";
+import {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "../src/server/worker-sandbox-prepare";
+import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureMaintenanceHost } from "./helpers/worker-startup-view-fixture.js";
 
 // #3461: production limits (one 256 MiB allowance in a 256 MiB budget) on a

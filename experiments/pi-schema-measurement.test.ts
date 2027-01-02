@@ -28,11 +28,11 @@ import {
 } from "../scripts/measure/pi-schema-measurement.ts";
 import { SCHEMA_ARMS } from "../scripts/measure/show-block-schema-forms.ts";
 import { showBlockInputSchema } from "../packages/ui-sdk/src/tool-contracts/blocks.ts";
+import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import {
   toolInputJsonSchema,
   SHOW_BLOCK_DESCRIPTION,
-  type PermissionDecision,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   validatePiSchemaRequest,
   validateTerminalUsage,
@@ -165,6 +165,21 @@ test("reviewed prompt reuse is byte-identical and unknown terminal counters are 
     { ...usage, output_tokens_details: { reasoning_tokens: 25 } },
   ])
     expect(() => validateTerminalUsage(bad)).toThrow("Codex terminal usage is unknown.");
+});
+
+test("the Python runner's embedded inputs program runs and builds every form (#2529)", () => {
+  // Only the `bun -e` program the runner embeds; the runner itself never starts.
+  const runner = readFileSync("scripts/measure/pi-schema-runner.py", "utf8");
+  const program = /^    code='(.*)'$/m.exec(runner)?.[1];
+  expect(program).toContain("PI_SCHEMA_ARMS");
+  const child = Bun.spawnSync([process.execPath, "--no-env-file", "-e", program!], { env: {} });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  const inputs = JSON.parse(child.stdout.toString());
+  expect(inputs.prompt).toBe(PI_SCHEMA_PROMPT);
+  expect(inputs.description).toBe(SHOW_BLOCK_DESCRIPTION);
+  expect(inputs.options).toEqual(JSON.parse(JSON.stringify(PI_SCHEMA_ARMS)));
+  expect(inputs.parameters.flat).toEqual(toolInputJsonSchema(measurementSchema("flat")));
+  expect(Object.keys(inputs.parameters)).toEqual(["flat", "shared", "shared-trimmed"]);
 });
 
 test("prepared host receipt preserves the reviewed original and rejects changed or extra provider input", () => {

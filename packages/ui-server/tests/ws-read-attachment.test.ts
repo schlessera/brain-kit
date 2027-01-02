@@ -1,10 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
-import type {
-  AttachmentFile,
-  ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { AttachmentFile, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AttachmentReadResult } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal } from "../src/db/principals";

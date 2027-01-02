@@ -3,7 +3,7 @@
  * `<brain>/workspaces` may be bound, and the link walk behind it and behind
  * scratch. `resolveWorkspacesMount` runs in a fresh Bun process when a backend
  * asks for the historical workspace note (`prepareWorkerSandboxSteps`,
- * `packages/host-runtime/src/server/worker-launcher.ts`), so this module is
+ * `packages/host-runtime/src/server/worker-sandbox-prepare.ts`), so this module is
  * that process's whole load set (#5307): it imports no SDK barrel and nothing
  * that reaches the launcher. `worker-sandbox.ts` re-exports what it held here.
  */

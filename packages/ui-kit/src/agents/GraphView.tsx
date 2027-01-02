@@ -85,32 +85,10 @@ export interface GraphViewProps {
   minWidth?: number;
 }
 
-/** The source's fallback names a real airline, a plausible real person and a
- * real city used as a client. All three are replaced per D19; the shape is the
- * design's — one focus node and four neighbours at the same coordinates. */
-const FALLBACK: GraphNode[] = [
-  { label: "scylla", tone: "amber", x: 50, y: 50, focus: true },
-  { label: "circe", tone: "teal", x: 24, y: 25 },
-  { label: "the strait", tone: "purple", x: 79, y: 32 },
-  { label: "charybdis", tone: "blue", x: 31, y: 77 },
-  { label: "decisions/", tone: "neutral", x: 76, y: 79 },
-];
-
-const FALLBACK_EDGES: GraphEdge[] = [
-  [1, 2],
-  [3, 4],
-];
-
-const FALLBACK_LEGEND: GraphLegendItem[] = [
-  { label: "person", tone: "teal" },
-  { label: "company", tone: "blue" },
-  { label: "project", tone: "purple" },
-];
-
 export function GraphView(p: GraphViewProps) {
   if (p.nodes && !Array.isArray(p.nodes))
     warnOnce("GraphView: `nodes` is not an array; no nodes will render.");
-  const src = p.nodes || FALLBACK;
+  const src = p.nodes || [];
   const focus = src.find((n) => n.focus) || src[0];
 
   const lines: { x1: number; y1: number; x2: number; y2: number; stroke: string }[] = [];
@@ -121,7 +99,7 @@ export function GraphView(p: GraphViewProps) {
       }
     }
   }
-  for (const [a, b] of p.edges || FALLBACK_EDGES) {
+  for (const [a, b] of p.edges || []) {
     const from = src[a];
     const to = src[b];
     if (from && to) lines.push({ x1: from.x, y1: from.y, x2: to.x, y2: to.y, stroke: color.line });
@@ -143,13 +121,11 @@ export function GraphView(p: GraphViewProps) {
     background: token("graph-canvas-bg"),
     overflow: "hidden",
   };
-  const label = p.label ?? "Neighbourhood";
-  const meta = p.meta ?? "2-hop · 34 nodes";
-  const legend = p.legend || FALLBACK_LEGEND;
+  const legend = p.legend || [];
 
   return (
     <div style={box} data-graph-view>
-      {label ? (
+      {p.label ? (
         <div
           style={{
             position: "absolute",
@@ -162,7 +138,7 @@ export function GraphView(p: GraphViewProps) {
             color: color.inkMute,
           }}
         >
-          {label}
+          {p.label}
         </div>
       ) : null}
       {/* `preserveAspectRatio: none` is what lets a 0-100 viewBox act as
@@ -219,7 +195,7 @@ export function GraphView(p: GraphViewProps) {
           </div>
         );
       })}
-      {legend.length || meta ? (
+      {legend.length || p.meta ? (
         <div
           style={{
             position: "absolute",
@@ -239,7 +215,7 @@ export function GraphView(p: GraphViewProps) {
               {l.label}
             </span>
           ))}
-          {meta ? <span style={{ marginLeft: "auto" }}>{meta}</span> : null}
+          {p.meta ? <span style={{ marginLeft: "auto" }}>{p.meta}</span> : null}
         </div>
       ) : null}
     </div>

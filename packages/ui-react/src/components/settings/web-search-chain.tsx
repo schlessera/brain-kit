@@ -1,6 +1,6 @@
 import { Button, TextButton, Toggle } from "@schlessera/brain-ui-kit";
 import { TriangleAlert, Check, Loader2 } from "../icons.js";
-import type { WebSearchConfig, WebSearchProvider } from "../../lib/api-client.js";
+import type { WebSearchConfig, WebSearchProvider } from "@schlessera/brain-ui-sdk/http";
 
 /**
  * The web-search provider chain, rendered from props (S6). `WebSearchSection`

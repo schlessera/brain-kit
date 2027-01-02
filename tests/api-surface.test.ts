@@ -121,6 +121,31 @@ describe("api surface reports", () => {
     }
   });
 
+  test("protocol and tool-contract names have one home in the UI SDK", () => {
+    // #2529: the root, client and server entries repeated both modules in full.
+    const entries = new Map<string, Set<string>>();
+    let names = new Set<string>();
+    for (const line of sections(reports.get("ui-sdk.txt")!).names.split("\n")) {
+      const entry = /^export "([^"]+)"/.exec(line)?.[1];
+      if (entry) entries.set(entry, (names = new Set()));
+      const name = /^  (?:type )?([\w$]+)$/.exec(line)?.[1];
+      if (name) names.add(name);
+    }
+    const homes = [entries.get("./protocol")!, entries.get("./tool-contracts")!];
+    for (const home of homes) expect(home.size).toBeGreaterThan(100);
+    const repeated = (entry: string) =>
+      [...entries.get(entry)!].filter((name) => homes.some((home) => home.has(name))).sort();
+    expect(repeated(".")).toEqual([]);
+    expect(repeated("./client")).toEqual([]);
+    // Named exports of the subscription sign-in seam, never part of the aliases.
+    expect(repeated("./server")).toEqual([
+      "SUBSCRIPTION_AUTH_INSTRUCTIONS",
+      "SUBSCRIPTION_RELOGIN_PROCEDURE",
+      "SubscriptionAuthAction",
+      "subscriptionAuthAction",
+    ]);
+  });
+
   test("no report survives its package", () => {
     const stale = readdirSync(REPORT_DIR)
       .filter((f) => f.endsWith(".txt"))

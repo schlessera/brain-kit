@@ -29,11 +29,11 @@ import {
 } from "./smoke-harness.js";
 import { describe, expect, mock, test } from "bun:test";
 import { act, fireEvent } from "@testing-library/react";
+import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import type {
-  ActivitySpan,
   GraphMaintenanceResponse,
   GraphNodePayload,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal/client";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useWebSocket } from "../../src/hooks/use-websocket.js";

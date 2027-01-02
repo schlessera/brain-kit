@@ -15,7 +15,7 @@
  * (session resume, and the live conversation with a keyless voice provider).
  */
 import { afterEach, expect, test } from "bun:test";
-import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   BackendRequestError,
   type AgentBackend,

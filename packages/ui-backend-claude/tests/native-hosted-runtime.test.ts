@@ -13,7 +13,8 @@ import {
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type HookCallback, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { createKeyedLock, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeSdkTurn } from "../src/sdk-options";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture";
 import { createTurnLockBinding } from "../src/turn-lock";

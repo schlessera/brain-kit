@@ -5,12 +5,11 @@
  * guidance on where credentials never go.
  */
 import { describe, expect, test } from "bun:test";
+import { buildSystemPromptAppend, handleRequestSecret } from "../src/server/index.js";
 import {
   REQUEST_SECRET_INPUT_SCHEMA,
-  buildSystemPromptAppend,
-  handleRequestSecret,
   type RequestSecretCall,
-} from "../src/server/index.js";
+} from "../src/tool-contracts/index.js";
 
 const ORIGIN = "https://api.ithaca.invalid";
 const input = {

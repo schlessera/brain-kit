@@ -101,16 +101,12 @@ const HOVER_BORDERS: Record<SuggestionTone, string> = {
   blue: token("suggestion-hover-border-blue"),
 };
 
-const FALLBACK: SuggestionItem[] = [
-  { label: "What happened since leaving Troy?", icon: "digest", tone: "amber" },
-  { label: "Who is still owed an offering?", icon: "policy", tone: "purple" },
-  { label: "What did I promise Penelope?", icon: "ask", tone: "teal" },
-];
-
 export function SuggestionChips(p: SuggestionChipsProps) {
   if (p.items && !Array.isArray(p.items))
     warnOnce("SuggestionChips: `items` is not an array; no chips will render.");
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
+  // "Next" introduces suggestions; with none it would introduce nothing.
+  const label = p.label ?? (src.length ? "Next" : "");
 
   return (
     <div
@@ -122,7 +118,7 @@ export function SuggestionChips(p: SuggestionChipsProps) {
         width: "100%",
       }}
     >
-      {(p.label ?? "Next") ? (
+      {label ? (
         <div
           style={{
             font: `600 9.5px/1 ${font.mono}`,
@@ -131,7 +127,7 @@ export function SuggestionChips(p: SuggestionChipsProps) {
             color: accent.neutral.ink,
           }}
         >
-          {p.label ?? "Next"}
+          {label}
         </div>
       ) : null}
       <div

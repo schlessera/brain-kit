@@ -16,9 +16,9 @@
 import type {
   BackendActivityEvent,
   BackendRuntimeReport,
-  BillingMode,
   SubscriptionAuthAction,
 } from "@schlessera/brain-ui-sdk/server";
+import type { BillingMode } from "@schlessera/brain-ui-sdk/protocol";
 import type { WorkerHostProbe } from "@schlessera/brain-host-runtime/internal";
 import {
   SUBSCRIPTION_AUTH_INSTRUCTIONS,

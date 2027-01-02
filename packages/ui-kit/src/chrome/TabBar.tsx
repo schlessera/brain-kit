@@ -5,10 +5,10 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 
 /**
- * Bottom navigation, five slots.
+ * Bottom navigation. The caller supplies the slots through `items`.
  *
- * Actions owns its own slot, because "decide this" and "something broke" must
- * never share a badge. Only one item is amber at a time.
+ * In the five-slot story, Actions owns its own slot because "decide this" and
+ * "something broke" must never share a badge. Only one item is amber at a time.
  *
  * ## The hit target, and this is the design's OTHER sanctioned method
  *
@@ -34,7 +34,7 @@ import { accent, color, font, token } from "../var-tokens.js";
  * hit test.
  *
  * With `justify-content: space-around` the clear gap is the bar's free space
- * divided by the slot count, so for the five default slots — 135px of content —
+ * divided by the slot count, so for the story’s five slots — 135px of content —
  * the gap is `(width - 135) / 5` and it reaches 28px at a bar width of **276px**.
  * Measured, not derived: at 275px the two expanded boxes touch (-0.02px), at
  * 276px they separate (+0.19px). At the design's 390px the clear gap is 50.98px
@@ -84,23 +84,8 @@ export interface TabBarProps {
   active?: number;
 }
 
-/**
- * The same five destinations as the desktop rail, in the same order, with
- * Settings folded into More: six into five does not go, and the one you
- * live in least is the one to fold. Activity is not a slot — it is the
- * all-runs lens of Actions (see `SideRail`). New chat is not a slot either:
- * a tab is a place, and starting a chat is an act.
- */
-const FALLBACK: TabItem[] = [
-  { icon: "brain", label: "Chat" },
-  { icon: "resolved", label: "Actions", badge: "6" },
-  { icon: "files", label: "Files" },
-  { icon: "graph", label: "Graph" },
-  { icon: "more", label: "More" },
-];
-
 export function TabBar(p: TabBarProps) {
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
   const active = Number(p.active ?? 1);
   const eligible = src.map((it) => Boolean(it.onClick));
   const anyInteractive = eligible.includes(true);

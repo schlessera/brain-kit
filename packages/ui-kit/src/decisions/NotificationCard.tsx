@@ -104,12 +104,12 @@ export function NotificationCard(p: NotificationCardProps) {
       </span>
       <div style={content}>
         <div style={titleRow}>
-          <b style={appStyle}>{p.app ?? "Brain · Actions"}</b>
+          <b style={appStyle}>{p.app}</b>
           {p.time ? <span style={timeStyle}>{p.time}</span> : null}
         </div>
         <div style={bodyStyle}>
-          <b style={leadStyle}>{p.lead ?? "3 actions waiting"}</b>
-          {p.body ?? " — 1 approval, 1 choice, 1 failed run"}
+          <b style={leadStyle}>{p.lead}</b>
+          {p.body}
         </div>
         {p.meta ? <div style={metaStyle}>{p.meta}</div> : null}
         {actions ? (

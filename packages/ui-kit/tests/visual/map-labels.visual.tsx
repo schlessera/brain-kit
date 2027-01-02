@@ -175,25 +175,39 @@ for (const theme of ["dark", "light"]) {
       expect(Number(tether.getAttribute("x1"))).toBeCloseTo(b.left + b.width / 2 - box.left, 1);
     });
   if (theme === "light")
-    test(`resize and changed content recompute full callouts ${theme}`, async () => {
-      const view = await mount(390, theme, gozoMap);
-      host!.style.width = "240px";
-      await expect.poll(() => view.querySelector("svg")!.viewBox.baseVal.width).toBe(238);
-      await expect
-        .poll(() =>
-          labels(view).every(
-            (label) => label.getBoundingClientRect().right <= view.getBoundingClientRect().right,
-          ),
-        )
-        .toBe(true);
-      flushSync(() =>
-        root!.render(
-          <MapView pinLabel="The harbour of Ithaca" lat={38.3647} lon={20.7202} maxWidth={390} />,
-        ),
-      );
-      await expect.poll(() => labels(view)[0]?.textContent).toBe("The harbour of Ithaca");
-      fullTextFits(labels(view)[0]!, view.getBoundingClientRect());
+    test(`pins merged onto an unnamed one draw their count and no place ${theme}`, async () => {
+      const spot = { lat: 36.05, lon: 14.25 };
+      const drawn = async (pins: MapViewProps["pins"]) => {
+        const view = await mount(390, theme, { pins });
+        const boxes = labels(view).filter((el) => el.checkVisibility());
+        for (const el of boxes) fullTextFits(el, el.getBoundingClientRect());
+        const text = boxes.map((el) => el.innerText);
+        flushSync(() => root!.unmount());
+        host!.remove();
+        return text;
+      };
+      expect(await drawn([spot, spot, spot]), "MERGED_PINS_INVENT_NO_PLACE").toEqual(["+2"]);
+      expect(await drawn([{ ...spot, label: "Ogygia" }, spot])).toEqual(["Ogygia +1"]);
     });
+  test(`resize and changed content recompute full callouts ${theme}`, async () => {
+    const view = await mount(390, theme, gozoMap);
+    host!.style.width = "240px";
+    await expect.poll(() => view.querySelector("svg")!.viewBox.baseVal.width).toBe(238);
+    await expect
+      .poll(() =>
+        labels(view).every(
+          (label) => label.getBoundingClientRect().right <= view.getBoundingClientRect().right,
+        ),
+      )
+      .toBe(true);
+    flushSync(() =>
+      root!.render(
+        <MapView pinLabel="The harbour of Ithaca" lat={38.3647} lon={20.7202} maxWidth={390} />,
+      ),
+    );
+    await expect.poll(() => labels(view)[0]?.textContent).toBe("The harbour of Ithaca");
+    fullTextFits(labels(view)[0]!, view.getBoundingClientRect());
+  });
 }
 
 for (const theme of ["dark"])

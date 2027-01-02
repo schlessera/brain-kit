@@ -4,7 +4,7 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import Sigma from "sigma";
-import type { GraphMetaResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphMetaResponse } from "@schlessera/brain-ui-sdk/internal/client";
 import metaSnapshot from "../fixtures/discovery-odyssey-meta.json";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";

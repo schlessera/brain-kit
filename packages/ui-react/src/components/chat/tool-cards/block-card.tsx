@@ -8,14 +8,9 @@
  *
  * Icons come from the model as strings; the kit's `Icon` renders an empty
  * box for a key it does not know, so unknown keys are dropped before the
- * prop is handed on. Optional TEXT props are the other translation: the kit
- * ports the design's demo defaults, so a `QuoteCard` with no `source` names
- * a forecast from the Odysseus fixture world and a `ContactCard` with no
- * `label` is Penelope, and omitted `facts` or `ticks` draw a demo list. Each
- * of those components honours an empty string or an empty array as
- * "cleared", so an omitted field is handed on as `""` or `[]` rather than
- * `undefined`. Everything else is passed through untouched: the schema
- * already rejected what the kit cannot draw.
+ * prop is handed on. Everything else is passed through untouched: the schema
+ * already rejected what the kit cannot draw, and the kit draws nothing for a
+ * field the model left out.
  *
  * `map` is the one block that is not its payload alone: the places are
  * planned into frames and each frame's geometry is fetched, so it has a
@@ -39,7 +34,7 @@ import {
   TrendChart,
 } from "@schlessera/brain-ui-kit";
 import { classifyLink } from "@schlessera/brain-ui-kit/links";
-import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { memo, useEffect } from "react";
 
 import { linkifyPaths } from "../brain-markdown-links.js";
@@ -58,9 +53,6 @@ export { kitIcon };
 function copyAddress(href: string): void {
   void navigator.clipboard?.writeText(href).catch(() => undefined);
 }
-
-/** An omitted optional text prop, cleared rather than left to the kit's demo default. */
-const text = (value: string | undefined): string => value ?? "";
 
 /** The collapsed one-liner for the trace: `comparison · 3 columns · 4 rows`. */
 export function blockSummary({ block }: ShowBlockPayload): string {
@@ -116,7 +108,7 @@ type ReceiptBlock = Extract<Block, { kind: "receipt" }>;
  * block alone, with no prose to load it.
  */
 function ReceiptBlockCard({ block, isStatic }: { block: ReceiptBlock; isStatic: boolean }) {
-  const { kind: _kind, title, titleIcon, footnote, ...props } = block;
+  const { kind: _kind, titleIcon, ...props } = block;
   const ensureWikilinks = useFileStore((s) => s.ensureWikilinks);
   const wantsSlugs = !isStatic && block.rows.some((row) => row.v.includes("[["));
   useEffect(() => {
@@ -125,9 +117,7 @@ function ReceiptBlockCard({ block, isStatic }: { block: ReceiptBlock; isStatic: 
   return (
     <Receipt
       {...props}
-      title={text(title)}
       titleIcon={kitIcon(titleIcon)}
-      footnote={text(footnote)}
       renderValue={isStatic ? undefined : (row) => linkifyPaths(row.v)}
     />
   );
@@ -144,16 +134,16 @@ function BlockView({
 }) {
   switch (block.kind) {
     case "comparison": {
-      const { kind: _kind, footnote, ...props } = block;
-      return <ComparisonTable {...props} footnote={text(footnote)} />;
+      const { kind: _kind, ...props } = block;
+      return <ComparisonTable {...props} />;
     }
     case "stats":
       return (
         <StatTiles tiles={block.tiles.map((tile) => ({ ...tile, icon: kitIcon(tile.icon) }))} />
       );
     case "trend": {
-      const { kind: _kind, label, value, ticks, ...props } = block;
-      return <TrendChart {...props} label={text(label)} value={text(value)} ticks={ticks ?? []} />;
+      const { kind: _kind, ...props } = block;
+      return <TrendChart {...props} />;
     }
     case "table": {
       const { kind: _kind, ...props } = block;
@@ -172,20 +162,12 @@ function BlockView({
     case "schedule":
       return <ScheduleList groups={block.groups} />;
     case "quote": {
-      const { kind: _kind, icon, source, locator, note, ...props } = block;
-      return (
-        <QuoteCard
-          {...props}
-          source={text(source)}
-          locator={text(locator)}
-          note={text(note)}
-          icon={kitIcon(icon)}
-        />
-      );
+      const { kind: _kind, icon, ...props } = block;
+      return <QuoteCard {...props} icon={kitIcon(icon)} />;
     }
     case "contact": {
-      const { kind: _kind, contactKind, role, facts, ...props } = block;
-      return <ContactCard {...props} kind={contactKind} role={text(role)} facts={facts ?? []} />;
+      const { kind: _kind, contactKind, ...props } = block;
+      return <ContactCard {...props} kind={contactKind} />;
     }
     case "files":
       return <SupportingFiles block={block} isStatic={isStatic} />;

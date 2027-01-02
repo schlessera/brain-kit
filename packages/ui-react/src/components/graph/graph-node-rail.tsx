@@ -1,5 +1,5 @@
 import { memo, useId, useMemo, useRef } from "react";
-import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
+import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/internal/client";
 import {
   ContactCard,
   Label,
@@ -159,8 +159,6 @@ function SelectedNode({ node }: { node: GraphNodePayload }) {
         <>
           <Label text="Edges" icon="files" tone="teal" meta={`${neighbours.length} drawn`} />
           <RelatedFiles
-            label=""
-            meta=""
             items={neighbours.map(({ node: other, direction }) => ({
               path: other.title || other.path,
               reason:

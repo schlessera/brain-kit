@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createPiBackend } from "../../src/backend.js";
 import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixture.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
 const scratch = process.argv[2]!;
 process.env.PI_CODING_AGENT_DIR = join(scratch, "agent");

@@ -881,7 +881,7 @@ signatures (every public export and the types it is made of)
         voiceRefusal: boolean;
         pattern?: CompiledConfirmPattern;
     }
-  PrepareWorkerSandboxOptions (packages/host-runtime/src/server/worker-launcher.ts)
+  PrepareWorkerSandboxOptions (packages/host-runtime/src/server/worker-sandbox-prepare.ts)
     export interface PrepareWorkerSandboxOptions {
         profile?: "governed" | "strict";
         protectedPaths?: readonly string[];
@@ -889,7 +889,7 @@ signatures (every public export and the types it is made of)
         appearedPaths?: readonly string[];
         readPaths?: readonly string[];
         maskPaths?: readonly string[];
-        maintenance?: import("./maintenance-worker.js").MaintenanceHost;
+        maintenance?: MaintenanceHost;
         restricted?: boolean;
         areas?: readonly WorkerAreaName[];
         codeChanges?: boolean;
@@ -1481,9 +1481,9 @@ signatures (every public export and the types it is made of)
     }): OutwardPlan;
   prepareRecoveredWorkerFiles (packages/host-runtime/src/server/worker-identity-reader.ts)
     export function prepareRecoveredWorkerFiles(path: string, signal?: AbortSignal): Promise<boolean>;
-  prepareWorkerSandbox (packages/host-runtime/src/server/worker-launcher.ts)
+  prepareWorkerSandbox (packages/host-runtime/src/server/worker-sandbox-prepare.ts)
     export function prepareWorkerSandbox(brainPath: string, options?: PrepareWorkerSandboxOptions): WorkerSandbox;
-  prepareWorkerSandboxAsync (packages/host-runtime/src/server/worker-launcher.ts)
+  prepareWorkerSandboxAsync (packages/host-runtime/src/server/worker-sandbox-prepare.ts)
     export function prepareWorkerSandboxAsync(brainPath: string, options?: PrepareWorkerSandboxOptions): Promise<WorkerSandbox>;
   privateStateRefusalOf (packages/host-runtime/src/server/worker-private-state.ts)
     export function privateStateRefusalOf(error: unknown): WorkerPrivateStateError | undefined;

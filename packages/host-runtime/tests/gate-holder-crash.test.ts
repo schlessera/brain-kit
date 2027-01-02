@@ -3,7 +3,8 @@ import { until } from "../../../tests/helpers/until";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { launchAgentWorker, prepareWorkerSandbox } from "../src/server/worker-launcher.js";
+import { launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 
 // The start gate's only writer belongs to the server. When the server dies
 // before release, the kernel closes that writer; the gated payload must still

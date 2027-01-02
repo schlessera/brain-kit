@@ -1,11 +1,8 @@
 import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  ApiRequestError,
-  type PiAuthProviderStatus,
-  type PiLoginFlow,
-} from "../../lib/api-client.js";
+import { ApiRequestError } from "../../lib/api-client.js";
+import type { PiAuthProviderStatus, PiLoginFlow } from "@schlessera/brain-ui-sdk/http";
 import type { BrainUiRoot } from "../../root.js";
 import { AccountsList } from "./pi-accounts-list.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";

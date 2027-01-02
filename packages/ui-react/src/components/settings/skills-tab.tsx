@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SkillDetail, SkillEntry, SkillInstallOutcome } from "../../lib/api-client.js";
+import type { SkillDetail, SkillEntry, SkillInstallOutcome } from "@schlessera/brain-ui-sdk/http";
 import { useBrainUiRoot } from "../../root-context.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 import { SkillEditor, SkillsList } from "./skills-list.js";

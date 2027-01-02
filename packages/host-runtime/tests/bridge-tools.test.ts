@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { basename, isAbsolute, join } from "path";
 
 import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
-import { piMaskFilename } from "@schlessera/brain-backend-pi";
+import { piMaskFilename } from "../../ui-backend-pi/src/index";
 import { resolveInRepo } from "@schlessera/brain-ui-sdk/internal";
 import { wrapUntrustedData } from "@schlessera/brain-ui-sdk/internal";
 import { handleReferenceTool } from "@schlessera/brain-ui-sdk/server";

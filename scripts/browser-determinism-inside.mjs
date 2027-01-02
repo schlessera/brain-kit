@@ -33,7 +33,7 @@ import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** @typedef {{project: string, file: string}} PassPair */
-/** @typedef {{root: string, result: string, pairs: PassPair[], repetitions: number, deadlineFactor: number, burners: number | null, cpuList: string | null}} PassPlan */
+/** @typedef {{root: string, config: string | null, result: string, pairs: PassPair[], repetitions: number, deadlineFactor: number, burners: number | null, cpuList: string | null}} PassPlan */
 /** @typedef {{project: string | null, file: string | null, repetition: number | null, test: string | null, reason: string}} PassFailure */
 /** @typedef {{passes: {repetition: number, elapsedSeconds: number, ok: boolean}[], failure: PassFailure | null, alsoFailed: PassPair[]}} PassOutcome */
 /**
@@ -121,9 +121,11 @@ const repositoryPath = (value) =>
 export function readPassPlan(value) {
   if (!value || typeof value !== "object" || value.kind !== RESULT_KIND || value.version !== 1)
     throw new Error("Not a browser repetition plan");
-  const { root, pairs, repetitions, burners, cpuList, result, deadlineFactor } = value;
+  const { root, config, pairs, repetitions, burners, cpuList, result, deadlineFactor } = value;
   if (!repositoryPath(root) || !repositoryPath(result) || !result.startsWith("tmp/"))
     throw new Error("The plan's configuration root and result path must be repository paths");
+  if (config !== null && !repositoryPath(config))
+    throw new Error("The plan's Vitest config must be null or a repository path");
   if (
     !Array.isArray(pairs) ||
     !pairs.length ||
@@ -147,6 +149,7 @@ export function readPassPlan(value) {
     throw new Error("The deadline factor must be a whole number from 1 to 100");
   return {
     root,
+    config,
     result,
     deadlineFactor,
     pairs: pairs.map((pair) => ({ project: pair.project, file: pair.file })),
@@ -377,6 +380,7 @@ async function main(argv) {
     const collector = passCollector();
     vitest = await createVitest("test", {
       watch: false,
+      ...(plan.config ? { config: resolve(REPO, plan.config) } : {}),
       project: [...new Set(plan.pairs.map((pair) => pair.project))],
       browser: { fileParallelism: false },
       reporters: ["default", collector.reporter],

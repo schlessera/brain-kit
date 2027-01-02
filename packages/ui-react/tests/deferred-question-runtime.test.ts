@@ -30,8 +30,11 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
-import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import {
+  EXPLICIT_RESUME_PARAM,
+  type SessionHistoryMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   ASK_DEFERRED_PAYLOAD,
   parseAskAnswerMessage,

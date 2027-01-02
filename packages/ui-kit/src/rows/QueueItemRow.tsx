@@ -100,9 +100,19 @@ const STATES: Record<QueueState, StateSkin> = {
   },
 };
 
+/** No state given: a still, neutral dot and no state word. */
+const UNSTATED: StateSkin = {
+  dot: "neutral",
+  pulse: false,
+  fg: color.ink,
+  border: color.line,
+  bg: color.surface,
+};
+
 export function QueueItemRow(p: QueueItemRowProps) {
-  const state = p.state || "claimed";
-  const s = STATES[state] || STATES.claimed;
+  // An omitted state is drawn as unstated, not as claimed work.
+  const state = p.state ?? "";
+  const s = (p.state && STATES[p.state]) || UNSTATED;
   const view = p.view || "ready";
   const loading = view === "loading";
   const frame = useRef<HTMLDivElement>(null);
@@ -112,7 +122,7 @@ export function QueueItemRow(p: QueueItemRowProps) {
   const id = useId();
   const last = useLastLengths(view === "ready", {
     state: state.length,
-    subject: (p.subject ?? "triage · share-9f2").length,
+    subject: p.subject?.length ?? 0,
     meta: p.meta?.length,
     note: p.note?.length,
     link: p.link?.length,
@@ -135,12 +145,7 @@ export function QueueItemRow(p: QueueItemRowProps) {
           (view === "empty" ? "Queue drained" : view === "error" ? "Queue unreachable" : undefined)
         }
         detail={
-          p.stateDetail ??
-          (view === "empty"
-            ? "Nothing claimed, blocked or scheduled."
-            : view === "error"
-              ? "Last successful drain 14m ago."
-              : undefined)
+          p.stateDetail ?? (view === "empty" ? "Nothing claimed, blocked or scheduled." : undefined)
         }
         actionLabel={view === "error" ? (p.stateAction ?? "Retry") : undefined}
         icon={view === "empty" ? "resolved" : "failed"}
@@ -242,7 +247,7 @@ export function QueueItemRow(p: QueueItemRowProps) {
             arriving={arriving}
             ghost={ghost("subject", lengths.subject, 0)}
           >
-            {p.subject ?? "triage · share-9f2"}
+            {p.subject}
           </Ghosted>
         </span>
         {(loading ? lengths.meta : p.meta) ? (

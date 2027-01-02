@@ -120,6 +120,8 @@ export const TheWholeTable = meta.story({
           active={1}
           expanded
           status="connected"
+          spendPct={38}
+          spendText="$1.90/5"
         />
       </div>
 

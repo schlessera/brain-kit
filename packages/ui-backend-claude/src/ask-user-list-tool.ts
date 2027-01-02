@@ -1,15 +1,17 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
-import type { AskUserListSpec } from "@schlessera/brain-ui-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   COMPACT_ASK_USER_LIST_DESCRIPTION,
   COMPACT_ASK_USER_LIST_INPUT_SCHEMA,
   ASK_USER_LIST_DESCRIPTION,
   ASK_USER_LIST_INPUT_SCHEMA,
   ASK_USER_LIST_TOOL_NAME as SHARED_TOOL_NAME,
-  type AskUserListResult,
-  type AskDeferredResult,
-  type BackendBridge,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import type { AskUserListSpec } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AskUserListResult,
+  AskDeferredResult,
+  BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUserList } from "@schlessera/brain-ui-sdk/server";
 import { askRequestId } from "./tool-use-id.js";

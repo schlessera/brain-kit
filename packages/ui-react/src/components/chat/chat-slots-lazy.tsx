@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { ShowBlockPayload, ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
+import type { ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
+import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   activeChat,
   awaitsDecision,

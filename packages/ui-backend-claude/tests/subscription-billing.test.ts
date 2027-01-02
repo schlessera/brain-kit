@@ -20,11 +20,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  BackendActivityEvent,
-  BackendBridge,
-  ServerMessage,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendActivityEvent, BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createClaudeBackend } from "../src/backend";
 import { defineProfiles } from "../src/profiles";

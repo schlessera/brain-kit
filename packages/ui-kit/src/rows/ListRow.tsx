@@ -185,8 +185,8 @@ function StandardRow(p: ListRowProps) {
         />
       ) : null}
       <span style={textWrap}>
-        <span style={titleStyle} id={titleId} title={p.title ?? "Tomorrow morning"}>
-          {p.title ?? "Tomorrow morning"}
+        <span style={titleStyle} id={titleId} title={p.title}>
+          {p.title}
         </span>
         {p.subtitle ? <span style={subStyle}>{p.subtitle}</span> : null}
       </span>

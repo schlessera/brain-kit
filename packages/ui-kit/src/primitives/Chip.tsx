@@ -123,7 +123,7 @@ export function Chip(p: ChipProps) {
   return (
     <span style={box}>
       {p.icon ? <Icon icon={p.icon} size={iconSize} /> : null}
-      {p.label ?? "chip"}
+      {p.label}
     </span>
   );
 }

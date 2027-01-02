@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend, createPiBackendWithTimers, type PiSessionLike } from "../src/backend.js";
 import * as sessions from "../src/worker-session.js";
 import { savePiSession } from "../src/session-storage.js";

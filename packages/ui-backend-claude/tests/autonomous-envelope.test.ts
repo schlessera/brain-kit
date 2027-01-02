@@ -14,7 +14,8 @@ import {
   WORKER_INFERENCE_SOCKET,
   type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
-import type { BackendActivityEvent, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendActivityEvent } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeBackend } from "../src/backend.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 import { TurnInferenceRelay } from "../src/turn-inference-relay.js";

@@ -89,12 +89,6 @@ const AVATAR_BORDERS: Record<ContactTone, string> = {
   neutral: token("avatar-border-neutral"),
 };
 
-const FALLBACK_FACTS: ContactFact[] = [
-  { k: "at", v: "Ithaca · the hall", tone: "teal" },
-  { k: "last spoke", v: "20 years ago" },
-  { k: "open threads", v: "2" },
-];
-
 export function ContactCard(p: ContactCardProps) {
   if (p.facts && !Array.isArray(p.facts))
     warnOnce("ContactCard: `facts` is not an array; no facts will render.");
@@ -104,8 +98,8 @@ export function ContactCard(p: ContactCardProps) {
   const kind = p.kind || "person";
   const tone = p.tone || (kind === "company" ? "blue" : kind === "project" ? "purple" : "teal");
   const ink = (accent[tone] ?? accent.teal).ink;
-  const label = p.label ?? "Penelope";
-  const role = p.role ?? "Wife · holding Ithaca";
+  const label = p.label ?? "";
+  const role = p.role ?? "";
   const initials =
     p.initials ||
     label
@@ -114,7 +108,7 @@ export function ContactCard(p: ContactCardProps) {
       .slice(0, 2)
       .join("")
       .toUpperCase();
-  const facts = p.facts || FALLBACK_FACTS;
+  const facts = p.facts || [];
   const keyFloor =
     typeof p.keyWidth === "number" && Number.isFinite(p.keyWidth) && p.keyWidth > 0
       ? p.keyWidth

@@ -10,7 +10,7 @@ import type { Tone } from "../types.js";
  * "Never used for anything the user can drag — read-only by design."
  */
 export interface MeterProps {
-  /** 0-100, clamped. */
+  /** 0-100, clamped. Omitted, the track is empty. */
   value?: number;
   /** 0-100. A second, red segment drawn after the fill. */
   reserve?: number;
@@ -36,7 +36,7 @@ export interface MeterProps {
 export function Meter(p: MeterProps) {
   const tone = (accent[p.tone || "teal"] ?? accent.teal).fill;
   const h = Number(p.height) || 5;
-  const v = Math.max(0, Math.min(100, Number(p.value ?? 40)));
+  const v = Math.max(0, Math.min(100, Number(p.value ?? 0)));
   const res = Number(p.reserve) || 0;
   const row = p.variant === "row";
   // The gradient's second stop is chosen per tone in the source: a lighter teal

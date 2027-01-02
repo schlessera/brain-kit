@@ -41,8 +41,9 @@ import type { ActionEmphasis, ActionKind, Tone, ViewState } from "../types.js";
  * footer, which is where the source's `{{ children }}` hole sits.
  *
  * `state` swaps the whole card for a `Placeholder` at card size with this
- * component's own copy — "Nothing waiting", "Actions unavailable" — overridable
- * through `stateMessage` / `stateDetail`.
+ * component's own title — "Nothing waiting", "Actions unavailable" — overridable
+ * through `stateMessage`. The error's cause is the caller's `stateDetail`, and
+ * has no default (#2537).
  *
  * Loading is the card itself in ghost text (#1116): the kind line and foot
  * are mono ghosts, the title and body sans ghosts at their own sizes, in a
@@ -184,7 +185,7 @@ export function ActionCard(p: ActionCardProps) {
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
   const id = useId();
-  const title = p.title ?? "Write the corrected seat count into talks/lisbon-2026.md?";
+  const title = p.title ?? "";
   const kindLabel = p.kindLabel || k.label;
   const last = useLastLengths(st === "ready", {
     kind: kindLabel.length,
@@ -213,11 +214,7 @@ export function ActionCard(p: ActionCardProps) {
         }
         detail={
           p.stateDetail ??
-          (st === "empty"
-            ? "Brain will escalate here when it needs you."
-            : st === "error"
-              ? "The queue could not be reached."
-              : undefined)
+          (st === "empty" ? "Brain will escalate here when it needs you." : undefined)
         }
         actionLabel={st === "error" ? (p.stateAction ?? "Retry") : undefined}
         icon={st === "empty" ? "resolved" : "failed"}

@@ -347,6 +347,11 @@ including every `top`/`left`.
 
 ### D26 — brand replacement stays scoped to actual contamination
 
+**Superseded in part, 2026-12-30:** the kit has no runtime data fallbacks any
+more, for parity or otherwise
+([omitted data renders empty](../omitted-kit-data.md)). The rule for stories and
+fixtures stands.
+
 A twelfth contaminated fallback was found that wave 2 missed: `TraceSteps` named
 the same plausible real person. An earlier pass replaced **all twenty** default
 fallbacks with Odyssey content; nine were reverted.
@@ -557,6 +562,11 @@ not have. The wave-0 inconsistency is closed.
 <a id="d29--sharpens-d26-demo-world-versus-developer-facing-default-maintainer"></a>
 
 ### D29 — sharpens D26: demo world versus developer-facing default (maintainer)
+
+**Superseded in part, 2026-12-30:** the kit has no runtime data fallbacks any
+more, for parity or otherwise
+([omitted data renders empty](../omitted-kit-data.md)). The rule for stories and
+fixtures stands.
 
 Wave 4 replaced four fallbacks and then reverted one, and the ruling that came
 back is worth more than the string. **D26 said "replace only actual

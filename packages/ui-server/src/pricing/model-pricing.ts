@@ -31,6 +31,7 @@
 // throw. A model the table cannot price resolves to null — the caller renders
 // unknown, never zero (the binding fail-loud decision).
 
+import type { PricingState } from "@schlessera/brain-ui-sdk/http";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 
@@ -327,19 +328,11 @@ export interface ModelPricingOptions {
   now?: () => number;
 }
 
-export interface ModelPricingState {
-  enabled: boolean;
-  /** When a refresh last succeeded (either source); null when none ever has. */
-  fetchedAt: number | null;
-  /** The current table is older than the TTL (or was never fetched). */
-  stale: boolean;
-  /** What the table is served from: remote data (cache included) or the snapshot. */
-  source: "remote" | "snapshot";
+/** The route's payload plus what the host alone reads. */
+export interface ModelPricingState extends PricingState {
   /** Per-source freshness — a partial refresh leaves the failed side behind. */
   litellmFetchedAt: number | null;
   openrouterFetchedAt: number | null;
-  /** Last refresh failure, if the current table is served despite one. */
-  error?: string;
 }
 
 /**

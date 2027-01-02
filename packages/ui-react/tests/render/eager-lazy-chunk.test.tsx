@@ -4,7 +4,7 @@ registerDom();
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Component, StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, renderHook, waitFor } from "@testing-library/react";
-import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { MessageBlock, VoiceProvidersResponse } from "@schlessera/brain-ui-sdk/protocol";
 import {
   eagerLazyChunk,

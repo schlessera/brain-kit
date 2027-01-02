@@ -32,6 +32,16 @@ interface Manifest {
 // a deliberate decision with a review trail, not a fix-the-test reflex — see
 // the failure messages below.
 import { ALLOWED_EDGES } from "./allowed-edges";
+import { ALLOWED_TEST_EDGES } from "./allowed-test-edges";
+import { moduleSpecifiers } from "./helpers/module-specifiers";
+import {
+  compareEdges,
+  importsLeaving,
+  pairOf,
+  testFiles,
+  type EdgeDirection,
+  type TestEdgeTable,
+} from "./helpers/test-edges";
 
 function publishablePackages(): { dir: string; manifest: Manifest }[] {
   return readdirSync(PACKAGES_DIR, { withFileTypes: true })
@@ -47,6 +57,12 @@ function publishablePackages(): { dir: string; manifest: Manifest }[] {
 
 const packages = publishablePackages();
 const internalNames = new Set(packages.map((p) => p.manifest.name));
+
+/** `@scope/name/sub` → `@scope/name`; `name/sub` → `name`. */
+function packageNameOf(specifier: string): string {
+  const segments = specifier.split("/");
+  return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+}
 
 const DECIDE =
   "This edge is not in the ALLOWED_EDGES table in tests/allowed-edges.ts. " +
@@ -214,22 +230,7 @@ describe("external specifiers are declared dependencies", () => {
   // Static string specifiers only — template-literal dynamic imports carry no
   // resolvable name, and the lazy-backend specifiers live in a plain object
   // literal (declared as optional peers, asserted by the edge table above).
-  const SPECIFIER =
-    /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm;
-
-  // The import-syntax regex also fires on lookalikes inside ordinary strings
-  // ('..., "from", "they", ...' in a stopword list). A real specifier is a
-  // path or a package name; anything with whitespace, interpolation or quotes
-  // in it is prose.
-  const PLAUSIBLE_SPECIFIER = /^[@a-zA-Z_./][\w@./:-]*$/;
-
   const BUILTINS = new Set(builtinModules);
-
-  /** `@scope/name/sub` → `@scope/name`; `name/sub` → `name`. */
-  function packageNameOf(specifier: string): string {
-    const segments = specifier.split("/");
-    return segments.slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
-  }
 
   function isRuntimeProvided(specifier: string): boolean {
     return (
@@ -240,26 +241,53 @@ describe("external specifiers are declared dependencies", () => {
     );
   }
 
+  /** The packages `text` imports that neither the runtime nor `declared` provides. */
+  function undeclaredIn(file: string, text: string, declared: ReadonlySet<string>): string[] {
+    return moduleSpecifiers(file, text)
+      .filter((specifier) => !specifier.startsWith(".") && !isRuntimeProvided(specifier))
+      .map(packageNameOf)
+      .filter((name) => !declared.has(name));
+  }
+
+  test("only imports count: a specifier in a comment or in prose does not", () => {
+    const fixture = [
+      '// "Jan 5" from "Sep"',
+      '/* import raft from "ogygia"; */',
+      'const prose = \'he sailed home from "troy" and wrote import("scylla")\';',
+      'import x from "left-pad";',
+      'export type { Oar } from "oar-types";',
+      'type Sail = import("sail-types").Sail;',
+      'const lazy = () => import("lazy-mast");',
+      'const cjs = require("cjs-hull");',
+      'import "side-effect";',
+    ].join("\n");
+    expect(undeclaredIn("fixture.ts", fixture, new Set())).toEqual([
+      "left-pad",
+      "oar-types",
+      "sail-types",
+      "lazy-mast",
+      "cjs-hull",
+      "side-effect",
+    ]);
+    expect(undeclaredIn("fixture.ts", 'import x from "left-pad";', new Set(["left-pad"]))).toEqual(
+      [],
+    );
+  });
+
   for (const { dir, manifest } of packages) {
     const declared = new Set([
+      manifest.name,
       ...Object.keys(manifest.dependencies ?? {}),
       ...Object.keys(manifest.peerDependencies ?? {}),
       ...Object.keys(manifest.optionalDependencies ?? {}),
     ]);
 
     test(`${manifest.name}: every bare specifier in src/ is a declared dependency`, () => {
-      const undeclared = new Set<string>();
-      for (const file of sourceFiles(dir)) {
-        const text = readFileSync(file, "utf8");
-        for (const match of text.matchAll(SPECIFIER)) {
-          const specifier = match[1];
-          if (!PLAUSIBLE_SPECIFIER.test(specifier)) continue;
-          if (specifier.startsWith(".") || isRuntimeProvided(specifier)) continue;
-          const name = packageNameOf(specifier);
-          if (name === manifest.name || declared.has(name)) continue;
-          undeclared.add(name);
-        }
-      }
+      const undeclared = new Set(
+        sourceFiles(dir).flatMap((file) =>
+          undeclaredIn(file, readFileSync(file, "utf8"), declared),
+        ),
+      );
       expect(
         [...undeclared].sort(),
         `${manifest.name} imports these in src/ without declaring them in ` +
@@ -270,6 +298,160 @@ describe("external specifiers are declared dependencies", () => {
       ).toEqual([]);
     });
   }
+});
+
+// Test-time code answers to its own rules, apart from the `src/` ones above: a
+// devDependency satisfies it, and a relative import that leaves the package is
+// allowed only when tests/allowed-test-edges.ts lists its exact files (#2532).
+describe("tests, fixtures and stories import only declared packages and listed files", () => {
+  const PROVIDED = new Set(builtinModules);
+  /** Runtime built-ins, and `#alias` specifiers, which the package's own `imports` map resolves. */
+  const isProvided = (specifier: string) =>
+    /^(?:node:|bun:|#)/.test(specifier) ||
+    specifier === "bun" ||
+    PROVIDED.has(packageNameOf(specifier));
+  const undeclaredIn = (
+    bare: readonly { file: string; specifier: string }[],
+    declared: ReadonlySet<string>,
+  ) =>
+    bare
+      .filter(({ specifier }) => !isProvided(specifier) && !declared.has(packageNameOf(specifier)))
+      .map(({ file, specifier }) => `${file} -> ${specifier}`);
+  const UNLISTED =
+    "These test-time imports reach a file in another package by relative path and are not in " +
+    "ALLOWED_TEST_EDGES (tests/allowed-test-edges.ts). Import the package's public entry, or " +
+    "move the shared code. If neither fits, add the importing file and its target to the table.";
+  const STALE =
+    "ALLOWED_TEST_EDGES (tests/allowed-test-edges.ts) lists these imports, but no file makes " +
+    "them any more. Delete the entries.";
+
+  const importer = "packages/ui-kit/tests/odyssey.test.ts";
+  const target = "packages/ui-react/src/index.ts";
+  const other = "packages/ui-react/src/lib/api-client.ts";
+  const table: TestEdgeTable = {
+    "ui-kit -> ui-react": { direction: "against", imports: { [importer]: [target] } },
+  };
+
+  test("a new file pair is unlisted even when its package pair is listed", () => {
+    const { leaving } = importsLeaving(
+      ROOT,
+      "ui-kit",
+      importer,
+      [
+        'import { a } from "../../ui-react/src/index";',
+        'import type { B } from "../../ui-react/src/lib/api-client.js";',
+        'import own from "../src/index";',
+        '// import c from "../../ui-react/src/main";',
+      ].join("\n"),
+    );
+    expect(leaving).toEqual([
+      { file: importer, target },
+      { file: importer, target: other },
+    ]);
+    expect(compareEdges(leaving, table)).toEqual({
+      unlisted: [`[ui-kit -> ui-react] ${importer} -> ${other}`],
+      stale: [],
+    });
+  });
+
+  test("an entry whose import is gone is stale", () => {
+    expect(compareEdges([], table)).toEqual({
+      unlisted: [],
+      stale: [`[ui-kit -> ui-react] ${importer} -> ${target}`],
+    });
+  });
+
+  test("a bare specifier needs a declaration, and a relative build output keeps its written path", () => {
+    const { bare, leaving } = importsLeaving(
+      ROOT,
+      "ui-kit",
+      importer,
+      [
+        'import "left-pad/raft";',
+        'import "node:fs";',
+        'import "#.storybook/preview";',
+        'import "../../ui-react/dist/none.js";',
+      ].join("\n"),
+    );
+    expect(undeclaredIn(bare, new Set())).toEqual([`${importer} -> left-pad/raft`]);
+    expect(undeclaredIn(bare, new Set(["left-pad"]))).toEqual([]);
+    expect(leaving).toEqual([{ file: importer, target: "packages/ui-react/dist/none.js" }]);
+  });
+
+  const dirs = readdirSync(PACKAGES_DIR, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  for (const dir of dirs) {
+    test(`${dir}: test-time imports are declared or listed`, () => {
+      const manifest = JSON.parse(
+        readFileSync(join(PACKAGES_DIR, dir, "package.json"), "utf8"),
+      ) as Manifest & { devDependencies?: Record<string, string> };
+      const declared = new Set([
+        manifest.name,
+        ...Object.keys({
+          ...manifest.dependencies,
+          ...manifest.devDependencies,
+          ...manifest.peerDependencies,
+          ...manifest.optionalDependencies,
+        }),
+      ]);
+      const found = testFiles(ROOT, dir).map((file) => importsLeaving(ROOT, dir, file));
+      expect(
+        undeclaredIn(
+          found.flatMap((imports) => imports.bare),
+          declared,
+        ),
+        `packages/${dir}/package.json declares none of these in any dependency field. Add each to ` +
+          "devDependencies. If that would close a manifest cycle, the import runs against the " +
+          "production direction: use a relative path and list it in tests/allowed-test-edges.ts.",
+      ).toEqual([]);
+      const listed = Object.fromEntries(
+        Object.entries(ALLOWED_TEST_EDGES).filter(([pair]) => pair.startsWith(`${dir} -> `)),
+      );
+      const { unlisted, stale } = compareEdges(
+        found.flatMap((imports) => imports.leaving),
+        listed,
+      );
+      expect(unlisted, UNLISTED).toEqual([]);
+      expect(stale, STALE).toEqual([]);
+    });
+  }
+
+  test("every table pair names its files and states its production direction", () => {
+    const dirByName = new Map(packages.map((p) => [p.manifest.name, p.dir]));
+    const production = new Map(
+      packages.map(({ dir, manifest }) => [
+        dir,
+        Object.keys({
+          ...manifest.dependencies,
+          ...manifest.optionalDependencies,
+          ...manifest.peerDependencies,
+        }).flatMap((name) => dirByName.get(name) ?? []),
+      ]),
+    );
+    const reaches = (from: string, to: string) => {
+      const seen = new Set([from]);
+      for (const at of seen) for (const next of production.get(at) ?? []) seen.add(next);
+      return from !== to && seen.has(to);
+    };
+    const expected: Record<string, EdgeDirection> = {};
+    const actual: Record<string, EdgeDirection> = {};
+    for (const [pair, { direction, imports }] of Object.entries(ALLOWED_TEST_EDGES)) {
+      const [from, to] = pair.split(" -> ");
+      expect(dirs, `${pair} starts at a package`).toContain(from);
+      actual[pair] = direction;
+      expected[pair] = !dirs.includes(to)
+        ? "shared"
+        : reaches(from, to)
+          ? "with"
+          : reaches(to, from)
+            ? "against"
+            : "unrelated";
+      for (const [file, targets] of Object.entries(imports))
+        for (const target of targets) expect(pairOf(file, target)).toBe(pair);
+    }
+    expect(actual).toEqual(expected);
+  });
 });
 
 // A type package checks code against the API of one major. Paired with a
@@ -306,8 +488,7 @@ describe("type packages match their runtime major", () => {
 // (#4676). Real imports only, read from the syntax tree, so a specifier in a
 // comment or in generated source text is not a use.
 describe("scripts/ imports only declared packages", () => {
-  test("every static bare specifier under scripts/ is declared by the root or a workspace manifest", async () => {
-    const ts = (await import("typescript")).default;
+  test("every static bare specifier under scripts/ is declared by the root or a workspace manifest", () => {
     const run = Bun.spawnSync(["git", "ls-files", "-z", "--", "scripts"], { cwd: ROOT });
     expect(run.exitCode).toBe(0);
     const files = run.stdout
@@ -333,38 +514,9 @@ describe("scripts/ imports only declared packages", () => {
       ),
     ]);
     const builtins = new Set(builtinModules);
-    const nameOf = (specifier: string) =>
-      specifier
-        .split("/")
-        .slice(0, specifier.startsWith("@") ? 2 : 1)
-        .join("/");
     const undeclared: string[] = [];
     for (const file of files) {
-      const source = ts.createSourceFile(
-        file,
-        readFileSync(join(ROOT, file), "utf8"),
-        ts.ScriptTarget.ESNext,
-        true,
-      );
-      const specifiers: string[] = [];
-      const visit = (node: import("typescript").Node) => {
-        if (
-          (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-          node.moduleSpecifier &&
-          ts.isStringLiteral(node.moduleSpecifier)
-        )
-          specifiers.push(node.moduleSpecifier.text);
-        else if (
-          ts.isCallExpression(node) &&
-          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-          node.arguments[0] &&
-          ts.isStringLiteralLike(node.arguments[0])
-        )
-          specifiers.push(node.arguments[0].text);
-        ts.forEachChild(node, visit);
-      };
-      visit(source);
-      for (const specifier of specifiers) {
+      for (const specifier of moduleSpecifiers(file, readFileSync(join(ROOT, file), "utf8"))) {
         if (
           specifier.startsWith(".") ||
           specifier.startsWith("/") ||
@@ -373,7 +525,7 @@ describe("scripts/ imports only declared packages", () => {
           specifier === "bun"
         )
           continue;
-        const name = nameOf(specifier);
+        const name = packageNameOf(specifier);
         if (!builtins.has(name) && !declared.has(name)) undeclared.push(`${file}: ${specifier}`);
       }
     }

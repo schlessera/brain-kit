@@ -106,7 +106,9 @@ export const Loading = Default.extend({ args: { view: "loading" } });
 
 export const Empty = Default.extend({ args: { view: "empty" } });
 
-export const ErrorState = Default.extend({ args: { view: "error", onStateAction: fn() } });
+export const ErrorState = Default.extend({
+  args: { view: "error", stateDetail: "Last successful drain 14m ago.", onStateAction: fn() },
+});
 
 export const EmptyOverridden = Default.extend({
   args: {

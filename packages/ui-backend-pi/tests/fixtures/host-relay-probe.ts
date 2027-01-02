@@ -9,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { startEgressProxy, type EgressRecord } from "@schlessera/brain-host-runtime/internal";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
 import { createPiBackend } from "../../src/backend.js";
 import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";

@@ -13,11 +13,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import {
-  BrainUiClient,
-  type LivenessEvent,
-  type ServerMessage,
-} from "@schlessera/brain-ui-sdk/client";
+import { BrainUiClient, type LivenessEvent } from "@schlessera/brain-ui-sdk/client";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createFixtureApp as createApp } from "../helpers/native-app-fixture.js";
 import { createRecordingObservability } from "../../src/observability/index";

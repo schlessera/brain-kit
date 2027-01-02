@@ -35,30 +35,13 @@ import {
   writeFileSync,
 } from "fs";
 import { join, resolve } from "path";
+import type { SkillDetail, SkillEntry } from "@schlessera/brain-ui-sdk/http";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
 /** Agent Skills standard: lowercase kebab, no traversal, bounded. */
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 /** A SKILL.md past this is not a skill, it's a document dump. */
 const MAX_SKILL_CONTENT_BYTES = 128 * 1024;
-
-interface SkillEntry {
-  /** Directory name (= the skill's identity for enable/disable/remove). */
-  name: string;
-  /** Frontmatter description, or empty when unparseable. */
-  description: string;
-  /** Where the skill comes from; only "custom" entries are editable. */
-  source: "builtin" | "custom";
-  enabled: boolean;
-  /** Set when the SKILL.md failed to parse — shown, not hidden. */
-  warning?: string;
-}
-
-interface SkillDetail extends SkillEntry {
-  content: string;
-  /** Files in the skill directory besides SKILL.md (repo-relative names). */
-  extraFiles: string[];
-}
 
 export class SkillValidationError extends Error {}
 export class SkillNotFoundError extends Error {}

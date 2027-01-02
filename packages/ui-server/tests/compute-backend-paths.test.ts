@@ -14,11 +14,8 @@ import { PassThrough, Writable } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import * as worker from "@schlessera/brain-host-runtime/internal";
-import type {
-  BackendBridge,
-  PermissionRequest,
-  ServerMessage,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge, PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeSdkTurn } from "../../ui-backend-claude/src/sdk-options.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import { sendPipe } from "../../ui-backend-pi/src/worker-protocol.js";

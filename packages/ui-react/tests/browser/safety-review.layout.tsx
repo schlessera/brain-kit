@@ -28,7 +28,7 @@ import { createSafetyClient } from "../../src/lib/safety-client.js";
 import { timelineHeaders } from "./timeline-headers.js";
 import { ToolMessage } from "../tool-message.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
-import { ASK_USER_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
+import { ASK_USER_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { SAFETY_READ_CAPABILITIES } from "@schlessera/brain-ui-sdk/protocol";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ChatMessage } from "../../src/stores/chat-store.js";

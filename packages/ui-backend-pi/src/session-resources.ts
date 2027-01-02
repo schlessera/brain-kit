@@ -3,13 +3,13 @@ import type {
   DefaultResourceLoader,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { buildSystemPromptAppend } from "@schlessera/brain-ui-sdk/server";
 import {
-  buildSystemPromptAppend,
   GITHUB_TOOL_NAMES,
   REQUEST_SECRET_TOOL_NAME,
   CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 

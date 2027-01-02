@@ -12,14 +12,13 @@ import { act, cleanup, render as mount, waitFor } from "@testing-library/react";
 import type { ReactElement } from "react";
 import * as kit from "@schlessera/brain-ui-kit";
 import * as sdkClient from "@schlessera/brain-ui-sdk/client";
+import { planPlaces, type ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
   SHOW_BLOCK_CONTRACT,
   parseToolPayload,
-  planPlaces,
   visibleToolName,
   type Block,
-  type ToolCallView,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { resetToolRenderers, resolveToolRenderer } from "../../../ui-sdk/src/client/renderers.js";
 
 import {
@@ -162,8 +161,7 @@ describe("BlockCard", () => {
   }
 
   test("a sparse block shows nothing the model did not say — never the kit's demo defaults", () => {
-    // The kit ports the design's demo defaults for optional text props; a
-    // block that omits them must not inherit the Odysseus fixture world.
+    // Missing fields must stay empty all the way through the kit renderer.
     const sparse: Block[] = [
       { kind: "quote", quote: "Only these words." },
       { kind: "contact", label: "Eurycleia" },

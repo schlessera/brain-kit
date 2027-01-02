@@ -55,11 +55,15 @@ export const Loading = Default.extend({ args: { view: "loading" } });
 
 /** "No matches" with the corpus size and a suggestion, which is the design's
  * rule: an empty state says what would be here and why it isn't. */
-export const Empty = Default.extend({ args: { view: "empty" } });
+export const Empty = Default.extend({
+  args: { view: "empty", stateDetail: "Searched 4,812 docs · try fewer words." },
+});
 
 /** The error affordance here is "Re-index", not "Retry" — the failure is the
  * index, and the copy names it. */
-export const ErrorState = Default.extend({ args: { view: "error", onStateAction: fn() } });
+export const ErrorState = Default.extend({
+  args: { view: "error", stateDetail: "Re-index was interrupted at 06:04.", onStateAction: fn() },
+});
 
 export const EmptyOverridden = Default.extend({
   args: {

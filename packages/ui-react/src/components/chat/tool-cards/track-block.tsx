@@ -1,5 +1,5 @@
 import { TrackMap } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useEffect, useState } from "react";
 import { useBrainUiRoot } from "../../../root-context.js";
 import { loadTrackDisplay, TrackLoadError, type TrackDisplay } from "../../../lib/track-display.js";

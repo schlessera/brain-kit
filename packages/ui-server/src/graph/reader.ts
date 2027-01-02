@@ -14,7 +14,7 @@ import type {
   GraphMaintenanceResponse,
   GraphMetaResponse,
   GraphSubgraphResponse,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal";
 import type { GraphQueries, QueryCode, QueryResult } from "../core-queries.js";
 
 export const MAX_NEIGHBORHOOD_DEPTH = 3;

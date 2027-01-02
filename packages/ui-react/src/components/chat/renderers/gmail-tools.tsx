@@ -14,20 +14,16 @@
 // cards get their own rendering (#4215, #4216).
 
 import { useMemo } from "react";
-import {
-  parseToolPayload,
-  BRIDGE_MCP_PREFIX,
-  visibleToolName,
-  type RendererPack,
-  type ToolCallView,
-  type ToolRenderer,
-} from "@schlessera/brain-ui-sdk/client";
+import type { RendererPack, ToolCallView, ToolRenderer } from "@schlessera/brain-ui-sdk/client";
 import { revealInvisibles } from "@schlessera/brain-ui-kit";
 import {
   GMAIL_READ_CONTRACT,
   GMAIL_SEARCH_CONTRACT,
   GMAIL_TOOL_NAMES,
   GOOGLE_RESULT_SCHEMAS,
+  parseToolPayload,
+  BRIDGE_MCP_PREFIX,
+  visibleToolName,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { Mail, MailSearch } from "../../icons.js";
 import { ClampedPre } from "../tool-views.js";

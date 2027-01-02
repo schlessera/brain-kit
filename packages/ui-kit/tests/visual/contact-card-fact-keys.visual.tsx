@@ -50,7 +50,16 @@ function render(input: ContactFact[], keyWidth?: number, width = 288, theme = "d
   host.dataset.theme = theme;
   document.body.append(host);
   renderer = createRoot(host);
-  flushSync(() => renderer!.render(<ContactCard facts={input} keyWidth={keyWidth} />));
+  flushSync(() =>
+    renderer!.render(
+      <ContactCard
+        label="Penelope"
+        role="Wife · holding Ithaca"
+        facts={input}
+        keyWidth={keyWidth}
+      />,
+    ),
+  );
   const values = [...host.querySelectorAll<HTMLElement>("[data-tone]")];
   expect(input.length, "the fact input is nonempty").toBeGreaterThan(0);
   expect(values).toHaveLength(input.length);

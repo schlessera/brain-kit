@@ -1,4 +1,10 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  BRIDGE_MCP_PREFIX,
+  ASK_USER_DESCRIPTION,
+  ASK_USER_INPUT_SCHEMA,
+  ASK_USER_TOOL_NAME as SHARED_TOOL_NAME,
+  type CalendarRoster,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { z } from "zod";
 import { createPolicyProposalTool } from "./policy-tool.js";
 import { registerInboxTools } from "./inbox-tools.js";
@@ -18,16 +24,12 @@ import {
   createSdkMcpServer,
   type SdkMcpToolDefinition,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { AskUserQuestion } from "@schlessera/brain-ui-sdk";
-import {
-  ASK_USER_DESCRIPTION,
-  ASK_USER_INPUT_SCHEMA,
-  ASK_USER_TOOL_NAME as SHARED_TOOL_NAME,
-  type AskUserResult,
-  type AskDeferredResult,
-  type CalendarRoster,
-  type DeploymentCapability,
-  type BackendBridge,
+import type { AskUserQuestion } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  AskUserResult,
+  AskDeferredResult,
+  DeploymentCapability,
+  BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   BRIDGE_TOOL_POSTURE,

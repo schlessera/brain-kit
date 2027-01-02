@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import type { ProviderInfo } from "@schlessera/brain-ui-sdk/server";
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk/protocol";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 
 import { createPiBackend } from "../src/backend";

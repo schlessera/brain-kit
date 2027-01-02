@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type {
   AttachmentFile,
   ServerMessage,
   SessionHistoryMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   composeHandoffText,
   composeRetriedHandoffText,

@@ -3,7 +3,10 @@
  * here is deterministic and unit-tested. The canvas and store consume these;
  * keeping them pure is what makes the renderer swappable.
  */
-import type { GraphNodePayload, GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphNodePayload,
+  GraphSubgraphResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 
 import { discoveryLayout } from "./discovery-layout.js";
 

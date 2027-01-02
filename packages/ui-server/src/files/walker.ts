@@ -12,7 +12,8 @@ import {
   BRAIN_SCRATCH_DIR,
   BRAIN_WORKSPACES_DIR,
 } from "@schlessera/brain-common/internal/worker-areas";
-import type { FileEntry, FileContentKind } from "@schlessera/brain-ui-sdk/protocol";
+import type { FileContentKind } from "@schlessera/brain-ui-sdk/protocol";
+import type { FileEntry } from "@schlessera/brain-ui-sdk/internal";
 import { ATTACHMENT_DIR, FILE_PREVIEW_LIMIT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 import { FILE_ID } from "../attachments/store.js";
 

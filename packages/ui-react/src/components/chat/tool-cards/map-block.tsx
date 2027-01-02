@@ -20,7 +20,8 @@
  */
 
 import { PlaceMap, type PlaceMapFrame } from "@schlessera/brain-ui-kit";
-import { planPlaces, type Block } from "@schlessera/brain-ui-sdk/client";
+import { planPlaces } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useEffect, useMemo, useState } from "react";
 
 import type { CoastlineGeometry } from "../../../lib/api-client.js";

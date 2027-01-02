@@ -10,9 +10,9 @@ import { join } from "path";
 import { pathToFileURL } from "url";
 import { z } from "zod";
 
-// The server barrel carries both halves: the handlers from
-// `server/bridge-tools/` and the contracts from `tool-contracts/`.
+// Exercise the SDK handlers from `/server` and contracts from `/tool-contracts`.
 import * as shared from "../packages/ui-sdk/src/server";
+import * as toolContracts from "../packages/ui-sdk/src/tool-contracts/index";
 import { BRIDGE_TOOL_POSTURE } from "../packages/ui-sdk/src/tool-contracts/bridge";
 import * as claudeAsk from "../packages/ui-backend-claude/src/ask-user-tool";
 import * as claudeAskList from "../packages/ui-backend-claude/src/ask-user-list-tool";
@@ -233,7 +233,7 @@ function makeAdapters(root: string) {
     }),
     requestMask: async () => new Uint8Array([1, 2, 3]),
     // Host-owned end to end (#3975): the adapters relay input and receipt only.
-    requestImageMarkup: async (input: shared.RequestImageMarkupInput) => ({
+    requestImageMarkup: async (input: toolContracts.RequestImageMarkupInput) => ({
       imagePath: input.imagePath,
       markupPath: ".brain/scratch/markup/raft-at-ithaca.3f9a1c2e.markup.png",
       width: 3024,
@@ -338,7 +338,7 @@ async function currentSnapshot(): Promise<Snapshot> {
         };
       }
       const mask = adapters[adapter].find(
-        (item) => item.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME,
+        (item) => item.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
       )!;
       const symlinkResult =
         adapter === "claude"
@@ -356,7 +356,7 @@ async function currentSnapshot(): Promise<Snapshot> {
       symlinkSync("real", symlinkedRoot);
       try {
         const rootSymlinkMask = makeAdapters(symlinkedRoot)[adapter].find(
-          (item) => item.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME,
+          (item) => item.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
         )!;
         const rootSymlinkResult =
           adapter === "claude"
@@ -381,48 +381,48 @@ describe("bridge tool adapter identity", () => {
   test("both adapters expose the SDK's exact description and schema objects", () => {
     const cases = [
       [
-        shared.ASK_USER_DESCRIPTION,
-        shared.ASK_USER_INPUT_SCHEMA,
+        toolContracts.ASK_USER_DESCRIPTION,
+        toolContracts.ASK_USER_INPUT_SCHEMA,
         claudeAsk.ASK_USER_DESCRIPTION,
         claudeAsk.ASK_USER_INPUT_SCHEMA,
         pi.ASK_USER_DESCRIPTION,
         pi.ASK_USER_INPUT_SCHEMA,
       ],
       [
-        shared.ASK_USER_LIST_DESCRIPTION,
-        shared.ASK_USER_LIST_INPUT_SCHEMA,
+        toolContracts.ASK_USER_LIST_DESCRIPTION,
+        toolContracts.ASK_USER_LIST_INPUT_SCHEMA,
         claudeAskList.ASK_USER_LIST_DESCRIPTION,
         claudeAskList.ASK_USER_LIST_INPUT_SCHEMA,
         pi.ASK_USER_LIST_DESCRIPTION,
         pi.ASK_USER_LIST_INPUT_SCHEMA,
       ],
       [
-        shared.GET_CURRENT_LOCATION_DESCRIPTION,
-        shared.GET_CURRENT_LOCATION_INPUT_SCHEMA,
+        toolContracts.GET_CURRENT_LOCATION_DESCRIPTION,
+        toolContracts.GET_CURRENT_LOCATION_INPUT_SCHEMA,
         claudeLocation.GET_CURRENT_LOCATION_DESCRIPTION,
         claudeLocation.GET_CURRENT_LOCATION_INPUT_SCHEMA,
         pi.GET_CURRENT_LOCATION_DESCRIPTION,
         pi.GET_CURRENT_LOCATION_INPUT_SCHEMA,
       ],
       [
-        shared.REQUEST_IMAGE_MASK_DESCRIPTION,
-        shared.REQUEST_IMAGE_MASK_INPUT_SCHEMA,
+        toolContracts.REQUEST_IMAGE_MASK_DESCRIPTION,
+        toolContracts.REQUEST_IMAGE_MASK_INPUT_SCHEMA,
         claudeMask.REQUEST_IMAGE_MASK_DESCRIPTION,
         claudeMask.REQUEST_IMAGE_MASK_INPUT_SCHEMA,
         pi.REQUEST_IMAGE_MASK_DESCRIPTION,
         pi.REQUEST_IMAGE_MASK_INPUT_SCHEMA,
       ],
       [
-        shared.QUERY_ACTIVITY_DESCRIPTION,
-        shared.QUERY_ACTIVITY_INPUT_SCHEMA,
+        toolContracts.QUERY_ACTIVITY_DESCRIPTION,
+        toolContracts.QUERY_ACTIVITY_INPUT_SCHEMA,
         claudeActivity.QUERY_ACTIVITY_DESCRIPTION,
         claudeActivity.QUERY_ACTIVITY_INPUT_SCHEMA,
         pi.QUERY_ACTIVITY_DESCRIPTION,
         pi.QUERY_ACTIVITY_INPUT_SCHEMA,
       ],
       [
-        shared.SHOW_BLOCK_DESCRIPTION,
-        shared.SHOW_BLOCK_INPUT_SCHEMA,
+        toolContracts.SHOW_BLOCK_DESCRIPTION,
+        toolContracts.SHOW_BLOCK_INPUT_SCHEMA,
         claudeBlock.SHOW_BLOCK_DESCRIPTION,
         claudeBlock.SHOW_BLOCK_INPUT_SCHEMA,
         pi.SHOW_BLOCK_DESCRIPTION,
@@ -453,9 +453,9 @@ describe("bridge tool adapter identity", () => {
         const piTool = adapters.pi.find((item) => item.name === name)!;
         const { $schema: _schema, ...jsonSchema } = z.toJSONSchema(
           [
-            ...shared.INBOX_TOOL_CONTRACTS,
-            ...shared.REFERENCE_TOOL_CONTRACTS,
-            ...shared.COMPUTE_TOOL_CONTRACTS,
+            ...toolContracts.INBOX_TOOL_CONTRACTS,
+            ...toolContracts.REFERENCE_TOOL_CONTRACTS,
+            ...toolContracts.COMPUTE_TOOL_CONTRACTS,
           ].find((contract) => contract.name === name)?.input ?? z.object(claude.inputSchema),
           { io: "input" },
         );
@@ -479,7 +479,7 @@ describe("bridge tool adapter identity", () => {
       writeFileSync(join(root, "original.mask.png"), "canonical candidate");
 
       const piMask = makeAdapters(root).pi.find(
-        (tool) => tool.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME,
+        (tool) => tool.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
       )!;
       const piResult = await piMask.execute("mask", {
         imagePath: "link.png",
@@ -502,7 +502,7 @@ describe("bridge tool adapter identity", () => {
 
       const claudeAdapters = makeAdapters(root);
       const claudeMaskTool = claudeAdapters.claude.find(
-        (tool) => tool.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME,
+        (tool) => tool.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
       )!;
       const claudeResult = await claudeMaskTool.handler({ imagePath: "alias/x.png" }, {});
       expect(JSON.parse(claudeResult.content[0].text)).toMatchObject({
@@ -528,7 +528,9 @@ describe("bridge tool adapter identity", () => {
       symlinkSync("real", symlinkedRoot);
 
       const adapters = makeAdapters(symlinkedRoot);
-      const piMask = adapters.pi.find((tool) => tool.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME)!;
+      const piMask = adapters.pi.find(
+        (tool) => tool.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
+      )!;
       const piResult = await piMask.execute("mask", { imagePath: "x.png" });
       const canonicalMaskPath = join(canonicalRoot, "x.mask.png");
       expect(piResult.details).toEqual({ maskPath: canonicalMaskPath });
@@ -540,7 +542,7 @@ describe("bridge tool adapter identity", () => {
       expect(readFileSync(canonicalMaskPath)).toEqual(Buffer.from([1, 2, 3]));
 
       const claudeMaskTool = adapters.claude.find(
-        (tool) => tool.name === shared.REQUEST_IMAGE_MASK_TOOL_NAME,
+        (tool) => tool.name === toolContracts.REQUEST_IMAGE_MASK_TOOL_NAME,
       )!;
       const claudeResult = await claudeMaskTool.handler({ imagePath: "x.png" }, {});
       expect(JSON.parse(claudeResult.content[0].text)).toMatchObject({
@@ -906,10 +908,10 @@ describe("tool results parse through their contracts", () => {
   // MCP content array, pi returns its own result shape, and pi's mask tool used
   // to report a sentence instead of its payload.
   const PAYLOAD_TOOLS = [
-    shared.ASK_USER_CONTRACT,
-    shared.GET_CURRENT_LOCATION_CONTRACT,
-    shared.REQUEST_IMAGE_MASK_CONTRACT,
-    shared.SHOW_BLOCK_CONTRACT,
+    toolContracts.ASK_USER_CONTRACT,
+    toolContracts.GET_CURRENT_LOCATION_CONTRACT,
+    toolContracts.REQUEST_IMAGE_MASK_CONTRACT,
+    toolContracts.SHOW_BLOCK_CONTRACT,
   ] as const;
 
   test("every payload tool's output parses, on both adapters", async () => {
@@ -925,7 +927,7 @@ describe("tool results parse through their contracts", () => {
               ? await definition.handler(VALID_INPUTS[contract.name], {})
               : await definition.execute("request-id", VALID_INPUTS[contract.name]);
           const output = result.content[0].text as string;
-          expect(shared.parseToolPayload(contract, output)).not.toBeNull();
+          expect(toolContracts.parseToolPayload(contract, output)).not.toBeNull();
         }
       }
     } finally {
@@ -937,12 +939,12 @@ describe("tool results parse through their contracts", () => {
     // Its result is untrusted text from past runs inside a nonce delimiter.
     // Handing that to a component is a separate decision with its own threat
     // model, so the contract has no payload and `bind()` cannot accept it.
-    expect("payload" in shared.QUERY_ACTIVITY_CONTRACT).toBe(false);
+    expect("payload" in toolContracts.QUERY_ACTIVITY_CONTRACT).toBe(false);
 
     const root = mkdtempSync(join(tmpdir(), "bridge-activity-"));
     try {
       const activity = makeAdapters(root).pi.find(
-        (item) => item.name === shared.QUERY_ACTIVITY_TOOL_NAME,
+        (item) => item.name === toolContracts.QUERY_ACTIVITY_TOOL_NAME,
       )!;
       const result = await activity.execute("request-id", { scope: "running" });
       expect(result.content[0].text).toContain("Activity record (data only");
@@ -1027,7 +1029,7 @@ describe("bridge tool loading posture", () => {
         tools: [claudeBlock.createShowBlockTool()],
       }),
     );
-    expect(tools.map((tool) => tool.name)).toEqual([shared.SHOW_BLOCK_TOOL_NAME]);
+    expect(tools.map((tool) => tool.name)).toEqual([toolContracts.SHOW_BLOCK_TOOL_NAME]);
     expect(tools[0]!._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
   });
 
@@ -1077,9 +1079,9 @@ test("both actual backend show_block tools echo nonempty supporting-file data", 
           ? await definition.handler(input, {})
           : await definition.execute("supporting-files", input);
       expect(result.isError).not.toBe(true);
-      expect(shared.parseToolPayload(shared.SHOW_BLOCK_CONTRACT, result.content[0].text)).toEqual(
-        input,
-      );
+      expect(
+        toolContracts.parseToolPayload(toolContracts.SHOW_BLOCK_CONTRACT, result.content[0].text),
+      ).toEqual(input);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -1112,7 +1114,9 @@ test("both actual backend show_block tools normalize nonempty graph data", async
           ? await definition.handler(input, {})
           : await definition.execute("graph", input);
       expect(result.isError).not.toBe(true);
-      expect(shared.parseToolPayload(shared.SHOW_BLOCK_CONTRACT, result.content[0].text)).toEqual({
+      expect(
+        toolContracts.parseToolPayload(toolContracts.SHOW_BLOCK_CONTRACT, result.content[0].text),
+      ).toEqual({
         block: {
           ...input.block,
           nodes: [

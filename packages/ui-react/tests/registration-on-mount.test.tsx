@@ -4,8 +4,8 @@ import type {
   AsrClientFactory,
   AsrClientOptions,
   RendererPack,
-  VoiceSessionResponse,
 } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 
 const toolCall = {
   id: "t1",

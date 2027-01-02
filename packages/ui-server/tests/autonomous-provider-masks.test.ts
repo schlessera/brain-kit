@@ -30,9 +30,9 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import {
   launchAgentWorker,
-  prepareWorkerSandbox,
   restrictedReadPaths,
 } from "../../host-runtime/src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import { retainWorkerStartupView } from "../../host-runtime/src/server/worker-startup-view.js";
 import { createUiDb } from "../src/db/client.js";

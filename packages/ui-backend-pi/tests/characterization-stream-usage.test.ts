@@ -6,7 +6,8 @@
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPiBackend } from "../src/backend";
 import { makeEmptyBrain } from "./helpers";

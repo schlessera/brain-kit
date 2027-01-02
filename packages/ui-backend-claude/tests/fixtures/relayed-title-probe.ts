@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createHistory } from "../../src/history.js";
 import { isSessionTitleRequest } from "../helpers/native-model-reply.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";

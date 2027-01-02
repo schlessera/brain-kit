@@ -15,7 +15,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import { createPiBackend } from "../src/backend";

@@ -14,7 +14,7 @@ import {
   REQUEST_IMAGE_MASK_CONTRACT,
   REQUEST_SECRET_CONTRACT,
   SHOW_BLOCK_CONTRACT,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { KeyRound, LayoutGrid, MapPin, PenLine, Scissors } from "../../icons.js";
 import { BlockCard, blockSummary } from "../tool-cards/block-card.js";
 import { LocationResultCard } from "../tool-cards/location-card.js";

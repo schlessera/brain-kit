@@ -8,8 +8,8 @@
  */
 import type { Database } from "bun:sqlite";
 import { readSnapshot } from "../db/write-worker.js";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type {
-  AgentBackend,
   AskUserQuestion,
   BillingMode,
   InboxActionItem,
@@ -17,7 +17,7 @@ import type {
   InboxOption,
   InboxQueueItem,
   PricingRoute,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { FetchLike } from "../classification/jev-client.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { leaveOut, skippedRows } from "../db/skipped-rows.js";

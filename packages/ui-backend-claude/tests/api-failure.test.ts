@@ -11,7 +11,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 
 import type { Options, SDKMessage, query } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { SUBSCRIPTION_AUTH_INSTRUCTIONS } from "@schlessera/brain-ui-sdk/server";
 
 import { createClaudeBackend } from "../src/backend";

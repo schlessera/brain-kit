@@ -48,31 +48,9 @@ export interface DataTableProps {
   rows?: DataTableRow[];
 }
 
-const FALLBACK_COLUMNS: DataTableColumn[] = [
-  { label: "Landfall" },
-  { label: "Lost", w: 66, align: "right" },
-  { label: "Day", w: 54, align: "right" },
-];
-
-const FALLBACK_ROWS: DataTableRow[] = [
-  {
-    cells: [
-      { v: "Ismarus", bold: true },
-      { v: "72", mono: true },
-      { v: "9", mono: true },
-    ],
-  },
-  {
-    cells: [
-      { v: "Laestrygonians", bold: true },
-      { v: "462", mono: true, tone: "red" },
-    ],
-  },
-];
-
 export function DataTable(p: DataTableProps) {
-  const cols = p.columns || FALLBACK_COLUMNS;
-  const src = p.rows || FALLBACK_ROWS;
+  const cols = p.columns || [];
+  const src = p.rows || [];
 
   const box: CSSProperties = {
     border: `1px solid ${color.line}`,

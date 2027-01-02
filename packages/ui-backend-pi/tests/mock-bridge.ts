@@ -3,8 +3,8 @@ import type {
   BackendBridge,
   PermissionDecision,
   PermissionRequest,
-  ServerMessage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 export interface MockBridge {
   bridge: BackendBridge;

@@ -64,7 +64,6 @@ export function MissedRunPane({ lookup, onBack }: { lookup: MissedLookup; onBack
             variant="quiet"
             title="No run to show"
             body={`Activity has no run of ${job} to show.`}
-            meta=""
             minHeight={0}
           />
         ) : step === "failed" ? (
@@ -74,7 +73,6 @@ export function MissedRunPane({ lookup, onBack }: { lookup: MissedLookup; onBack
             tone="red"
             title="Run could not be checked"
             body={`The request for the latest run of ${job} failed. There may still be one.`}
-            meta=""
             minHeight={0}
           />
         ) : (

@@ -13,12 +13,12 @@
  * `linkToolView` points the copy at the store object, so both reach one entry.
  */
 
+import type { ToolCallView } from "@schlessera/brain-ui-sdk/client";
 import {
   parseToolPayload,
-  type ToolCallView,
   type ToolComponentContract,
   type ToolPayload,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 interface Entry {
   output: string | undefined;

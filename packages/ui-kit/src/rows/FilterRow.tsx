@@ -62,16 +62,9 @@ export interface FilterRowProps {
   mono?: boolean;
 }
 
-const FALLBACK: FilterItem[] = [
-  { label: "all 9" },
-  { label: "ready 3" },
-  { label: "blocked 1" },
-  { label: "failed 1" },
-];
-
 export function FilterRow(p: FilterRowProps) {
   const mono = p.mono !== false;
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
   const active = Number(p.active ?? 0);
   const eligible = src.map((item) => Boolean(item.onClick));
   const anyInteractive = eligible.includes(true);

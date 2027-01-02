@@ -1,4 +1,4 @@
-import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
+import { claudeMaskFilename, claudeReportedMaskPath } from "../../ui-backend-claude/src/index";
 import { createFixtureMaintenanceHost } from "./helpers/worker-startup-view-fixture.js";
 /**
  * A mask beside an image in the scratch area (#310) lands in scratch too,

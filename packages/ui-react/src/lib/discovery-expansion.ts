@@ -1,4 +1,7 @@
-import type { GraphNodePayload, GraphSubgraphResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  GraphNodePayload,
+  GraphSubgraphResponse,
+} from "@schlessera/brain-ui-sdk/internal/client";
 
 export const DISCOVERY_MAX_DEPTH = 8;
 interface DiscoveryIntent {

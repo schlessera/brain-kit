@@ -339,9 +339,8 @@ now keeps its data tree there, filled by reflinks. Described in
 
 ## Consumer frames without `pong` (breaking before 1.0, 0.45.0, #3389)
 
-`@schlessera/brain-ui-sdk/protocol` (and the root and `./client` entries that
-re-export it) exports `ConsumerServerMessage`: every `ServerMessage` except
-`ServerPong`. `ServerFrameHandlers` from `./client` is keyed on it, and its
+`@schlessera/brain-ui-sdk/protocol` exports `ConsumerServerMessage`:
+every `ServerMessage` except `ServerPong`. `ServerFrameHandlers` from `./client` is keyed on it, and its
 `onAny` receives one, so a `pong` handler no longer type-checks.
 `BrainUiClient` consumes `pong` for liveness and never called such a handler.
 This removes a member from a public type and needs the

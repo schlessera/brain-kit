@@ -35,21 +35,10 @@ export interface StatTilesProps {
   minTile?: number;
 }
 
-/**
- * A no-props example from the Odysseus world. The example-corpus decision
- * supersedes the old source-persona split; new presentations use this world.
- */
-const FALLBACK: StatTile[] = [
-  { label: "unfiled", value: "3", icon: "filer", tone: "teal" },
-  { label: "deadlines < 14d", value: "1", icon: "deadline", tone: "gold", meta: "Launch the raft" },
-  { label: "failed runs", value: "1", icon: "failed", tone: "red", meta: "wind service" },
-  { label: "spend today", value: "$1.90", icon: "wallet", tone: "ink", meta: "of $5 cap" },
-];
-
 export function StatTiles(p: StatTilesProps) {
   if (p.tiles && !Array.isArray(p.tiles))
     warnOnce("StatTiles: `tiles` is not an array; no tiles will render.");
-  const src = p.tiles || FALLBACK;
+  const src = p.tiles || [];
   const requestedBasis = Number(p.minTile);
   const basis = Number.isFinite(requestedBasis) && requestedBasis > 0 ? requestedBasis : 96;
 

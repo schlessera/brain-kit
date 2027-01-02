@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createPiBackend } from "../../src/backend.js";
 import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixture.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 const scratch = process.argv[2]!, brain = join(scratch, "brain");
 mkdirSync(join(brain, "notes"), { recursive: true }); writeFileSync(join(brain, "notes/raft.md"), "Odysseus repairs the raft.");
 const inputs: Record<string, unknown> = {

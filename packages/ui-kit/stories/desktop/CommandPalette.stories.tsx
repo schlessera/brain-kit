@@ -34,7 +34,7 @@ const GROUPS: PaletteGroup[] = [
 const wired = (): PaletteGroup[] =>
   GROUPS.map((g) => ({ ...g, items: g.items.map((it) => ({ ...it, onClick: fn() })) }));
 
-/** The design's own default, in the Odyssey's words: a spend, a write, and
+/** The design's own example, in the Odyssey's words: a spend, a write, and
  * three rows the host cannot serve right now. Every row wired, including the
  * disabled ones, so that the contract "a disabled row never runs" has
  * something to assert against. */
@@ -569,15 +569,14 @@ export const Scrolls = meta.story({
 });
 
 /**
- * The design's default: what the palette shows with no `groups` at all, and
- * so with no handlers on any row. That makes it the picture rather than a
- * listbox, and a picture that scrolls has no keyboard path into it, which axe
- * rightly refuses; the ten fallback rows are taller than the default 320, so
+ * The design's example with no handler on any row. That makes it the picture
+ * rather than a listbox, and a picture that scrolls has no keyboard path into
+ * it, which axe rightly refuses; the ten rows are taller than the default 320, so
  * this story gives them the room. An app never renders this: its rows carry
  * `onClick`, and a listbox of options scrolls with its focus.
  */
-export const Fallback = meta.story({
-  args: { groups: undefined, query: "scylla", selected: 1, maxHeight: 440 },
+export const Unwired = meta.story({
+  args: { groups: HOST_DOWN, query: "scylla", selected: 1, maxHeight: 440 },
   play: async ({ canvas }) => {
     await expect(
       await canvas.findByText("↑↓ move · ⏎ run · home/end ends · esc closes"),

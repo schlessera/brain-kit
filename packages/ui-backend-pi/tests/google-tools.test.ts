@@ -8,7 +8,7 @@
  */
 import { expect, test } from "bun:test";
 import * as sdk from "@schlessera/brain-ui-sdk/server";
-import { toolInputJsonSchema } from "@schlessera/brain-ui-sdk/server";
+import { toolInputJsonSchema } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createSessionPool } from "../src/session-pool.js";
 import { createPiBridgeTools } from "../src/bridge-tools.js";
 import { createTurnContext } from "../src/turn-context.js";

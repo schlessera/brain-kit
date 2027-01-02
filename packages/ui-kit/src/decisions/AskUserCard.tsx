@@ -37,15 +37,16 @@ import { accent, color, font, token } from "../var-tokens.js";
  *     with a footnote: the head and border say WHO closed it — you (answered),
  *     you elsewhere (typed), nobody (dismissed, gold, because an unanswered
  *     premise is the kit's caution case and may have rotted by the time
- *     anyone returns to it). No options; a lapsed row states the fact and
- *     offers "Ask again", because the agent stopped needing the answer but
- *     you may still owe it one. `onAskAgain` is the D20 gate: no handler, no
- *     button.
+ *     anyone returns to it). No options; a lapsed row states the
+ *     caller's `lapsedNote` and offers "Ask again", because the agent stopped
+ *     needing the answer but you may still owe it one. `onAskAgain` is the D20
+ *     gate: no handler, no button. With neither, no row (#2537): the card does
+ *     not know why the question lapsed or what became of it.
  *
  * **`multi` is the answer shape, not a control the app happens to need**: the
  * options become `ChoiceOption multiple` (checkbox, square mark) inside a
- * `role="group"` labelled by the question, the answered head counts what was
- * chosen, and `answers` lists every choice as its own row with the meta on
+ * `role="group"` labelled by the question, the answered head counts the
+ * answers it was given, and `answers` lists every choice as its own row with the meta on
  * the first. "Other" toggles like any other row.
  *
  * **"Other" opens a real field above the Submit row** (`otherOpen`)
@@ -121,7 +122,7 @@ export interface AskUserCardProps {
   answers?: string[];
   /** Who and when, under the (first) answer. */
   answerMeta?: string;
-  /** The lapsed row's note on a `dismissed` card. */
+  /** Why a `dismissed` card lapsed, on its lapsed row. No default. */
   lapsedNote?: string;
   /** "Ask again" on a `dismissed` card. No handler, no button (D20). */
   onAskAgain?: () => void;
@@ -162,21 +163,6 @@ const PROMPTS: Record<AskUserState, string> = {
   dismissed: "Unanswered — the turn ended",
 };
 
-const FALLBACK: AskUserOption[] = [
-  {
-    title: "life/health/appointments.md",
-    subtitle: "Appends to the running list. 2 similar notes went here.",
-    selected: true,
-    mono: false,
-  },
-  {
-    title: "calendar only, drop the note",
-    subtitle: "Nothing to keep once it happened.",
-    mono: false,
-  },
-  { title: "Other", subtitle: "Provide a custom answer.", mono: false, italic: true, dim: true },
-];
-
 export function AskUserCard(p: AskUserCardProps) {
   const state: AskUserState = p.state || "pending";
   const pending = state === "pending";
@@ -189,7 +175,7 @@ export function AskUserCard(p: AskUserCardProps) {
   // Typed goes neutral: the exchange closed, but not through this card.
   // Dismissed goes gold: nobody closed it, and the premise may have rotted.
   const hue = lapsed ? accent.gold.ink : typed ? accent.neutral.ink : base;
-  const options = p.options || FALLBACK;
+  const options = p.options || [];
   const eligible = options.map((o) => Boolean(o.onClick) && !o.disabled);
   const interactive = pending && eligible.includes(true);
   const questionId = `${p.id ?? "ask"}-question`;
@@ -209,26 +195,21 @@ export function AskUserCard(p: AskUserCardProps) {
     if (text.trim()) p.onOtherSubmit?.(text);
   }
   const answers: string[] =
-    answered || typed
-      ? (p.answers ?? [
-          p.answer ??
-            (answered ? "life/health/appointments.md" : "“put it with the other appointments”"),
-        ])
-      : [];
+    answered || typed ? (p.answers ?? (p.answer === undefined ? [] : [p.answer])) : [];
   const answerMeta =
     p.answerMeta ??
     (typed
-      ? "taken from your next message · 2m ago"
+      ? "taken from your next message"
       : multi
-        ? `you chose ${answers.length} · 2m ago`
-        : "you chose this · 2m ago");
+        ? `you chose ${answers.length}`
+        : "you chose this");
   const prompt =
     (answered || typed) && p.recordHead
       ? p.recordHead
-      : (p.prompt ?? (answered && multi ? `Answered · ${answers.length} chosen` : PROMPTS[state]));
-  const lapsedNote = lapsed
-    ? (p.lapsedNote ?? "the run ended before you answered · nothing was filed")
-    : null;
+      : (p.prompt ??
+        (answered && multi && answers.length
+          ? `Answered · ${answers.length} chosen`
+          : PROMPTS[state]));
   // Other keeps an explicit action; Enter is an additional route (#1887).
   const showActions = pending && p.showActions !== false;
 
@@ -329,7 +310,7 @@ export function AskUserCard(p: AskUserCardProps) {
         </span>
       ) : null}
       <div id={questionId} style={questionStyle}>
-        {p.question ?? "Where should “dentist moved to Thursday” live?"}
+        {p.question}
       </div>
       {pending ? (
         <div
@@ -383,10 +364,10 @@ export function AskUserCard(p: AskUserCardProps) {
           </span>
         </div>
       ))}
-      {lapsedNote ? (
+      {lapsed && (p.lapsedNote || p.onAskAgain) ? (
         <div style={lapsedRow}>
           <Icon icon="later" size={13} color={accent.gold.ink} />
-          <span style={lapsedStyle}>{lapsedNote}</span>
+          <span style={lapsedStyle}>{p.lapsedNote}</span>
           {p.onAskAgain ? (
             <Button label="Ask again" tone="quiet" size="sm" block={false} onClick={p.onAskAgain} />
           ) : null}

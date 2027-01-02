@@ -127,6 +127,12 @@ export const FILE_INPUT_TESTS: Readonly<Record<string, readonly RegExp[]>> = {
   "tests/docs-paths.test.ts": [/.+/],
   "tests/decision-citations.test.ts": [/.+/],
   "tests/public-docs.test.ts": [/\.(?:md|ya?ml|tsx?)$/],
+  // Imports in text the type checker never reads, against the recorded exports.
+  "tests/embedded-imports.test.ts": [
+    /\.(?:md|py|sh|mjs|cjs|js)$/,
+    /^api-report\//,
+    /^packages\/ui-react\/tests\/fixtures\/external-speech-client\.ts$/,
+  ],
   "tests/seam-list.test.ts": [
     /^docs\/(?:extending\/README\.md|integration-contract\/package-api\.md)$/,
     /^packages\/[^/]+\/(?:src\/|package\.json$)/,
@@ -160,6 +166,10 @@ export const FILE_INPUT_TESTS: Readonly<Record<string, readonly RegExp[]>> = {
     /^packages\/module-[^/]+\/package\.json$/,
   ],
   "tests/bin-modes.test.ts": [/^packages\/[^/]+\/package\.json$/],
+  // Reads the imports of test-only files, which no manifest or source change reports (#2532).
+  "tests/dependency-edges.test.ts": [
+    /^packages\/[^/]+\/(?:tests|fixtures|stories)\/.*\.[cm]?[jt]sx?$/,
+  ],
   // Build and check configs mirror the manifests; core's source holds the one exempt edge.
   "tests/build-references.test.ts": [
     /^packages\/[^/]+\/(?:package|tsconfig\.build|tsconfig\.check)\.json$/,

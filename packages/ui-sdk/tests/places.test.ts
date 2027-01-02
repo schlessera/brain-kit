@@ -9,7 +9,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { BLOCK_SCHEMA, planPlaces, SHOW_BLOCK_INPUT_SCHEMA } from "../src/client/index.ts";
+import { planPlaces } from "../src/client/index.ts";
+import { BLOCK_SCHEMA, SHOW_BLOCK_INPUT_SCHEMA } from "../src/tool-contracts/index.ts";
 import {
   drawnBounds,
   formatDistance,

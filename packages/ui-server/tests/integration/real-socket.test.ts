@@ -17,7 +17,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { BrainUiClient, PROTOCOL_REV, type ServerMessage } from "@schlessera/brain-ui-sdk/client";
+import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
+import { PROTOCOL_REV, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createFixtureApp as createApp } from "../helpers/native-app-fixture.js";
 import { sendTo, EVERY_CONNECTION } from "../../src/ws/clients";

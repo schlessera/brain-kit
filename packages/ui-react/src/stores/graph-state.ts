@@ -4,7 +4,7 @@ import type {
   GraphSubgraphResponse,
   GraphMaintenanceResponse,
   GraphNodePayload,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal/client";
 import type { StoreEnvironment } from "./store-environment.js";
 import { ApiRequestError, requestJson } from "../lib/api-client.js";
 import { discoveryFingerprint, discoveryRootIdentity } from "../lib/discovery-layout.js";

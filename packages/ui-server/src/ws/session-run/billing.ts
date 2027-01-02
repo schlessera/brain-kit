@@ -1,5 +1,9 @@
-import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
-import type { BillingMode, OutputSpeed, PricingRoute } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  BillingMode,
+  OutputSpeed,
+  PricingRoute,
+  ProviderInfo,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendRegistry } from "../../agent/backend.js";
 
 /** A run's billing, and for a fast session's run its speed, which selects its fast rates (#4310). */

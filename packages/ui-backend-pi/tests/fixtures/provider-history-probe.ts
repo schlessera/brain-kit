@@ -16,7 +16,8 @@ import {
 import { GMAIL_POLICY, historyHost } from "../../../../tests/fixtures/provider-history-host.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
 import { savePiSession } from "../../src/session-storage.js";
-import { sessionPromptContext, type ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   GMAIL_CALLS,
   GMAIL_SCENARIOS,

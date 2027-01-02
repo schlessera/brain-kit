@@ -18,6 +18,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { cssInputs } from "./css-inputs";
+import { BROWSER_CONFIG, ENDURANCE_CONFIG } from "./diagram-export-producer.mjs";
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
 import { defaultBrowserProjects, normalizeInventory, type Spec } from "./proof-inputs";
 import { isLayoutProject, LAYOUT_PROJECTS } from "./proof-shards";
@@ -748,12 +749,10 @@ const LISTING_EXIT_HOOK = pathToFileURL(join(import.meta.dir, "browser-listing-e
  * watchdog runs from the start, as `Bun.spawnSync`'s timeout did.
  */
 export function startBrowserSpecListing(root: string): () => Spec[] {
-  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
-  const configs: Array<{ configFile?: string; suffix: string }> = [
-    { suffix: "" },
-    ...(hasEnduranceConfig
-      ? [{ configFile: "vitest.endurance.config.ts", suffix: "-endurance" }]
-      : []),
+  const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit", ENDURANCE_CONFIG));
+  const configs: Array<{ configFile: string; suffix: string }> = [
+    { configFile: BROWSER_CONFIG, suffix: "" },
+    ...(hasEnduranceConfig ? [{ configFile: ENDURANCE_CONFIG, suffix: "-endurance" }] : []),
   ];
   const stem = join(root, "tmp", `browser-selection-${process.pid}-${randomUUID()}`);
   const deadline = performance.now() + watchdogMs(90_000);
@@ -773,7 +772,7 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
           "../../node_modules/vitest/vitest.mjs",
           "list",
           "--filesOnly",
-          ...(configFile ? [`--config=${configFile}`] : []),
+          `--config=${configFile}`,
           `--json=${output}`,
         ],
         {
@@ -925,17 +924,20 @@ export function discoverBrowserClosures(
     const config = [
       ...cssConfig,
       "packages/ui-kit/tests/proof-inputs.json",
+      "packages/ui-react/vitest.browser.config.ts",
+      "packages/ui-react/vitest.config.ts",
       "packages/ui-kit/vitest.config.ts",
       "packages/ui-kit/vite.config.ts",
       "packages/ui-kit/.storybook/main.ts",
       "packages/ui-kit/.storybook/preview.ts",
+      ...configSetupFiles(root, "packages/ui-react/vitest.config.ts"),
       ...configSetupFiles(root, "packages/ui-kit/vitest.config.ts"),
     ];
-    const enduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"))
+    const enduranceConfig = existsSync(join(root, "packages/ui-react/vitest.endurance.config.ts"))
       ? [
-          "packages/ui-kit/vitest.endurance.config.ts",
+          "packages/ui-react/vitest.endurance.config.ts",
           "packages/ui-kit/vite.config.ts",
-          ...configSetupFiles(root, "packages/ui-kit/vitest.endurance.config.ts"),
+          ...configSetupFiles(root, "packages/ui-react/vitest.endurance.config.ts"),
         ]
       : config;
     const entries = (category: BrowserCategory) => [
@@ -951,7 +953,7 @@ export function discoverBrowserClosures(
         .map((spec) => spec.file),
     ];
     const enduranceDeclarations = existsSync(
-      join(root, "packages/ui-kit/vitest.endurance.config.ts"),
+      join(root, "packages/ui-react/vitest.endurance.config.ts"),
     )
       ? []
       : visualDeclarations;

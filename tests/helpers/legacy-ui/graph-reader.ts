@@ -30,7 +30,7 @@ import type {
   GraphMetaResponse,
   GraphNodePayload,
   GraphSubgraphResponse,
-} from "@schlessera/brain-ui-sdk/protocol";
+} from "@schlessera/brain-ui-sdk/internal";
 import { BrainDbUnavailableError, openBrainDb } from "./brain-db.js";
 
 /** brain.db schema that first carries the graph tables. */

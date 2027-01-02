@@ -47,7 +47,7 @@ export function Label(p: LabelProps) {
   return (
     <div style={box}>
       {p.icon ? <Icon icon={p.icon} size={12} /> : null}
-      {p.text ?? "Section"}
+      {p.text}
       {p.meta ? <span style={metaStyle}>{p.meta}</span> : null}
     </div>
   );

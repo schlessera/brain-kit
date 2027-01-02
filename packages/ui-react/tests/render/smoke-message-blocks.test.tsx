@@ -26,7 +26,7 @@ import { MessageBubble as GraphMessageBubble } from "../../src/components/chat/m
 import {
   SHOW_BLOCK_CONTRACT as GraphContract,
   parseToolPayload as parseGraphPayload,
-} from "@schlessera/brain-ui-sdk/client";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   AttachmentRow as SentKitAttachmentRow,
   type AttachmentRowProps as SentKitAttachmentRowProps,

@@ -21,7 +21,7 @@ import type {
   TrackerEvent,
   ValueTone,
 } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
   BLOCK_CONTACT_KINDS,
   BLOCK_CONTACT_TONES,

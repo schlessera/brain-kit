@@ -11,9 +11,11 @@ import { createSessionCatalog } from "../../packages/ui-server/src/ws/session-ca
 import type { RunningTurn } from "../../packages/ui-server/src/ws/turns.js";
 import type { TurnRecorder } from "../../packages/ui-server/src/activity/recorder.js";
 import { createPiBackend } from "../../packages/ui-backend-pi/src/backend.js";
-import { prepareWorkerSandbox, workerHostBoundary } from "../../packages/host-runtime/src/server/worker-launcher.js";
+import { workerHostBoundary } from "../../packages/host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../packages/host-runtime/src/server/worker-sandbox-prepare.js";
 import { contentHash, createBrainApplication, readBrainApplicationBase } from "../../packages/ui-server/src/brain/application.js";
-import { createKeyedLock, type ServerMessage, type BrainApplicationResult } from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock, type BrainApplicationResult } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createHostWebTools } from "../../packages/ui-server/src/web-tools/host.js";
 import { fixtureTls } from "../../packages/ui-server/tests/fixtures/fixture-tls.js";
 import type { WebReceipt } from "../../packages/ui-server/src/web-tools/broker.js";

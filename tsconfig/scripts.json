@@ -8,6 +8,7 @@
     "../scripts/**/*.tsx",
     "../packages/*/scripts/**/*.ts",
     "../packages/ui-kit/vitest.config.ts",
+    "../packages/ui-react/*.config.ts",
     "../packages/ui-kit/src/css.d.ts",
     "../packages/ui-react/src/lib/pdfjs-worker.d.ts"
   ],

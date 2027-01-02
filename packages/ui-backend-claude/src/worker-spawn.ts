@@ -47,9 +47,9 @@ import {
 import {
   safeStartupTiming,
   type ExecWrapperConfig,
-  type TurnFailure,
   type KeyedLock,
 } from "@schlessera/brain-ui-sdk/server";
+import type { TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
 import { restoreArchivedSession } from "./transcript-archive.js";
 import {
   createClaudeWorkerState,

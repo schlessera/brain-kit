@@ -112,7 +112,9 @@ export const Loading = Default.extend({ args: { view: "loading" } });
 /** The component's own copy, not `Placeholder`'s generic sentence. */
 export const Empty = Default.extend({ args: { view: "empty" } });
 
-export const ErrorState = Default.extend({ args: { view: "error", onStateAction: fn() } });
+export const ErrorState = Default.extend({
+  args: { view: "error", stateDetail: "Permission denied on the host.", onStateAction: fn() },
+});
 
 /** `stateMessage` / `stateDetail` override that copy per call site. */
 export const EmptyOverridden = Default.extend({

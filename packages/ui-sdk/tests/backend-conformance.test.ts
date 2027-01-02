@@ -7,10 +7,13 @@ import { join } from "node:path";
 // The public-toolkit check below imports the ordinary package entry, never a
 // source path or `/internal`, so it sees exactly what a third-party author does.
 import * as publicServer from "@schlessera/brain-ui-sdk/server";
+import * as protocol from "@schlessera/brain-ui-sdk/protocol";
+import * as toolContracts from "@schlessera/brain-ui-sdk/tool-contracts";
 // The one exception (#5256, maintainer ruling option A): `request_image_mask`
 // can run the Linux worker runtime, so its handler is public on the host
-// runtime's ordinary entry instead of `/server`.
-import { handleRequestImageMask } from "@schlessera/brain-host-runtime";
+// runtime's ordinary entry instead of `/server`. The host runtime depends on
+// this package, so the entry is imported by path, not as a dependency.
+import { handleRequestImageMask } from "../../host-runtime/src/index";
 
 import { assertTurnPosture, BackendRequestError, type AgentBackend } from "../src/server/backend";
 import { defineBackendModule, type BackendModule } from "../src/server/backend-module";
@@ -423,7 +426,7 @@ function publicOnlyBackend(
       case "complete_share":
         return sdk.handleInboxTool(call.name, input, bridge);
       case "propose_policy_change": {
-        const proposal = sdk.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(call.input);
+        const proposal = toolContracts.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(call.input);
         if (!bridge.proposePolicyChange) throw new Error("Host policy review unavailable");
         return bridge.proposePolicyChange(call.toolUseId, proposal);
       }
@@ -518,11 +521,11 @@ describe("a backend built only from public /server names", () => {
       writeFileSync(join(brainPath, "assets", "sail.png"), "png");
 
       // Every published bridge contract is scripted; a new tool fails here until it is.
-      const contractNames = publicServer.BRIDGE_TOOL_CONTRACTS.map((contract) => contract.name);
+      const contractNames = toolContracts.BRIDGE_TOOL_CONTRACTS.map((contract) => contract.name);
       expect(contractNames.length).toBeGreaterThan(0);
       expect(PUBLIC_CALLS.map((call) => call.name).sort()).toEqual([...contractNames].sort());
 
-      const thread: publicServer.InboxThread = {
+      const thread: protocol.InboxThread = {
         id: "harbor",
         trustClass: "trusted",
         source: "cli",
@@ -532,7 +535,7 @@ describe("a backend built only from public /server names", () => {
         createdAt: 0,
         lastSeenAt: 0,
       };
-      const item: publicServer.InboxQueueItem = {
+      const item: protocol.InboxQueueItem = {
         id: "work-harbor",
         threadId: thread.id,
         dedupKey: "harbor",
@@ -614,7 +617,7 @@ describe("a backend built only from public /server names", () => {
         proposePolicyChange: async (id, input) => {
           asked.push(`propose_policy_change:${id}`);
           expect(input).toEqual(
-            publicServer.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(
+            toolContracts.PROPOSE_POLICY_CHANGE_INPUT_SCHEMA.parse(
               PUBLIC_CALLS.find((call) => call.toolUseId === id)!.input,
             ),
           );

@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
-import { prepareWorkerSandbox } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 
 const known = (text: string) => ({
   status: "known" as const,

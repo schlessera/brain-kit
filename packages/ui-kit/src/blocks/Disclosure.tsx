@@ -122,7 +122,7 @@ export function Disclosure(p: DisclosureProps) {
             whiteSpace: "nowrap",
           }}
         >
-          {p.label ?? "4 steps · 3 files touched · 2.1s"}
+          {p.label}
         </span>
         {p.badge && (
           <span

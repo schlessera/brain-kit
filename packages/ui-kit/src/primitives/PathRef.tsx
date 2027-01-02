@@ -53,7 +53,7 @@ export function PathRef(p: PathRefProps) {
   return (
     <span style={box}>
       {p.icon ? <Icon icon={p.icon} size={11} /> : null}
-      {p.text ?? "talks/lisbon-2026.md"}
+      {p.text}
       {p.meta ? <span style={metaStyle}>{p.meta}</span> : null}
     </span>
   );

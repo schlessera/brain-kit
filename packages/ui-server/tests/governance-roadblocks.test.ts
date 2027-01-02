@@ -9,7 +9,7 @@ import { until } from "../../../tests/helpers/until";
 import { Database } from "bun:sqlite";
 
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { StreamAdapter } from "../../ui-backend-claude/src/stream-adapter.js";
 import { createBrainAccess } from "../../ui-backend-pi/src/brain-access.js";
 import { mapPiEvent } from "../../ui-backend-pi/src/event-adapter.js";

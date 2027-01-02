@@ -1,10 +1,12 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
 import {
-  BRIDGE_TOOL_POSTURE,
+  BRIDGE_MCP_PREFIX,
   REQUEST_IMAGE_MARKUP_DESCRIPTION,
   REQUEST_IMAGE_MARKUP_INPUT_SCHEMA,
   REQUEST_IMAGE_MARKUP_TOOL_NAME as SHARED_TOOL_NAME,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import {
+  BRIDGE_TOOL_POSTURE,
   handleRequestImageMarkup,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";

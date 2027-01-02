@@ -80,10 +80,10 @@ describe("worker bootstraps load no protocol, safety schema or zod", () => {
 
 describe("the legacy-workspaces helper child loads no SDK barrel (#5307)", () => {
   // The module `prepareWorkerSandboxSteps` hands its helper child, read from
-  // the launcher itself so a change of target is what this test measures.
-  const launcher = readFileSync(`${cwd}/${HOST}server/worker-launcher.ts`, "utf8");
+  // the preparing module itself so a change of target is what this test measures.
+  const prepare = readFileSync(`${cwd}/${HOST}server/worker-sandbox-prepare.ts`, "utf8");
   const targets = [
-    ...launcher.matchAll(
+    ...prepare.matchAll(
       /Bun\.resolveSync\("(\.\/[^"]+)", import\.meta\.dir\);\s*const program = `[^`]*resolveWorkspacesMount/g,
     ),
   ].map((match) => match[1]);
@@ -113,5 +113,27 @@ describe("the legacy-workspaces helper child loads no SDK barrel (#5307)", () =>
     } finally {
       rmSync(brain, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the pi worker process loads no host-only runtime module (#2528)", () => {
+  // The worker's own share of the runtime; every other module belongs to the host.
+  const WORKER_SIDE = [
+    `${HOST}server/native-file-versions.ts`,
+    `${HOST}server/native-observation-storage.ts`,
+    `${HOST}server/worker-constants.ts`,
+    `${HOST}server/worker-state-limits.ts`,
+    `${HOST}worker-runtime.ts`,
+  ];
+
+  test("worker-entry.ts with its stdin closed evaluates only the worker-side modules", async () => {
+    const result = await run(["packages/ui-backend-pi/src/worker-entry.ts"]);
+    expect(result.code, result.stderr).toBe(0);
+    // Written after the static imports, so the list below is the whole boot.
+    expect(result.stdout).toContain('"phase":"worker_started"');
+    expect(
+      result.modules.filter((path) => path.startsWith(HOST)),
+      "PI_WORKER_LOADS_ONLY_WORKER_SIDE_RUNTIME",
+    ).toEqual(WORKER_SIDE);
   });
 });

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
-import * as sandbox from "../../host-runtime/src/server/worker-launcher.js";
+import * as sandbox from "../../host-runtime/src/server/worker-sandbox-prepare.js";
 import {
   createNativeStartupReleases,
   setNativeStartupReleases,

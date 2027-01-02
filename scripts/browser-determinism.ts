@@ -49,8 +49,12 @@ import { RESULT_KIND as PASSES_KIND } from "./browser-determinism-inside.mjs";
 import { browserDeterminismSpecs, changedFiles } from "./ci-plan";
 
 export const REPORT_KIND = "brain-browser-determinism";
-/** The gate's own Vitest configuration; `--config-root` names another only for the gate's fixtures. */
+/**
+ * The gate's own Vitest root and config. `--config-root` names another root, run
+ * with its default config, only for the gate's fixtures.
+ */
 export const CONFIG_ROOT = "packages/ui-kit";
+export const CONFIG = "packages/ui-react/vitest.browser.config.ts";
 const PLAN_PATH = "tmp/browser-determinism/plan.json",
   PASSES_PATH = "tmp/browser-determinism/passes.json";
 
@@ -95,6 +99,7 @@ export function passPlan(
     kind: PASSES_KIND,
     version: 1,
     root: options.configRoot ?? CONFIG_ROOT,
+    config: options.configRoot ? null : CONFIG,
     result: PASSES_PATH,
     pairs: plan.pairs.map(({ project, file }) => ({ project, file })),
     repetitions: plan.repetitions,

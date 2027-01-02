@@ -1,15 +1,15 @@
+import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
 import {
   type CalendarRoster,
   APIFY_TOOL_NAMES,
   ASK_USER_TOOL_NAME,
-  BRIDGE_TOOL_POSTURE,
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   REQUEST_SECRET_TOOL_NAME,
   SCHEDULE_TOOL_NAMES,
   WEB_TOOL_NAME_LIST,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /** Pi registers bridge tools under their canonical names. */
 export const PI_BRIDGE_TOOL_PREFIX = "";

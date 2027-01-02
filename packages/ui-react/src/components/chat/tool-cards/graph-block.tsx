@@ -1,5 +1,5 @@
 import { GraphView } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { classifyRepoPath } from "../../../stores/file-store.js";
 import { planGraph } from "../../../lib/graph-layout.js";
 import { FileLink } from "../brain-markdown-links.js";
@@ -27,9 +27,9 @@ export function GraphBlockCard({ block, isStatic }: { block: GraphBlock; isStati
           edges={block.edges}
           connectFocus={false}
           nodeMaxWidth="42%"
-          label={block.title ?? ""}
-          meta={block.meta ?? ""}
-          legend={block.legend ?? []}
+          label={block.title}
+          meta={block.meta}
+          legend={block.legend}
         />
       </div>
       <ol data-graph-node-list aria-label="Nodes">

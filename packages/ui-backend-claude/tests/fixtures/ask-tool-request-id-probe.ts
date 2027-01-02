@@ -12,7 +12,7 @@ import { join } from "node:path";
 
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createBrainUiMcpServer } from "../../src/ask-user-tool";
 import { StreamAdapter } from "../../src/stream-adapter";

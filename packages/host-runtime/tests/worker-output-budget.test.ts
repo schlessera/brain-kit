@@ -2,7 +2,8 @@ import { afterEach, expect, test, spyOn } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { finished } from "node:stream/promises";
-import { launchAgentWorker, prepareWorkerSandbox } from "../src/server/worker-launcher.js";
+import { launchAgentWorker } from "../src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare.js";
 import {
   prepareFixtureLaunchOutput,
   prepareFixtureWorkerOutput as prepareWorkerOutput,

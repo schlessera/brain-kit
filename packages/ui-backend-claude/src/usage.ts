@@ -1,5 +1,5 @@
-import type { ModelUsage, TurnUsage } from "@schlessera/brain-ui-sdk/server";
-import { sumModelUsage } from "@schlessera/brain-ui-sdk/server";
+import type { ModelUsage, TurnUsage } from "@schlessera/brain-ui-sdk/protocol";
+import { sumModelUsage } from "@schlessera/brain-ui-sdk/protocol";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 type StreamEvent = Extract<SDKMessage, { type: "stream_event" }>["event"];

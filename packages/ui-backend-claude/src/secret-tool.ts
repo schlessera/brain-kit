@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  REQUEST_SECRET_CONTRACT,
-  handleRequestSecret,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleRequestSecret, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { REQUEST_SECRET_CONTRACT } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * The secret capture card (#5703), forwarded to the host, which shows the

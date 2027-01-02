@@ -2,32 +2,17 @@ import {
   PROPOSE_POLICY_CHANGE_CONTRACT,
   PROPOSE_POLICY_CHANGE_INPUT_SCHEMA,
   isAskDeferredPayload,
-} from "@schlessera/brain-ui-sdk/tool-contracts";
-import {
   APIFY_TOOL_CONTRACTS,
   COMPUTE_TOOL_CONTRACTS,
   GITHUB_TOOL_CONTRACTS,
   type CalendarRoster,
   googleSessionContracts,
-  handleGithubTool,
-  handleGoogleTool,
   INBOX_TOOL_CONTRACTS,
   READ_ATTACHMENT_CONTRACT,
   REFERENCE_TOOL_CONTRACTS,
   WEB_TOOL_CONTRACTS,
-  handleApifyTool,
-  handleComputeTool,
-  handleInboxTool,
-  handleReadAttachment,
-  handleReferenceTool,
-  handleRequestSecret,
-  handleScheduleTool,
-  handleWebTool,
   REQUEST_SECRET_CONTRACT,
   SCHEDULE_TOOL_CONTRACTS,
-} from "@schlessera/brain-ui-sdk/server";
-import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import {
   ASK_USER_DESCRIPTION,
   ASK_USER_INPUT_SCHEMA,
   ASK_USER_TOOL_NAME,
@@ -57,12 +42,24 @@ import {
   SHOW_BLOCK_TOOL_NAME,
   toolInputJsonSchema,
   type ToolContract,
-  type AskUserResult,
-  type ReverseGeocodeConfig,
   TURN_TEMP_DESCRIPTION,
   TURN_TEMP_INPUT_SCHEMA,
   TURN_TEMP_TOOL_NAME,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  handleGithubTool,
+  handleGoogleTool,
+  handleApifyTool,
+  handleComputeTool,
+  handleInboxTool,
+  handleReadAttachment,
+  handleReferenceTool,
+  handleRequestSecret,
+  handleScheduleTool,
+  handleWebTool,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { AskUserResult, ReverseGeocodeConfig } from "@schlessera/brain-ui-sdk/server";
 import { handleTurnTemp } from "@schlessera/brain-ui-sdk/server";
 import {
   handleAskUser,

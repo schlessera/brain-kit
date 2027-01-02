@@ -10,12 +10,11 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Hono } from "hono";
+import { handleRequestSecret, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import {
   REQUEST_SECRET_PLACEMENTS,
-  handleRequestSecret,
-  type BackendBridge,
   type RequestSecretCall,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { SECRET_CAPTURE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { SECRET_PLACEMENT_NAMES } from "@schlessera/brain-host-runtime/internal";
 

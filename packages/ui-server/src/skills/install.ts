@@ -21,6 +21,7 @@
  *   touch a package skill — those are symlinks and stay refused.
  */
 
+import type { SkillInstallOutcome } from "@schlessera/brain-ui-sdk/http";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { Unzip, UnzipInflate } from "fflate";
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "fs";
@@ -35,14 +36,6 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export class InstallError extends Error {}
-
-interface InstallOutcome {
-  /** Installed-as name (frontmatter), or the archive folder for failures. */
-  name: string;
-  status: "installed" | "replaced" | "skipped";
-  reason?: string;
-  files?: number;
-}
 
 interface InstallOptions {
   overwrite?: boolean;
@@ -149,7 +142,7 @@ export function installSkillsFromEntries(
   deps: InstallDeps,
   entries: Record<string, Uint8Array>,
   opts: InstallOptions = {},
-): InstallOutcome[] {
+): SkillInstallOutcome[] {
   // Normalize + guard every entry, enforcing the inflated cap.
   const files = new Map<string, Uint8Array>();
   let inflated = 0;
@@ -189,7 +182,7 @@ export function installSkillsFromEntries(
   const disabledDir = join(deps.brainPath, ".agents", "skills-disabled");
   mkdirSync(enabledDir, { recursive: true });
 
-  const outcomes: InstallOutcome[] = [];
+  const outcomes: SkillInstallOutcome[] = [];
   for (const root of roots) {
     const rootPrefix = root === "" ? "" : root + "/";
     const label = root || "(archive root)";
@@ -214,7 +207,7 @@ function installOne(
   enabledDir: string,
   disabledDir: string,
   opts: InstallOptions,
-): InstallOutcome {
+): SkillInstallOutcome {
   const skillMd = skillFiles.get("SKILL.md");
   if (!skillMd) return { name: label, status: "skipped", reason: "SKILL.md unreadable" };
 
@@ -287,7 +280,7 @@ export function installSkillsFromZip(
   deps: InstallDeps,
   archive: Uint8Array,
   opts: InstallOptions = {},
-): InstallOutcome[] {
+): SkillInstallOutcome[] {
   if (archive.length > MAX_ARCHIVE_BYTES) {
     throw new InstallError(`Archive exceeds ${MAX_ARCHIVE_BYTES / 1024 / 1024}MB.`);
   }
@@ -373,7 +366,7 @@ export async function installSkillsFromGitHub(
   deps: InstallDeps,
   source: GitHubSource,
   opts: { overwrite?: boolean; token?: string; fetcher?: Fetcher } = {},
-): Promise<InstallOutcome[]> {
+): Promise<SkillInstallOutcome[]> {
   const fetcher = opts.fetcher ?? fetch;
   const ref = source.ref ? `/${encodeURIComponent(source.ref)}` : "";
   const url = `https://api.github.com/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/zipball${ref}`;

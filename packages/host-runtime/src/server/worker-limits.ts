@@ -35,7 +35,7 @@ import type {
   WorkerLimitName,
   WorkerLimitSource,
   WorkerLimitsStatus,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/protocol";
 
 export type { WorkerLimitsStatus };
 

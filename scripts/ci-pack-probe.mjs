@@ -339,7 +339,29 @@ async function diagramsStatic() {
     throw Error(`Packed ${runtime} static diagram failed: ${child.stderr}`);
 }
 
+/** Protocol and tool-contract names come from their own entries only (#2529). */
+async function sdkEntryHomes() {
+  const load = (entry) => import("@schlessera/brain-ui-sdk" + entry);
+  const homes = await Promise.all(["/protocol", "/tool-contracts"].map(load));
+  const names = new Set(homes.flatMap((home) => Object.keys(home)));
+  for (const name of ["FIRST_PARTY_FAILURE_CLASSES", "ASK_USER_CONTRACT"]) {
+    if (!names.has(name)) throw new Error(`Packed SDK lost ${name}`);
+  }
+  // Named exports of the subscription sign-in seam, not aliases.
+  const kept = ["SUBSCRIPTION_AUTH_INSTRUCTIONS", "SUBSCRIPTION_RELOGIN_PROCEDURE"];
+  for (const entry of ["", "/client", "/server"]) {
+    const allowed = entry === "/server" ? [...kept, "subscriptionAuthAction"] : [];
+    const repeated = Object.keys(await load(entry)).filter(
+      (name) => names.has(name) && !allowed.includes(name),
+    );
+    if (repeated.length > 0) {
+      throw new Error(`Packed SDK entry "${entry || "/"}" repeats ${repeated.join(", ")}`);
+    }
+  }
+}
+
 const PROBES = {
+  "sdk-entry-homes": sdkEntryHomes,
   "diagrams-static": diagramsStatic,
   "geo-static-map": staticMap,
   "geo-admission": geoAdmission,

@@ -23,11 +23,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import {
-  BackendRequestError,
-  isSessionUuid,
-  type TurnFailure,
-} from "@schlessera/brain-ui-sdk/server";
+import { BackendRequestError, isSessionUuid } from "@schlessera/brain-ui-sdk/server";
+import type { TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
   type StateRoomObservation,

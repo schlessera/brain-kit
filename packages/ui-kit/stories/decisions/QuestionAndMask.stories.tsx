@@ -109,6 +109,7 @@ function TheCards() {
         tag={followQuestion.tag}
         question={followQuestion.question}
         answers={followAnswers}
+        answerMeta="you chose 2 · 2m ago"
       />
       <AskUserCard
         {...ask}
@@ -117,7 +118,14 @@ function TheCards() {
         answer="“file it with the omens, and tell Eumaeus”"
         answerMeta="taken from your next message · 2m ago"
       />
-      <AskUserCard {...ask} id="dismissed" state="dismissed" prompt={undefined} onAskAgain={fn()} />
+      <AskUserCard
+        {...ask}
+        id="dismissed"
+        state="dismissed"
+        prompt={undefined}
+        lapsedNote="the run ended before you answered · nothing was filed"
+        onAskAgain={fn()}
+      />
     </div>
   );
 }
@@ -175,7 +183,11 @@ function MaskReceipt() {
           </span>
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <Receipt title="" rows={maskRows} keyWidth={58} />
+          <Receipt
+            rows={maskRows}
+            footnote="this file only · this run only · not a standing grant"
+            keyWidth={58}
+          />
         </div>
       </div>
     </Surface>
@@ -797,6 +809,7 @@ function GroupHarness(p: {
       onSubmit={p.onSubmit ?? fn()}
       onDismiss={fn()}
       onAskAgain={p.onAskAgain}
+      lapsedNote="dismissed · the agent got no answer"
       answerMeta="you answered · 2m ago"
       questions={questions.map((q, i) => {
         const value = values[i]!;

@@ -3,11 +3,8 @@ import {
   runAsrClientContract,
   type AsrClientContractProbe,
 } from "@schlessera/brain-ui-sdk/testing";
-import type {
-  AsrClientOptions,
-  AsrEvent,
-  VoiceSessionResponse,
-} from "@schlessera/brain-ui-sdk/client";
+import type { AsrClientOptions } from "@schlessera/brain-ui-sdk/client";
+import type { AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { ExternalSpeechClient } from "./fixtures/external-speech-client";
 
 const session: VoiceSessionResponse = {

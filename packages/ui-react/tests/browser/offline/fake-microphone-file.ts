@@ -2,7 +2,7 @@
  * Node side of the fake microphone (#1016): writes the fixture Chromium plays
  * through `--use-file-for-fake-audio-capture` and returns its path.
  *
- * Called by `packages/ui-kit/vitest.config.ts` when the config loads, because
+ * Called when a browser config that plays it loads, because
  * Chromium reads the file at launch. The file name carries the bytes' hash,
  * so a stale file from another generator version is never reused.
  */

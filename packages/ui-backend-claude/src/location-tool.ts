@@ -1,13 +1,15 @@
-import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { tool } from "@anthropic-ai/claude-agent-sdk";
-import type { GeoRequestOptions } from "@schlessera/brain-ui-sdk";
 import {
+  BRIDGE_MCP_PREFIX,
   GET_CURRENT_LOCATION_DESCRIPTION,
   GET_CURRENT_LOCATION_INPUT_SCHEMA,
   GET_CURRENT_LOCATION_TOOL_NAME as SHARED_TOOL_NAME,
-  type BackendBridge,
-  type LocationFix,
-  type ReverseGeocodeConfig,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
+import { tool } from "@anthropic-ai/claude-agent-sdk";
+import type { GeoRequestOptions } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  BackendBridge,
+  LocationFix,
+  ReverseGeocodeConfig,
 } from "@schlessera/brain-ui-sdk/server";
 import {
   BRIDGE_TOOL_POSTURE,

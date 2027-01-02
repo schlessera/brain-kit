@@ -2,11 +2,11 @@ import { softwareDetails, type SoftwareInput } from "./software.js";
 import type { BarListRow, ReceiptRow, StatTile, Tone } from "@schlessera/brain-ui-kit";
 import type { ActivityRuntimeStats } from "@schlessera/brain-ui-sdk/protocol";
 import type {
-  CorpusStats,
-  CorpusStatsHistory,
-  CorpusStatsTrend,
-  CorpusStatsTrends,
-} from "../api-client.js";
+  BrainStats,
+  BrainStatsHistory,
+  BrainStatsTrend,
+  BrainStatsTrends,
+} from "@schlessera/brain-ui-sdk/http";
 
 /**
  * The /stats answer as data (#97): the two channels in, the kit blocks out,
@@ -58,10 +58,10 @@ export const TREND_CAP = 14;
 
 export interface StatsInput {
   software?: SoftwareInput;
-  corpus: Fetched<CorpusStats>;
+  corpus: Fetched<BrainStats>;
   runtime: Fetched<ActivityRuntimeStats>;
   /** The recorded daily snapshots (#581). Absent or failed draws no trends. */
-  history?: Fetched<CorpusStatsHistory>;
+  history?: Fetched<BrainStatsHistory>;
 }
 
 export function composeStatsAnswer({
@@ -163,7 +163,7 @@ type Rung = Extract<StatsSection, { kind: "callout" }>;
  * orphan movement can add a rung only through the supplied core verdict.
  * Current-value verdicts compare unrounded values; only the display rounds.
  */
-function corpusRungs(c: CorpusStats): Rung[] {
+function corpusRungs(c: BrainStats): Rung[] {
   const out: Rung[] = [];
   const current = new Set<string>();
   const evidence = (metric: string) => {
@@ -210,7 +210,7 @@ function corpusRungs(c: CorpusStats): Rung[] {
   return out;
 }
 
-function trendName(v: CorpusStatsTrend): string {
+function trendName(v: BrainStatsTrend): string {
   return v.metric === "embeddingCoverage"
     ? "embedding coverage"
     : v.metric === "brokenLinks"
@@ -219,7 +219,7 @@ function trendName(v: CorpusStatsTrend): string {
 }
 
 /** Complete comparisons stay visible even below the one-notice callout ladder. */
-function comparisonReceipts(trends: CorpusStatsTrends | undefined): StatsSection[] {
+function comparisonReceipts(trends: BrainStatsTrends | undefined): StatsSection[] {
   return (trends?.verdicts ?? [])
     .filter((v) => v.state === "warning" || v.state === "measured-no-warning")
     .map((v) => ({
@@ -264,7 +264,7 @@ function unavailable(half: string, why: string, next: string): StatsSection {
 
 /* ── Tiles: the answer at a glance, one row per source ──────────────────── */
 
-function corpusTiles(c: CorpusStats): StatTile[] {
+function corpusTiles(c: BrainStats): StatTile[] {
   const { brokenLinkRate: rate, thresholds } = c.health;
   const over = rate !== null && rate > thresholds.brokenLinkCeiling;
   const shown = rate === null ? null : judgedPair(rate, thresholds.brokenLinkCeiling);
@@ -365,7 +365,7 @@ function breakdown(
  * drawn as 0. Fewer than two points is not a trend, and draws nothing: no
  * empty chart, no placeholder.
  */
-function trends(h: CorpusStatsHistory, current?: CorpusStatsTrends): StatsSection[] {
+function trends(h: BrainStatsHistory, current?: BrainStatsTrends): StatsSection[] {
   const ratio = (r: number) => `${(r * 100).toFixed(1)}%`;
   const figures: [string, (number | null)[] | undefined, (n: number) => string][] = [
     ["documents", h.documents, count],
@@ -422,7 +422,7 @@ function trends(h: CorpusStatsHistory, current?: CorpusStatsTrends): StatsSectio
 
 /* ── Receipts: everything else, one figure per row ──────────────────────── */
 
-function corpusReceipt(c: CorpusStats): StatsSection {
+function corpusReceipt(c: BrainStats): StatsSection {
   const { brokenLinkRate: rate, embeddingCoverage: coverage, thresholds } = c.health;
   const brokenOver = rate !== null && rate > thresholds.brokenLinkCeiling;
   const coverageUnder = coverage !== null && coverage < thresholds.coverageFloor;
@@ -548,7 +548,7 @@ function lifetimeReceipt(r: ActivityRuntimeStats): StatsSection {
 }
 
 function diskReceipt(
-  c: CorpusStats | null,
+  c: BrainStats | null,
   r: ActivityRuntimeStats | null,
   runtimeOk: boolean,
 ): StatsSection {

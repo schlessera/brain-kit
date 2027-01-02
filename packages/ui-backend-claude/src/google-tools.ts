@@ -1,12 +1,11 @@
 import type { z } from "zod";
 import { modelToolUseId } from "./tool-use-id.js";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
+import { handleGoogleTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import {
   type CalendarRoster,
   googleSessionContracts,
-  handleGoogleTool,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * The host Gmail and Calendar tools (#4207, #4222), forwarded to the host, which binds the turn,

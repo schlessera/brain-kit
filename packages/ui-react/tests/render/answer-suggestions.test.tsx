@@ -16,7 +16,11 @@ registerAnswerSuggestionsDom();
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement, forwardRef, type ReactNode } from "react";
-import { SHOW_BLOCK_CONTRACT, visibleToolName, type Block } from "@schlessera/brain-ui-sdk/client";
+import {
+  SHOW_BLOCK_CONTRACT,
+  visibleToolName,
+  type Block,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
   MessageSource,
   SessionHistoryMessage,

@@ -23,8 +23,9 @@ import type { FileKind, Tone, ViewState } from "../types.js";
  * count or a staleness note. All three optional.
  *
  * `view` swaps the whole row for a `Placeholder` at row size, with this
- * component's own copy: "Empty folder", "Folder unreadable / Permission denied
- * on the host." Both overridable through `stateMessage` / `stateDetail`.
+ * component's own title: "Empty folder", "Folder unreadable", overridable
+ * through `stateMessage`. Anything more, such as why the folder is unreadable,
+ * is the caller's `stateDetail`, which has no default (#2537).
  *
  * Loading is the row itself in ghost text (#1116): borderless as before, at
  * its depth, with the name as a sans ghost — as long as `label` when the
@@ -109,7 +110,7 @@ export function FileRow(p: FileRowProps) {
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
   const id = useId();
-  const label = p.label ?? "notes";
+  const label = p.label ?? "";
   const last = useLastLengths(view === "ready", { name: label.length, kind });
   const nameLength = useLoadingValue(loading, ghostLength(last.name, p.label?.length, 14));
   // While loading, the kind is data unless the caller already has it or this
@@ -127,7 +128,7 @@ export function FileRow(p: FileRowProps) {
           p.stateMessage ??
           (view === "empty" ? "Empty folder" : view === "error" ? "Folder unreadable" : undefined)
         }
-        detail={p.stateDetail ?? (view === "error" ? "Permission denied on the host." : undefined)}
+        detail={p.stateDetail}
         actionLabel={view === "error" ? (p.stateAction ?? "Retry") : undefined}
         icon={view === "empty" ? "folder" : "failed"}
         pad={9}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/client";
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 
 // Bun 1.3's global constructor accepts handshake headers. The DOM constructor

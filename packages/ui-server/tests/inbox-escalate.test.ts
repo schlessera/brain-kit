@@ -2,11 +2,8 @@ import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { afterEach, expect, test } from "bun:test";
-import type {
-  InboxActionItem,
-  InboxOperation,
-  AgentBackend,
-} from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { requestToolPermission } from "@schlessera/brain-ui-sdk/server";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";

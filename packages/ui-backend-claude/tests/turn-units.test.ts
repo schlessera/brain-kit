@@ -16,11 +16,8 @@ import {
   startEgressProxy,
 } from "../../host-runtime/src/server/egress-proxy";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type {
-  BackendActivityEvent,
-  ServerMessage,
-  StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import type { BackendActivityEvent, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { WorkerHostError } from "@schlessera/brain-host-runtime";
 import {
   WorkerPrivateStateError,

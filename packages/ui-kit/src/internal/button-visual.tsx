@@ -197,7 +197,7 @@ export function renderButtonInner(
     <>
       {p.icon ? <Icon icon={p.icon} size={layout.iconSize} /> : null}
       <span style={layout.labelWrap}>
-        {p.label ?? "Approve this edit"}
+        {p.label}
         {p.subtitle ? <span style={layout.subStyle}>{p.subtitle}</span> : null}
       </span>
       {p.effect ? <span style={layout.effectStyle}>{p.effect}</span> : null}

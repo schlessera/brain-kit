@@ -59,7 +59,8 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { BrainUiClient, type ServerMessage } from "@schlessera/brain-ui-sdk/client";
+import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 import {
   applyClassification,

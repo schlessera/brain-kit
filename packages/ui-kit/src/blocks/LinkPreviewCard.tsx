@@ -156,7 +156,7 @@ function PreviewCard(p: LinkPreviewCardProps) {
               whiteSpace: p.clamp === false ? "normal" : "nowrap",
             }}
           >
-            {p.title ?? "What the hall is saying about the succession"}
+            {p.title}
           </b>
           <span
             style={{
@@ -166,7 +166,7 @@ function PreviewCard(p: LinkPreviewCardProps) {
               color: accent.neutral.ink,
             }}
           >
-            {p.meta ?? "relayed second-hand · 4 min · staged 01:40"}
+            {p.meta}
           </span>
         </div>
       </div>

@@ -344,7 +344,13 @@ describe("bounded API representations", () => {
     const data = {
       dates: Array.from({ length: 128 }, () => "2026-07-12"),
       documents: Array.from({ length: 128 }, (_, i) => i),
-      health: {},
+      health: {
+        brokenLinkRate: [],
+        embeddingCoverage: [],
+        stale: [],
+        orphans: [],
+        untagged: [],
+      },
     };
     brain.statsHistory = async () => data;
     const app = new Hono().use("*", compressMiddleware()).route(

@@ -36,7 +36,6 @@ export function RestorationState({ onNewChat }: { onNewChat: () => void }) {
           tone="neutral"
           title="Restoring conversation"
           body="Loading its earlier messages. Sending waits until they are here; your draft is kept."
-          meta=""
         />
       ) : (
         <EmptyState
@@ -52,7 +51,6 @@ export function RestorationState({ onNewChat }: { onNewChat: () => void }) {
                 ? "Its earlier messages did not arrive. Sending stays paused so nothing goes into a conversation you cannot see; your draft is kept."
                 : "The host could not load its earlier messages. Sending stays paused so nothing goes into a conversation you cannot see; your draft is kept."
           }
-          meta=""
           primaryLabel={reason === "missing" ? "New conversation" : "Retry"}
           primaryIcon={reason === "missing" ? "compose" : "retry"}
           secondaryLabel={reason === "missing" ? "Retry" : "New chat"}

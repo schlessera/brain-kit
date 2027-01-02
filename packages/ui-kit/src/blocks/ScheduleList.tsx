@@ -84,41 +84,11 @@ const TAG_BORDERS: Record<RailTone, string> = {
   edge: token("schedule-tag-border-neutral"),
 };
 
-/** The day the raft launches, and the day it is due to make land. */
-const FALLBACK: ScheduleGroup[] = [
-  {
-    day: "Today",
-    meta: "3 items",
-    items: [
-      {
-        time: "07:00",
-        title: "Launch the raft",
-        detail: "Tide turns at seven. Stores aboard, sail bent on.",
-        tone: "amber",
-      },
-      {
-        time: "11:00",
-        title: "Set the bearing",
-        detail: "Great Bear on the left hand. Do not correct at night.",
-        tone: "teal",
-        tag: "17 days",
-      },
-    ],
-  },
-  {
-    day: "Landfall window",
-    items: [
-      { time: "06:00", title: "Scheria, if the forecast holds", tone: "amber", tag: "conflict" },
-      { time: "—", title: "Water runs out", detail: "One skin aboard.", tone: "red" },
-    ],
-  },
-];
-
 export function ScheduleList(p: ScheduleListProps) {
   if (p.groups && !Array.isArray(p.groups))
     warnOnce("ScheduleList: `groups` is not an array; no days will render.");
   const tw = Number(p.timeWidth) || 48;
-  const src = p.groups || FALLBACK;
+  const src = p.groups || [];
 
   const dayRow: CSSProperties = {
     display: "flex",

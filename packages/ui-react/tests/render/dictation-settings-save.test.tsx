@@ -11,11 +11,12 @@ registerDictationSettingsSaveDom();
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
-import type { AsrClient, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { AsrClient } from "@schlessera/brain-ui-sdk/client";
 import type {
   DictationSettings as Settings,
   VoiceProvidersResponse,
   VoiceSessionRequest,
+  VoiceSessionResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import { BrainUiProvider } from "../../src/root-context.js";

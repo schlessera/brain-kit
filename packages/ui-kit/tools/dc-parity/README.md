@@ -15,8 +15,8 @@ What it has already caught or settled, none of which review would have:
 - **A colour refactor that had to be invisible.** Moving every literal into
   tokens was verified by re-running all four comparisons and getting the same
   answer, rather than by reading the diff.
-- **`renderVals()` fallbacks versus `data-props` defaults.** Several components
-  differ between the two, and the harness shows which one actually renders.
+- **`renderVals()` fallbacks versus `data-props` defaults.** Several design
+  pages differ between the two, and the harness shows which one actually renders.
 
 ## Running it
 
@@ -40,7 +40,9 @@ Needs `agent-browser` on `PATH`. Exits non-zero on any difference.
 
 A `.dc.html` opened directly renders from its `data-props` **defaults**, so
 match the story to those with URL args — `&args=label:Approve+this+edit;onClick:!undefined`
-— rather than editing the story. The Storybook selector usually needs an extra
+— rather than editing the story. The kit has no demo data of its own: a prop the
+story does not pass draws nothing, so pass every value the design page shows.
+The Storybook selector usually needs an extra
 `> div` to step past the stage decorator.
 
 For a composition the design has no single file for, write a throwaway

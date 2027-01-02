@@ -1189,7 +1189,11 @@ export function ActivityPage() {
                       {/* A drained section becomes the empty state, and its heading
                       takes focus after the last decision (D37) — never the
                       document top. */}
-                      <EmptyState variant="caught_up" meta="" focusTitle={drained} />
+                      <EmptyState
+                        variant="caught_up"
+                        body="Brain keeps working and will escalate here if it gets stuck."
+                        focusTitle={drained}
+                      />
                     </div>
                   ) : (
                     <div className="flex flex-col gap-3">
@@ -1552,7 +1556,6 @@ export function ActivityPage() {
               variant="quiet"
               title="Pick a run"
               body="Its trace, attempts and what it was holding show here."
-              meta=""
               minHeight={0}
             />
           </div>

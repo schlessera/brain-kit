@@ -6,7 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 import { createPermissionWiring } from "../src/permission-hooks.js";
-import { APIFY_TOOL_NAMES } from "@schlessera/brain-ui-sdk/server";
+import { APIFY_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 const refused = [
   "request_image_mask",

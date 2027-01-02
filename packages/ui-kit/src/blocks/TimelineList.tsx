@@ -41,29 +41,11 @@ export interface TimelineListProps {
   timeWidth?: number;
 }
 
-/** Overnight, the night before the raft goes in the water. */
-const FALLBACK: TimelineItem[] = [
-  {
-    time: "23:10",
-    title: "Release order delivered",
-    detail: "From the council, by messenger. Acknowledged without argument.",
-    tone: "purple",
-  },
-  { time: "01:40", title: "Wind service unreachable", meta: "3 tries", tone: "red" },
-  {
-    time: "03:05",
-    title: "4 omens filed",
-    detail: "Three went to omens/. The fourth has two plausible homes.",
-    tone: "teal",
-  },
-  { time: "06:12", title: "Sailing directions transcribed", tone: "amber", meta: "on device" },
-];
-
 export function TimelineList(p: TimelineListProps) {
   if (p.items && !Array.isArray(p.items))
     warnOnce("TimelineList: `items` is not an array; no events will render.");
   const tw = Number(p.timeWidth) || 58;
-  const src = p.items || FALLBACK;
+  const src = p.items || [];
   const last = src.length - 1;
 
   const row: CSSProperties = { display: "flex", gap: 10, alignItems: "stretch" };

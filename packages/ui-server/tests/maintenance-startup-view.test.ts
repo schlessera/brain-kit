@@ -27,10 +27,8 @@ import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
 import { MIN_BRAIN_CLI_VERSION } from "../src/brain/client";
 import { createUiDb } from "../src/db/client.js";
 import { processStateLedger } from "../../host-runtime/src/server/worker-state-budget.js";
-import {
-  prepareWorkerSandbox,
-  workerCommand,
-} from "../../host-runtime/src/server/worker-launcher.js";
+import { workerCommand } from "../../host-runtime/src/server/worker-launcher.js";
+import { prepareWorkerSandbox } from "../../host-runtime/src/server/worker-sandbox-prepare.js";
 
 const {
   createFixtureHostBoundary: createHostBoundary,

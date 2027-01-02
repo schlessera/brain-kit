@@ -1,8 +1,6 @@
 /** The shared availability rule for bridge tools (#2490), over every tool in its lists. */
 import { describe, expect, test } from "bun:test";
 import {
-  APIFY_TOOL_NAMES,
-  BRIDGE_TOOL_CONTRACTS,
   BRIDGE_TOOL_HANDLERS,
   bridgeToolAvailabilityRefusal,
   INTERACTIVE_BRIDGE_TOOLS,
@@ -10,6 +8,7 @@ import {
   type BackendBridge,
   type BridgeToolTurn,
 } from "@schlessera/brain-ui-sdk/server";
+import { APIFY_TOOL_NAMES, BRIDGE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 const tools = Object.keys(BRIDGE_TOOL_HANDLERS);
 /** A host that supplies every bridge method, except `without`. */

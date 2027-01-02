@@ -2,11 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  createKeyedLock,
-  type ServerMessage,
-  type StartTurnRequest,
-} from "@schlessera/brain-ui-sdk/server";
+import { createKeyedLock, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createPiBackend } from "../src/backend.js";
 import { expectNoRunningTurn, scriptedWorkers, workerTools } from "./helpers/scripted-worker.js";
 

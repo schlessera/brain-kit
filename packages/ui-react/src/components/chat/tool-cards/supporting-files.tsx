@@ -1,5 +1,5 @@
 import { RelatedFiles } from "@schlessera/brain-ui-kit";
-import type { Block } from "@schlessera/brain-ui-sdk/client";
+import type { Block } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot } from "../../../root-context.js";
 import { openableLocalFilePath } from "../../../lib/local-file-path.js";
 
@@ -11,11 +11,9 @@ export function SupportingFiles({ block, isStatic }: { block: FilesBlock; isStat
   return (
     <RelatedFiles
       label="Supporting files"
-      meta=""
       items={block.items.map((item) => ({
         path: item.path,
-        reason: item.reason ?? "",
-        score: "",
+        reason: item.reason,
         ...(!isStatic && openableLocalFilePath(item.path)
           ? {
               onClick: () => {

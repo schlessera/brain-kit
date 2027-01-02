@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "projects": {
+    "diagrams-chromium": {
+      "include": ["tests/browser/diagrams-*.layout.tsx"]
+    },
+    "diagrams-webkit": {
+      "include": ["tests/browser/diagrams-*.layout.tsx"]
+    },
+    "ui-react-layout-a": {
+      "include": [
+        "tests/browser/**/[a-g]*.layout.tsx",
+        "tests/browser/**/[a-g]*.offline.tsx",
+        "tests/browser/dictation-notice.pointer.tsx",
+        "tests/browser/close-requests.pointer.tsx"
+      ],
+      "exclude": ["tests/browser/diagrams-*.layout.tsx"]
+    },
+    "ui-react-layout-b": {
+      "include": [
+        "tests/browser/**/*.layout.tsx",
+        "tests/browser/**/*.offline.tsx",
+        "tests/browser/dictation-notice.pointer.tsx",
+        "tests/browser/close-requests.pointer.tsx",
+        "tests/browser/session-profile.pointer.tsx",
+        "tests/browser/turn-budget.pointer.tsx"
+      ],
+      "exclude": [
+        "tests/browser/diagrams-*.layout.tsx",
+        "tests/browser/**/[a-g]*.layout.tsx",
+        "tests/browser/**/[a-g]*.offline.tsx",
+        "tests/browser/dictation-notice.pointer.tsx",
+        "tests/browser/close-requests.pointer.tsx"
+      ]
+    },
+    "ui-react-endurance": {
+      "include": ["tests/browser/**/*.endurance.tsx"]
+    }
+  }
+}

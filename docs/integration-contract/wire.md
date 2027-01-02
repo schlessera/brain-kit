@@ -2066,7 +2066,7 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   unknown, not "no status". **`message`** is the runtime's own text, except `host_refused`,
   which uses the host's explanation of the relay refusal.
 - **First-party diagnostic classes (#1619).** `FIRST_PARTY_FAILURE_CLASSES`,
-  exported from `@schlessera/brain-ui-sdk` and `/protocol`, is an immutable
+  exported from `@schlessera/brain-ui-sdk/protocol`, is an immutable
   registry whose keys and values are the first-party class names. Emitters
   reference it and the failed-turn review derives its class allowlist from its
   values. It includes `worker_host_unsupported`, `worker_resource_limit`, `auth_failure` and the installed

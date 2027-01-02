@@ -109,7 +109,8 @@ adapter must also handle its protocol's reconnect, expiry, browser support and
 transport failures. It uses only public SDK types and native browser APIs.
 
 ```ts
-import type { AsrClient, AsrClientOptions, AsrEvent } from "@schlessera/brain-ui-sdk/client";
+import type { AsrClient, AsrClientOptions } from "@schlessera/brain-ui-sdk/client";
+import type { AsrEvent } from "@schlessera/brain-ui-sdk/protocol";
 
 /** Keyless example adapter: browser audio goes to the fixture's local socket. */
 export class ExternalSpeechClient implements AsrClient {

@@ -155,6 +155,7 @@ test("docs-only selections execute their explicit file-reading guards", () => {
     [
       "tests/decision-citations.test.ts",
       "tests/docs-paths.test.ts",
+      "tests/embedded-imports.test.ts",
       "tests/public-docs.test.ts",
     ].map((file) => join(root, file)),
   );

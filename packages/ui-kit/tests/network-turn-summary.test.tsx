@@ -4,7 +4,7 @@
  * is in the play functions of `stories/decisions/NetworkTurnSummary.stories.tsx`.
  */
 import { describe, expect, test } from "bun:test";
-import type { NetworkTurnTally } from "@schlessera/brain-ui-sdk";
+import type { NetworkTurnTally } from "@schlessera/brain-ui-sdk/protocol";
 import { Window } from "happy-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 

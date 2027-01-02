@@ -39,23 +39,10 @@ export interface RelatedFilesProps {
   items?: RelatedFileItem[];
 }
 
-const FALLBACK: RelatedFileItem[] = [
-  {
-    path: "decisions/scylla-or-charybdis.md",
-    reason: "the file the question was about",
-    score: "0.98",
-    tone: "amber",
-  },
-  { path: "knowledge/scylla.md", reason: "names the cost in men", score: "0.91" },
-  { path: "people/circe.md", reason: "where the directions came from", score: "0.74" },
-];
-
 export function RelatedFiles(p: RelatedFilesProps) {
   if (p.items && !Array.isArray(p.items))
     warnOnce("RelatedFiles: `items` is not an array; no files will render.");
-  const src = p.items || FALLBACK;
-  const label = p.label ?? "Files read";
-  const meta = p.meta ?? "3 of 4,812";
+  const src = p.items || [];
 
   const labelRow: CSSProperties = {
     display: "flex",
@@ -74,7 +61,7 @@ export function RelatedFiles(p: RelatedFilesProps) {
         width: "100%",
       }}
     >
-      {label ? (
+      {p.label || p.meta ? (
         <div style={labelRow}>
           <span
             style={{
@@ -84,9 +71,9 @@ export function RelatedFiles(p: RelatedFilesProps) {
               color: accent.neutral.ink,
             }}
           >
-            {label}
+            {p.label}
           </span>
-          {meta ? (
+          {p.meta ? (
             <span
               style={{
                 marginLeft: "auto",
@@ -94,7 +81,7 @@ export function RelatedFiles(p: RelatedFilesProps) {
                 color: accent.neutral.ink,
               }}
             >
-              {meta}
+              {p.meta}
             </span>
           ) : null}
         </div>

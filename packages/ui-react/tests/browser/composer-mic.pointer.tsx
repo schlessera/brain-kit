@@ -32,7 +32,7 @@ import {
 import { commands, page, userEvent } from "vitest/browser";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
+import type { VoiceSessionResponse } from "@schlessera/brain-ui-sdk/protocol";
 import { conversationProfileSchema, serverHelloSchema } from "@schlessera/brain-ui-sdk/schemas";
 import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";

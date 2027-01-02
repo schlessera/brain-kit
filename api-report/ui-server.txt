@@ -391,38 +391,6 @@ signatures (every public export and the types it is made of)
         score: number;
         snippet: string;
     }
-  BrainSearchResponse (packages/ui-server/src/brain/types.ts)
-    export interface BrainSearchResponse {
-        results: BrainSearchResult[];
-        warnings: string[];
-    }
-  BrainSearchResult (packages/ui-server/src/brain/types.ts)
-    export interface BrainSearchResult {
-        path: string;
-        title: string;
-        type: string;
-        relevance: string;
-        score: number;
-        snippet: string;
-    }
-  BrainStats (packages/ui-server/src/brain/types.ts)
-    export interface BrainStats {
-        documents: number;
-        byType: Record<string, number>;
-        byStatus: Record<string, number>;
-        byRelevance: Record<string, number>;
-        tags: number;
-        links: number;
-        brokenLinks: number;
-        chunks: number;
-    }
-  BrainStatsHistory (packages/ui-server/src/brain/types.ts)
-    export interface BrainStatsHistory {
-        dates: string[];
-        documents: (number | null)[];
-        health: Record<string, (number | null)[]>;
-        [field: string]: unknown;
-    }
   BrainSyncAgent (packages/ui-server/src/brain/sync-result.ts)
     export type BrainSyncAgent = {
         invoked: false;

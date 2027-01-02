@@ -50,7 +50,8 @@ import {
   type SessionHistoryMessage,
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { hostToolFrame } from "../agent/host-tool-names.js";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
 import { resolveCarriedAttachments, restoreCarriedReferences } from "../attachments/carry.js";

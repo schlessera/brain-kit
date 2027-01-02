@@ -23,12 +23,12 @@
  */
 
 import {
-  WEB_TOOL_NAME_LIST,
   bridgeToolAvailabilityRefusal,
   checkEditedApproval,
   createToolPermissionRequest,
   decideToolPermission,
 } from "@schlessera/brain-ui-sdk/server";
+import { WEB_TOOL_NAME_LIST } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import {
   compileWorkerCommandPolicy,

@@ -19,7 +19,8 @@ import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers
 import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixture.js";
 import { fixtureBrain } from "../../../../tests/fixtures/provider-history-brain.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
-import type { AskOptions, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { AskOptions } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 
 const scratch = process.argv[2]!;
 const QUESTION = {

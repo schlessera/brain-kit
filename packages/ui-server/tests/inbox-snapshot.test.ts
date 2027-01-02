@@ -46,12 +46,8 @@ import { createInboxCleanup } from "../src/inbox/cleanup.js";
 import { createActionNotifier } from "../src/inbox/notify.js";
 import { createPushSender } from "../src/activity/push-sender.js";
 import { runAutonomousTurn } from "../src/inbox/autonomous-turn.js";
-import {
-  isCompletedAutonomousToolCall,
-  type AgentBackend,
-  type InboxActionItem,
-  type InboxOperation,
-} from "@schlessera/brain-ui-sdk/server";
+import { isCompletedAutonomousToolCall, type AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureApp as createApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";

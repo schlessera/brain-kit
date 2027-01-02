@@ -6,7 +6,7 @@
  * counts its ticks while the real check runs, and compares the answer with
  * the synchronous form's.
  */
-import { claudeMaskFilename, claudeReportedMaskPath } from "@schlessera/brain-backend-claude";
+import { claudeMaskFilename, claudeReportedMaskPath } from "../../ui-backend-claude/src/index";
 import {
   createFixtureMaintenanceHost,
   createFixtureWorkerStartupView,
@@ -32,8 +32,6 @@ import {
   identityWorkerExit,
   launchAgentWorker,
   launchAgentWorkerAsync,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
   probeWorkerHost,
   probeWorkerHostAsync,
   requireWorkerHostAsync,
@@ -42,6 +40,10 @@ import {
   type IdentityWorkerStatus,
   type LaunchedWorker,
 } from "../src/server/worker-launcher";
+import {
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+} from "../src/server/worker-sandbox-prepare";
 import * as launcher from "../src/server/worker-launcher";
 import * as identity from "../src/server/worker-identity";
 import {

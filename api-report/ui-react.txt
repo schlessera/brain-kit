@@ -208,20 +208,6 @@ signatures (every public export and the types it is made of)
         entityTags?: boolean;
         fileLinks?: boolean;
     }
-  BrainSearchHit (packages/ui-react/src/lib/api-client.ts)
-    export interface BrainSearchHit {
-        path: string;
-        title: string;
-        type: string;
-        relevance: string;
-        score: number;
-        snippet: string;
-    }
-  BrainSearchResponse (packages/ui-react/src/lib/api-client.ts)
-    export interface BrainSearchResponse {
-        results: BrainSearchHit[];
-        warnings: string[];
-    }
   BrainUiConfig (packages/ui-react/src/config.ts)
     export interface BrainUiConfig {
         appName: string;
@@ -420,93 +406,6 @@ signatures (every public export and the types it is made of)
         moved?: true;
         contextual: boolean;
     };
-  CorpusStats (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStats {
-        trends?: CorpusStatsTrends;
-        documents: number;
-        byType: Record<string, number>;
-        byStatus: Record<string, number>;
-        byRelevance: Record<string, number>;
-        tags: number;
-        links: number;
-        brokenLinks: number;
-        chunks: number;
-        embeddings: number | null;
-        health: {
-            brokenLinkRate: number | null;
-            embeddingCoverage: number | null;
-            stale: number;
-            orphans: number;
-            untagged: number;
-            thresholds: {
-                coverageFloor: number;
-                brokenLinkCeiling: number;
-            };
-        };
-        size: {
-            corpus: {
-                bytes: number;
-                files: number;
-            } | null;
-            db: {
-                bytes: number | null;
-                tables: Record<string, number>;
-                vectorSlots: {
-                    live: number | null;
-                    allocated: number | null;
-                };
-            };
-            freeBytes: number | null;
-        };
-    }
-  CorpusStatsHistory (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsHistory {
-        trends?: CorpusStatsTrends;
-        dates: string[];
-        documents: (number | null)[];
-        health: {
-            brokenLinkRate: (number | null)[];
-            embeddingCoverage: (number | null)[];
-            stale: (number | null)[];
-            orphans: (number | null)[];
-            untagged: (number | null)[];
-        };
-    }
-  CorpusStatsTrend (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsTrend {
-        metric: "embeddingCoverage" | "brokenLinks" | "orphans";
-        state: "warning" | "measured-no-warning" | "insufficient" | "stale" | "incomparable";
-        baseline: CorpusTrendWindow;
-        recent: CorpusTrendWindow;
-        latestAt: string | null;
-        change: number | null;
-        countChange: number | null;
-        relativeChange: number | null;
-        rule: {
-            minimumSamples: number;
-            maximumAgeHours: number;
-            minimumChange: number;
-            minimumCountChange: number | null;
-            minimumRelativeChange: number | null;
-            currentThreshold: number | null;
-        };
-        message: string;
-    }
-  CorpusStatsTrends (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusStatsTrends {
-        evaluatedAt: string;
-        verdicts: CorpusStatsTrend[];
-    }
-  CorpusTrendWindow (packages/ui-react/src/lib/api-client.ts)
-    export interface CorpusTrendWindow {
-        start: string;
-        end: string;
-        dates: string[];
-        samples: number;
-        median: number | null;
-        countMedian: number | null;
-        versions: string[];
-    }
   DeliveryState (packages/ui-react/src/lib/answer-delivery/types.ts)
     export type DeliveryState = "saving" | "queued" | "awaiting" | "answered" | "closed" | "expired" | "cancelled" | "update" | "tooLong" | "invalid" | "full" | "notSaved" | "signedOut";
   Fetched (packages/ui-react/src/lib/stats/compose-stats.ts)
@@ -700,34 +599,6 @@ signatures (every public export and the types it is made of)
         readOnly?: RestoredApprovalClosure;
         rule?: NetworkRuleFlow;
     }
-  PiAuthProviderStatus (packages/ui-react/src/lib/api-client.ts)
-    export interface PiAuthProviderStatus {
-        providerId: string;
-        name: string;
-        configured: boolean;
-        source?: string;
-        oauth: boolean;
-    }
-  PiLoginFlow (packages/ui-react/src/lib/api-client.ts)
-    export interface PiLoginFlow {
-        id: string;
-        providerId: string;
-        status: "pending" | "success" | "error" | "cancelled";
-        userCode?: string;
-        verificationUri?: string;
-        intervalSeconds?: number;
-        expiresInSeconds?: number;
-        error?: string;
-        startedAt: number;
-    }
-  PricingState (packages/ui-react/src/lib/api-client.ts)
-    export interface PricingState {
-        enabled: boolean;
-        fetchedAt: number | null;
-        stale: boolean;
-        source: "remote" | "snapshot";
-        error?: string;
-    }
   PrincipalSummary (packages/ui-react/src/lib/api-client.ts)
     export interface PrincipalSummary {
         id: string;
@@ -867,26 +738,6 @@ signatures (every public export and the types it is made of)
         <T>(selector: (state: S) => T): T;
         getState(): S;
         subscribe(listener: (state: S, previous: S) => void): () => void;
-    }
-  SkillDetail (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillDetail extends SkillEntry {
-        content: string;
-        extraFiles: string[];
-    }
-  SkillEntry (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillEntry {
-        name: string;
-        description: string;
-        source: "builtin" | "custom";
-        enabled: boolean;
-        warning?: string;
-    }
-  SkillInstallOutcome (packages/ui-react/src/lib/api-client.ts)
-    export interface SkillInstallOutcome {
-        name: string;
-        status: "installed" | "replaced" | "skipped";
-        reason?: string;
-        files?: number;
     }
   SoftwareIdentity (packages/ui-react/src/lib/stats/software.ts)
     export interface SoftwareIdentity {
@@ -1181,32 +1032,6 @@ signatures (every public export and the types it is made of)
         readonly draining: boolean;
         readonly reviewText: string;
     }
-  WebSearchConfig (packages/ui-react/src/lib/api-client.ts)
-    export interface WebSearchConfig {
-        configured: boolean;
-        order: string[];
-        overriddenBy: string | null;
-        appliesTo: string[];
-        providers: WebSearchProvider[];
-        unavailable?: Array<{
-            id: string;
-            label: string;
-            kind: "deferred" | "excluded";
-        }>;
-    }
-  WebSearchProvider (packages/ui-react/src/lib/api-client.ts)
-    export interface WebSearchProvider {
-        id: string;
-        label: string;
-        enabled: boolean;
-        hasKeyField: boolean;
-        keyConfigured: boolean;
-        keyFromEnv: boolean;
-        keyIsCommand?: boolean;
-        keyless: boolean;
-        costNote: string;
-        blurb: string;
-    }
   ZoomViewer (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
     export function ZoomViewer({ children, onClose, actions, detail, refitKey, maxFitScale = 2.5, minScale = MIN_SCALE, label = "Zoomed view", }: ZoomViewerProps): import("react").ReactPortal;
   ZoomViewerProps (packages/ui-react/src/components/viewer/zoom-viewer.tsx)
@@ -1334,8 +1159,8 @@ signatures (every public export and the types it is made of)
             tag?: string;
             type?: string;
         }) => Promise<BrainSearchResponse>;
-        brainStats: () => Promise<CorpusStats>;
-        brainStatsHistory: () => Promise<CorpusStatsHistory>;
+        brainStats: () => Promise<BrainStats>;
+        brainStatsHistory: () => Promise<BrainStatsHistory>;
         brainSync: () => Promise<{
             message: string;
             success: boolean;
@@ -1408,7 +1233,7 @@ signatures (every public export and the types it is made of)
         hygieneMediaUndo: (journalId: string) => Promise<HygieneReviewRead>;
         hygienePreview: (request: HygienePreviewRequest, signal?: AbortSignal) => Promise<HygienePreviewResponse>;
         hygieneReview: () => Promise<HygieneReviewRead>;
-        listGoogleInverses: (sessionId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").GoogleUndoListing>;
+        listGoogleInverses: (sessionId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").GoogleUndoListing>;
         listGoogleReadGrants: (sessionId: string) => Promise<{
             grants: import("../stores/chat-state.js").GoogleReadGrantRow[];
         }>;
@@ -3192,7 +3017,7 @@ signatures (every public export and the types it is made of)
         trustPrepare: (change: TrustChange, expectedTrustRevision: string, expectedPolicyHash: null | string, signal?: AbortSignal) => Promise<TrustOperation>;
         trustReceipt: (requestId: string, signal?: AbortSignal) => Promise<TrustOperation>;
         trustSettings: (signal?: AbortSignal) => Promise<TrustSettingsRead>;
-        turnJournal: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnJournalDetails>;
+        turnJournal: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnJournalDetails>;
         turnJournalPreview: (sessionId: string, turnId: string, sequence: number, signal?: AbortSignal) => Promise<{
             after?: string;
             afterBytes?: number;
@@ -3201,13 +3026,13 @@ signatures (every public export and the types it is made of)
             inline: boolean;
             reason?: string;
         }>;
-        turnRevert: (sessionId: string, turnId: string, request: import("@schlessera/brain-ui-sdk/protocol").TurnRevertRequest) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertReceipt>;
+        turnRevert: (sessionId: string, turnId: string, request: import("@schlessera/brain-ui-sdk/protocol").TurnRevertRequest) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt>;
         turnRevertLatest: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<{
             receipt: import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt | null;
         }>;
-        turnRevertPlan: (sessionId: string, turnId: string, action?: "restore" | "revert", signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertPlan>;
-        turnRevertReceipt: (sessionId: string, turnId: string, operationId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertReceipt>;
-        undoGoogleInverse: (sessionId: string, inverseId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").GoogleUndoResult>;
+        turnRevertPlan: (sessionId: string, turnId: string, action?: "restore" | "revert", signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertPlan>;
+        turnRevertReceipt: (sessionId: string, turnId: string, operationId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt>;
+        undoGoogleInverse: (sessionId: string, inverseId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").GoogleUndoResult>;
         updateLivePersona: (id: string, request: LivePersonaUpdateRequest) => Promise<LivePersona>;
         voiceKeyterms: () => Promise<VoiceKeytermsResponse>;
         voiceOverrides: (signal?: AbortSignal) => Promise<{
@@ -3251,7 +3076,7 @@ signatures (every public export and the types it is made of)
                 v: 1;
             }[];
             logout: (device?: boolean, login?: string) => Promise<void>;
-            receipt: (frame: import("@schlessera/brain-ui-sdk").ServerAskAnswerReceipt) => void;
+            receipt: (frame: import("@schlessera/brain-ui-sdk/protocol").ServerAskAnswerReceipt) => void;
             retry: (requestId: string) => Promise<void>;
             start: () => Promise<void>;
             submit: (input: import("./lib/answer-delivery/manager.js").SubmitAnswer) => Promise<"admitted" | "ignored" | "refused">;
@@ -3260,14 +3085,14 @@ signatures (every public export and the types it is made of)
         connect: () => () => void;
         conversation: {
             attachControls(): () => void;
-            choosePersona(ref: import("@schlessera/brain-ui-sdk").ConversationPersonaRef | null): void;
+            choosePersona(ref: import("@schlessera/brain-ui-sdk/protocol").ConversationPersonaRef | null): void;
             chooseService(providerId: null | string): void;
             commit: (own: number) => boolean;
             details(): void;
             discard(): void;
             dispose(): void;
             enter(): void;
-            frame: (message: import("@schlessera/brain-ui-sdk").ConsumerServerMessage) => import("@schlessera/brain-ui-sdk").ConsumerServerMessage | null;
+            frame: (message: import("@schlessera/brain-ui-sdk/protocol").ConsumerServerMessage) => import("@schlessera/brain-ui-sdk/protocol").ConsumerServerMessage | null;
             historyOwnerFor: (key: string) => string | undefined;
             leave: () => void;
             levels: () => {
@@ -3280,7 +3105,7 @@ signatures (every public export and the types it is made of)
                 clear(): void;
                 dispose(): void;
                 frame: (message: ServerMessage) => void;
-                input: (event: Extract<import("@schlessera/brain-ui-sdk").ConversationWireEvent, {
+                input: (event: Extract<import("@schlessera/brain-ui-sdk/protocol").ConversationWireEvent, {
                     kind: "input_fragment";
                 }>) => boolean;
                 lost(): void;
@@ -3319,7 +3144,7 @@ signatures (every public export and the types it is made of)
             type: (sessionId: string, text: string) => void;
         };
         handleServerMessage: (msg: ServerMessage) => void;
-        moveFollowUp: (sessionId: string, followUpId: string, to: import("@schlessera/brain-ui-sdk").FollowUpPosition, label: string) => void;
+        moveFollowUp: (sessionId: string, followUpId: string, to: import("@schlessera/brain-ui-sdk/protocol").FollowUpPosition, label: string) => void;
         reconnectNow: () => void;
         retryTurn: (failedTurnId: string) => "pending" | "refused" | "sent";
         send: (message: ClientMessage) => boolean;
@@ -3422,15 +3247,15 @@ signatures (every public export and the types it is made of)
   useBrainApi (packages/ui-react/src/root-context.tsx)
     export function useBrainApi(): {
         activityDigest: (clientId?: string) => Promise<{
-            actions?: import("@schlessera/brain-ui-sdk").ActionDigestState;
-            digest: import("@schlessera/brain-ui-sdk").ActivityDigest | null;
+            actions?: import("@schlessera/brain-ui-sdk/protocol").ActionDigestState;
+            digest: import("@schlessera/brain-ui-sdk/protocol").ActivityDigest | null;
             dismissedAt: number;
         }>;
         activityDigestDismiss: (clientId?: string, through?: number) => Promise<{
             ok: true;
         }>;
         activityInbox: () => Promise<{
-            intents: import("@schlessera/brain-ui-sdk").ActivityIntent[];
+            intents: import("@schlessera/brain-ui-sdk/protocol").ActivityIntent[];
         }>;
         activityInboxAck: (id: number, version?: number) => Promise<{
             ok: true;
@@ -3438,28 +3263,28 @@ signatures (every public export and the types it is made of)
         activityInboxAckAll: () => Promise<{
             acknowledged: number;
         }>;
-        activityRollups: (days?: number) => Promise<import("@schlessera/brain-ui-sdk").ActivityRollups>;
+        activityRollups: (days?: number) => Promise<import("@schlessera/brain-ui-sdk/protocol").ActivityRollups>;
         activityRun: (runId: string, opts?: {
             includePayloads?: boolean;
             payloadSpanId?: string;
-        }) => Promise<import("@schlessera/brain-ui-sdk").ActivityRunDetail>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/protocol").ActivityRunDetail>;
         activityRuns: (opts?: {
             before?: number;
             includeSpans?: boolean;
             job?: string;
             limit?: number;
-            origin?: import("@schlessera/brain-ui-sdk").ActivitySpanOrigin;
+            origin?: import("@schlessera/brain-ui-sdk/protocol").ActivitySpanOrigin;
             session?: string;
             status?: string;
-        }) => Promise<import("@schlessera/brain-ui-sdk").ActivityRunList>;
-        activityStats: (days?: number) => Promise<import("@schlessera/brain-ui-sdk").ActivityRuntimeStats>;
-        agentPolicy: (signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").AgentPolicyRead>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/protocol").ActivityRunList>;
+        activityStats: (days?: number) => Promise<import("@schlessera/brain-ui-sdk/protocol").ActivityRuntimeStats>;
+        agentPolicy: (signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").AgentPolicyRead>;
         apify: (options?: {
             refresh?: boolean;
             session?: string;
             signal?: AbortSignal;
             turn?: string;
-        }) => Promise<import("@schlessera/brain-ui-sdk").ApifySettingsRead>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/protocol").ApifySettingsRead>;
         apifyActorRevoke: (actor_id: string) => Promise<{
             revoked: boolean;
         }>;
@@ -3479,7 +3304,7 @@ signatures (every public export and the types it is made of)
             turnId: string;
             warnings: string[];
         }>;
-        apifyPolicyPropose: (change: import("@schlessera/brain-ui-sdk").ApifyPolicyChange, baseHash: null | string) => Promise<import("@schlessera/brain-ui-sdk").ApifyPolicyProposalRead>;
+        apifyPolicyPropose: (change: import("@schlessera/brain-ui-sdk/protocol").ApifyPolicyChange, baseHash: null | string) => Promise<import("@schlessera/brain-ui-sdk/protocol").ApifyPolicyProposalRead>;
         authMethods: () => Promise<{
             passkey: boolean;
             password: boolean;
@@ -3506,14 +3331,14 @@ signatures (every public export and the types it is made of)
             signal?: AbortSignal;
             tag?: string;
             type?: string;
-        }) => Promise<import("./lib/api-client.js").BrainSearchResponse>;
-        brainStats: () => Promise<import("./lib/api-client.js").CorpusStats>;
-        brainStatsHistory: () => Promise<import("./lib/api-client.js").CorpusStatsHistory>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/http").BrainSearchResponse>;
+        brainStats: () => Promise<import("@schlessera/brain-ui-sdk/http").BrainStats>;
+        brainStatsHistory: () => Promise<import("@schlessera/brain-ui-sdk/http").BrainStatsHistory>;
         brainSync: () => Promise<{
             message: string;
             success: boolean;
         }>;
-        checkWorkerHost: () => Promise<import("@schlessera/brain-ui-sdk").WorkerHostStatus>;
+        checkWorkerHost: () => Promise<import("@schlessera/brain-ui-sdk/protocol").WorkerHostStatus>;
         codeChangePreview: (sessionId: string, turnId: string, checkout: string, signal?: AbortSignal) => Promise<{
             diff?: string;
             inline: boolean;
@@ -3555,9 +3380,9 @@ signatures (every public export and the types it is made of)
             id: string;
             status: "conflict" | "failed" | "restored" | "unknown";
         }>;
-        createLivePersona: (request: import("@schlessera/brain-ui-sdk").LivePersonaCreateRequest) => Promise<import("@schlessera/brain-ui-sdk").LivePersona>;
+        createLivePersona: (request: import("@schlessera/brain-ui-sdk/protocol").LivePersonaCreateRequest) => Promise<import("@schlessera/brain-ui-sdk/protocol").LivePersona>;
         deleteLivePersona: (id: string, baseRevision: string) => Promise<void>;
-        dictationSettings: () => Promise<import("@schlessera/brain-ui-sdk").DictationSettings>;
+        dictationSettings: () => Promise<import("@schlessera/brain-ui-sdk/protocol").DictationSettings>;
         endGoogleReadGrant: (sessionId: string, id: string) => Promise<{
             ended: boolean;
         }>;
@@ -3576,26 +3401,26 @@ signatures (every public export and the types it is made of)
             timestamp: string;
             uptime: number;
         }>;
-        hygieneCommand: (operation: import("@schlessera/brain-ui-sdk").HygieneReviewCommand["operation"]) => Promise<import("@schlessera/brain-ui-sdk").HygieneReviewRead>;
-        hygieneDetails: (itemId: string) => Promise<import("@schlessera/brain-ui-sdk").HygieneWorktreeDetailsRead>;
-        hygieneMediaUndo: (journalId: string) => Promise<import("@schlessera/brain-ui-sdk").HygieneReviewRead>;
-        hygienePreview: (request: import("@schlessera/brain-ui-sdk").HygienePreviewRequest, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").HygienePreviewResponse>;
-        hygieneReview: () => Promise<import("@schlessera/brain-ui-sdk").HygieneReviewRead>;
-        listGoogleInverses: (sessionId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").GoogleUndoListing>;
+        hygieneCommand: (operation: import("@schlessera/brain-ui-sdk/protocol").HygieneReviewCommand["operation"]) => Promise<import("@schlessera/brain-ui-sdk/protocol").HygieneReviewRead>;
+        hygieneDetails: (itemId: string) => Promise<import("@schlessera/brain-ui-sdk/protocol").HygieneWorktreeDetailsRead>;
+        hygieneMediaUndo: (journalId: string) => Promise<import("@schlessera/brain-ui-sdk/protocol").HygieneReviewRead>;
+        hygienePreview: (request: import("@schlessera/brain-ui-sdk/protocol").HygienePreviewRequest, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").HygienePreviewResponse>;
+        hygieneReview: () => Promise<import("@schlessera/brain-ui-sdk/protocol").HygieneReviewRead>;
+        listGoogleInverses: (sessionId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").GoogleUndoListing>;
         listGoogleReadGrants: (sessionId: string) => Promise<{
             grants: import("./stores/chat-state.js").GoogleReadGrantRow[];
         }>;
-        listNetworkGrants: (sessionId: string) => Promise<import("@schlessera/brain-ui-sdk").SessionNetworkGrantsResponse>;
-        livePersona: (id: string) => Promise<import("@schlessera/brain-ui-sdk").LivePersona>;
-        livePersonas: () => Promise<import("@schlessera/brain-ui-sdk").LivePersonaListResponse>;
-        liveSettings: () => Promise<import("@schlessera/brain-ui-sdk").VoiceLiveSettings>;
+        listNetworkGrants: (sessionId: string) => Promise<import("@schlessera/brain-ui-sdk/protocol").SessionNetworkGrantsResponse>;
+        livePersona: (id: string) => Promise<import("@schlessera/brain-ui-sdk/protocol").LivePersona>;
+        livePersonas: () => Promise<import("@schlessera/brain-ui-sdk/protocol").LivePersonaListResponse>;
+        liveSettings: () => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceLiveSettings>;
         login: (password: string) => Promise<{
             ok: true;
         }>;
         logout: () => Promise<{
             ok: true;
         }>;
-        models: () => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
+        models: () => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
         moduleAction: (name: string, id: string) => Promise<unknown>;
         moduleMigrationApply: (name: string, revision: string) => Promise<import("@schlessera/brain-ui-sdk").ModuleSettingsSnapshot>;
         moduleMigrationPreview: (name: string) => Promise<import("@schlessera/brain-ui-sdk").ModuleSettingsMigrationPreview>;
@@ -3619,7 +3444,7 @@ signatures (every public export and the types it is made of)
             ok: true;
         }>;
         passkeyList: () => Promise<{
-            credentials: import("@schlessera/brain-ui-sdk").PasskeySummary[];
+            credentials: import("@schlessera/brain-ui-sdk/protocol").PasskeySummary[];
         }>;
         passkeyLoginOptions: () => Promise<import("@simplewebauthn/browser").PublicKeyCredentialRequestOptionsJSON>;
         passkeyLoginVerify: (response: import("@simplewebauthn/browser").AuthenticationResponseJSON) => Promise<{
@@ -3627,7 +3452,7 @@ signatures (every public export and the types it is made of)
         }>;
         passkeyRegisterOptions: () => Promise<import("@simplewebauthn/browser").PublicKeyCredentialCreationOptionsJSON>;
         passkeyRegisterVerify: (response: import("@simplewebauthn/browser").RegistrationResponseJSON, label?: string) => Promise<{
-            credential: import("@schlessera/brain-ui-sdk").PasskeySummary | null;
+            credential: import("@schlessera/brain-ui-sdk/protocol").PasskeySummary | null;
             ok: true;
         }>;
         passkeyRename: (id: string, label: string) => Promise<{
@@ -3637,16 +3462,16 @@ signatures (every public export and the types it is made of)
             ok: boolean;
         }>;
         piAuthFlow: (id: string) => Promise<{
-            flow: import("./lib/api-client.js").PiLoginFlow;
+            flow: import("@schlessera/brain-ui-sdk/http").PiLoginFlow;
         }>;
         piAuthLogout: (providerId: string) => Promise<{
             ok: boolean;
         }>;
         piAuthProviders: () => Promise<{
-            providers: import("./lib/api-client.js").PiAuthProviderStatus[];
+            providers: import("@schlessera/brain-ui-sdk/http").PiAuthProviderStatus[];
         }>;
         piAuthStart: (providerId: string) => Promise<{
-            flow: import("./lib/api-client.js").PiLoginFlow;
+            flow: import("@schlessera/brain-ui-sdk/http").PiLoginFlow;
         }>;
         policyProposal: (turnId: string, requestId: string, sessionId: null | string, signal?: AbortSignal) => Promise<{
             baseHash: null | string;
@@ -3663,7 +3488,7 @@ signatures (every public export and the types it is made of)
             turnId: string;
             warnings: string[];
         }>;
-        pricingState: () => Promise<import("./lib/api-client.js").PricingState>;
+        pricingState: () => Promise<import("@schlessera/brain-ui-sdk/http").PricingState>;
         principalMint: (label: string, ttlDays: number) => Promise<import("./lib/api-client.js").MintedAgent>;
         principalRevoke: (id: string) => Promise<{
             ok: true;
@@ -3673,8 +3498,8 @@ signatures (every public export and the types it is made of)
         }>;
         providers: () => Promise<{
             backends?: Record<string, import("./lib/api-client.js").BackendInfo>;
-            providers: import("@schlessera/brain-ui-sdk").ProviderInfo[];
-            unavailable?: import("@schlessera/brain-ui-sdk").UnavailableProfileInfo[];
+            providers: import("@schlessera/brain-ui-sdk/protocol").ProviderInfo[];
+            unavailable?: import("@schlessera/brain-ui-sdk/protocol").UnavailableProfileInfo[];
         }>;
         pushPublicKey: () => Promise<{
             publicKey: string;
@@ -3689,12 +3514,12 @@ signatures (every public export and the types it is made of)
             ok: true;
             timeZone: null | string;
         }>;
-        refreshModels: () => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
+        refreshModels: () => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
         revokeNetworkGrant: (sessionId: string, grantId: string) => Promise<{
             grantId: string;
             revoked: boolean;
         }>;
-        safetyCommit: (requestId: string, body: import("@schlessera/brain-ui-sdk").SafetyReviewBody, signal: AbortSignal) => Promise<{
+        safetyCommit: (requestId: string, body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -3858,7 +3683,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyFutureCommit: (sessionId: string, body: import("@schlessera/brain-ui-sdk").SafetyFutureCommit, signal: AbortSignal) => Promise<{
+        safetyFutureCommit: (sessionId: string, body: import("@schlessera/brain-ui-sdk/protocol").SafetyFutureCommit, signal: AbortSignal) => Promise<{
             currentProjection: {
                 attributionUnknown?: undefined | {
                     bindingId: string;
@@ -3959,7 +3784,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyFuturePrepare: (body: import("@schlessera/brain-ui-sdk").SafetyFuturePrepare, signal: AbortSignal) => Promise<{
+        safetyFuturePrepare: (body: import("@schlessera/brain-ui-sdk/protocol").SafetyFuturePrepare, signal: AbortSignal) => Promise<{
             currentProjection: null | {
                 attributionUnknown?: undefined | {
                     bindingId: string;
@@ -4036,7 +3861,7 @@ signatures (every public export and the types it is made of)
         }>;
         safetyFutureStatus: (body: {
             occurrenceId: string;
-            session: import("@schlessera/brain-ui-sdk").SafetySessionKey;
+            session: import("@schlessera/brain-ui-sdk/protocol").SafetySessionKey;
             version: 1;
         }, signal: AbortSignal) => Promise<null | {
             currentProjection: {
@@ -4139,7 +3964,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyGroupCommit: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, requestId: string, body: import("@schlessera/brain-ui-sdk").SafetyGroupReviewBody, signal: AbortSignal) => Promise<{
+        safetyGroupCommit: (offer: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewOffer | null | undefined, requestId: string, body: import("@schlessera/brain-ui-sdk/protocol").SafetyGroupReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -4305,7 +4130,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyGroupPrepare: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, body: import("@schlessera/brain-ui-sdk").SafetyGroupReviewBody, signal: AbortSignal) => Promise<{
+        safetyGroupPrepare: (offer: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewOffer | null | undefined, body: import("@schlessera/brain-ui-sdk/protocol").SafetyGroupReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -4471,7 +4296,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostCommit: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, requestId: string, body: import("@schlessera/brain-ui-sdk").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+        safetyHostCommit: (offer: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewOffer | null | undefined, requestId: string, body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -4637,7 +4462,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostFutureCommit: (offered: boolean, sessionId: string, body: import("@schlessera/brain-ui-sdk").SafetyFutureCommit, signal: AbortSignal) => Promise<{
+        safetyHostFutureCommit: (offered: boolean, sessionId: string, body: import("@schlessera/brain-ui-sdk/protocol").SafetyFutureCommit, signal: AbortSignal) => Promise<{
             currentProjection: {
                 attributionUnknown?: undefined | {
                     bindingId: string;
@@ -4740,7 +4565,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostFuturePrepare: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFuturePrepare, signal: AbortSignal) => Promise<{
+        safetyHostFuturePrepare: (offered: boolean, body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostFuturePrepare, signal: AbortSignal) => Promise<{
             currentProjection: null | {
                 attributionUnknown?: undefined | {
                     bindingId: string;
@@ -4816,7 +4641,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostFutureScope: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFutureScope, signal: AbortSignal) => Promise<{
+        safetyHostFutureScope: (offered: boolean, body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostFutureScope, signal: AbortSignal) => Promise<{
             domain: null;
             listVersion: string;
             reason: "ip_literal" | "public_suffix" | "single_label";
@@ -4839,7 +4664,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostFutureStatus: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFutureStatus, signal: AbortSignal) => Promise<null | {
+        safetyHostFutureStatus: (offered: boolean, body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostFutureStatus, signal: AbortSignal) => Promise<null | {
             currentProjection: {
                 attributionUnknown?: undefined | {
                     bindingId: string;
@@ -4942,7 +4767,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyHostPrepare: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, body: import("@schlessera/brain-ui-sdk").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+        safetyHostPrepare: (offer: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewOffer | null | undefined, body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -5108,7 +4933,7 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        safetyPrepare: (body: import("@schlessera/brain-ui-sdk").SafetyReviewBody, signal: AbortSignal) => Promise<{
+        safetyPrepare: (body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody, signal: AbortSignal) => Promise<{
             code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
             currentProjection: null | {
                 attributionUnknown?: undefined | {
@@ -5272,12 +5097,12 @@ signatures (every public export and the types it is made of)
             };
             version: 1;
         }>;
-        saveDictationSettings: (settings: import("@schlessera/brain-ui-sdk").DictationSettings) => Promise<import("@schlessera/brain-ui-sdk").DictationSettings>;
-        saveLivePersonaSelection: (value: string, revision: number) => Promise<import("@schlessera/brain-ui-sdk").VoiceSettingsResponse>;
-        saveLiveSettings: (update: import("@schlessera/brain-ui-sdk").VoiceLiveSettingsUpdate) => Promise<import("@schlessera/brain-ui-sdk").VoiceLiveSettings>;
+        saveDictationSettings: (settings: import("@schlessera/brain-ui-sdk/protocol").DictationSettings) => Promise<import("@schlessera/brain-ui-sdk/protocol").DictationSettings>;
+        saveLivePersonaSelection: (value: string, revision: number) => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceSettingsResponse>;
+        saveLiveSettings: (update: import("@schlessera/brain-ui-sdk/protocol").VoiceLiveSettingsUpdate) => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceLiveSettings>;
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
-        }) => Promise<import("@schlessera/brain-ui-sdk").SessionRecoveryResult>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/protocol").SessionRecoveryResult>;
         sessions: (retainedAfter?: string) => Promise<{
             retainedAfter?: string;
             retainedConversations?: {
@@ -5303,22 +5128,22 @@ signatures (every public export and the types it is made of)
             }>;
             unavailableBackends?: string[];
         }>;
-        setBillingOverrides: (billing: Record<string, import("@schlessera/brain-ui-sdk").BillingMode>) => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
-        setCustomModels: (models: string[]) => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
-        setDefaultModel: (defaultId: null | string) => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
-        setHiddenModels: (hidden: string[]) => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
-        setThinkingOverrides: (thinking: Record<string, import("@schlessera/brain-ui-sdk").ThinkingLevel>) => Promise<import("@schlessera/brain-ui-sdk").ModelCatalogResponse>;
+        setBillingOverrides: (billing: Record<string, import("@schlessera/brain-ui-sdk/protocol").BillingMode>) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
+        setCustomModels: (models: string[]) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
+        setDefaultModel: (defaultId: null | string) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
+        setHiddenModels: (hidden: string[]) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
+        setThinkingOverrides: (thinking: Record<string, import("@schlessera/brain-ui-sdk/protocol").ThinkingLevel>) => Promise<import("@schlessera/brain-ui-sdk/protocol").ModelCatalogResponse>;
         skillCreate: (name: string, content: string) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
-        skillGet: (name: string) => Promise<import("./lib/api-client.js").SkillDetail>;
+        skillGet: (name: string) => Promise<import("@schlessera/brain-ui-sdk/http").SkillDetail>;
         skillInstallGitHub: (source: string, overwrite: boolean, ref?: string) => Promise<{
-            outcomes: import("./lib/api-client.js").SkillInstallOutcome[];
+            outcomes: import("@schlessera/brain-ui-sdk/http").SkillInstallOutcome[];
             warning?: string;
         }>;
         skillInstallZip: (file: File, overwrite: boolean) => Promise<{
-            outcomes: import("./lib/api-client.js").SkillInstallOutcome[];
+            outcomes: import("@schlessera/brain-ui-sdk/http").SkillInstallOutcome[];
             warning?: string;
         }>;
         skillRemove: (name: string) => Promise<{
@@ -5326,15 +5151,15 @@ signatures (every public export and the types it is made of)
             warning?: string;
         }>;
         skillSetEnabled: (name: string, enabled: boolean) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
         skillUpdate: (name: string, content: string) => Promise<{
-            skill: import("./lib/api-client.js").SkillEntry;
+            skill: import("@schlessera/brain-ui-sdk/http").SkillEntry;
             warning?: string;
         }>;
         skillsList: () => Promise<{
-            skills: import("./lib/api-client.js").SkillEntry[];
+            skills: import("@schlessera/brain-ui-sdk/http").SkillEntry[];
         }>;
         status: () => Promise<{
             activeSession: boolean;
@@ -5346,7 +5171,7 @@ signatures (every public export and the types it is made of)
             }>;
             healthy: boolean;
             runtime?: {
-                workerHost?: import("@schlessera/brain-ui-sdk").WorkerHostStatus;
+                workerHost?: import("@schlessera/brain-ui-sdk/protocol").WorkerHostStatus;
             };
             software?: {
                 release: string;
@@ -5365,7 +5190,7 @@ signatures (every public export and the types it is made of)
         trustPrepare: (change: import("./lib/trust-settings.js").TrustChange, expectedTrustRevision: string, expectedPolicyHash: null | string, signal?: AbortSignal) => Promise<import("./lib/trust-settings.js").TrustOperation>;
         trustReceipt: (requestId: string, signal?: AbortSignal) => Promise<import("./lib/trust-settings.js").TrustOperation>;
         trustSettings: (signal?: AbortSignal) => Promise<import("./lib/trust-settings.js").TrustSettingsRead>;
-        turnJournal: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnJournalDetails>;
+        turnJournal: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnJournalDetails>;
         turnJournalPreview: (sessionId: string, turnId: string, sequence: number, signal?: AbortSignal) => Promise<{
             after?: string;
             afterBytes?: number;
@@ -5374,31 +5199,31 @@ signatures (every public export and the types it is made of)
             inline: boolean;
             reason?: string;
         }>;
-        turnRevert: (sessionId: string, turnId: string, request: import("@schlessera/brain-ui-sdk").TurnRevertRequest) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertReceipt>;
+        turnRevert: (sessionId: string, turnId: string, request: import("@schlessera/brain-ui-sdk/protocol").TurnRevertRequest) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt>;
         turnRevertLatest: (sessionId: string, turnId: string, signal?: AbortSignal) => Promise<{
-            receipt: import("@schlessera/brain-ui-sdk").TurnRevertReceipt | null;
+            receipt: import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt | null;
         }>;
-        turnRevertPlan: (sessionId: string, turnId: string, action?: "restore" | "revert", signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertPlan>;
-        turnRevertReceipt: (sessionId: string, turnId: string, operationId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").TurnRevertReceipt>;
-        undoGoogleInverse: (sessionId: string, inverseId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk").GoogleUndoResult>;
-        updateLivePersona: (id: string, request: import("@schlessera/brain-ui-sdk").LivePersonaUpdateRequest) => Promise<import("@schlessera/brain-ui-sdk").LivePersona>;
-        voiceKeyterms: () => Promise<import("@schlessera/brain-ui-sdk").VoiceKeytermsResponse>;
+        turnRevertPlan: (sessionId: string, turnId: string, action?: "restore" | "revert", signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertPlan>;
+        turnRevertReceipt: (sessionId: string, turnId: string, operationId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").TurnRevertReceipt>;
+        undoGoogleInverse: (sessionId: string, inverseId: string, signal?: AbortSignal) => Promise<import("@schlessera/brain-ui-sdk/protocol").GoogleUndoResult>;
+        updateLivePersona: (id: string, request: import("@schlessera/brain-ui-sdk/protocol").LivePersonaUpdateRequest) => Promise<import("@schlessera/brain-ui-sdk/protocol").LivePersona>;
+        voiceKeyterms: () => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceKeytermsResponse>;
         voiceOverrides: (signal?: AbortSignal) => Promise<{
-            overrides: import("@schlessera/brain-ui-sdk").PronunciationOverride[];
+            overrides: import("@schlessera/brain-ui-sdk/protocol").PronunciationOverride[];
         }>;
-        voiceProviders: () => Promise<import("@schlessera/brain-ui-sdk").VoiceProvidersResponse>;
-        voiceSession: (signal?: AbortSignal, selection?: import("@schlessera/brain-ui-sdk").VoiceSessionRequest) => Promise<import("@schlessera/brain-ui-sdk").VoiceSessionResponse>;
-        voiceSettings: () => Promise<import("@schlessera/brain-ui-sdk").VoiceSettingsResponse>;
-        voiceToken: () => Promise<import("@schlessera/brain-ui-sdk").VoiceTokenResponse>;
+        voiceProviders: () => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceProvidersResponse>;
+        voiceSession: (signal?: AbortSignal, selection?: import("@schlessera/brain-ui-sdk/protocol").VoiceSessionRequest) => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceSessionResponse>;
+        voiceSettings: () => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceSettingsResponse>;
+        voiceToken: () => Promise<import("@schlessera/brain-ui-sdk/protocol").VoiceTokenResponse>;
         vpnCheck: () => Promise<{
             vpn: boolean;
         }>;
-        webSearchConfig: () => Promise<import("./lib/api-client.js").WebSearchConfig>;
+        webSearchConfig: () => Promise<import("@schlessera/brain-ui-sdk/http").WebSearchConfig>;
         webSearchUpdate: (update: {
             apiKeys?: Record<string, null | string>;
             clearOverride?: boolean;
             enabled?: Record<string, boolean>;
-        }) => Promise<import("./lib/api-client.js").WebSearchConfig>;
+        }) => Promise<import("@schlessera/brain-ui-sdk/http").WebSearchConfig>;
     };
   useBrainConfig (packages/ui-react/src/root-context.tsx)
     export function useBrainConfig(): import("./config.js").BrainUiConfig;

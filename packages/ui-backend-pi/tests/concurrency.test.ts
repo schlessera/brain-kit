@@ -28,8 +28,8 @@ import {
   BackendRequestError,
   createKeyedLock,
   type BackendBridge,
-  type ServerMessage,
 } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
 
 import { createPiBackend } from "../src/backend";

@@ -24,14 +24,12 @@ import {
   type VersionProbeResult,
 } from "@schlessera/brain-ui-sdk/server";
 import type {
-  BrainSearchResult,
   BrainSearchResponse,
-  BrainDocument,
+  BrainSearchResult,
   BrainStats,
   BrainStatsHistory,
-  BrainSyncResult,
-  BrainAddResult,
-} from "./types.js";
+} from "@schlessera/brain-ui-sdk/http";
+import type { BrainDocument, BrainSyncResult, BrainAddResult } from "./types.js";
 import { parseSyncResult, syncMessage, type BrainSyncOutput } from "./sync-result.js";
 import type { ConfiguredModule } from "@schlessera/brain-ui-sdk";
 import { brainCommandClass, createHostBoundary, type HostBoundary } from "./host-boundary.js";

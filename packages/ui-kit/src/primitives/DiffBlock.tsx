@@ -73,7 +73,7 @@ export function DiffBlock(p: DiffBlockProps) {
     borderRadius: Number(p.radius) || (inset ? 8 : 11),
     font: `400 ${Number(p.fontSize) || 10.5}px/1.65 ${font.mono}`,
   };
-  const text = p.text ?? "- seats: 40\n+ seats: 24";
+  const text = p.text ?? "";
 
   if (p.tinted !== true) {
     const box: CSSProperties = {

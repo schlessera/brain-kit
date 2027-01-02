@@ -7,7 +7,10 @@ import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { stripHostContextFromTitle } from "./host-context-title.js";
 import { sessionReplay } from "@schlessera/brain-ui-sdk/server";
 import { dirname } from "node:path";
-import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FIRST_PARTY_FAILURE_CLASSES,
+  subscriptionAuthAction,
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   listSessions as sdkListSessions,
   getSessionMessages as sdkGetSessionMessages,
@@ -18,8 +21,7 @@ import type {
   MessagePart,
   SessionHistoryMessage,
   TurnFailure,
-} from "@schlessera/brain-ui-sdk";
-import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk";
+} from "@schlessera/brain-ui-sdk/protocol";
 import { setNativeMessageIdentity, type BackendLogFn } from "@schlessera/brain-ui-sdk/server";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 import {

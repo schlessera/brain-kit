@@ -142,7 +142,11 @@ test("the real config command declarations include every app route and corpus in
   const root = resolve(import.meta.dir, "../..");
   const declarations =
     require("../../packages/ui-kit/tests/proof-inputs.json") as InputDeclaration[];
-  const closure = discoverInputClosure(root, ["packages/ui-kit/vitest.config.ts"], declarations);
+  const closure = discoverInputClosure(
+    root,
+    ["packages/ui-react/vitest.browser.config.ts"],
+    declarations,
+  );
   // Checks discovery itself; broad fallback cannot make an omitted route pass.
   for (const route of new Bun.Glob("packages/ui-server/src/routes/*.ts").scanSync({ cwd: root }))
     expect(closure.files).toContain(route);
@@ -784,8 +788,13 @@ test("endurance input closure has zero unresolved edges and ignores unrelated se
   const repoRoot = resolve(import.meta.dir, "../..");
   const closures = discoverBrowserClosures(repoRoot);
   expect(closures.endurance.unresolved, "ENDURANCE_ZERO_UNRESOLVED").toEqual([]);
-  expect(closures.endurance.files).toContain("packages/ui-kit/vitest.endurance.config.ts");
-  expect(closures.endurance.files).not.toContain("packages/ui-kit/vitest.config.ts");
+  expect(closures.endurance.files).toContain("packages/ui-react/vitest.endurance.config.ts");
+  for (const suite of [
+    "packages/ui-kit/vitest.config.ts",
+    "packages/ui-react/vitest.config.ts",
+    "packages/ui-react/vitest.browser.config.ts",
+  ])
+    expect(closures.endurance.files).not.toContain(suite);
   expect(
     closureSelects(["packages/ui-server/src/http/routes.ts"], closures.endurance, true),
     "UNRELATED_SERVER_ROUTE_DOES_NOT_SELECT_ENDURANCE",
@@ -800,7 +809,7 @@ test("endurance input closure has zero unresolved edges and ignores unrelated se
   ).toBe(true);
   // Vitest loads setupFiles by path, so no import edge reaches them; with zero
   // unresolved edges nothing else would select endurance when one changes.
-  const setup = configSetupFiles(repoRoot, "packages/ui-kit/vitest.endurance.config.ts");
+  const setup = configSetupFiles(repoRoot, "packages/ui-react/vitest.endurance.config.ts");
   expect(setup).toEqual([
     "packages/ui-kit/tests/visual/browser-isolation-setup.ts",
     "packages/ui-kit/tests/visual/worker-boundary-setup.ts",
@@ -848,13 +857,13 @@ test("a failed listing stops its sibling, which then writes no files (#6414)", (
   const root = fixture({
     "scripts/visual.mjs": 'const projects = projectArgs.length ? [] : ["visual"];\n',
     "packages/ui-kit/tests/visual/sails.visual.tsx": "export {};\n",
-    "packages/ui-kit/vitest.endurance.config.ts": "export default {};\n",
+    "packages/ui-react/vitest.endurance.config.ts": "export default {};\n",
   });
   // The main listing fails at once; the endurance listing would publish later.
   const runner =
     `import { writeFileSync } from "node:fs";\n` +
     `const output = process.argv.find((argument) => argument.startsWith("--json=")).slice("--json=".length);\n` +
-    `if (!process.argv.includes("--config=vitest.endurance.config.ts")) process.exit(1);\n` +
+    `if (!process.argv.includes("--config=../ui-react/vitest.endurance.config.ts")) process.exit(1);\n` +
     `await new Promise((done) => setTimeout(done, 1500));\n` +
     `writeFileSync(output, "[]");\n` +
     `process.exit(0);\n`;

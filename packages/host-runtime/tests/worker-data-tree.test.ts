@@ -9,7 +9,8 @@ import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } fr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dataTreeMounts } from "../src/server/worker-protection";
-import { prepareWorkerSandbox, workerCommand } from "../src/server/worker-launcher";
+import { workerCommand } from "../src/server/worker-launcher";
+import { prepareWorkerSandbox } from "../src/server/worker-sandbox-prepare";
 import {
   WORKER_AREA_ROOT,
   WORKER_DATA_ROOT,

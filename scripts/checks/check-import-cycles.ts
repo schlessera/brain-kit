@@ -55,18 +55,6 @@ export const ALLOWLIST: CycleAllowlistEntry[] = [
     reason:
       "permanent: mutual recursion by design; each module reads the other only inside function bodies",
   },
-
-  // #2530 cuts the worker-runtime cycle in the host runtime (moved from ui-sdk by #5256).
-  {
-    files: [
-      "packages/host-runtime/src/server/maintenance-worker.ts",
-      "packages/host-runtime/src/server/worker-launcher.ts",
-      "packages/host-runtime/src/server/worker-protection.ts",
-      "packages/host-runtime/src/server/worker-sandbox.ts",
-      "packages/host-runtime/src/server/worker-turn-temp.ts",
-    ],
-    reason: "the worker launcher and its helpers import each other; #2530 cuts it",
-  },
 ];
 
 interface CycleReport {

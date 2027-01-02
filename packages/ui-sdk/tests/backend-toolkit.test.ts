@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import ts from "typescript";
 import * as sdk from "@schlessera/brain-ui-sdk/server";
-import * as hostRuntime from "@schlessera/brain-host-runtime";
-import * as claude from "@schlessera/brain-backend-claude";
-import * as pi from "@schlessera/brain-backend-pi";
+// Each package's public entry, by path: these packages depend on ui-sdk, so naming
+// them here would close a manifest cycle (tests/allowed-test-edges.ts).
+import * as hostRuntime from "../../host-runtime/src/index";
+import * as claude from "../../ui-backend-claude/src/index";
+import * as pi from "../../ui-backend-pi/src/index";
 import type {
   AgentBackend,
   BackendBridge,

@@ -111,7 +111,7 @@ for (const width of [320, 1280]) {
 for (const theme of ["dark", "light"]) {
   for (const expanded of [true, false]) {
     test(`side rail ${expanded ? "expanded" : "collapsed"} ${theme}: the wordmark tile holds the logo`, async () => {
-      await mount(1280, theme, <SideRail expanded={expanded} />, false);
+      await mount(1280, theme, <SideRail expanded={expanded} status="connected" />, false);
       const row = host!.querySelector<HTMLElement>(".bk-side-rail > :first-child")!;
       // Below 24px the kit draws the small-size master.
       expect(decorativeMark(row).dataset.brandMark).toBe("small");

@@ -23,7 +23,7 @@ import { linkifyPaths } from "./brain-markdown-links.js";
 import { isAskExchangeTool, isShowBlockTool } from "../../lib/tool-names.js";
 import { LocalExchangeNote } from "./local-exchange-note.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
-import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
+import type { ShowBlockPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { cachedShowBlockPayload } from "../../lib/show-block-payload.js";
 import { Share2 } from "../icons.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";

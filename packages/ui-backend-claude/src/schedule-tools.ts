@@ -1,10 +1,7 @@
 import type { z } from "zod";
 import type { createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk";
-import {
-  handleScheduleTool,
-  SCHEDULE_TOOL_CONTRACTS,
-  type BackendBridge,
-} from "@schlessera/brain-ui-sdk/server";
+import { handleScheduleTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { SCHEDULE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /**
  * The schedule tools (#916), forwarded to the host, which takes the creator

@@ -16,9 +16,9 @@ import { join } from "node:path";
 import type {
   AgentBackend,
   BrainApplicationInput,
-  InboxActionItem,
   StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
+import type { InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { requestToolPermission } from "@schlessera/brain-ui-sdk/server";
 import { createUiDb } from "../src/db/client.js";

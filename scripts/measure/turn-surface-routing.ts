@@ -13,7 +13,7 @@ import type {
   McpSdkServerConfigWithInstance,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { BRIDGE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/server";
+import { BRIDGE_TOOL_CONTRACTS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   type ClassificationRequest,
   type ClassificationAnswers,
