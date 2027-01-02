@@ -534,6 +534,110 @@ async function answerOnline(page: Page, kind: Kind): Promise<string> {
 const online = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
 
 describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
+  for (const [source, theme] of [
+    ["composer", "dark"],
+    ["Other", "light"],
+  ] as const) {
+    test(`1051: oversized ${source} stays editable at 320px in ${theme}`, async () => {
+      const { context, net } = await newContext(true);
+      try {
+        const page = await openPage(context);
+        for (const css of ["../../ui-kit/dist/styles.css", "../dist/styles.css"]) {
+          await page.addStyleTag({ content: await Bun.file(resolve(import.meta.dir, css)).text() });
+        }
+        await page.setViewportSize({ width: 320, height: 900 });
+        await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+        expect(
+          await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+        ).toBe(theme);
+        const id = await ask(page, "ask_user");
+        if (source === "Other") await page.getByRole("radio", { name: /Other/ }).click();
+        const field =
+          source === "composer"
+            ? page.locator("textarea.bk-composer")
+            : page.getByRole("textbox", { name: "Your own answer", exact: true });
+        const submit = page.getByRole("button", { name: "Submit", exact: true });
+        // While the question's turn runs, the composer button is Stop.
+        const send = () => (source === "composer" ? field.press("Enter") : submit.tap());
+        const limit = "x".repeat(20_000);
+        await field.fill(limit + "!");
+        const readAnnouncements = await page.evaluateHandle(() => {
+          const words: string[] = [];
+          const observer = new MutationObserver((records) => {
+            for (const record of records) {
+              const node = record.target.parentElement;
+              const live = (record.target instanceof Element ? record.target : node)?.closest(
+                '[data-answer-delivery="tooLong"] [role="status"]',
+              );
+              if (live) words.push(live.textContent ?? "");
+            }
+          });
+          observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+          return () => {
+            observer.disconnect();
+            return words;
+          };
+        });
+        const before = net.frames.length;
+        await send();
+        await waitForState(page, id, "tooLong");
+        const footer = page.locator('[data-answer-delivery="tooLong"]');
+        const tag = "CAN'T SEND · ANSWER TOO LONG";
+        const body =
+          "The host accepts up to 20,000 characters in one answer, so nothing was sent. Shorten it and submit again.";
+        expect(await footer.locator("h4").textContent()).toBe(tag);
+        expect(await footer.locator("p:not([role])").textContent()).toBe(body);
+        expect(await footer.getByRole("button").count()).toBe(0);
+        const meta = footer.getByText("20,001 / 20,000 characters", { exact: true });
+        expect(
+          await meta.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+          }),
+        ).toBe(1);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+          true,
+        );
+        expect(await field.inputValue()).toBe(limit + "!");
+        expect(
+          await (source === "composer" ? field : footer.locator("h4")).evaluate(
+            (el) => el === document.activeElement,
+          ),
+        ).toBe(true);
+        expect(await (source === "composer" ? field : submit).isEnabled()).toBe(true);
+        expect(await page.evaluate("window.__answers.snapshot()")).toMatchObject({
+          held: [],
+          persisted: [],
+        });
+        expect(
+          net.frames
+            .slice(before)
+            .filter(
+              (f) =>
+                f.dir === "up" &&
+                ["ask_user_response", "ask_answer_status", "chat_message"].includes(f.type),
+            ),
+        ).toEqual([]);
+        await field.fill("  " + limit + "\u{1f30a} ");
+        await footer.getByText("20,002 / 20,000 characters", { exact: true }).waitFor();
+        expect(await readAnnouncements.evaluate((read) => read())).toEqual([`${tag}. ${body}`]);
+        await field.fill(limit);
+        await footer.waitFor({ state: "detached" });
+        await send();
+        await waitForState(page, id, "answered");
+        const states = await page.evaluate<string[]>(
+          "window.__answers.snapshot().then(s => s.transitions.flatMap(t => t.states?.map(d => d.state) ?? []))",
+        );
+        expect(states).toContain("saving");
+        expect(states).toContain("awaiting");
+        expect(settlements.get(id)).toEqual([{ answers: { "Which harbour first?": limit } }]);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   // Theme selects only colour tokens and `color-scheme`; no Other card
   // geometry, focus or settlement path branches on it. The paired cells keep
   // both painted themes and both widths (touch tap at 320px, Space at 1280px).
@@ -652,6 +756,117 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       expect(
         net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response"),
       ).toHaveLength(1);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("1051: grouped keyboard Submit announces success only after admission", async () => {
+    const { context, net } = await newContext();
+    try {
+      const page = await openPage(context);
+      const id = await ask(page, "ask_user", "ask_user:group");
+      await page.getByRole("radio", { name: /Other/ }).first().press("Space");
+      const field = page.getByRole("textbox", { name: "Your own answer, Harbour", exact: true });
+      const limit = "x".repeat(20_000);
+      await field.fill(limit + "!");
+      const submit = page.getByRole("button", { name: "Submit", exact: true });
+      const live = page.locator("[data-group-live]");
+      // Watch from before the last answer. The card says it is ready in a later
+      // render than that answer, so a watch begun after it may or may not hear it.
+      const announcements = await live.evaluateHandle((region) => {
+        const words: string[] = [];
+        new MutationObserver(() => words.push(region.textContent ?? "")).observe(region, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+        });
+        return words;
+      });
+      const ready = "All 2 answered. Submit is ready.";
+      await page.getByRole("radio", { name: /Rope/ }).press("Enter");
+      await page.waitForFunction((words) => words.length > 0, announcements);
+      expect(await announcements.jsonValue(), "READY_BEFORE_THE_PRESS").toEqual([ready]);
+      await submit.press("Space");
+      await waitForState(page, id, "tooLong");
+      const footer = page.locator('[data-answer-delivery="tooLong"]');
+      expect(await footer.locator("h4").textContent()).toBe("CAN'T SEND · ANSWER TOO LONG");
+      expect(await footer.locator("h4").evaluate((el) => el === document.activeElement)).toBe(true);
+      expect(await announcements.jsonValue(), "NO_REJECTED_SUBMISSION").toEqual([ready]);
+      expect(await field.inputValue()).toBe(limit + "!");
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+      await field.fill(limit);
+      await footer.waitFor({ state: "detached" });
+      await submit.press("Enter");
+      await waitForState(page, id, "answered");
+      expect(await announcements.jsonValue(), "ONE_ADMITTED_SUBMISSION").toEqual([
+        ready,
+        "All 2 answered. Submitted.",
+      ]);
+      expect(settlements.get(id)).toEqual([
+        { answers: { "Which harbour first?": limit, "Which supplies?": "Rope" } },
+      ]);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("1051: a refused typed answer returns ahead of text typed while its admission waited", async () => {
+    const { context, net } = await newContext();
+    // The device refuses the first answer's write, once its turn comes.
+    await context.addInitScript(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (...args: Parameters<typeof put>) {
+        const page = window as unknown as { __noRoom?: boolean };
+        const item = args[0] as { submissionId?: string } | null;
+        if (page.__noRoom && item?.submissionId)
+          throw new DOMException("No room in the hold.", "QuotaExceededError");
+        return put.apply(this, args);
+      };
+    });
+    try {
+      const page = await openPage(context);
+      const id = await ask(page, "ask_user");
+      // Another holder of the lock every tab admits under: a real wait.
+      await page.evaluate(async () => {
+        const held = Promise.withResolvers<void>();
+        const taken = Promise.withResolvers<void>();
+        void navigator.locks.request("odysseus-answers:answers:admission", () => {
+          taken.resolve();
+          return held.promise;
+        });
+        await taken.promise;
+        Object.assign(window, { __noRoom: true, __letGo: () => held.resolve() });
+      });
+      const composer = page.locator("textarea.bk-composer");
+      await composer.fill("  Pylos,\n  then Sparta ");
+      await composer.press("Enter");
+      await waitForState(page, id, "saving");
+      expect(await composer.inputValue(), "THE_ANSWER_LEFT_THE_FIELD").toBe("");
+      await page.keyboard.type("Ask Nestor ");
+      await page.evaluate("window.__letGo()");
+      await waitForState(page, id, "notSaved");
+      const both = "  Pylos,\n  then Sparta \n\nAsk Nestor ";
+      await page.waitForFunction(
+        (wrong) =>
+          document.querySelector<HTMLTextAreaElement>("textarea.bk-composer")!.value !== wrong,
+        "Ask Nestor ",
+      );
+      expect(await composer.inputValue(), "BOTH_TEXTS_KEPT").toBe(both);
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+      // The reader is still in the field: more keys and one Enter send it all.
+      await page.evaluate("window.__noRoom = false");
+      await page.keyboard.type("first");
+      await page.keyboard.press("Enter");
+      await waitForState(page, id, "answered");
+      expect(settlements.get(id)).toEqual([
+        { answers: { "Which harbour first?": `${both}first`.trim() } },
+      ]);
+      expect(await composer.inputValue()).toBe("");
     } finally {
       await context.close();
     }

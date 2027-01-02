@@ -855,6 +855,20 @@ tool's result is meant to be rendered as a component rather than read as text:
 | `turn_temp` (0.42.0) | **none** | JSON usage or purge receipt |
 | `show_block` | `{ block }`, the validated input echoed | the block, inline at the call's position in the answer; `suggestions` alone is drawn under the answer instead |
 
+**Pending ask IDs.** `ask_user`, `ask_user_list`, `ask_user_rank` and
+`ask_user_form` share one request ID space across turns. While an ID is
+pending, including a deferred question still awaiting its answer or whose late
+answer has not reached the backend yet, the host
+rejects a second call with `Duplicate ask-user request id` and logs one ERROR
+with `request.id`. It emits no second card or waiting status. Only the original
+request receives its answer or cancellation.
+
+Backends that retried `ask_user` or `ask_user_list` by opening the same ID
+again in the same turn must keep the original pending promise instead.
+Use a fresh tool-call ID for each distinct question. A client retrying
+delivery of an answer keeps the original request and submission IDs under
+the [receipt rules](wire.md#interactive-answer-receipts-breaking-910).
+
 **A deferred ask (additive, 0.46.0, #5691).** Each of the four ask tools may
 instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
 `{ deferred: true, message }`, when nobody answered within the host's grace

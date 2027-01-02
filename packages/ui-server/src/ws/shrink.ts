@@ -22,8 +22,13 @@
  * JSON text cut mid-way parses as nothing; the renderer shows its cut state
  * instead of raw truncated JSON. A plain-text output keeps its elided head.
  *
+ * A history row that is too long keeps its answered questions before its other
+ * calls (#6960). A question is sent whole, with its answer, or not as answered.
+ *
  * Ported from oh-my-pi's collab replication-shrink.
  */
+import { ASK_KINDS, type AskKind, drawnBridgeTool } from "../agent/host-tool-names.js";
+import { isAskDeferredPayload } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 /** Per-frame ceiling for server → client messages. Well under Bun's 16 MB
  * default and typical reverse-proxy WebSocket limits. */
@@ -36,6 +41,8 @@ export const HISTORY_CHUNK_BYTES = 400_000;
 interface ShrinkPass {
   stringCap: number;
   arrayLimit: number;
+  /** How many leading calls of a history row are kept, when not `arrayLimit`. */
+  callLimit?: number;
   omitInputFields?: boolean;
 }
 
@@ -43,6 +50,10 @@ interface ShrinkPass {
 interface WalkPass extends ShrinkPass {
   /** Whether a tool call's recorded output is a JSON text, decided once per call. */
   isTyped: (call: object, output: string) => boolean;
+  isAsk: (call: unknown) => boolean;
+  /** The answered questions of the row being sent, by call index; `whole` are kept as recorded. */
+  answered: ReadonlySet<number>;
+  whole: ReadonlySet<number>;
 }
 
 /**
@@ -62,6 +73,14 @@ const SHRINK_PASSES: readonly ShrinkPass[] = [
   // passes fail, withhold input fields rather than forging shortened names.
   { stringCap: 64, arrayLimit: 1, omitInputFields: true },
 ];
+
+/** The least a row can be beside the answered questions it keeps: none of its other calls. */
+const QUESTIONS_ONLY: ShrinkPass = {
+  stringCap: 64,
+  arrayLimit: 1,
+  callLimit: 0,
+  omitInputFields: true,
+};
 
 const STRING_ELISION_RESERVE = 80;
 
@@ -106,20 +125,91 @@ function parsesAsJson(output: string): boolean {
 }
 
 /**
- * Mark each retained history tool call whose output this pass cut (#4652):
+ * Mark a retained history tool call whose output this pass cut (#4652):
  * `outputCut: true`, and a typed output withheld instead of sent cut. The
  * walk has already cut every output longer than the pass's `stringCap`, so
  * the same comparison names those calls. Only the shadow copy changes.
  */
-function markCutOutputs(source: readonly unknown[], shrunk: unknown[], pass: WalkPass): void {
-  for (let i = 0; i < shrunk.length; i++) {
-    const from = source[i];
-    const to = shrunk[i];
-    if (!isRecord(from) || !isRecord(to)) continue;
-    if (typeof from.output !== "string" || from.output.length <= pass.stringCap) continue;
-    to.outputCut = true;
-    if (pass.isTyped(from, from.output)) delete to.output;
+function markCutOutput(from: unknown, to: unknown, pass: WalkPass): void {
+  if (!isRecord(from) || !isRecord(to)) return;
+  if (typeof from.output !== "string" || from.output.length <= pass.stringCap) return;
+  to.outputCut = true;
+  if (pass.isTyped(from, from.output)) delete to.output;
+}
+
+const isStrings = (value: unknown) =>
+  isRecord(value) && Object.values(value).every((item) => typeof item === "string");
+
+/** Whether a recorded result of an ask holds the reader's answer, and not that it was dismissed or deferred. */
+function holdsAnswer(kind: AskKind, output: string): boolean {
+  let result: unknown;
+  try {
+    result = JSON.parse(output);
+  } catch {
+    return false;
   }
+  if (!isRecord(result) || isAskDeferredPayload(result)) return false;
+  switch (kind) {
+    case "ask_user":
+      // Pi has recorded the answers alone.
+      return isStrings(result.answers) || isStrings(result);
+    case "ask_user_list":
+      return isStrings(result.answers);
+    case "ask_user_rank":
+      return Array.isArray(result.order);
+    case "ask_user_form":
+      return isRecord(result.answers) && Array.isArray(result.visibleNodes);
+  }
+}
+
+/** A history row whose calls a pass can leave out. */
+type HistoryRow = Record<string, unknown> & { toolCalls: unknown[] };
+type HistoryCall = Record<string, unknown>;
+const isHistoryRow = (value: unknown): value is HistoryRow =>
+  isRecord(value) &&
+  (value.role === "assistant" || value.role === "user") &&
+  Array.isArray(value.toolCalls);
+
+/**
+ * The calls of a history row that a pass keeps, in recorded order, and its
+ * parts. Parts refer to calls by index: a kept one is renumbered, and one
+ * whose call is gone goes with it.
+ */
+function keepCalls(row: HistoryRow, pass: WalkPass) {
+  const { arrayLimit, callLimit = arrayLimit, whole, answered, isAsk } = pass;
+  const toolCalls: unknown[] = [];
+  const keptAt = new Map<unknown, number>();
+  let questions = 0;
+  for (const [i, call] of row.toolCalls.entries()) {
+    let kept: unknown;
+    if (whole.has(i)) kept = call;
+    else if (i < callLimit) {
+      kept = shrinkWalk(call, pass);
+      markCutOutput(call, kept, pass);
+      // Half a question beside its answer would pass for the whole exchange.
+      if (
+        answered.has(i) &&
+        JSON.stringify((kept as HistoryCall).input) !== JSON.stringify((call as HistoryCall).input)
+      )
+        kept = undefined;
+    }
+    if (kept === undefined) {
+      if (isAsk(call)) questions++;
+      continue;
+    }
+    keptAt.set(i, toolCalls.length);
+    toolCalls.push(kept);
+  }
+  const parts = Array.isArray(row.parts)
+    ? row.parts.flatMap((part: unknown, i): unknown[] => {
+        const tool = isRecord(part) && part.kind === "tool";
+        if (i >= arrayLimit && !(tool && whole.has(part.toolIndex as number))) return [];
+        if (!tool) return [shrinkWalk(part, pass)];
+        const toolIndex = keptAt.get(part.toolIndex);
+        return toolIndex === undefined ? [] : [{ ...part, toolIndex }];
+      })
+    : undefined;
+  return { toolCalls, parts, questions };
 }
 
 /**
@@ -147,41 +237,27 @@ function shrinkWalk(value: unknown, pass: WalkPass, opaque = false): unknown {
     if (opaque && pass.omitInputFields) return {};
     const src = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
+    const row = !opaque && isHistoryRow(src) ? keepCalls(src, pass) : undefined;
     // Arbitrary tool input can exceed the cap through key count alone. Clip
     // its records recursively, while preserving fields on protocol objects.
     const keys = Object.keys(src);
     for (const k of opaque ? keys.slice(0, arrayLimit) : keys) {
       out[k] =
-        !opaque && IDENTITY_FIELDS.has(k) && typeof src[k] === "string"
-          ? src[k]
-          : shrinkWalk(src[k], pass, opaque || k === "input");
+        row && k === "toolCalls"
+          ? row.toolCalls
+          : row?.parts && k === "parts"
+            ? row.parts
+            : !opaque && IDENTITY_FIELDS.has(k) && typeof src[k] === "string"
+              ? src[k]
+              : shrinkWalk(src[k], pass, opaque || k === "input");
     }
-    // History parts refer to toolCalls by array index. Head clipping preserves
-    // retained indices, but references to removed tools must go with them.
-    if (
-      !opaque &&
-      (src.role === "assistant" || src.role === "user") &&
-      Array.isArray(out.toolCalls)
-    ) {
-      const toolCount = out.toolCalls.length;
-      if (Array.isArray(src.toolCalls)) markCutOutputs(src.toolCalls, out.toolCalls, pass);
-      if (Array.isArray(out.parts)) {
-        out.parts = out.parts.filter(
-          (part) =>
-            !part ||
-            part.kind !== "tool" ||
-            (Number.isInteger(part.toolIndex) && part.toolIndex >= 0 && part.toolIndex < toolCount),
-        );
-      }
-      if (
-        Array.isArray(src.toolCalls) &&
-        src.toolCalls.length > toolCount &&
-        typeof out.content === "string"
-      ) {
-        const notice = `\n…[${src.toolCalls.length - toolCount} tool calls elided]`;
-        out.content += notice;
-        if (Array.isArray(out.parts)) out.parts.push({ kind: "text", text: notice });
-      }
+    const omitted = row ? (src as HistoryRow).toolCalls.length - row.toolCalls.length : 0;
+    if (omitted && typeof out.content === "string") {
+      const notice =
+        `\n…[${omitted} tool calls elided]` +
+        (row!.questions ? `\n…[${row!.questions} questions among them]` : "");
+      out.content += notice;
+      row!.parts?.push({ kind: "text", text: notice });
     }
     return out;
   }
@@ -206,8 +282,56 @@ function encode<T>(value: T) {
   return { value, json, bytes: Buffer.byteLength(json) };
 }
 
-/** Keep the exact encoding used for the last size check, even on the final fallback pass. */
-export function shrinkAndSerialize<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTES) {
+/** More than both copies of a row's notice take. */
+const NOTICE_BYTES = 300;
+
+/**
+ * The answered questions of a long row that are sent whole (#6960): from the
+ * first one on, each that still fits beside those before it. All other calls
+ * and texts give way, so the row is measured at the least it can be.
+ */
+function questionsThatFit(row: HistoryRow, pass: WalkPass, maxBytes: number): Set<number> {
+  const size = (whole: Set<number>) =>
+    jsonBytes(shrinkWalk(row, { ...pass, ...QUESTIONS_ONLY, whole }));
+  const whole = new Set<number>();
+  let used = size(whole);
+  /** Whether `used` is measured. An estimate is never too small. */
+  let exact = true;
+  for (const i of pass.answered) {
+    const call = jsonBytes(row.toolCalls[i]) + 1;
+    const parts = (Array.isArray(row.parts) ? row.parts : []).filter(
+      (part) => isRecord(part) && part.kind === "tool" && part.toolIndex === i,
+    );
+    const own = call + parts.reduce((bytes, part) => bytes + jsonBytes(part) + 1, 0);
+    if (used + own > maxBytes && !exact) {
+      used = size(whole);
+      exact = true;
+    }
+    if (used + own <= maxBytes) {
+      used += own;
+      exact = false;
+    } else {
+      // Only a shorter notice, or a smaller index, can still make room.
+      if (used + call > maxBytes + NOTICE_BYTES) continue;
+      const measured = size(new Set([...whole, i]));
+      if (measured > maxBytes) continue;
+      used = measured;
+    }
+    whole.add(i);
+  }
+  return whole;
+}
+
+/**
+ * Keep the exact encoding used for the last size check, even on the final fallback pass.
+ * `bridgeToolPrefix` is the one of the backend that recorded a history row, and says which
+ * of its calls are questions.
+ */
+export function shrinkAndSerialize<T>(
+  value: T,
+  maxBytes = MAX_WS_MESSAGE_BYTES,
+  bridgeToolPrefix?: string | null,
+) {
   let measured = encode(value);
   if (measured.bytes <= maxBytes) return measured;
   // Parse each cut output once for the whole shrink, not once per pass.
@@ -217,9 +341,28 @@ export function shrinkAndSerialize<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTES)
     if (known === undefined) typed.set(call, (known = parsesAsJson(output)));
     return known;
   };
+  const askKind = (call: unknown) =>
+    isRecord(call) && typeof call.name === "string"
+      ? ASK_KINDS.find((kind) => kind === drawnBridgeTool(call.name as string, bridgeToolPrefix))
+      : undefined;
+  const answered = new Set<number>();
+  if (isHistoryRow(value))
+    for (const [i, call] of value.toolCalls.entries()) {
+      const kind = askKind(call);
+      if (!kind || !isRecord(call) || call.isError || call.outputCut) continue;
+      if (typeof call.output === "string" && holdsAnswer(kind, call.output)) answered.add(i);
+    }
+  const walk: Omit<WalkPass, keyof ShrinkPass> = {
+    isTyped,
+    isAsk: (call) => askKind(call) !== undefined,
+    answered,
+    whole: new Set<number>(),
+  };
+  if (answered.size && isHistoryRow(value))
+    walk.whole = questionsThatFit(value, { ...QUESTIONS_ONLY, ...walk }, maxBytes);
 
-  for (const pass of SHRINK_PASSES) {
-    measured = encode(shrinkWalk(value, { ...pass, isTyped }) as T);
+  for (const pass of walk.whole.size ? [...SHRINK_PASSES, QUESTIONS_ONLY] : SHRINK_PASSES) {
+    measured = encode(shrinkWalk(value, { ...pass, ...walk }) as T);
     if (measured.bytes <= maxBytes) break;
   }
   return measured;

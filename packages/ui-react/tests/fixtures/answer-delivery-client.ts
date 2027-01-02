@@ -75,10 +75,56 @@ Object.assign(window, {
           buffer.messages.flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId),
         ]),
       ),
+    historySettles: () => {
+      const { activeSessionId: id, historySettles } = root.stores.chat.getState();
+      return id ? historySettles[id] ?? 0 : 0;
+    },
+    historyLoads: () => {
+      const { activeSessionId: id, historyLoads } = root.stores.chat.getState();
+      return id ? historyLoads[id] ?? 0 : 0;
+    },
+    resume: () => {
+      const { activeSessionId: sessionId, historyLoads } = root.stores.chat.getState();
+      if (!sessionId || !root.connection.send({ type: "session_resume", sessionId }))
+        throw new Error("Could not resume the active chat");
+      return historyLoads[sessionId] ?? 0;
+    },
+    // The Chat destination pressed from the keyboard while Chat is shown.
+    pressChat: () => root.stores.ui.getState().pressDestination("chat", { keyboard: true }),
+    activeAskOnTool: () => {
+      const { activeSessionId: id, buffers } = root.stores.chat.getState();
+      const chat = id ? buffers[id] : undefined;
+      const ask = chat?.askUser;
+      return !!ask && chat?.messages.some((m) =>
+        m.askUserExchanges?.includes(ask) && m.toolCalls.some((t) => t.id === ask.requestId));
+    },
+    activeAsk: () => {
+      const { activeSessionId: id, buffers } = root.stores.chat.getState();
+      return id ? buffers[id]?.askUser?.requestId : undefined;
+    },
     activeCardRequestIds: () => {
       const state = root.stores.chat.getState();
       const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;
       return (buffer?.messages ?? []).flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId);
+    },
+    // Check the row independently of the turn echoed by the card itself.
+    activeCardRows: () => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      const rows = activeSessionId ? buffers[activeSessionId]?.messages : undefined;
+      return (rows ?? []).flatMap((m) =>
+        (m.askUserExchanges ?? []).map(() => m.turnId ?? m.streamTurnId ?? null));
+    },
+    // Each reply: its turn, its tools' results, and whose failure and Retry it shows.
+    activeReplies: () => {
+      const { activeSessionId, buffers } = root.stores.chat.getState();
+      const rows = activeSessionId ? buffers[activeSessionId]?.messages : undefined;
+      return (rows ?? []).filter((m) => m.role === "assistant").map((m) => ({
+        turn: m.turnId ?? m.streamTurnId ?? null,
+        tools: m.toolCalls.map((t) => t.output ?? t.status),
+        asks: m.askUserExchanges?.length ?? 0,
+        failed: !!m.failure,
+        ...(m.retryOfTurnId ? { retry: m.retryOfTurnId } : {}),
+      }));
     },
     // The turn each of those cards answers to, null while the host has not raised it.
     activeCardTurns: () => {

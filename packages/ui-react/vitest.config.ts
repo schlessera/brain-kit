@@ -45,6 +45,7 @@ import {
 } from "./tests/browser/diagram-export-command.ts";
 import { diagramCapture, diagramFixture } from "./tests/browser/diagram-proof-command.ts";
 import { dispatchActions } from "./tests/browser/dispatch-actions-command.ts";
+import { historyFrames } from "./tests/browser/history-frames-command.ts";
 import {
   hygieneContextLifecycle,
   hygieneLifecycle,
@@ -139,6 +140,7 @@ const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
       overlayMouse,
       dictationMotion,
       policyServer,
+      historyFrames,
       storageServer,
       photoHost,
       photoRequests,

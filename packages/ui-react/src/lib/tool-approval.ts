@@ -214,6 +214,8 @@ export function currentApproval(
   return tool &&
     !tool.approvalSending &&
     tool.approvalTurnId === drawn.approvalTurnId &&
+    // A later turn can ask the same thing under the same ID.
+    tool.requestTurnId === drawn.requestTurnId &&
     sameApprovalRequest(tool, drawn)
     ? tool
     : null;

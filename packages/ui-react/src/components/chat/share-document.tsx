@@ -20,6 +20,7 @@ import {
   type Block,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 
+import { isCutNotice } from "../../lib/cut-notice.js";
 import { isShowBlockTool } from "../../lib/tool-names.js";
 import type { ChatMessage } from "../../stores/chat-state.js";
 import { usableBlocks } from "./markdown-content.js";
@@ -60,6 +61,10 @@ export function shareSegments(
       continue;
     }
     if (part.kind !== "text") continue;
+    if (isCutNotice(part)) {
+      markdown(part.text);
+      continue;
+    }
     const own = message.blocks?.filter((b) => b.partIndex === textIndex);
     textIndex++;
     let cursor = 0;

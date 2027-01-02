@@ -323,7 +323,7 @@ export const MAX_PROMPT_CHARS = 200_000;
 /** Cap on any short id (sessionId, toolUseId, requestId, turnId, providerId). */
 const MAX_ID_CHARS = 256;
 /** Cap on one ask-user answer / annotation value. */
-const MAX_ANSWER_CHARS = 20_000;
+export const MAX_ANSWER_CHARS = 20_000;
 /** Cap on entries in the ask-user answers/annotations records. */
 const MAX_ANSWER_KEYS = 64;
 /** Cap on entries in a tool-approval `updatedInput` object. */
