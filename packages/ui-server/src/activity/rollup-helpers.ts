@@ -22,12 +22,20 @@ export type SpanOutcome = (typeof SPAN_OUTCOMES)[number];
 export type SpanKind = "turn" | "tool" | "subagent" | "cron";
 export type SpanOrigin = "session" | "cron" | "autonomous" | "compute";
 
+/** Every principal kind; `satisfies` refuses a list that misses one. */
+const PRINCIPAL_KINDS = Object.keys({
+  owner: true,
+  agent: true,
+  ambient: true,
+  system: true,
+} satisfies Record<PrincipalKind, true>) as PrincipalKind[];
+
 /** The stored columns that say where a run came from and how it ended. */
 export const spanOrigin = oneOf("session", "cron", "autonomous", "compute");
 export const spanOutcome = nullable(oneOf(...SPAN_OUTCOMES));
 
 export function isPrincipalKind(value: unknown): value is PrincipalKind {
-  return value === "owner" || value === "agent" || value === "ambient" || value === "system";
+  return PRINCIPAL_KINDS.includes(value as PrincipalKind);
 }
 
 /** One `activity_run_rollups` row, snake→camel. */
