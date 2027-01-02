@@ -8,8 +8,17 @@ import {
   type CSSProperties,
 } from "react";
 import { useStore } from "zustand";
-import { Button, Callout, IconButton, Placeholder, TextButton } from "@schlessera/brain-ui-kit";
 import {
+  VoicePreviewPanel,
+  VoicePreviewButton,
+  Button,
+  Callout,
+  IconButton,
+  Placeholder,
+  TextButton,
+} from "@schlessera/brain-ui-kit";
+import {
+  DEFAULT_VOICE_PREVIEW_PHRASE,
   LIVE_PERSONA_LIMITS,
   STANDARD_PERSONA_ID,
   type ConversationProfile,
@@ -22,6 +31,7 @@ import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
 import { loadReports, requestFailure } from "../../lib/load-failures.js";
 import type { BrainUiRoot } from "../../root.js";
+import { useVoicePreview } from "../../voice/preview.js";
 import { conversationService } from "../../voice/conversation-client.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
@@ -44,6 +54,7 @@ interface Draft {
   name: string;
   voices: Record<string, string>;
   instructions: string;
+  previewPhrase?: string;
 }
 type View =
   | { kind: "list" }
@@ -78,8 +89,8 @@ function personaServices(profile: ConversationProfile | null): ConversationProfi
 /**
  * The Persona group of Settings › Voice (#3617). Authored personas are
  * Markdown in the brain (`_voice/personas/<id>.md`); the selection is a
- * brain-wide setting with its own revision. Like Dictation beside it, this
- * group never opens the microphone or a provider. Edits, selection and delete
+ * brain-wide setting with its own revision. Only explicit Preview uses a provider.
+ * This group never opens the microphone. Edits, selection and delete
  * apply from the next Start; a running conversation keeps the persona it
  * started with. Instruction text is plain text everywhere, never markup.
  */
@@ -88,7 +99,24 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const api = root.api;
   const profile = useStore(root.connection.conversation.state, (s) => s.conversationProfile);
   const pushed = useStore(root.connection.conversation.state, (s) => s.livePersona);
-  const services = personaServices(profile);
+  const roster = useStore(root.connection.conversation.state, (s) => s.conversationProfiles);
+  const liveDefault = useStore(root.connection.conversation.state, (s) => s.liveDefault);
+  const inCall = useStore(root.connection.conversation.state, (s) => s.active);
+  const services = roster?.length ? roster.flatMap(personaServices) : personaServices(profile);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [choice, choose] = useState<string>();
+  const disclosureId = useId();
+  const options = services
+    .filter((s) => s.voicePreview)
+    .map((s) => ({
+      id: s.providerId,
+      name: conversationService(s.providerId),
+      defaultVoice: s.defaultVoice!,
+      voices: s.voices!,
+      personaInstructionBytes: s.personaInstructionBytes!,
+    }));
+  const selected = choice ?? (liveDefault ? liveDefault.saved : saved);
+  const service = options.find((s) => s.id === selected) ?? null;
   const cachedPersonas = active ? settingsTabCache(root).personas : null;
   const [personas, setPersonas] = useState<LivePersonaSummary[] | null>(
     () => cachedPersonas?.personas ?? null,
@@ -132,12 +160,13 @@ export function PersonaSettings({ active }: { active: boolean }) {
         status: settings.livePersona,
       });
       setPersonas(list.personas);
+      setSaved(settings.defaultProvider);
       setSelection(settings.persona);
       setStatus(settings.livePersona);
       setLoad("idle");
       if (live.current === root) LIST_REPORTS.loaded(root, LIST);
     },
-    [root],
+    [root, setSaved],
   );
 
   const applyRefreshError = useCallback(
@@ -174,6 +203,8 @@ export function PersonaSettings({ active }: { active: boolean }) {
   ) {
     setLoadScope({ active, api, root, pushed });
     if (loadScope.root !== root || loadScope.api !== api || loadScope.active !== active) {
+      choose(undefined);
+      setSaved(null);
       setPersonas(cachedPersonas?.personas ?? null);
       setSelection(cachedPersonas?.selection ?? null);
       setStatus(cachedPersonas?.status ?? null);
@@ -213,6 +244,21 @@ export function PersonaSettings({ active }: { active: boolean }) {
   }, [active, refresh]);
 
   const editing = view.kind === "edit" ? view : null;
+  const preview = useVoicePreview(root, view.kind, service?.id ?? null, active && !inCall);
+  const panel = (
+    <VoicePreviewPanel
+      disclosureId={disclosureId}
+      selected={selected}
+      services={options}
+      onChoose={choose}
+    />
+  );
+  const common = {
+    disclosureId,
+    service,
+    onStop: preview.stop,
+    unavailable: inCall ? "End the live conversation to preview." : undefined,
+  };
   const dirty =
     !!editing &&
     JSON.stringify(editing.draft) !==
@@ -222,6 +268,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
               name: editing.base.name,
               voices: editing.base.voices,
               instructions: editing.base.instructions,
+              previewPhrase: editing.base.previewPhrase,
             }
           : { name: "", voices: {}, instructions: "" },
       );
@@ -295,7 +342,12 @@ export function PersonaSettings({ active }: { active: boolean }) {
       setView({
         kind: "edit",
         base,
-        draft: { name: base.name, voices: { ...base.voices }, instructions: base.instructions },
+        draft: {
+          name: base.name,
+          voices: { ...base.voices },
+          instructions: base.instructions,
+          previewPhrase: base.previewPhrase,
+        },
         errors: [],
         conflict: null,
         saving: false,
@@ -332,6 +384,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
             name,
             voices: source.voices,
             instructions: source.instructions,
+            previewPhrase: source.previewPhrase,
           });
           break;
         } catch (error) {
@@ -411,6 +464,35 @@ export function PersonaSettings({ active }: { active: boolean }) {
     >
       {editing ? (
         <PersonaEditor
+          preview={
+            <div className="flex min-w-0 flex-col gap-3">
+              {panel}
+              <VoicePreviewButton
+                {...common}
+                name={editing.draft.name}
+                voice={service ? editing.draft.voices[service.id] : undefined}
+                instructionBytes={bytes(editing.draft.instructions)}
+                state={preview.state("draft")}
+                draft={{
+                  phrase: editing.draft.previewPhrase ?? DEFAULT_VOICE_PREVIEW_PHRASE,
+                  defaultPhrase: DEFAULT_VOICE_PREVIEW_PHRASE,
+                  onChange: (previewPhrase) =>
+                    setView({ ...editing, draft: { ...editing.draft, previewPhrase } }),
+                }}
+                onPreview={() =>
+                  service &&
+                  void preview.play("draft", {
+                    providerId: service.id,
+                    draft: {
+                      voice: editing.draft.voices[service.id],
+                      instructions: editing.draft.instructions,
+                      previewPhrase: editing.draft.previewPhrase,
+                    },
+                  })
+                }
+              />
+            </div>
+          }
           view={editing}
           services={services}
           selected={selection?.value ?? null}
@@ -429,6 +511,7 @@ export function PersonaSettings({ active }: { active: boolean }) {
                 name: editing.conflict.name,
                 voices: { ...editing.conflict.voices },
                 instructions: editing.conflict.instructions,
+                previewPhrase: editing.conflict.previewPhrase,
               },
             })
           }
@@ -437,6 +520,24 @@ export function PersonaSettings({ active }: { active: boolean }) {
         />
       ) : (
         <PersonaList
+          panel={panel}
+          preview={(persona) => (
+            <VoicePreviewButton
+              {...common}
+              name={persona.name}
+              voice={service && !persona.builtIn ? persona.voices[service.id] : undefined}
+              instructionBytes={persona.instructionBytes}
+              state={preview.state(persona.id)}
+              unavailable={persona.invalid ? PERSONA_REASON[persona.invalid] : common.unavailable}
+              onPreview={() =>
+                service &&
+                void preview.play(persona.id, {
+                  providerId: service.id,
+                  persona: { id: persona.id, revision: persona.revision },
+                })
+              }
+            />
+          )}
           personas={personas}
           status={status}
           selected={selection?.value ?? null}
@@ -552,12 +653,19 @@ function draftErrors(draft: Draft): string[] {
     errors.push(
       `Shorten “How it speaks” to ${count(LIVE_PERSONA_LIMITS.maxInstructionBytes)} bytes (now ${count(size)}).`,
     );
+  if (
+    new TextEncoder().encode(draft.previewPhrase?.trim() ?? "").byteLength >
+    LIVE_PERSONA_LIMITS.maxPreviewBytes
+  )
+    errors.push("Shorten the preview phrase to 500 bytes.");
   return errors;
 }
 
 const ROW = "flex min-h-[52px] items-center gap-3 rounded-lg border px-3 py-2";
 
 function PersonaList(p: {
+  panel: React.ReactNode;
+  preview: (persona: LivePersonaSummary) => React.ReactNode;
   personas: LivePersonaSummary[] | null;
   status: LivePersonaStatus | null;
   selected: string | null;
@@ -626,6 +734,7 @@ function PersonaList(p: {
       )}
       {p.personas && (
         <>
+          {p.panel}
           {p.status?.selectedMissing && (
             <p className="text-xs text-muted-foreground" data-persona-missing="">
               The selected persona was removed. New conversations use Standard.
@@ -645,7 +754,7 @@ function PersonaList(p: {
                 <div
                   key={persona.id}
                   data-persona-row={persona.id}
-                  className={`${ROW} ${checked ? "border-primary bg-surface-raised" : "border-border-subtle bg-surface"}`}
+                  className={`${ROW} flex-wrap ${checked ? "border-primary bg-surface-raised" : "border-border-subtle bg-surface"}`}
                 >
                   <label
                     className={`flex min-w-0 flex-1 items-center gap-3 ${disabled ? "cursor-not-allowed opacity-60" : "cursor-pointer"}`}
@@ -690,6 +799,7 @@ function PersonaList(p: {
                       />
                     </>
                   )}
+                  <div className="min-w-0 basis-full">{p.preview(persona)}</div>
                 </div>
               );
             })}
@@ -789,6 +899,7 @@ function PersonaMenu(p: {
 }
 
 function PersonaEditor(p: {
+  preview: React.ReactNode;
   view: Extract<View, { kind: "edit" }>;
   services: ConversationProfile[];
   selected: string | null;
@@ -906,42 +1017,45 @@ function PersonaEditor(p: {
         </p>
       </fieldset>
 
-      <label className="flex flex-col gap-1.5">
-        <span className="text-[13px] font-semibold text-foreground">How it speaks</span>
-        <textarea
-          className={`${field} min-h-32 whitespace-pre-wrap`}
-          value={draft.instructions}
-          rows={6}
-          aria-describedby={`${id}-help ${id}-count${errorIds ? ` ${errorIds}` : ""}`}
-          onChange={(e) => p.onChange({ ...draft, instructions: e.target.value })}
-          data-persona-instructions=""
-        />
-        <span id={`${id}-help`} className="text-xs text-muted-foreground">
-          Shapes tone and manner only. It can{"'"}t change what brain may do, see or approve.
-        </span>
-        <span
-          id={`${id}-count`}
-          className="font-[family-name:var(--font-mono)] text-[11px] text-muted-foreground"
-          data-persona-count=""
-        >
-          {counters.length
-            ? counters
-                .map(
-                  ({ service, max }) =>
-                    `${count(size)} / ${count(max)} bytes for ${conversationService(service.providerId)}${size > max ? " (too long)" : ""}`,
-                )
-                .join(" · ")
-            : `${count(size)} / ${count(LIVE_PERSONA_LIMITS.maxInstructionBytes)} bytes`}
-        </span>
-        <span role="status" className="sr-only">
-          {level === "over"
-            ? "Too long for at least one service."
-            : level === "near"
-              ? "Nearly at the limit."
-              : ""}
-        </span>
-      </label>
+      <div className="grid gap-3 md:grid-cols-2">
+        <label className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-[13px] font-semibold text-foreground">How it speaks</span>
+          <textarea
+            className={`${field} min-h-32 whitespace-pre-wrap`}
+            value={draft.instructions}
+            rows={6}
+            aria-describedby={`${id}-help ${id}-count${errorIds ? ` ${errorIds}` : ""}`}
+            onChange={(e) => p.onChange({ ...draft, instructions: e.target.value })}
+            data-persona-instructions=""
+          />
+          <span id={`${id}-help`} className="text-xs text-muted-foreground">
+            Shapes tone and manner only. It can{"'"}t change what brain may do, see or approve.
+          </span>
+          <span
+            id={`${id}-count`}
+            className="font-[family-name:var(--font-mono)] text-[11px] text-muted-foreground"
+            data-persona-count=""
+          >
+            {counters.length
+              ? counters
+                  .map(
+                    ({ service, max }) =>
+                      `${count(size)} / ${count(max)} bytes for ${conversationService(service.providerId)}${size > max ? " (too long)" : ""}`,
+                  )
+                  .join(" · ")
+              : `${count(size)} / ${count(LIVE_PERSONA_LIMITS.maxInstructionBytes)} bytes`}
+          </span>
+          <span role="status" className="sr-only">
+            {level === "over"
+              ? "Too long for at least one service."
+              : level === "near"
+                ? "Nearly at the limit."
+                : ""}
+          </span>
+        </label>
 
+        {p.preview}
+      </div>
       {p.view.errors.length > 0 && (
         <div role="alert" className="flex flex-col gap-1" data-persona-errors="">
           {p.view.errors.map((error, index) => (

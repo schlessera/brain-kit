@@ -28,7 +28,7 @@ import { until } from "../../../tests/helpers/until";
 import { hostBrain } from "./helpers/host-brain";
 
 const STEWARD =
-  "---\nschema: 1\nname: Ithaca steward\nvoices:\n  fake-live: Calypso\n---\nCalm, brief, plain words.\n";
+  "---\nschema: 1\nname: Ithaca steward\nvoices:\n  fake-live: Calypso\npreviewPhrase: The loom.\n---\nCalm, brief, plain words.\n";
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
@@ -106,6 +106,7 @@ test("hello describes persona support and the selected persona to human sessions
     providers: { "fake-live": { voice: "Calypso", voiceSource: "persona", overLimit: false } },
   });
   expect(JSON.stringify(hello)).not.toContain("Calm, brief");
+  expect(JSON.stringify(hello)).not.toContain("The loom.");
   const agent = await t.connect({
     ...testPrincipal("argus"),
     kind: "agent",

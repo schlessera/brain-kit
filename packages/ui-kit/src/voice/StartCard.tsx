@@ -1,6 +1,7 @@
-import { useId, useState, type KeyboardEvent, type Ref } from "react";
+import { useId, useRef, useState, type KeyboardEvent, type Ref } from "react";
 
 import { Icon } from "../primitives/Icon.js";
+import { LEVELS, type ThinkingLevel } from "./LiveServiceSettings.js";
 import { VoiceField } from "./VoiceField.js";
 import type { VoiceMotion } from "./tone.js";
 
@@ -41,6 +42,9 @@ export interface StartCardProps {
   /** Show the Service row. On whenever `onChangeService` is passed or no
    * service is chosen. */
   showService?: boolean;
+  /** Supplied only for the effective thinking service. The parent drops overrides on a service change. */
+  thinking?: { level: ThinkingLevel; defaultLevel: ThinkingLevel; source: "saved" | "host" };
+  onChangeThinking?: (level: ThinkingLevel) => void;
   personas?: StartCardPersona[];
   selectedPersona?: string;
   onSelectPersona?: (id: string) => void;
@@ -65,6 +69,7 @@ export function StartCard(p: StartCardProps) {
 }
 
 function StartCardView({ startRef, ...p }: StartCardProps) {
+  const thinking = p.service ? p.thinking : undefined;
   const [sharedOpen, setSharedOpen] = useState(false);
   const sharedId = useId();
   const noticeId = useId();
@@ -98,7 +103,8 @@ function StartCardView({ startRef, ...p }: StartCardProps) {
           <Icon icon="speaker" size={14} strokeWidth={2.5} />
         </span>
         <p className="bk-voice-card-line">
-          {p.service ? <strong>{p.service}</strong> : "A live service"}{" "}
+          {p.service ? <strong>{p.service}</strong> : "A live service"}
+          {thinking ? `, ${thinking.level} thinking, ` : " "}
           {p.disclosure ?? "hears you and reads this chat."}
         </p>
         {p.onCancel ? (
@@ -110,7 +116,11 @@ function StartCardView({ startRef, ...p }: StartCardProps) {
         ) : null}
       </div>
       {showService ? (
-        <div className="bk-voice-service" data-required={p.service === null ? "true" : undefined}>
+        <div
+          className="bk-voice-service"
+          data-thinking={thinking ? "" : undefined}
+          data-required={p.service === null ? "true" : undefined}
+        >
           <span className="bk-voice-service-key">Service</span>
           <span className="bk-voice-service-name">{p.service ?? "Choose a service"}</span>
           {p.onChangeService ? (
@@ -125,6 +135,7 @@ function StartCardView({ startRef, ...p }: StartCardProps) {
           ) : null}
         </div>
       ) : null}
+      {thinking && <StartThinking value={thinking} onChange={p.onChangeThinking} />}
       {personas.length ? (
         <div className="bk-voice-personas" role="radiogroup" aria-label="Persona">
           {personas.map((persona, i) => {
@@ -220,5 +231,94 @@ function StartCardView({ startRef, ...p }: StartCardProps) {
         </>
       ) : null}
     </VoiceField>
+  );
+}
+
+function StartThinking({
+  value,
+  onChange,
+}: {
+  value: NonNullable<StartCardProps["thinking"]>;
+  onChange: StartCardProps["onChangeThinking"];
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const change = useRef<HTMLButtonElement>(null);
+  const label = LEVELS.find((item) => item.id === value.level)!.name;
+  const original = LEVELS.find((item) => item.id === value.defaultLevel)!.name;
+  const override = value.level !== value.defaultLevel;
+  function collapse() {
+    setOpen(false);
+    change.current?.focus();
+  }
+  return (
+    <div
+      onKeyDown={(e) => {
+        if (open && e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          collapse();
+        }
+      }}
+    >
+      <div className="bk-voice-service" data-thinking="">
+        <span className="bk-voice-service-key">Thinking</span>
+        <span className="bk-voice-service-name">
+          {label}
+          {override ? " · this conversation" : value.source === "host" ? " (host default)" : ""}
+        </span>
+        {onChange && (
+          <button
+            ref={change}
+            type="button"
+            className="bk-voice-link"
+            aria-label={`Change thinking for this conversation, now ${label}`}
+            aria-expanded={open}
+            aria-controls={open ? id : undefined}
+            onClick={() => setOpen(!open)}
+          >
+            Change
+          </button>
+        )}
+      </div>
+      {open && (
+        <div id={id} className="bk-thinking-options">
+          <div role="radiogroup" aria-label="Thinking for this conversation">
+            {LEVELS.map((item) => (
+              <label key={item.id}>
+                <input
+                  type="radio"
+                  name={id}
+                  value={item.id}
+                  checked={value.level === item.id}
+                  ref={(input) => {
+                    if (input?.checked && document.activeElement === change.current) input.focus();
+                  }}
+                  onChange={() => onChange?.(item.id)}
+                />
+                <strong>{item.name}</strong>
+                <span>
+                  {item.id === value.defaultLevel
+                    ? `${value.source} default`
+                    : item.id === "low"
+                      ? "Quickest replies"
+                      : item.id === "high"
+                        ? "Slowest, most reasoning"
+                        : "Balanced"}
+                </span>
+              </label>
+            ))}
+          </div>
+          <button type="button" className="bk-voice-link" onClick={collapse}>
+            Done
+          </button>
+        </div>
+      )}
+      <span role="status" className="bk-sr-only">
+        {override
+          ? `Thinking set to ${label} for this conversation. Your ${value.source} default stays ${original}.`
+          : `Gemini (thinking), ${label} thinking`}
+      </span>
+    </div>
   );
 }

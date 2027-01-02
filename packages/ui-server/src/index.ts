@@ -122,6 +122,10 @@ export type {
 } from "./observability/index.js";
 
 // Explicit live-conversation adapter; no provider is auto-selected.
-export { createGeminiConversationProvider } from "./voice/gemini-conversation.js";
+export {
+  createGeminiConversationProvider,
+  createGeminiThinkingConversationProvider,
+  type GeminiThinkingOptions,
+} from "./voice/gemini-conversation.js";
 // Explicit primary Live API adapter with host-owned client delegation.
 export { createGptLiveConversationProvider } from "./voice/gpt-live-conversation.js";

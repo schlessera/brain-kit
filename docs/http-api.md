@@ -2257,7 +2257,14 @@ selected; so are usable files beyond the 20th by name. Standard is built in,
 read-only and has no file. Core excludes `_voice` from the content index, so
 persona text never reaches search or agent context.
 
-Every route is `no-store` and needs a human session of the brain (owner or
+Settings may also carry a [separately revisioned thinking level](integration-contract/http.md#thinking-level-additive-3976).
+An owner can save that preference independently of the default live service.
+
+The [isolated preview](integration-contract/http.md#isolated-voice-preview-additive-3974)
+uses a separate owner-only POST. Only an explicit persona save changes
+`previewPhrase` in frontmatter. Omission preserves it and an empty string clears it.
+
+Every persona storage route is `no-store` and needs a human session of the brain (owner or
 ambient); others receive `403` with an empty body.
 
 - `GET /api/voice/personas` returns `{ personas: LivePersonaSummary[] }`:
@@ -2265,13 +2272,13 @@ ambient); others receive `403` with an empty body.
   `instructionBytes`, `revision` (sha-256 hex of the file), and `builtIn` or
   `invalid` when they apply, never the instructions.
 - `GET /api/voice/personas/:id` returns `LivePersona` (the summary plus
-  `instructions`) or 404 `PERSONA_NOT_FOUND`.
-- `POST /api/voice/personas` takes `{ id?, name, voices, instructions }`. Without
+  `instructions` and optional `previewPhrase`) or 404 `PERSONA_NOT_FOUND`.
+- `POST /api/voice/personas` takes `{ id?, name, voices, instructions, previewPhrase? }`. Without
   `id` one is derived from `name`. It returns 201 with the persona, 400
   `PERSONA_INVALID` with a `reason`, 409 `PERSONA_EXISTS` or 409 `PERSONA_LIMIT`.
   A new persona is not selected.
 - `PUT /api/voice/personas/:id` takes `{ baseRevision, name, voices,
-  instructions }` and replaces the file atomically. A revision mismatch returns
+  instructions, previewPhrase? }` and replaces the file atomically. A revision mismatch returns
   409 `{ error: "PERSONA_CHANGED", current }`; Standard returns 409
   `PERSONA_READ_ONLY`.
 - `DELETE /api/voice/personas/:id?baseRevision=<revision>` returns 204. When the

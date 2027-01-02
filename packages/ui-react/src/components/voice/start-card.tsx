@@ -155,6 +155,9 @@ export function ConversationStartCard({
   };
   const live = liveServiceView(s);
   const disclosed = s.conversationProfile;
+  const thinkingLevel = disclosed?.disclosure.thinkingLevel;
+  const defaultLevel = s.conversationProfiles.find((p) => p.providerId === disclosed?.providerId)
+    ?.disclosure.thinkingLevel;
   const service = disclosed ? conversationService(disclosed.providerId) : null;
   const pickable = !s.profile && live.services.length > 0 && (live.canChange || live.pickRequired);
   const changeService = pickable
@@ -353,6 +356,16 @@ export function ConversationStartCard({
       <StartCard
         startRef={start}
         service={service}
+        thinking={
+          thinkingLevel
+            ? {
+                level: thinkingLevel,
+                defaultLevel: defaultLevel ?? thinkingLevel,
+                source: disclosed?.thinkingSource ?? "host",
+              }
+            : undefined
+        }
+        onChangeThinking={s.profile ? undefined : client.chooseThinking}
         showService={pickable}
         onChangeService={changeService}
         personas={rows}

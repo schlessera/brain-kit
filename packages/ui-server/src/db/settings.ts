@@ -14,6 +14,7 @@ import {
   type BillingMode,
   type DictationSettings,
   type ThinkingLevel,
+  type LiveThinkingSetting,
   type VoiceLiveSettings,
 } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -237,6 +238,37 @@ export function saveLiveDefaultProvider(
       const revision = current.revision + 1;
       setSetting(db, LIVE_DEFAULT_KEY, { value: defaultProvider, revision });
       return { saved: true, current: { defaultProvider, revision } };
+    })
+    .immediate();
+}
+
+const THINKING_KEY = "voice.live.thinking";
+export function getLiveThinking(db: Database): LiveThinkingSetting {
+  const row = getSetting<Partial<LiveThinkingSetting> | null>(db, THINKING_KEY, null);
+  if (
+    !row ||
+    !(
+      row.value === null ||
+      row.value === "low" ||
+      row.value === "medium" ||
+      row.value === "high"
+    ) ||
+    typeof row.revision !== "number" ||
+    !Number.isSafeInteger(row.revision) ||
+    row.revision < 0
+  )
+    return { value: null, revision: 0 };
+  return { value: row.value, revision: row.revision };
+}
+export function saveLiveThinking(db: Database, update: LiveThinkingSetting) {
+  return db
+    .transaction(() => {
+      const current = getLiveThinking(db);
+      if (current.revision !== update.revision || current.revision >= Number.MAX_SAFE_INTEGER)
+        return { saved: false, current };
+      const next = { value: update.value, revision: current.revision + 1 };
+      setSetting(db, THINKING_KEY, next);
+      return { saved: true, current: next };
     })
     .immediate();
 }

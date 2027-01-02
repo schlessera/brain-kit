@@ -4217,6 +4217,30 @@ from a hello without losing the frame. `@schlessera/brain-ui-kit` exports the
 presentational `LiveServiceSettings` group (`LiveServiceOption`,
 `LiveServiceSettingsProps`, `LiveServiceStatus`), which opens nothing itself.
 
+### Live thinking controls (#4014)
+
+`@schlessera/brain-ui-kit` exports `ThinkingLevel` (low, medium or high),
+`ThinkingLevelSettings` and `ThinkingLevelSettingsProps`. Settings shows the
+checked, saved, host-default and in-use levels and reports choices through
+`onChoose`. Callers own loading, save progress, errors and retries.
+`StartCardProps.thinking?` carries the effective level, default level and
+source (saved or host) for a thinking service. `onChangeThinking?` reports a
+temporary choice. The caller drops that choice when the service changes.
+Neither component reads history, starts audio or writes settings.
+
+### Persona preview controls (#3981)
+
+`@schlessera/brain-ui-kit` exports `VoicePreviewPanel` and `VoicePreviewButton`
+with `VoicePreviewPanelProps`, `VoicePreviewButtonProps`, `VoicePreviewService`
+and `VoicePreviewState`. The caller supplies registered services, the saved
+or explicitly chosen preview service and a shared disclosure ID. An absent
+choice leaves the controls disabled. The panel reports changes through
+`onChoose`. Each list button receives the saved voice and instruction size.
+The editor supplies `draft` for controlled phrase edits and reset through
+`onChange`. The button checks trimmed UTF-8 bytes, voice membership and the
+service's instruction limit. The caller supplies playback and refusal state
+and handles `onPreview` and `onStop`. Neither control opens a service or saves.
+
 <a id="dictation-speech-integration-and-conformance"></a>
 
 ### Dictation speech integration and conformance
@@ -8481,6 +8505,28 @@ a new extension point.
 exports their zod schemas. In `@schlessera/brain-ui-react`, the conversation
 client's state gains `livePersona: LivePersonaStatus | null` and its Start
 echoes `livePersona.personaRef`; Settings › Voice gains the Persona group.
+
+## Gemini background thinking (additive, #3976)
+
+`@schlessera/brain-ui-server` exports `createGeminiThinkingConversationProvider`
+and `GeminiThinkingOptions` with required `results: "immediate" | "idle"`
+and `includeThoughts: boolean`. The SDK protocol exports `LiveThinkingLevel`
+and `LiveThinkingSetting` and adds the [thinking fields and event](wire.md#gemini-background-thinking-additive-3976).
+The server seam adds optional `thinkingLevel` and `withheldResult` on open.
+The latter rechecks a completed result just before sending and can supply
+replacement text. Provider events can signal interaction status. The React
+client adds `saveLiveThinking`, a temporary `chooseThinking` action and
+`thinkingChoice` and `thinkingInProgress` in conversation state.
+
+## Voice previews (additive, #3974)
+
+`@schlessera/brain-ui-sdk/protocol` exports `VoicePreviewRequest`,
+`VoicePreviewResponse` and `DEFAULT_VOICE_PREVIEW_PHRASE`. The persona limits
+include `maxPreviewBytes`. Full persona reads and write requests gain
+`previewPhrase?: string`. Profiles advertise optional `voicePreview: true`.
+The SDK server provider's optional [preview operation](wire.md#live-conversation-personas-additive-0450-3617)
+receives a required abort signal and an audio callback. The React API client
+adds `previewVoice(request, signal)` for the [isolated reading](http.md#isolated-voice-preview-additive-3974).
 
 ## Observed live content map (additive, 0.45.0, #3630)
 

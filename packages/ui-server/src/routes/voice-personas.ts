@@ -7,9 +7,11 @@
 import { Hono, type Context } from "hono";
 import type {
   LivePersonaListResponse,
+  LiveThinkingSetting,
   VoiceLiveSettings,
   VoiceSettingsResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { VoicePreviews } from "../voice/preview.js";
 import { isLiveSettingsWriter } from "./live-settings.js";
 import type { AppEnv } from "../app-env.js";
 import { readJsonBody } from "../middleware/body-limit.js";
@@ -35,10 +37,11 @@ function failed(c: Context<AppEnv>, error: unknown) {
 
 function fields(body: unknown): LivePersonaWriteFields | null {
   if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-  const { name, voices, instructions } = body as Record<string, unknown>;
+  const { name, voices, instructions, previewPhrase } = body as Record<string, unknown>;
   if (
     typeof name !== "string" ||
     typeof instructions !== "string" ||
+    (previewPhrase !== undefined && typeof previewPhrase !== "string") ||
     !voices ||
     typeof voices !== "object" ||
     Array.isArray(voices)
@@ -46,7 +49,12 @@ function fields(body: unknown): LivePersonaWriteFields | null {
     return null;
   // Bounded before any validation work: an oversized body is refused as too long.
   if (name.length > 400 || instructions.length > 64_000) return null;
-  return { name, voices: voices as Record<string, string>, instructions };
+  return {
+    name,
+    voices: voices as Record<string, string>,
+    instructions,
+    ...(previewPhrase !== undefined ? { previewPhrase } : {}),
+  };
 }
 
 /**
@@ -55,6 +63,9 @@ function fields(body: unknown): LivePersonaWriteFields | null {
  */
 interface LiveDefaultSettings {
   read(): VoiceLiveSettings;
+  saveThinking?: (
+    setting: LiveThinkingSetting,
+  ) => Promise<{ saved: boolean; current: LiveThinkingSetting }>;
   save(
     revision: number,
     defaultProvider: string | null,
@@ -76,6 +87,7 @@ const NO_LIVE_DEFAULT: LiveDefaultSettings = {
 export function createVoicePersonaRoutes(
   personas: LivePersonaService,
   live: LiveDefaultSettings = NO_LIVE_DEFAULT,
+  previews?: VoicePreviews,
 ): Hono<AppEnv> {
   const settings = async (): Promise<VoiceSettingsResponse> => ({
     ...live.read(),
@@ -83,6 +95,20 @@ export function createVoicePersonaRoutes(
     livePersona: await personas.status(),
   });
   return new Hono<AppEnv>()
+    .post("/voice/preview", async (c) => {
+      c.header("Cache-Control", "no-store");
+      if (
+        !isHumanOwner(c.get("principal")) ||
+        !isLiveSettingsWriter(c.get("principal"), Date.now())
+      )
+        return refuse(c);
+      if (!previews) return c.json({ error: "PREVIEW_UNAVAILABLE" }, 409);
+      const body = await readJsonBody(c).catch(() => null);
+      if (body instanceof Response) return body;
+      const response = await previews.run(body, personas, c.req.raw.signal);
+      response.headers.set("Cache-Control", "no-store");
+      return response;
+    })
     .get("/voice/personas", async (c) => {
       c.header("Cache-Control", "no-store");
       if (!isHumanOwner(c.get("principal"))) return refuse(c);
@@ -181,6 +207,33 @@ export function createVoicePersonaRoutes(
       const body = read as Record<string, unknown> | null;
       if (!body || typeof body !== "object" || Array.isArray(body))
         return c.json({ error: "VOICE_SETTINGS_INVALID" }, 400);
+      if ("thinking" in body) {
+        const setting = body.thinking;
+        if (
+          !setting ||
+          typeof setting !== "object" ||
+          Array.isArray(setting) ||
+          Object.keys(body).length !== 1 ||
+          !("revision" in setting) ||
+          !("value" in setting)
+        )
+          return c.json({ error: "LIVE_THINKING_INVALID" }, 400);
+        const { revision, value } = setting;
+        if (
+          typeof revision !== "number" ||
+          !Number.isSafeInteger(revision) ||
+          revision < 0 ||
+          !(value === null || value === "low" || value === "medium" || value === "high")
+        )
+          return c.json({ error: "LIVE_THINKING_INVALID" }, 400);
+        if (!live.saveThinking || !live.known("gemini-live-thinking"))
+          return c.json({ error: "LIVE_PROVIDER_UNKNOWN" }, 400);
+        const result = await live.saveThinking({ revision, value });
+        if (!result.saved)
+          return c.json({ error: "LIVE_THINKING_CHANGED", current: result.current }, 409);
+        live.changed?.();
+        return c.json(await settings());
+      }
       if ("defaultProvider" in body || "revision" in body) {
         const { defaultProvider, revision } = body;
         if (

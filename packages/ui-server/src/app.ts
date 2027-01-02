@@ -276,6 +276,7 @@ import {
   getCustomOpenRouterModels,
   getDefaultModelId,
   getHiddenModelIds,
+  getLiveThinking,
   getLiveDefaultProvider,
   getSetting,
   setSetting,
@@ -2286,6 +2287,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       ...(options.defaultConversationProviderId !== undefined
         ? { defaultConversationProviderId: options.defaultConversationProviderId }
         : {}),
+      liveThinking: () => getLiveThinking(db).value,
       liveDefaultProvider: () => getLiveDefaultProvider(db).defaultProvider,
       ...(options.conversationProvider !== undefined || options.conversationProviders !== undefined
         ? { livePersonas }
@@ -3337,12 +3339,25 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     );
     app.route(
       "/api",
-      createVoicePersonaRoutes(livePersonas, {
-        read: () => getLiveDefaultProvider(db),
-        save: (revision, id) => settingsWrites.saveLiveDefaultProvider(revision, id),
-        known: (id) => host.liveProviders.get(id) !== undefined,
-        changed: () => host.conversations?.broadcastSettings(),
-      }),
+      createVoicePersonaRoutes(
+        livePersonas,
+        {
+          read: () => {
+            const thinking = getLiveThinking(db);
+            return {
+              ...getLiveDefaultProvider(db),
+              ...(thinking.value !== null || host.liveProviders.get("gemini-live-thinking")
+                ? { thinking }
+                : {}),
+            };
+          },
+          saveThinking: async (setting) => settingsWrites.saveLiveThinking(setting),
+          save: (revision, id) => settingsWrites.saveLiveDefaultProvider(revision, id),
+          known: (id) => host.liveProviders.get(id) !== undefined,
+          changed: () => host.conversations?.broadcastSettings(),
+        },
+        host.conversations?.previews,
+      ),
     );
     const transcriptions = createTranscriptionWrites(
       db,

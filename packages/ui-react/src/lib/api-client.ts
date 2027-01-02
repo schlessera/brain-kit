@@ -153,6 +153,9 @@ import type {
   LivePersonaListResponse,
   LivePersonaUpdateRequest,
   VoiceSettingsResponse,
+  LiveThinkingSetting,
+  VoicePreviewRequest,
+  VoicePreviewResponse,
   PronunciationOverride,
   ProviderInfo,
   UnavailableProfileInfo,
@@ -1093,6 +1096,15 @@ export function createBrainApi(
 
     /** The saved default live-conversation service and its revision (#3616). Never opens a provider. */
     liveSettings: (): Promise<VoiceLiveSettings> => sharedVoiceSettings(),
+    saveLiveThinking: (thinking: LiveThinkingSetting) => {
+      voiceSettingsInFlight = null;
+      return fetchJson<VoiceSettingsResponse>("/settings/voice", {
+        method: "PUT",
+        body: JSON.stringify({ thinking }),
+      }).finally(() => {
+        voiceSettingsInFlight = null;
+      });
+    },
     saveLiveSettings: (update: VoiceLiveSettingsUpdate) => {
       voiceSettingsInFlight = null;
       return fetchJson<VoiceLiveSettings>("/settings/voice", {
@@ -1105,6 +1117,13 @@ export function createBrainApi(
         voiceSettingsInFlight = null;
       });
     },
+    previewVoice: (request: VoicePreviewRequest, signal: AbortSignal) =>
+      fetchJson<VoicePreviewResponse>("/voice/preview", {
+        method: "POST",
+        body: JSON.stringify(request),
+        signal,
+        cache: "no-store",
+      }),
     /** Live-conversation personas (#3617): Standard first, then by name. Never instruction text. */
     livePersonas: () =>
       fetchJson<LivePersonaListResponse>("/voice/personas", { cache: "no-store" }),

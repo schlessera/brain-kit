@@ -1,3 +1,4 @@
+import { VoicePreviews } from "../voice/preview.js";
 import { approvalSession } from "../google/calendar-card.js";
 import { withinStorageBudget } from "../db/settlement.js";
 import { isGoogleToolCall, projectLiveHistoryFor, readLiveHistorySource } from "./live-history.js";
@@ -35,6 +36,7 @@ import {
   type ConversationCloseReason,
   type ConversationOutputRecord,
   type ConversationWorkReceipt,
+  type LiveThinkingLevel,
   type LiveDefault,
   type LiveProviderSource,
   type ServerMessage,
@@ -180,6 +182,7 @@ interface Conversation {
    * disclosure, never a silent re-read.
    */
   persona?: PersonaSnapshot;
+  thinkingLevel?: LiveThinkingLevel;
 }
 
 const outputKey = (epoch: number, outputId: string): string => `${epoch}\u0000${outputId}`;
@@ -202,6 +205,10 @@ function bounded(text: string, max: number): string {
 }
 
 export class ConversationHost {
+  readonly previews = new VoicePreviews(
+    (id) => this.live.get(id),
+    () => this.byConnection.size > 0 || this.host.closing,
+  );
   private readonly conversations = new Map<string, Conversation>();
   private readonly byConnection = new Map<ConnectionState, Conversation>();
 
@@ -213,6 +220,7 @@ export class ConversationHost {
     readonly live: LiveProviderRegistry,
     private readonly savedDefault: () => string | null = () => null,
     private readonly personas?: LivePersonaService,
+    private readonly savedThinking: () => LiveThinkingLevel | null = () => null,
   ) {
     personas?.subscribe((status) => this.sendPersona(status));
   }
@@ -278,8 +286,12 @@ export class ConversationHost {
     contextualTasks: boolean,
   ): ConversationProfile {
     const { voices, defaultVoice, personaInstructionBytes } = provider;
+    const fallback = provider.disclosure.thinkingLevel;
+    const saved = fallback ? this.savedThinking() : null;
     return {
-      ...this.disclosureOf(provider, contextualTasks),
+      ...this.disclosureOf(provider, contextualTasks, saved ?? fallback),
+      ...(fallback ? { thinkingSource: saved ? ("saved" as const) : ("host" as const) } : {}),
+      ...(provider.preview ? { voicePreview: true as const } : {}),
       ...(voices && defaultVoice && personaInstructionBytes !== undefined
         ? { voices: voices.map((voice) => ({ ...voice })), defaultVoice, personaInstructionBytes }
         : {}),
@@ -289,6 +301,7 @@ export class ConversationHost {
   private disclosureOf(
     provider: LiveConversationProvider,
     contextualTasks: boolean,
+    thinkingLevel?: LiveThinkingLevel,
   ): Pick<ConversationProfile, "providerId" | "capabilities" | "disclosure"> {
     return {
       providerId: provider.id,
@@ -303,6 +316,7 @@ export class ConversationHost {
             : "unsupported",
       },
       disclosure: {
+        ...(thinkingLevel ? { thinkingLevel } : {}),
         voiceService: provider.disclosure.voiceService,
         destinations: [...provider.disclosure.destinations],
       },
@@ -408,6 +422,7 @@ export class ConversationHost {
                 .map(([k, v]) => [k, canonical(v)]),
             )
           : value;
+    if (!!provider.disclosure.thinkingLevel !== !!msg.thinkingLevel) return false;
     const echoed = msg.disclosed && {
       providerId: msg.disclosed.providerId,
       capabilities: msg.disclosed.capabilities,
@@ -415,7 +430,9 @@ export class ConversationHost {
     };
     return (
       JSON.stringify(canonical(echoed)) ===
-      JSON.stringify(canonical(this.disclosureOf(provider, msg.contextualTasks === true)))
+      JSON.stringify(
+        canonical(this.disclosureOf(provider, msg.contextualTasks === true, msg.thinkingLevel)),
+      )
     );
   }
 
@@ -607,7 +624,10 @@ export class ConversationHost {
         return;
       }
       // A resume keeps the service it opened with (#3616); another is a new disclosure.
-      if (found.provider !== provider) {
+      if (
+        found.provider !== provider ||
+        (found.thinkingLevel !== undefined && found.thinkingLevel !== msg.thinkingLevel)
+      ) {
         this.refuse(
           ws,
           "CONVERSATION_DISCLOSURE",
@@ -675,8 +695,10 @@ export class ConversationHost {
       return;
     }
     conversation.persona ??= persona;
+    conversation.thinkingLevel ??= msg.thinkingLevel;
     conversation.connection = connection;
     conversation.ws = ws;
+    this.previews.stop();
     this.byConnection.set(connection, conversation);
 
     // A new epoch: the previous one's capture, pending native requests and
@@ -814,6 +836,14 @@ export class ConversationHost {
       // A task's result in a chat that holds Google results may quote them (#5127): withheld from an unconfirmed provider.
       const withholdResults = this.googleWithheld(conversation, provider);
       session = await provider.open(scope, {
+        ...(conversation.thinkingLevel
+          ? {
+              thinkingLevel: conversation.thinkingLevel,
+              // A held result can outlive a permission. Project it again when the socket sends.
+              withheldResult: () =>
+                this.googleWithheld(conversation, provider) ? GOOGLE_RESULT_WITHHELD : undefined,
+            }
+          : {}),
         orientation,
         // Standard opens exactly as before personas: no option at all.
         ...(frozen && frozen.id !== "standard"
@@ -888,7 +918,7 @@ export class ConversationHost {
       epoch: epoch.number,
       ...(conversation.sessionId !== undefined ? { sessionId: conversation.sessionId } : {}),
       ...(conversation.agentProviderId ? { agentProviderId: conversation.agentProviderId } : {}),
-      ...this.disclosureOf(provider, epoch.contextualTasks),
+      ...this.disclosureOf(provider, epoch.contextualTasks, conversation.thinkingLevel),
       providerSource: conversation.providerSource,
       limits: { ...CONVERSATION_LIMITS },
       resync: { work: conversation.receipts.length, outputs: conversation.outputs.size },
@@ -1209,6 +1239,14 @@ export class ConversationHost {
   private onEvent(conversation: Conversation, epoch: Epoch, event: LiveConversationEvent): void {
     const scope = { conversationId: conversation.id, epoch: epoch.number };
     switch (event.kind) {
+      case "interaction_status":
+        if (conversation.thinkingLevel)
+          this.send(conversation, {
+            type: "conversation_event",
+            ...scope,
+            event: { kind: event.kind, status: event.status },
+          });
+        return;
       case "ready": {
         epoch.model = event.model;
         epoch.api = event.api;
@@ -2415,6 +2453,7 @@ export class ConversationHost {
 
   /** Host teardown: end every epoch, close every provider session, forget all. */
   closeAll(): void {
+    this.previews.stop();
     for (const conversation of this.conversations.values()) {
       this.endEpoch(conversation, "stopped", "The server is shutting down.");
       this.detach(conversation);

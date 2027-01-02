@@ -330,6 +330,7 @@ export interface WsHostOptions {
    * @internal Supplied by createApp.
    */
   liveDefaultProvider?: () => string | null;
+  liveThinking?: () => import("@schlessera/brain-ui-sdk/protocol").LiveThinkingLevel | null;
   /**
    * Live-conversation personas (#3617). Absent: every Start uses Standard and
    * hello carries no `livePersona`.
@@ -657,7 +658,7 @@ export class WsHost {
     const saved = options.liveDefaultProvider ?? (() => null);
     this.conversations =
       live.providers.length > 0
-        ? new ConversationHost(this, live, saved, options.livePersonas)
+        ? new ConversationHost(this, live, saved, options.livePersonas, options.liveThinking)
         : null;
     // Retained history reaches every login of its account (#3963), never another account.
     this.dialogue = new DialogueJournal(

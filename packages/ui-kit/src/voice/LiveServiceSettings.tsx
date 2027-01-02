@@ -58,6 +58,53 @@ const mono = font.mono;
  * services sit side by side.
  */
 export function LiveServiceSettings(p: LiveServiceSettingsProps) {
+  return <SettingsRows {...p} />;
+}
+
+export const LEVELS = [
+  { id: "low", name: "Low", detail: "Quickest replies. Light reasoning." },
+  { id: "medium", name: "Medium", detail: "Balanced." },
+  {
+    id: "high",
+    name: "High",
+    detail:
+      "Slowest replies. Most reasoning before it answers, and it may say “one moment” while it thinks.",
+  },
+] as const;
+export type ThinkingLevel = (typeof LEVELS)[number]["id"];
+
+export interface ThinkingLevelSettingsProps {
+  checked: ThinkingLevel;
+  saved?: ThinkingLevel | null;
+  inUse?: ThinkingLevel | null;
+  /** A retained preference for a service that is no longer registered. */
+  unavailable?: boolean;
+  status?: LiveServiceStatus | null;
+  readOnly?: boolean;
+  disabled?: boolean;
+  loading?: boolean;
+  loadError?: boolean;
+  onChoose?: (level: ThinkingLevel) => void;
+  onRetry?: () => void;
+  onReload?: () => void;
+}
+
+/** Present the saved preference independently of the default live service. */
+export function ThinkingLevelSettings({ unavailable, onChoose, ...p }: ThinkingLevelSettingsProps) {
+  return (
+    <SettingsRows
+      {...p}
+      thinking
+      services={[...LEVELS]}
+      hostDefault="medium"
+      disabled={p.disabled || p.loadError || p.status?.kind === "saving" || unavailable}
+      onChoose={(id) => onChoose?.(id as ThinkingLevel)}
+      unavailable={unavailable}
+    />
+  );
+}
+
+function SettingsRows(p: LiveServiceSettingsProps & { thinking?: boolean; unavailable?: boolean }) {
   const id = useId();
   const heading = `${id}-heading`;
   const owner = `${id}-owner`;
@@ -83,22 +130,38 @@ export function LiveServiceSettings(p: LiveServiceSettingsProps) {
       className="bk-live-service"
       aria-labelledby={heading}
       aria-busy={p.loading || undefined}
-      data-live-service-settings=""
+      data-live-service-settings={p.thinking ? undefined : ""}
+      data-thinking-settings={p.thinking ? "" : undefined}
       data-count={services.length}
     >
       <div className="bk-live-service-grid">
         <h3 id={heading} className="bk-live-service-label">
-          Live service
+          {p.thinking ? "Thinking" : "Live service"}
         </h3>
         <div className="bk-live-service-body">
-          {p.loading ? <p className="bk-live-service-note">Loading the live services…</p> : null}
+          {p.thinking && (
+            <p className="bk-live-service-note">
+              {p.unavailable
+                ? "Not on this host now."
+                : "Used when Gemini (thinking) is the service. How long it reasons before it answers. Higher is slower."}
+            </p>
+          )}
+          {p.loading ? (
+            <p className="bk-live-service-note" role="status">
+              {p.thinking ? "Loading the thinking level…" : "Loading the live services…"}
+            </p>
+          ) : null}
           {p.loadError ? (
             <div className="bk-live-service-stack">
               <Callout
                 tone="red"
                 variant="banner"
                 icon="failed"
-                text="Couldn't load the saved live service. What's shown may be out of date."
+                text={
+                  p.thinking
+                    ? "Couldn’t load the saved thinking level. What’s shown may be out of date."
+                    : "Couldn't load the saved live service. What's shown may be out of date."
+                }
               />
               {p.onReload ? (
                 <div>
@@ -170,7 +233,8 @@ export function LiveServiceSettings(p: LiveServiceSettingsProps) {
                       className="bk-live-service-row"
                       data-checked={isChecked || undefined}
                       data-disabled={disabled || undefined}
-                      data-live-service-option={service.id}
+                      data-live-service-option={p.thinking ? undefined : service.id}
+                      data-thinking-level={p.thinking ? service.id : undefined}
                     >
                       <input
                         type="radio"
@@ -200,9 +264,11 @@ export function LiveServiceSettings(p: LiveServiceSettingsProps) {
             </>
           ) : null}
 
-          {!p.loading && services.length > 0 ? (
+          {!p.loading && !p.unavailable && services.length > 0 ? (
             <p className="bk-live-service-note">
-              Used from the next Start. A running conversation keeps its service.
+              {p.thinking
+                ? "Used from the next Start. A running conversation keeps its level."
+                : "Used from the next Start. A running conversation keeps its service."}
             </p>
           ) : null}
           {p.readOnly ? (

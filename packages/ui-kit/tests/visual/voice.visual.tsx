@@ -29,6 +29,8 @@ import { afterEach, expect, test } from "vitest";
 import { commands, page } from "vitest/browser";
 
 import * as dictation from "../../stories/voice/Dictation.stories.js";
+import * as thinking from "../../stories/voice/Thinking.stories.js";
+import * as previews from "../../stories/voice/Preview.stories.js";
 import * as start from "../../stories/voice/Start.stories.js";
 import * as live from "../../stories/voice/Live.stories.js";
 import * as marks from "../../stories/voice/ChatMarks.stories.js";
@@ -130,5 +132,57 @@ for (const theme of ["dark", "light"] as const) {
       await render(story, theme, 900, 1000);
       await expect(document.body).toMatchScreenshot(`${name}-${theme}`, TOLERANCE);
     });
+  }
+}
+
+for (const theme of ["dark", "light"] as const) {
+  for (const [width, size] of WIDTHS) {
+    test(`Persona previews, reduced motion, ${size}, ${theme}`, async () => {
+      await render(width === 320 ? previews.AllStates : previews.Desktop, theme, width);
+      expect(getComputedStyle(document.querySelector(".bk-preview-playing")!).display).toBe("none");
+      expect(document.body.innerText).toContain("Playing preview");
+      const panels = document.querySelectorAll<HTMLElement>(
+        ".bk-live-service-stack:has(> .bk-preview:first-child)",
+      );
+      expect(panels).toHaveLength(15);
+      for (const [i, element] of Array.from(panels).entries()) {
+        await page.screenshot({
+          element,
+          path: `../../.vitest-attachments/voice-preview/${theme}-${size}-${i}.png`,
+        });
+      }
+    });
+    for (const [name, story] of [
+      ["collapsed", thinking.Collapsed],
+      ["expanded", thinking.Expanded],
+      ["override", thinking.Override],
+      ["settings", thinking.SettingsPane],
+      ["states", thinking.SaveStates],
+    ] as const) {
+      test(`Thinking ${name} at ${size}, ${theme}`, async () => {
+        await render(story, theme, width, 640);
+        const frame = document.querySelector<HTMLElement>(
+          ".bk-voice-field,.bk-live-service",
+        )!.parentElement!;
+        if (width > 320) frame.style.maxWidth = "none";
+        const controls = frame.querySelectorAll<HTMLElement>(".bk-voice-field,.bk-live-service");
+        expect(controls.length).toBeGreaterThan(0);
+        for (const [i, element] of Array.from(controls).entries()) {
+          await page.screenshot({
+            element,
+            path: `../../.vitest-attachments/voice-thinking/${name}-${theme}-${size}-${i}.png`,
+          });
+        }
+        const text = [...frame.querySelectorAll<HTMLElement>("button,strong,span,p,h3,label")];
+        const sizes = text.map((el) => parseFloat(getComputedStyle(el).fontSize));
+        text.forEach((el, i) => {
+          el.style.fontSize = `${sizes[i]! * 2}px`;
+          el.style.lineHeight = "1.4";
+        });
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+        for (const el of text.filter((el) => !el.closest(".bk-sr-only")))
+          expect(el.scrollWidth, el.textContent ?? "").toBeLessThanOrEqual(el.clientWidth + 1);
+      });
+    }
   }
 }

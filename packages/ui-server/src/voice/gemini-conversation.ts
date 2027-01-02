@@ -1,3 +1,4 @@
+import { readPreview } from "./preview.js";
 /** Gemini Developer API raw-wire adapter. Authority stays in ConversationHost. */
 import { liveContext, STARTUP_CONTEXT_LIMITS } from "./conversation-history.js";
 import { liveInstructions, taskStatusText } from "./conversation-guidance.js";
@@ -15,6 +16,13 @@ import type {
 const ENDPOINT =
   "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const MODEL = "gemini-3.8-live";
+const EXTENDED = "gemini-3.8-live-extended-thinking";
+
+/** Both choices remain explicit until the live comparison in #3976. */
+export interface GeminiThinkingOptions {
+  results: "immediate" | "idle";
+  includeThoughts: boolean;
+}
 const INPUT: ConversationAudioFormat = { encoding: "pcm16", sampleRate: 16000, channels: 1 };
 const OUTPUT: ConversationAudioFormat = { encoding: "pcm16", sampleRate: 24000, channels: 1 };
 const MAX_EVENTS = 256;
@@ -46,11 +54,13 @@ const messageSchema = z.object({
       outputTranscription: transcript.optional(),
       interrupted: z.boolean().optional(),
       turnComplete: z.boolean().optional(),
+      interactionStatus: z.enum(["IN_PROGRESS", "IDLE"]).optional(),
       modelTurn: z
         .object({
           parts: z
             .array(
               z.object({
+                thought: z.boolean().optional(),
                 inlineData: z
                   .object({ data: z.string().max(MAX_FRAME), mimeType: z.string() })
                   .optional(),
@@ -126,9 +136,33 @@ export const GEMINI_PERSONA_BYTES = 6_000;
  * Live handshake/device behavior still needs the separately authorized #961 run.
  */
 export function createGeminiConversationProvider(apiKey: string): LiveConversationProvider {
+  return geminiProvider(apiKey);
+}
+
+export function createGeminiThinkingConversationProvider(
+  apiKey: string,
+  options: GeminiThinkingOptions,
+): LiveConversationProvider {
+  if (
+    !options ||
+    !["idle", "immediate"].includes(options.results) ||
+    typeof options.includeThoughts !== "boolean"
+  )
+    throw new Error("Specify Gemini thinking result timing and thought summaries.");
+  return geminiProvider(apiKey, {
+    results: options.results,
+    includeThoughts: options.includeThoughts,
+  });
+}
+
+function geminiProvider(
+  apiKey: string,
+  thinking?: GeminiThinkingOptions,
+): LiveConversationProvider {
+  const model = thinking ? EXTENDED : MODEL;
   if (!apiKey.trim()) throw new Error("Gemini Live requires a server API key.");
   return {
-    id: "gemini-live",
+    id: thinking ? "gemini-live-thinking" : "gemini-live",
     capabilities: {
       contextualTasks: "supported",
       nonblockingWork: "supported",
@@ -143,7 +177,8 @@ export function createGeminiConversationProvider(apiKey: string): LiveConversati
     defaultVoice: DEFAULT_VOICE,
     personaInstructionBytes: GEMINI_PERSONA_BYTES,
     disclosure: {
-      voiceService: `Gemini Developer API v1beta, ${MODEL}, Kore`,
+      ...(thinking ? { thinkingLevel: "medium" as const } : {}),
+      voiceService: `Gemini Developer API v1beta, ${model}, Kore`,
       destinations: [
         "Microphone audio and transcripts go through this host to Google Gemini Live.",
         "Prior chat text, recognized/generated discussion and completed results go to Google Gemini Live, including after switching voice services.",
@@ -151,7 +186,56 @@ export function createGeminiConversationProvider(apiKey: string): LiveConversati
         "Conversation tasks use the independently configured host agent backend and its ordinary permissions.",
       ],
     },
-    open: (scope, options) => openGemini(apiKey, scope, options),
+    preview(input) {
+      let ready = false;
+      return readPreview(
+        input,
+        () => new WebSocket(`${ENDPOINT}?key=${encodeURIComponent(apiKey)}`),
+        {
+          setup: {
+            model: `models/${model}`,
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              ...(thinking
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: "MEDIUM",
+                      includeThoughts: thinking.includeThoughts,
+                    },
+                  }
+                : {}),
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: input.voice } } },
+            },
+            systemInstruction: {
+              parts: [
+                {
+                  text: `Read only the supplied phrase aloud, then stop. Speaking style:\n${input.instructions}`,
+                },
+              ],
+            },
+          },
+        },
+        (raw, send, audio) => {
+          const m = messageSchema.parse(raw);
+          if (m.error || m.toolCall || m.goAway) throw new Error();
+          if (m.setupComplete && !ready) {
+            ready = true;
+            send({ realtimeInput: { text: input.phrase } });
+            return false;
+          }
+          if (!ready || m.serverContent?.interrupted) throw new Error();
+          for (const part of m.serverContent?.modelTurn?.parts ?? []) {
+            if (part.thought || !part.inlineData) continue;
+            if (part.inlineData.mimeType !== "audio/pcm;rate=24000") throw new Error();
+            audio(part.inlineData.data);
+          }
+          return thinking
+            ? m.serverContent?.interactionStatus === "IDLE"
+            : m.serverContent?.turnComplete === true;
+        },
+      );
+    },
+    open: (scope, options) => openGemini(apiKey, scope, options, thinking),
   };
 }
 
@@ -159,8 +243,13 @@ async function openGemini(
   apiKey: string,
   scope: ConversationScope,
   options: LiveConversationOpenOptions,
+  thinking?: GeminiThinkingOptions,
 ): Promise<LiveConversationSession> {
   if (options.signal.aborted) throw new Error("Gemini Live epoch already ended.");
+  const model = thinking ? EXTENDED : MODEL;
+  const level = options.thinkingLevel ?? "medium";
+  if (thinking && !["low", "medium", "high"].includes(level))
+    throw new Error("Unsupported Gemini thinking level.");
   const persona = options.persona;
   if (
     persona &&
@@ -205,7 +294,18 @@ async function openGemini(
   let outputSequence = 0;
   const handles = new Set<string>();
   const usedHandles = new Set<string>();
+  let idle = false;
+  const held: Array<{ handle: string; deliver: () => void }> = [];
+  const respond = (handle: string, deliver: () => void) => {
+    if (thinking?.results !== "idle" || idle) return deliver();
+    if (held.length >= MAX_EVENTS) {
+      fail("Gemini Live pending responses overflow.");
+      throw new Error("Too many held responses.");
+    }
+    held.push({ handle, deliver });
+  };
   const finish = (): void => {
+    held.length = 0;
     if (ended) return;
     ended = true;
     clearTimeout(timer);
@@ -254,9 +354,17 @@ async function openGemini(
     try {
       send({
         setup: {
-          model: `models/${MODEL}`,
+          model: `models/${model}`,
           generationConfig: {
             responseModalities: ["AUDIO"],
+            ...(thinking
+              ? {
+                  thinkingConfig: {
+                    thinkingLevel: level.toUpperCase(),
+                    includeThoughts: thinking.includeThoughts,
+                  },
+                }
+              : {}),
             speechConfig: {
               voiceConfig: { prebuiltVoiceConfig: { voiceName: persona?.voice ?? DEFAULT_VOICE } },
             },
@@ -347,7 +455,7 @@ async function openGemini(
           });
         emit({
           kind: "ready",
-          model: MODEL,
+          model,
           api: "Gemini Developer API v1beta BidiGenerateContent",
           input: INPUT,
           output: OUTPUT,
@@ -356,6 +464,11 @@ async function openGemini(
       }
       if (!ready) throw new Error();
       const c = m.serverContent;
+      if (thinking && m.toolCall && !c?.interactionStatus) idle = false;
+      if (thinking && c?.interactionStatus) {
+        idle = c.interactionStatus === "IDLE";
+        emit({ kind: "interaction_status", status: c.interactionStatus });
+      }
       if (c?.inputTranscription && options.contextualTasks) {
         emit({
           kind: "unassigned_input_fragment",
@@ -385,7 +498,7 @@ async function openGemini(
           text: c.outputTranscription.text,
         });
       for (const part of c?.modelTurn?.parts ?? []) {
-        if (!part.inlineData) continue;
+        if ((thinking && part.thought) || !part.inlineData) continue;
         const a = part.inlineData;
         if (
           a.mimeType !== "audio/pcm;rate=24000" ||
@@ -417,9 +530,14 @@ async function openGemini(
       }
       for (const handle of m.toolCallCancellation?.ids ?? []) {
         if (!usedHandles.has(handle) && usedHandles.size >= 4096) throw new Error();
+        for (let i = held.length - 1; i >= 0; i--)
+          if (held[i]!.handle === handle) held.splice(i, 1);
         handles.delete(handle);
         usedHandles.add(handle);
         emit({ kind: "work_withdrawn", handle });
+      }
+      if (idle && !m.goAway && !ended) {
+        for (const entry of held.splice(0)) entry.deliver();
       }
       if (m.goAway) {
         emit({ kind: "closed", remote: "unknown" });
@@ -488,19 +606,23 @@ async function openGemini(
       if (binding.status === status.state) return;
       if (binding.status === "running") throw Error("Task status cannot move backwards.");
       const text = taskStatusText(status);
-      send({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: ref.nativeHandle,
-              name: "host_task",
-              response: { status: status.state, output: text },
-              scheduling: status.state === "queued" ? "WHEN_IDLE" : "SILENT",
-              willContinue: true,
-            },
-          ],
-        },
-      });
+      respond(ref.nativeHandle, () =>
+        send({
+          toolResponse: {
+            functionResponses: [
+              {
+                id: ref.nativeHandle,
+                name: "host_task",
+                response: { status: status.state, output: text },
+                ...(thinking
+                  ? {}
+                  : { scheduling: status.state === "queued" ? "WHEN_IDLE" : "SILENT" }),
+                willContinue: true,
+              },
+            ],
+          },
+        }),
+      );
       binding.status = status.state;
     },
     refuseContextualWork(ref, reason) {
@@ -519,19 +641,21 @@ async function openGemini(
       if (!handles.has(ref.nativeHandle)) throw new Error("Native refusal is no longer current.");
       handles.delete(ref.nativeHandle);
       bindings.delete(ref.nativeHandle);
-      send({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: ref.nativeHandle,
-              name: "host_task",
-              response: { outcome: "refused", output: reason.slice(0, 500) },
-              scheduling: "WHEN_IDLE",
-              willContinue: false,
-            },
-          ],
-        },
-      });
+      respond(ref.nativeHandle, () =>
+        send({
+          toolResponse: {
+            functionResponses: [
+              {
+                id: ref.nativeHandle,
+                name: "host_task",
+                response: { outcome: "refused", output: reason.slice(0, 500) },
+                ...(thinking ? {} : { scheduling: "WHEN_IDLE" }),
+                willContinue: false,
+              },
+            ],
+          },
+        }),
+      );
     },
     appendAudio(chunk) {
       if (ended || options.signal.aborted) throw new Error("Gemini Live epoch ended.");
@@ -555,6 +679,7 @@ async function openGemini(
         throw new Error("Gemini Live input correlation is unavailable.");
       }
       if (!activeInput) {
+        idle = false;
         inputId = chunk.utteranceId;
         activeInput = chunk.utteranceId;
         inputSequence = 0;
@@ -605,19 +730,29 @@ async function openGemini(
         throw new Error("Gemini Live invalid host result.");
       handles.delete(ref.nativeHandle);
       bindings.delete(ref.nativeHandle);
-      send({
-        toolResponse: {
-          functionResponses: [
-            {
-              id: ref.nativeHandle,
-              name: "host_task",
-              response: { outcome: result.outcome, output: result.facts },
-              scheduling: result.delivery === "quiet" ? "SILENT" : "WHEN_IDLE",
-              willContinue: false,
-            },
-          ],
-        },
-      });
+      respond(ref.nativeHandle, () =>
+        send({
+          toolResponse: {
+            functionResponses: [
+              {
+                id: ref.nativeHandle,
+                name: "host_task",
+                response: {
+                  outcome: result.outcome,
+                  output:
+                    thinking && result.outcome === "completed"
+                      ? (options.withheldResult?.() ?? result.facts)
+                      : result.facts,
+                },
+                ...(thinking
+                  ? {}
+                  : { scheduling: result.delivery === "quiet" ? "SILENT" : "WHEN_IDLE" }),
+                willContinue: false,
+              },
+            ],
+          },
+        }),
+      );
       if (options.contextualTasks) return { acceptance: "unknown" as const };
     },
     async close() {

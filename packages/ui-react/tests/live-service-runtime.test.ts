@@ -39,17 +39,29 @@ const WIDTHS = [320, 1280] as const;
 const SHOTS = process.env.BRAIN_LIVE_SERVICE_SCREENSHOTS;
 const hook = runtimeHookPhases("live-service-runtime");
 
-type Id = "gemini-live" | "gpt-live";
+type Id = "gemini-live" | "gpt-live" | "gemini-live-thinking";
 /** Every session each double opened, across restarts. */
-const opened: Record<Id, FakeLiveSession[]> = { "gemini-live": [], "gpt-live": [] };
+const opened: Record<Id, FakeLiveSession[]> = {
+  "gemini-live": [],
+  "gpt-live": [],
+  "gemini-live-thinking": [],
+};
 function double(id: Id): LiveConversationProvider {
   const fake = fakeLiveProvider();
   const voiceService =
-    id === "gemini-live" ? "Fictional Gemini Live of Ithaca" : "Fictional GPT-Live of Ithaca";
+    id === "gemini-live-thinking"
+      ? "gemini-3.8-live-extended-thinking"
+      : id === "gemini-live"
+        ? "Fictional Gemini Live of Ithaca"
+        : "Fictional GPT-Live of Ithaca";
   return {
     ...fake.provider,
     id,
-    disclosure: { ...fake.provider.disclosure, voiceService },
+    disclosure: {
+      ...fake.provider.disclosure,
+      ...(id === "gemini-live-thinking" ? { thinkingLevel: "medium" as const } : {}),
+      voiceService,
+    },
     open: async (scope, options) => {
       const session = await fake.provider.open(scope, options);
       opened[id].push(fake.sessions.at(-1)!);
@@ -552,6 +564,95 @@ describe.skipIf(!executablePath)(
         expect(await saved(), "the unavailable saved default is kept").toBe("gpt-live");
         await leave(page);
       }, 120_000);
+
+    test("Thinking persists separately, Change resets the unsaved override, Start does not write and IDLE ends background thinking", async () => {
+      const ids: Id[] = ["gemini-live", "gemini-live-thinking"];
+      await restart(ids);
+      await otherDevice("gemini-live");
+      let page = await open(320);
+      await settings(page);
+      const group = page.locator("[data-thinking-settings]");
+      expect(await group.getByRole("radio", { name: /Medium/ }).isChecked()).toBe(true);
+      const savedLevel = page.waitForResponse(
+        (r) => r.url().endsWith("/settings/voice") && r.request().method() === "PUT",
+      );
+      await group.getByRole("radio", { name: /High/ }).check();
+      expect(await (await savedLevel).json()).toMatchObject({
+        defaultProvider: "gemini-live",
+        thinking: { value: "high", revision: 1 },
+      });
+      const stale = await page.evaluate(
+        async () =>
+          (
+            await fetch("/api/settings/voice", {
+              method: "PUT",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ thinking: { value: "low", revision: 0 } }),
+            })
+          ).status,
+      );
+      expect(stale).toBe(409);
+      await restart(ids);
+      page = await open(1280);
+      await settings(page);
+      expect(
+        await page
+          .locator("[data-thinking-settings]")
+          .getByRole("radio", { name: /High/ })
+          .isChecked(),
+      ).toBe(true);
+      await pick(page, /Gemini \(thinking\)/);
+      await closeSettings(page);
+      const writes = () => log.filter((item) => item.method === "PUT").length;
+      const before = writes();
+      const card = await enter(page);
+      expect(await card.getByText("gemini-3.8-live-extended-thinking").count()).toBe(1);
+      const override = async () => {
+        await card.getByRole("button", { name: /Change thinking.*High/ }).click();
+        await card.getByRole("radio", { name: /Low/ }).check();
+        await card.getByRole("button", { name: "Done" }).click();
+      };
+      await override();
+      await card.getByRole("button", { name: /Change service/ }).click();
+      expect(await card.locator("[data-thinking]").count()).toBe(0);
+      await card.getByRole("button", { name: /Change service/ }).click();
+      await override();
+      await startAndWait(page);
+      const current = opened["gemini-live-thinking"].at(-1)!;
+      expect(current.options.thinkingLevel).toBe("low");
+      expect(writes(), "THINKING_START_NEVER_SAVES").toBe(before);
+      const format = { encoding: "pcm16" as const, channels: 1 as const, sampleRate: 16000 };
+      current.emit({ kind: "ready", input: format, output: { ...format, sampleRate: 24000 } });
+      const field = (state: string) => page.locator(`[data-live-state="${state}"]`).waitFor();
+      await field("L1");
+      current.emit({ kind: "interaction_status", status: "IN_PROGRESS" });
+      await field("L2");
+      current.emit({
+        kind: "output_transcript",
+        sequence: 0,
+        outputId: "loom",
+        text: "One moment.",
+      });
+      current.emit({ kind: "interaction_status", status: "IDLE" });
+      await field("L1");
+      await leave(page);
+      const other = await open(320, "reader");
+      const denied = await other.evaluate(
+        async () =>
+          (
+            await fetch("/api/settings/voice", {
+              method: "PUT",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ thinking: { value: "low", revision: 1 } }),
+            })
+          ).status,
+      );
+      expect(denied).toBe(403);
+      await restart(["gemini-live"]);
+      page = await open(320);
+      await settings(page);
+      await page.locator("[data-thinking-settings]").getByText("Not on this host now.").waitFor();
+    }, 120_000);
 
     for (const width of WIDTHS)
       test(`${width}px: a non-owner sees the default read-only and cannot write it`, async () => {

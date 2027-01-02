@@ -3,7 +3,10 @@ import { afterEach, expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { contextualStatus } from "./helpers/contextual-status";
 import { contextualRefusals } from "./helpers/contextual-refusals";
-import { createGeminiConversationProvider } from "../src/voice/gemini-conversation";
+import {
+  createGeminiConversationProvider,
+  createGeminiThinkingConversationProvider,
+} from "../src/voice/gemini-conversation";
 import type {
   StartTurnRequest,
   LiveConversationEvent,
@@ -45,6 +48,12 @@ async function fixture(
   parameterless = false,
   wire: Wire = "text",
   contextualTasks = false,
+  thinking?: {
+    level: "low" | "medium" | "high";
+    results: "immediate" | "idle";
+    includeThoughts: boolean;
+    withheldResult?: () => string | undefined;
+  },
 ) {
   const sent: any[] = [];
   const received: LiveConversationEvent[] = [];
@@ -118,10 +127,18 @@ async function fixture(
     remote?.close();
     server.stop(true);
   };
-  const provider = createGeminiConversationProvider("keyless-odyssey-placeholder");
+  const provider = thinking
+    ? createGeminiThinkingConversationProvider("keyless-odyssey-placeholder", thinking)
+    : createGeminiConversationProvider("keyless-odyssey-placeholder");
   const opening = provider.open(
     { conversationId: "ithaca", epoch: 1 },
-    { signal: abort.signal, contextualTasks, resync: { work: [] } },
+    {
+      signal: abort.signal,
+      contextualTasks,
+      resync: { work: [] },
+      thinkingLevel: thinking?.level,
+      withheldResult: thinking?.withheldResult,
+    },
   );
   await until(() => !!remote);
   await until(() => sent.some((m) => m.setup));
@@ -1438,3 +1455,120 @@ for (const mode of ["complete", "storage", "replace", "withdraw", "status-error"
       };
     });
   });
+
+test("ordinary Gemini setup and quiet response stay byte-identical to the pre-thinking frames", async () => {
+  const f = await fixture();
+  f.emit({ toolCall: { functionCalls: [{ id: "native-1", name: "host_task" }] } });
+  await until(() => f.received.some((e) => e.kind === "work_requested"));
+  await f.session.returnWork(ref(), { ...result, delivery: "quiet" });
+  await until(() => f.sent.length === 2);
+  expect(new Bun.CryptoHasher("sha256").update(JSON.stringify(f.sent)).digest("hex")).toBe(
+    "0991bf0dccdb70d93df98070a8a50429df249516acff886e8aa24adcd619230e",
+  );
+});
+
+for (const level of ["low", "medium", "high"] as const)
+  for (const results of ["idle", "immediate"] as const)
+    for (const includeThoughts of [true, false]) {
+      test(`extended Gemini ${level}, ${results}, summaries ${includeThoughts}: utterance boundaries never release held responses`, async () => {
+        const f = await fixture(true, true, true, "text", true, {
+          level,
+          results,
+          includeThoughts,
+        });
+        expect(f.provider.id).toBe("gemini-live-thinking");
+        expect(f.provider.personaInstructionBytes).toBe(6000);
+        const setup = f.sent[0].setup;
+        expect(setup.model).toBe("models/gemini-3.8-live-extended-thinking");
+        expect(setup.generationConfig.thinkingConfig).toEqual({
+          thinkingLevel: level.toUpperCase(),
+          includeThoughts,
+        });
+        expect(
+          setup.tools.flatMap((tool: any) => tool.functionDeclarations.map((d: any) => d.behavior)),
+        ).toEqual(["NON_BLOCKING"]);
+        const calls = ["native-1", "native-2"].map((id) => ({ id, name: "host_task" }));
+        f.emit({
+          serverContent: {
+            interactionStatus: "IN_PROGRESS",
+            modelTurn: {
+              parts: [
+                {
+                  thought: true,
+                  text: "The hidden loom.",
+                  inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAA=" },
+                },
+              ],
+            },
+          },
+          toolCall: { functionCalls: calls },
+        });
+        await until(() => f.received.filter((e) => e.kind === "work_requested").length === 2);
+        expect(
+          f.received.filter((e) => e.kind === "interaction_status").map((e) => e.status),
+        ).toEqual(["IN_PROGRESS"]);
+        expect(f.received.some((e) => e.kind === "audio")).toBe(false);
+        for (const [i, call] of calls.entries()) {
+          const exact = {
+            conversationId: "ithaca",
+            epoch: 1,
+            nativeHandle: call.id,
+            taskId: "mast-" + i,
+            requestId: "sail-" + i,
+          };
+          f.session.bindContextualWork!(exact);
+          if (i === 1) f.session.refuseContextualWork!(exact, "No recognition.");
+          else {
+            f.session.reportWorkStatus!(exact, { state: "queued", intent: "Find the mast." });
+            await f.session.returnWork(
+              { ...exact, turnId: "turn", provenance: "contextual" },
+              { ...result, delivery: "quiet" },
+            );
+          }
+        }
+        f.emit({
+          serverContent: { turnComplete: true, outputTranscription: { text: "One moment." } },
+        });
+        await until(() => f.received.some((e) => e.kind === "output_transcript"));
+        await f.audio();
+        const responses = () => f.sent.flatMap((m) => m.toolResponse?.functionResponses ?? []);
+        expect(responses().length, "IDLE_GATE").toBe(results === "idle" ? 0 : 3);
+        f.emit({ serverContent: { interactionStatus: "IDLE", turnComplete: true } });
+        await until(
+          () =>
+            responses().length === 3 &&
+            f.received.some((e) => e.kind === "interaction_status" && e.status === "IDLE"),
+        );
+        expect(
+          f.received.filter((e) => e.kind === "interaction_status").map((e) => e.status),
+        ).toEqual(["IN_PROGRESS", "IDLE"]);
+        expect(responses().map((r: any) => r.id)).toEqual(["native-1", "native-1", "native-2"]);
+        expect(responses().map((r: any) => r.response.status ?? r.response.outcome)).toEqual([
+          "queued",
+          "completed",
+          "refused",
+        ]);
+        for (const r of responses()) expect(r, "NO_SCHEDULING").not.toHaveProperty("scheduling");
+        expect(JSON.stringify([f.received, f.sent])).not.toContain("hidden loom");
+      });
+    }
+
+test("held results honor withdrawal and the host's current disclosure at IDLE", async () => {
+  let withheld: string | undefined;
+  const f = await fixture(true, true, true, "text", false, {
+    level: "high",
+    results: "idle",
+    includeThoughts: false,
+    withheldResult: () => withheld,
+  });
+  f.emit({ toolCall: { functionCalls: ["one", "two"].map((id) => ({ id, name: "host_task" })) } });
+  await until(() => f.received.filter((e) => e.kind === "work_requested").length === 2);
+  for (const handle of ["one", "two"]) await f.session.returnWork(ref(handle), result);
+  withheld = "Result withheld.";
+  f.emit({ toolCallCancellation: { ids: ["one"] }, serverContent: { interactionStatus: "IDLE" } });
+  await until(() => f.sent.some((m) => m.toolResponse));
+  expect(f.sent.flatMap((m) => m.toolResponse?.functionResponses ?? [])).toMatchObject([
+    { id: "two", response: { output: withheld } },
+  ]);
+  expect(JSON.stringify(f.sent)).not.toContain(result.facts);
+});

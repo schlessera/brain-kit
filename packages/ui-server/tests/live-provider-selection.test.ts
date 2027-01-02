@@ -48,9 +48,11 @@ function setup(options: {
   host?: string;
   saved?: string | null;
   legacy?: boolean;
+  thinking?: () => "high" | "low" | null;
 }) {
   const gemini = double("gemini-live", "Fictional Gemini Live of Ithaca");
   const gpt = double("gpt-live", "Fictional GPT-Live of Ithaca");
+  if (options.thinking) gemini.provider.disclosure.thinkingLevel = "medium";
   const pick = { gemini, gpt };
   const providers = options.ids.map((id) => pick[id].provider);
   const db = createUiDb(":memory:");
@@ -65,6 +67,7 @@ function setup(options: {
       : { conversationProviders: providers }),
     ...(options.host ? { defaultConversationProviderId: options.host } : {}),
     liveDefaultProvider: () => saved,
+    liveThinking: options.thinking,
   });
   cleanup = async () => {
     await host.close();
@@ -598,4 +601,41 @@ test("the write guard: owner human sessions and the ambient human only", () => {
   expect(isLiveSettingsWriter({ ...base, kind: "system", authMethod: "ambient" }, 0)).toBe(false);
   expect(isLiveSettingsWriter({ ...base, revokedAt: 1 }, 2)).toBe(false);
   expect(isLiveSettingsWriter(undefined, 0)).toBe(false);
+});
+
+test("thinking disclosure must match Start and the frozen level survives a saved change and reconnect", async () => {
+  let saved: "high" | "low" | null = null;
+  const s = setup({ ids: ["gemini"], thinking: () => saved });
+  const client = await s.connect();
+  const original = client.hello.conversationProfile;
+  expect(original).toMatchObject({
+    thinkingSource: "host",
+    disclosure: { thinkingLevel: "medium" },
+  });
+  expect(await client.start({ disclosed: original, thinkingLevel: "high" })).toMatchObject({
+    code: "CONVERSATION_DISCLOSURE",
+  });
+  const disclosed = { ...original, disclosure: { ...original.disclosure, thinkingLevel: "high" } };
+  const first = await client.start({ disclosed, thinkingLevel: "high" });
+  expect(first).toMatchObject({
+    type: "conversation_opened",
+    disclosure: { thinkingLevel: "high" },
+  });
+  saved = "low";
+  s.host.conversations!.broadcastSettings();
+  const next = client.frames("live_settings").at(-1).conversationProfiles[0];
+  expect(next).toMatchObject({ thinkingSource: "saved", disclosure: { thinkingLevel: "low" } });
+  const conversationId = first.conversationId;
+  expect(
+    await client.start({ conversationId, disclosed: next, thinkingLevel: "low" }),
+  ).toMatchObject({ code: "CONVERSATION_DISCLOSURE" });
+  expect(await client.start({ conversationId, disclosed, thinkingLevel: "high" })).toMatchObject({
+    type: "conversation_opened",
+    epoch: 2,
+    disclosure: { thinkingLevel: "high" },
+  });
+  expect(s.gemini.sessions.map((session) => session.options.thinkingLevel)).toEqual([
+    "high",
+    "high",
+  ]);
 });
