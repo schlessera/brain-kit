@@ -129,8 +129,10 @@ export interface ChatMessage {
   heldEmpty?: true;
   /** @internal Its turn ran when its history was read, so the end of the turn asked
    * for history again (#577). The host can save the turn later than that. `turnId` is
-   * that turn: a call of it can be drawn on a saved step, which names none. */
-  readAgain?: { turnId?: string };
+   * that turn: a call of it can be drawn on a saved step, which names none. `cancelled`
+   * says that the host cancelled it, and `apart` that the row stands below the host's
+   * copy of the reply until that read ends (#1717). */
+  readAgain?: { turnId?: string; cancelled?: true; apart?: true };
   /**
    * The /stats answer (#97), drawn from the kit in place of text. The
    * command answers from REST, not from a turn; `localExchange` says whether
@@ -1159,8 +1161,9 @@ export interface ChatState {
   ) => void;
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
-  /** @internal `turnId` ended. It ran when its history was read, so that is read again. */
-  noteReadAgain: (key: ChatKey, turnId?: string) => void;
+  /** @internal `turnId` ended, or was `cancelled`. It ran when its history was read, so that
+   * is read again. */
+  noteReadAgain: (key: ChatKey, turnId?: string, cancelled?: boolean) => void;
   /** @internal The host's status after history settles a chunked replay. `turnId` is the running turn,
    * and `sent` what this page sent without a receipt yet. */
   finishHistoryReplay: (

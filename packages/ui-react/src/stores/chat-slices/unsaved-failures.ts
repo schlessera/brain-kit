@@ -1021,6 +1021,8 @@ export function replaced(chat: SessionChat): ChatMessage[] {
   );
   return chat.replay!.base.messages.map((row) => {
     const current = now.get(row.id);
+    // What stands below the host's copy lacks what that copy has.
+    if (current?.readAgain?.apart) return row;
     return current && (current.failureReceived || current.isStreaming || !current.fromHistory)
       ? current
       : row;

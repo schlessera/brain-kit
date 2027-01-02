@@ -42,7 +42,13 @@ import {
 import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import { savedCallMatches, savedInputMatches } from "../../lib/saved-input.js";
-import { drawnText, includesDrawnText, takeBack, withPublishedSteps } from "./published-steps.js";
+import {
+  bare,
+  drawnText,
+  includesDrawnText,
+  takeBack,
+  withPublishedSteps,
+} from "./published-steps.js";
 import {
   beforeReplay,
   cardsOf,
@@ -1942,6 +1948,80 @@ const withoutReadAgain = (rows: ChatMessage[]): ChatMessage[] =>
 
 type Drawn = Pick<SessionChat, "messages" | "isStreaming">;
 
+/** What the page drew of a cancelled turn, and the host's last row of it, to stand below. */
+interface Apart {
+  below: string;
+  rows: ChatMessage[];
+}
+
+/**
+ * A page opened during a turn can draw an ending that the host never saved, or words
+ * that the host has replaced since. Where the two texts do not meet, nothing tells which
+ * it is. So for a cancelled turn both are shown (#1717): `own` has the host's reply in
+ * the place of the drawn one, and `apart` what was drawn. Only for the read that the
+ * turn's end asked for, a reply of that turn, and rows the host names as its own.
+ */
+function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Apart } {
+  const rows = drawn.messages;
+  const to = rows.findLastIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
+  const turn = rows[to]?.readAgain?.turnId;
+  if (!turn || drawnTurnOf(rows[to]!) !== turn) return { own: drawn };
+  const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
+  if (end < 0) return { own: drawn };
+  const isOther = (m: ChatMessage) =>
+    m.role === "user" || ![undefined, turn].includes(drawnTurnOf(m));
+  const from = 1 + rows.slice(0, to).findLastIndex(isOther);
+  const first = 1 + history.slice(0, end).findLastIndex(isOther);
+  const mine = rows.slice(from, to + 1);
+  const saved = history.slice(first, end + 1);
+  if (mine.some(failedHere)) return { own: drawn };
+
+  // They meet if one reply holds all that was drawn and all that is saved. A replay
+  // that never ended can have set them apart already.
+  const asked = history.slice(0, first).slice(-1);
+  const next = [...asked, ...saved];
+  const before = placeShells({ messages: [...asked, ...mine], isStreaming: false }, next);
+  const joined = keepDrawnMessages(next, before, false).messages.slice(asked.length);
+  const words = (m: ChatMessage) => bare([m]).replace(/…\[\d+charselided\]/g, "");
+  const text = bare(joined);
+  if (
+    !rows[to]!.readAgain!.apart &&
+    mine.every((m) => text.includes(words(m))) &&
+    saved.every((m) => isClipped(m) || text.includes(words(m)))
+  )
+    return { own: drawn };
+
+  const held = bare(saved);
+  const calls = new Set(saved.flatMap((m) => m.toolCalls.map((t) => t.id)));
+  const ended = {
+    isStreaming: false,
+    ...(saved.some((m) => m.runtimeNotice)
+      ? { runtimeNotice: undefined, runtimeNoticeLive: undefined }
+      : {}),
+    ...(saved.some((m) => m.journal) ? { journal: undefined, journalLive: undefined } : {}),
+  };
+  const below = mine.flatMap((m): ChatMessage[] => {
+    const toolCalls = m.toolCalls.filter((t) => !calls.has(t.id));
+    const asks = m.askUserExchanges?.filter((e) => !calls.has(e.requestId));
+    if (held.includes(words(m)) && !toolCalls.length && !asks?.length) return [];
+    const row = toolCalls.length === m.toolCalls.length ? m : withCalls(m, toolCalls);
+    const readAgain = { turnId: turn, cancelled: true as const, apart: true as const };
+    return [{ ...row, ...ended, askUserExchanges: asks, readAgain }];
+  });
+  return {
+    own: { ...drawn, messages: rows.toSpliced(from, mine.length, ...saved) },
+    apart: { below: history[end]!.id, rows: below },
+  };
+}
+
+/** The reconciled `messages` with the rows that `setApart` took out. */
+function putApart(messages: ChatMessage[], apart?: Apart): ChatMessage[] {
+  if (!apart) return messages;
+  const host = messages.filter((m) => !m.readAgain?.apart);
+  const at = host.findLastIndex((m) => m.id === apart.below);
+  return host.toSpliced(at < 0 ? host.length : at + 1, 0, ...showNotices(apart.rows, []));
+}
+
 /**
  * The `rest` of the drawn `rows`, in the places that history has for them. Without
  * a failure of this page the two are the same, and have been placed already. With
@@ -1966,10 +2046,11 @@ const placedRest = (
  * places once, in `settleReplay`. `base` still has every row, for the next chunk.
  */
 function besideHistory(drawn: Drawn, history: CutMessage[]) {
-  const split = withoutUnsaved(drawn.messages, history, false);
-  const cut = split.rest !== drawn.messages;
-  const placed = cut ? { ...drawn, messages: split.rest } : placeShells(drawn, history);
-  return { ...split, cut, placed, base: cut ? drawn : placed };
+  const { own, apart } = setApart(drawn, history);
+  const split = withoutUnsaved(own.messages, history, false);
+  const cut = split.rest !== own.messages;
+  const placed = cut ? { ...own, messages: split.rest } : placeShells(own, history);
+  return { ...split, own, apart, cut, placed, base: cut || apart ? drawn : placed };
 }
 
 /**
@@ -2010,7 +2091,9 @@ function settleReplay(
   running?: Running,
 ): Pick<SessionChat, "messages" | "isStreaming"> {
   const { base, received } = chat.replay!;
-  const before = hideNotices(replaced(chat));
+  const shown = hideNotices(replaced(chat));
+  const { own, apart } = setApart({ messages: shown, isStreaming: base.isStreaming }, received);
+  const before = own.messages;
   const { rest } = withoutUnsaved(before, received, true, running);
   const next = restoreCut(received, before);
   // The rows say which is live: a chunk can drop an answer that belongs here.
@@ -2023,7 +2106,8 @@ function settleReplay(
   // A row that got its place now still holds every step of its reply.
   const isCut = rest !== before && changed < 0;
   const drawn = withNotices(keepDrawnMessages(next, placed, true, kept, isCut), next);
-  reconcileAsks(drawn.messages, placed.messages);
+  // `finishHistoryReplay` puts back what stands apart.
+  reconcileAsks(drawn.messages, apart ? shown : placed.messages);
   const known = new Set([...base.messages, ...drawn.messages].map((row) => row.id));
   const opened = chat.messages.slice(received.length).filter((row) => !known.has(row.id));
   return {
@@ -2135,8 +2219,11 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const drawn = split
           ? withNotices(keepDrawnMessages(next, split.placed, true, [], split.cut), next)
           : { messages: showNotices(received, messages), isStreaming: false };
-        if (before && split)
-          drawn.messages = withRequests(drawn.messages, before.messages, split.pairs);
+        if (split)
+          drawn.messages = putApart(
+            withRequests(drawn.messages, split.own.messages, split.pairs),
+            split.apart,
+          );
         if (existing) reconcileAsks(drawn.messages, existing.messages);
         if (existing)
           revokeAttachmentUrls(existing.messages, [
@@ -2203,7 +2290,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // kept back as still being written is not drawn twice. The answer
           // as it stands now (deltas since) is the live one.
           const { base, received } = existing.replay;
-          const shown = hideNotices(existing.messages);
+          const shown = hideNotices(existing.messages).filter((m) => !m.readAgain?.apart);
           const all = [...received, ...receiveNotices(messages, shown)];
           const newest = shown.at(-1);
           const now =
@@ -2222,6 +2309,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               : base;
           const next = restoreCut(all, before.messages);
           const {
+            own,
+            apart,
             rest,
             cut,
             placed,
@@ -2255,9 +2344,10 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             placed.messages,
           );
           const drawn = withNotices(keepDrawnMessages(next, placed, true, kept, cut), next);
-          drawn.messages = withRequests(drawn.messages, before.messages, pairs);
+          drawn.messages = withRequests(drawn.messages, own.messages, pairs);
           releaseMisplacedAsks(drawn.messages, received);
-          reconcileAsks(drawn.messages, placed.messages);
+          drawn.messages = putApart(drawn.messages, apart);
+          reconcileAsks(drawn.messages, apart ? before.messages : placed.messages);
           revokeAttachmentUrls(existing.messages, [
             ...withAsked(drawn.messages, existing),
             ...unsaved.flatMap(({ rows }) => rows),
@@ -2286,7 +2376,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
-    noteReadAgain: (key, turnId) =>
+    noteReadAgain: (key, turnId, cancelled) =>
       mutateBuffer(key, ({ messages }) => {
         const reply = messages.findLastIndex((m) => m.role === "assistant");
         // `keepUnsaved` places a turn that failed here.
@@ -2298,10 +2388,9 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         let first = reply;
         while (own(messages[first - 1])) first--;
         if (messages[first - 1]?.role === "user") first--;
+        const readAgain = { turnId, ...(cancelled ? { cancelled: true as const } : {}) };
         return {
-          messages: messages.map((m, i) =>
-            i >= first && i <= reply ? { ...m, readAgain: { turnId } } : m,
-          ),
+          messages: messages.map((m, i) => (i >= first && i <= reply ? { ...m, readAgain } : m)),
         };
       }),
 
@@ -2319,10 +2408,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const running = { turn: keepRunning ? turnId : undefined, sent };
         const existing = { ...replaying, ...settleReplay(replaying, running) };
         const { base, received } = replaying.replay;
-        const before = hideNotices(replaced(replaying));
+        const { own, apart } = setApart(
+          { messages: hideNotices(replaced(replaying)), isStreaming: base.isStreaming },
+          received,
+        );
+        const before = own.messages;
         const keep = (messages: ChatMessage[]) => {
           const next = keepUnsaved(messages, before, received, running);
-          const kept = next === messages ? messages : showNotices(next, received);
+          const shown = next === messages ? messages : showNotices(next, received);
+          const kept = putApart(shown, apart);
           revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
           return withoutReadAgain(kept);
         };

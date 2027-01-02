@@ -492,7 +492,10 @@ export const chatFrameHandlers = {
         msg.retrySentAt,
         context.frameTurnId,
       );
-    context.resyncIfNeeded(msg.sessionId);
+    context.resyncIfNeeded(
+      msg.sessionId,
+      msg.outcome === "cancelled" ? context.frameTurnId : undefined,
+    );
   },
   // Receipts are connection-wide: they never reach a session's demux.
   retry_receipt: (msg, context) => context.retryReceipt(msg),
@@ -672,7 +675,10 @@ export const chatFrameHandlers = {
     if (msg.status === "idle" || msg.status === "cancelled") {
       context.state.endTurnQuestions(context.key, context.frameTurnId);
       const current = context.stores.chat.getState();
-      context.resyncIfNeeded(context.frameSessionId ?? current.activeSessionId);
+      context.resyncIfNeeded(
+        context.frameSessionId ?? current.activeSessionId,
+        msg.status === "cancelled" ? context.frameTurnId : undefined,
+      );
       // The selected session's history is still unconfirmed (#1328): the
       // host is idle, so no snapshot is coming. Only the active session's
       // own (or an unscoped legacy) idle counts.

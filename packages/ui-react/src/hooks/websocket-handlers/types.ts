@@ -47,7 +47,8 @@ export interface DispatchContext {
    */
   subscribeInbox: (view: InboxView, fresh?: boolean) => void;
   requestBrowserLocation: (msg: Extract<ServerMessage, { type: "location_request" }>) => void;
-  resyncIfNeeded: (sessionId: string | null) => void;
+  /** A turn of the session ended. `cancelled` is that turn, if the host says it cancelled it. */
+  resyncIfNeeded: (sessionId: string | null, cancelled?: string) => void;
   /**
    * An idle status for the selected session (or the host's unscoped
    * greeting): its history, if still unconfirmed, is asked for again (#1328).

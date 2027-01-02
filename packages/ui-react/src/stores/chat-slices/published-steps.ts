@@ -11,7 +11,7 @@ export function drawnText(message: Pick<ChatMessage, "content" | "parts">): stri
 }
 
 /** Without white space: the host separates an answer's steps its own way. */
-const bare = (rows: ChatMessage[]) => rows.map(drawnText).join("").replace(/\s+/g, "");
+export const bare = (rows: ChatMessage[]) => rows.map(drawnText).join("").replace(/\s+/g, "");
 
 /** What a drawn row has lost to the steps of its answer that the host keeps above it. */
 export type PublishedSteps = Pick<ChatMessage, "parts" | "toolCalls" | "askUserExchanges">;
