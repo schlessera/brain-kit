@@ -41,6 +41,8 @@ const HOST_READS: ReadonlySet<string> = new Set([
   "get_current_location",
   // The secret capture card (#5703) asks the client and writes only the host secret store, outside the brain root.
   "request_secret",
+  // Reads the host's schedule ledger (#916), outside the brain root.
+  "list_scheduled_tasks",
   "brain_google_gmail_search",
   "brain_google_gmail_read",
   "brain_google_gmail_modify",
@@ -70,6 +72,9 @@ const HOST_WRITES: ReadonlySet<string> = new Set([
   "propose_policy_change",
   "reference_source",
   "reference_worktree",
+  // The definition file is published or retired before the result (#916).
+  "schedule_task",
+  "cancel_scheduled_task",
 ]);
 
 export function toolObservation(

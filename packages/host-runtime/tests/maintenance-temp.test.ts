@@ -9,7 +9,7 @@ import {
 } from "../src/server/maintenance-worker";
 import { workerCommand, probeWorkerHost } from "../src/server/worker-launcher";
 import { reserveMaintenanceTemp } from "../src/server/maintenance-temp-budget";
-import { ledgerLine } from "./maintenance-temp-ledger-protocol";
+import { ledgerChildLine } from "./maintenance-temp-ledger-protocol";
 import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture";
 import * as startup from "../src/server/worker-startup-view";
 
@@ -97,6 +97,38 @@ test("maintenance temporary writes share one actual filesystem allowance, with n
   expect(readFileSync(join(f.home, ".gitconfig"), "utf8")).toContain("Penelope");
 });
 
+/** The held worker's first line. If it dies first, the error says how and with what stderr. */
+const heldReceipt = (worker: ReturnType<typeof launchMaintenanceWorker>) =>
+  ledgerChildLine(worker, "held maintenance worker startup");
+
+test("a held maintenance worker that dies before its receipt reports its exit and stderr", async () => {
+  const f = fixture();
+  const tempLimits = { allowanceBytes: 8 * 1024 * 1024, budgetBytes: 8 * 1024 * 1024 };
+  const tempDomain = { statePath: join(f.root, "ui.db") };
+  const worker = launchMaintenanceWorker({
+    brainPath: f.brain,
+    startupView: f.startupView,
+    env: { PATH: "/usr/bin:/bin" },
+    credentials: false,
+    tempLimits,
+    tempDomain,
+    command: ["/bin/sh", "-c", "echo 'Odysseus startup failure' >&2; exit 7"],
+  });
+  try {
+    const message = await heldReceipt(worker).then(
+      (line) => `unexpected receipt: ${line}`,
+      (error: unknown) => String(error),
+    );
+    expect(message).toContain('"phase":"held maintenance worker startup"');
+    expect(message).toContain('"exitStatus":7');
+    expect(message).toContain("Odysseus startup failure");
+  } finally {
+    await worker.exited;
+  }
+  // The failed start gave its whole allowance back.
+  reserveMaintenanceTemp(tempLimits, tempDomain).release();
+});
+
 test("actual maintenance admission releases after completion, command failure, abort, deadline and startup refusal", async () => {
   const f = fixture();
   const tempLimits = { allowanceBytes: 8 * 1024 * 1024, budgetBytes: 8 * 1024 * 1024 };
@@ -115,7 +147,7 @@ test("actual maintenance admission releases after completion, command failure, a
   ];
   const held = launchMaintenanceWorker({ ...base, command });
   try {
-    expect(await ledgerLine(held.stdout)).toBe("ready");
+    expect(await heldReceipt(held)).toBe("ready");
     expect(
       () => launchMaintenanceWorker({ ...base, command }),
       "MAINTENANCE_ACTUAL_ADMISSION: no second command starts",

@@ -44,6 +44,7 @@ import { getToolLabel, PlainInputView } from "../chat/tool-views.js";
 import { googleReadItem } from "../chat/google-read-approval.js";
 import { KeyCap } from "../layout/key-cap.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
+import { bridgeToolOf } from "../../lib/tool-names.js";
 
 /**
  * A pending tool approval as an Actions-pane card (D37): the transcript copy
@@ -64,6 +65,12 @@ import { useFinePointer } from "../../hooks/use-fine-pointer.js";
  */
 const ALLOW_MOUNT = { flex: "1 1 auto", minWidth: 0, width: "auto" } as const;
 const DENY_MOUNT = { flex: "0 0 auto", minWidth: 96, minHeight: 44, width: "auto" } as const;
+/**
+ * The requests that store or end a scheduled task (#916). Allowing one approves
+ * exactly what the host asks about, so the card draws all of it, as the
+ * transcript's card does.
+ */
+const SCHEDULE_REQUESTS = new Set<string | null>(["schedule_task", "cancel_scheduled_task"]);
 interface ApprovalCardProps {
   tool: ToolCall;
   /** Where it came from, for the foot line. */
@@ -507,6 +514,11 @@ export function ApprovalCard(p: ApprovalCardProps) {
         footPulse={!sending}
         chevron={false}
       >
+        {SCHEDULE_REQUESTS.has(bridgeToolOf(p.tool)) && (
+          <div className="mt-2">
+            <PlainInputView input={p.tool.input} whole />
+          </div>
+        )}
         <div className="mt-2 flex flex-wrap gap-2">
           {networkScopes ? (
             <>
