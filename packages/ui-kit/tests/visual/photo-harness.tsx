@@ -60,7 +60,10 @@ export function installPhotoScene(): void {
 }
 
 export async function atSize(size: SizeName, height: number = SIZES[size][1]): Promise<void> {
-  const width = SIZES[size][0];
+  await atWidth(SIZES[size][0], height);
+}
+
+export async function atWidth(width: number, height: number): Promise<void> {
   const previous = await commands.formViewport(width, height);
   outer ??= previous;
   await page.viewport(width, height);

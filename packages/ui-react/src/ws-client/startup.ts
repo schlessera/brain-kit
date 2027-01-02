@@ -101,11 +101,12 @@ export function initialSocket(root: BrainUiServices) {
 // login, including a coalesced follow-up and all retained pages, must still
 // prove it. Capture the guard when queued so cancellation cannot downgrade
 // a waiting refresh to an ordinary, unverified GET.
-export function verifiedSessions(api: BrainApi) {
+// `opening: false` leaves that body to the list, and always asks the host.
+export function verifiedSessions(api: BrainApi, { opening = true } = {}) {
   const login = verified.get(api);
   if (!login || verifiedLogin(login.root) !== login) return;
   const { root, account, principal, catalogue } = login;
-  const work = initial.get(api)?.claimCatalogue();
+  const work = opening ? initial.get(api)?.claimCatalogue() : undefined;
   // Each read proves its own login, so a failed reachability probe does not
   // stop one while the socket, or the host itself, still answers.
   const current = () => {
@@ -123,13 +124,13 @@ export function verifiedSessions(api: BrainApi) {
   };
   return {
     current,
-    async read(cursor?: string) {
+    async read(cursor?: string, signal?: AbortSignal) {
       const result = cursor ? undefined : await work?.pending;
       if (!current()) throw new DOMException("Account context changed", "AbortError");
       if (result && work?.available() && result.principal === principal) return result.data;
       const path = cursor ? catalogue + "&retainedAfter=" + encodeURIComponent(cursor) : catalogue;
       const response = await root.request(path, {
-        signal: work?.signal,
+        signal: work && signal ? AbortSignal.any([work.signal, signal]) : (work?.signal ?? signal),
         // Always revalidated. The host's validator covers the login as well as
         // the list, so a stored list is reused only for the login it names.
         headers: { "X-Brain-Login": "1" },

@@ -1676,6 +1676,11 @@ describe("review round 7 on #6381 (#5699)", () => {
         expect(plan.filter((d) => /^SCAN (activity_run_rollups|activity_spans)\b/.test(d))).toEqual(
           [],
         );
+        // A SEARCH by origin alone would still read every retained scheduled run (#6970).
+        expect(
+          plan.filter((d) => / activity_spans /.test(d)),
+          "ROOT_SPAN_FOUND_BY_RUN",
+        ).toEqual(["SEARCH activity_spans USING INDEX idx_activity_spans_run (run_id=?)"]);
       }
     } finally {
       db.close();

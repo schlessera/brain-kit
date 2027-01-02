@@ -6527,7 +6527,7 @@ signatures (every public export and the types it is made of)
         text: string;
     }
   AttachmentErrorCode (packages/ui-sdk/src/protocol.ts)
-    export type AttachmentErrorCode = "ATTACHMENT_TOO_LARGE" | "ATTACHMENT_CAPACITY" | "ATTACHMENT_INVALID" | "ATTACHMENT_KEY_REUSED" | "ATTACHMENT_NOT_FOUND";
+    export type AttachmentErrorCode = "ATTACHMENT_TOO_LARGE" | "ATTACHMENT_CAPACITY" | "ATTACHMENT_INVALID" | "ATTACHMENT_KEY_REUSED" | "ATTACHMENT_NOT_FOUND" | "ATTACHMENT_NO_PREVIEW";
   AttachmentErrorResponse (packages/ui-sdk/src/protocol.ts)
     export type AttachmentErrorResponse = {
         error: "ATTACHMENT_TOO_LARGE";
@@ -6547,6 +6547,9 @@ signatures (every public export and the types it is made of)
         message: string;
     } | {
         error: "ATTACHMENT_NOT_FOUND";
+        message: string;
+    } | {
+        error: "ATTACHMENT_NO_PREVIEW";
         message: string;
     };
   AttachmentFile (packages/ui-sdk/src/protocol.ts)
@@ -11036,13 +11039,14 @@ signatures (every public export and the types it is made of)
         requestId: string;
         text: string;
         fileIds: string[];
+        files?: AttachmentFile[];
         state: DraftSnapshotState;
         createdAt: number;
     }
   DraftSnapshotState (packages/ui-sdk/src/protocol.ts)
     export type DraftSnapshotState = "held" | "returned" | "dispatched";
   DraftSnapshotWrite (packages/ui-sdk/src/protocol.ts)
-    export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
+    export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
   DraftSummary (packages/ui-sdk/src/protocol.ts)
     export interface DraftSummary {
         draftId: string;
@@ -22793,6 +22797,7 @@ signatures (every public export and the types it is made of)
     }
   ServerHello (packages/ui-sdk/src/protocol.ts)
     export interface ServerHello {
+        runningSessionIds?: string[];
         safetyCapabilities?: SafetyCapabilities;
         safetyHostReview?: SafetyHostReviewOffer;
         conversationProfile?: ConversationProfile;

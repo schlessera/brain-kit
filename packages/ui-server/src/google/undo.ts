@@ -277,9 +277,13 @@ export function createGoogleInverseReader(db: Database) {
       };
       const rows = db
         .query<Evidence, string[]>(`WITH journal AS (
-          SELECT inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id,
+          -- Only records that hold one of the compared values, or one too odd
+          -- to list (migration 147). Every condition below still decides.
+          SELECT google_inverses.rowid AS recorded,
+            inverse_json,precondition_json,state AS stored_state,${INVERSE_STATE_SQL} AS state,operation,decision_event_id,
             account_identity=? AS account_match
-          FROM google_inverses WHERE brain_id=?
+          FROM (SELECT DISTINCT session_id,inverse_id FROM google_inverse_keys WHERE brain_id=? AND key IN (?,?,?,'')) AS held
+          CROSS JOIN google_inverses USING (session_id,inverse_id)
         ), candidates AS (
           SELECT *,
           CASE WHEN json_valid(precondition_json) THEN EXISTS (
@@ -310,10 +314,13 @@ export function createGoogleInverseReader(db: Database) {
               ELSE 0 END
           ) ELSE 0 END AS id_match
           FROM journal
-        ) SELECT * FROM candidates WHERE digest_match OR (account_match AND id_match)`)
+        ) SELECT * FROM candidates WHERE digest_match OR (account_match AND id_match) ORDER BY recorded`)
         .all(
           account,
           brainId,
+          target,
+          fingerprint,
+          eventId,
           target,
           fingerprint,
           fingerprint,

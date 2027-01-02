@@ -89,12 +89,13 @@ function fixture() {
     vpnStatus: "connected",
     lastError: null,
   }));
+  const drafts = createStore(() => ({ unverified: false }));
   const requests: string[] = [];
   let respond = (_url: string, _init?: RequestInit): Response =>
     new Response("{}", { status: 404 });
   const root = {
     apiBase: () => "/api",
-    stores: { connection },
+    stores: { connection, drafts },
     authLock: { epoch: () => 0, state: createStore(() => ({ phase: "active" })) },
     request: async (url: string, init?: RequestInit) => {
       requests.push(`${init?.method ?? "GET"} ${url}`);
@@ -143,6 +144,7 @@ function fixture() {
     data,
     reads,
     connection,
+    drafts,
     make,
     reset,
     total,
@@ -285,5 +287,26 @@ describe("listing a partition", () => {
     expect(byId.ithaca!.acceptedDraftRev).toBeUndefined();
     // The same rows a single read returns.
     for (const row of rows) expect(await store.get(ACCOUNT, row.id)).toEqual(row);
+  });
+});
+
+describe("a socket that belongs to another sign-in", () => {
+  test("no recording leaves for a login whose account is not known, and the same account's resume", async () => {
+    const f = fixture();
+    f.drafts.setState({ unverified: true });
+    f.row("sirens", "transcribing", { transcribeRequestId: "req-sirens" });
+    f.data.set("recording:tombstone:lotus", { id: "lotus" });
+    f.make();
+    await settle();
+    // The new socket is up; the partition is still the earlier login's.
+    f.connection.setState({ wsStatus: "disconnected" });
+    f.connection.setState({ wsStatus: "connected" });
+    await settle();
+    expect(f.requests).toEqual([]);
+
+    f.drafts.setState({ unverified: false });
+    await settle();
+    expect(f.requests.some((r) => r.includes("sirens"))).toBe(true);
+    expect(f.requests.some((r) => r.startsWith("DELETE") && r.includes("lotus"))).toBe(true);
   });
 });

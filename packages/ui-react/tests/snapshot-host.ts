@@ -21,7 +21,8 @@ import type {
  *   left out.
  * - Originals: one per upload, minted for one draft (lineage), the same
  *   `fileId` for a repeated `Idempotency-Key`. PNG and JPEG signatures make
- *   an `image` (the bytes decide, as the host's detection), and
+ *   an `image` (the bytes decide, as the host's detection), as do BMP and SVG
+ *   ones, and `drawSvg` answers an SVG's `/preview`; and
  *   `GET /api/attachments/:fileId` serves a referenced original's exact bytes. References are kept per file
  *   (`draft`, `outgoing`, `message`), and a file whose last reference goes
  *   is stamped `unreferencedSince`; nothing here ever unlinks a file.
@@ -31,10 +32,10 @@ import type {
  * - `draft_save_and_send` (#6281) is that same save, answered by a receipt
  *   frame, and leave to send its message once: the same command again is
  *   `repeated`, a changed one or a key a `PUT` used is `DRAFT_KEY_REUSED`.
- * - Acceptance releases only the accepted request's snapshot, in place and
- *   without a revision; a draft whose named revision is current is
- *   tombstoned, or kept at the next revision with an empty composer when
- *   other snapshots remain.
+ * - Acceptance releases only the accepted request's snapshot. A draft whose
+ *   named revision is current is tombstoned, or kept at the next revision
+ *   with an empty composer when other snapshots remain; any other keeps its
+ *   composer, and moves to the next revision when it released one (#3733).
  * - `POST /api/drafts/:id/bind` moves an unbound draft to a chat only on the
  *   proof of a message of that draft which started it.
  *
@@ -82,6 +83,8 @@ export function snapshotHost(options: { limit?: number } = {}) {
   const now = () => ++clock;
   let uploadGate: Promise<void> | null = null;
   let saveGate: Promise<void> | null = null;
+  /** The host's picture of an SVG, or null for one it can't draw (#3986). */
+  let svgPreview: Blob | null = null;
   let failNext: "refuse" | "fail" | null = null;
   /** Each stored original's exact bytes, as `GET /api/attachments/:fileId` serves them. */
   const stored = new Map<string, Uint8Array>();
@@ -90,7 +93,11 @@ export function snapshotHost(options: { limit?: number } = {}) {
       ? "image/png"
       : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff
         ? "image/jpeg"
-        : null;
+        : b[0] === 0x42 && b[1] === 0x4d
+          ? "image/bmp"
+          : new TextDecoder().decode(b.subarray(0, 4)) === "<svg"
+            ? "image/svg+xml"
+            : null;
   const json = (body: unknown, status = 200) => Response.json(body, { status });
 
   function setRefs(kind: "draft" | "outgoing", draftId: string, ids: readonly string[]) {
@@ -165,7 +172,16 @@ export function snapshotHost(options: { limit?: number } = {}) {
     return {
       ...draft,
       ...(row.snapshots?.length
-        ? { snapshots: row.snapshots.map((s) => ({ ...s, fileIds: [...s.fileIds] })) }
+        ? {
+            snapshots: row.snapshots.map((s) => ({
+              ...s,
+              fileIds: [...s.fileIds],
+              // The host's records of its originals; one that is gone has none (#3987).
+              ...(s.fileIds.length
+                ? { files: s.fileIds.filter((id) => files.has(id)).map(fileView) }
+                : {}),
+            })),
+          }
         : { snapshots: undefined }),
     };
   };
@@ -197,6 +213,15 @@ export function snapshotHost(options: { limit?: number } = {}) {
         },
         pending: [],
       });
+    }
+    const drawn = /\/attachments\/([^/]+)\/preview$/.exec(path);
+    if (drawn && method === "GET") {
+      // An upload its draft's save has not bound yet is readable here.
+      if (!stored.has(decodeURIComponent(drawn[1]!)))
+        return json({ error: "ATTACHMENT_NOT_FOUND", message: "" }, 404);
+      return svgPreview
+        ? new Response(svgPreview, { status: 200, headers: { "Content-Type": "image/png" } })
+        : json({ error: "ATTACHMENT_NO_PREVIEW", message: "" }, 422);
     }
     const original = /\/attachments\/([^/]+)$/.exec(path);
     if (original && method === "GET") {
@@ -362,7 +387,11 @@ export function snapshotHost(options: { limit?: number } = {}) {
       const ownFile = (fileId: string) => files.get(fileId)?.draftId === id;
       for (const fileId of [
         ...(body.fileIds ?? []),
-        ...(body.snapshots ?? []).flatMap((s) => s.fileIds),
+        // As on the host, a snapshot whose files stay as they are is not checked again.
+        ...(body.snapshots ?? []).flatMap((s) => {
+          const prior = row?.snapshots?.find((p) => p.snapshotId === s.snapshotId);
+          return prior?.fileIds.join() === s.fileIds.join() ? [] : s.fileIds;
+        }),
       ]) {
         if (!ownFile(fileId)) {
           record(400);
@@ -485,12 +514,15 @@ export function snapshotHost(options: { limit?: number } = {}) {
     const row = rows.get(ref.draftId);
     if (!row || row.deleted) return "kept";
     const kept = (row.snapshots ?? []).filter((s) => s.requestId !== frame.requestId);
-    if (kept.length !== (row.snapshots?.length ?? 0)) {
-      // Released in place, without a revision.
+    const released = kept.length !== (row.snapshots?.length ?? 0);
+    if (released) {
       row.snapshots = kept.length ? kept : undefined;
       setRefs("outgoing", row.draftId, snapshotFiles(kept));
     }
-    if (row.revision !== ref.revision) return "kept";
+    if (row.revision !== ref.revision) {
+      if (released) row.revision++;
+      return "kept";
+    }
     if (kept.length > 0) {
       rows.set(row.draftId, {
         ...row,
@@ -578,6 +610,10 @@ export function snapshotHost(options: { limit?: number } = {}) {
         };
       });
       return release;
+    },
+    /** What the host draws of every SVG from now on. */
+    drawSvg(picture: Blob | null) {
+      svgPreview = picture;
     },
     refuseNextUpload() {
       failNext = "refuse";

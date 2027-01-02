@@ -7,12 +7,17 @@
  */
 import { expect, test } from "bun:test";
 import type { Database, Statement } from "bun:sqlite";
+import { draftReferencedBytes, insertAttachment, poolCharged } from "../src/attachments/store.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
+import { createDraftStore } from "../src/drafts/store.js";
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { createSafetyCollector } from "../src/governance/safety-collector.js";
 import { safetyEvidenceSequence, safetyProjection } from "../src/governance/safety-store.js";
+import { createActivityNotifier } from "../src/activity/notify.js";
+import { createActivityStore } from "../src/activity/store.js";
 import { reconcileInboxBudgets } from "../src/inbox/budget.js";
+import { saveConversationEpoch } from "../src/ws/conversation-storage.js";
 
 const plan = (db: Database, sql: string, params: unknown[]) => {
   const explain = db.prepare(`EXPLAIN QUERY PLAN ${sql}`);
@@ -216,6 +221,130 @@ test("the inbox drain's budget reconcile and the admission totals read only the 
       },
       "BUDGET_TOTALS_SEARCH_ROOT_SPANS",
     ).toEqual({ scans: [], indexed: true });
+  } finally {
+    db.close();
+  }
+});
+
+test("the polled Activity inbox reads only unacknowledged intents, already in order (#6883)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const notifier = createActivityNotifier({
+      db,
+      store: createActivityStore(db, { writer: "test" }),
+      isWatched: () => false,
+    });
+    const reads = recorded(db, () => {
+      notifier.inbox();
+    }).filter(({ sql }) => sql.includes("FROM notification_intents"));
+    expect(
+      reads.map(({ sql, params }) => plan(db, sql, params)),
+      "INBOX_READS_SEARCH_AN_INDEX",
+    ).toEqual([["SCAN notification_intents USING INDEX idx_notification_intents_inbox"]]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a voice conversation's start reads only the trimmed conversations' own tasks (#6884)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const trim = recorded(db, () => {
+      saveConversationEpoch(db, { id: "ithaca", principalId: "odysseus", epoch: 1 });
+    }).filter(({ sql }) => sql.includes("conversation_tasks"));
+    expect(trim.length, "the trim reads the tasks").toBe(1);
+    const steps = plan(db, trim[0]!.sql, trim[0]!.params);
+    expect(
+      steps.filter((step) => /^(SCAN|SEARCH) (t|conversation_tasks)( |$)/.test(step)),
+      "EPOCH_TRIM_SEARCHES_TASKS",
+    ).toEqual([
+      "SEARCH t USING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
+      // The foreign key's cascade.
+      "SEARCH conversation_tasks USING COVERING INDEX sqlite_autoindex_conversation_tasks_3 (conversation_id=?)",
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("a draft save's byte total reads only draft and outgoing references and their files (#6885)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const [total] = recorded(db, () => {
+      draftReferencedBytes(db);
+    });
+    expect(
+      plan(db, total!.sql, total!.params).filter((step) => /^(SCAN|SEARCH) /.test(step)),
+      "DRAFT_BYTES_SEARCH_REFERENCES",
+    ).toEqual([
+      "SEARCH attachment_files USING INDEX sqlite_autoindex_attachment_files_1 (file_id=?)",
+      "SEARCH attachment_refs USING INDEX attachment_refs_owner (owner=?)",
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
+test("an upload's admission reads the pool's stored total, never the originals (#6886)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const [charge] = recorded(db, () => {
+      poolCharged(db);
+    });
+    const steps = plan(db, charge!.sql, charge!.params);
+    expect(
+      steps.filter((step) => /^(SCAN|SEARCH) attachment_(files|pool)( |$)/.test(step)),
+      "POOL_CHARGE_READS_THE_TOTAL",
+    ).toEqual(["SEARCH attachment_pool USING INTEGER PRIMARY KEY (rowid=?)"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("with the pool's total lost, one admission reads every original and none after it, refused or not (#6886)", () => {
+  const db = createUiDb(":memory:");
+  try {
+    const owner = createPrincipal(db, {
+      authMethod: "password",
+      label: "Odysseus phone",
+      ttlSeconds: 3600,
+    }).id;
+    const store = createDraftStore(db, { attachmentPoolBytes: 1000 });
+    const log = {
+      fileId: crypto.randomUUID(),
+      sha256: "0".repeat(64),
+      bytes: 900,
+      storedName: "log.txt",
+      incomingName: null,
+      mediaType: "text/plain",
+      kind: "text" as const,
+      reader: "text" as const,
+      trackRejected: false,
+      track: null,
+    };
+    insertAttachment(db, "draft-pylos", log, owner, 1);
+    db.run("DELETE FROM attachment_pool");
+    const admit = (bytes: number) => {
+      let outcome = "admitted";
+      const statements = recorded(db, () => {
+        try {
+          store.reserveAttachment(owner, "draft-ithaca", { bytes, instanceId: "test" });
+        } catch (error) {
+          outcome = String(error);
+        }
+      });
+      const scans = statements.filter(({ sql, params }) =>
+        plan(db, sql, params).some((step) => /^SCAN attachment_files( |$)/.test(step)),
+      );
+      return [/space is full/.test(outcome) ? "refused" : outcome, scans.length];
+    };
+    expect([101, 101, 60, 41, 40].map(admit), "ORIGINALS_READ_ONCE").toEqual([
+      ["refused", 1],
+      ["refused", 0],
+      ["admitted", 0],
+      ["refused", 0],
+      ["admitted", 0],
+    ]);
   } finally {
     db.close();
   }

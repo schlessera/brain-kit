@@ -15,6 +15,8 @@ export interface SessionListState {
   loaded: boolean;
   /** Printed above the rows: a partial list, or a refresh that failed. */
   warning: string | null;
+  /** Whether the last completed request failed, leaving the previous list in view. */
+  refreshFailed: boolean;
   /**
    * Ask the host for the list again. One request chain (the list and the
    * retained-conversation pages after it) is in flight at a time (#4754): a
@@ -25,6 +27,22 @@ export interface SessionListState {
    * first. The promise of a coalesced call settles with the follow-up.
    */
   refresh(): Promise<void>;
+}
+
+/** Bound a whole cursor walk, even with a request adapter that ignores
+ * abort. A stalled Sessions refresh must not hold later reviews behind it. */
+export function sessionPageReader(api: Pick<BrainApi, "sessions">, cancel?: AbortSignal) {
+  const limit = AbortSignal.timeout(10_000);
+  const signal = cancel ? AbortSignal.any([cancel, limit]) : limit;
+  const timeout = new Promise<null>((resolve) =>
+    signal.addEventListener("abort", () => resolve(null), { once: true }),
+  );
+  return async (cursor?: string) => {
+    signal.throwIfAborted();
+    const page = await Promise.race([api.sessions(cursor, signal), timeout]);
+    if (!page || signal.aborted) throw signal.reason;
+    return page;
+  };
 }
 
 /**
@@ -39,51 +57,56 @@ export interface SessionListState {
 export function createSessionListStore(
   env: Pick<StoreEnvironment, "api">,
   onList?: (sessions: ListedSession[]) => void,
+  visible: (rows: ListedSession[]) => ListedSession[] = (rows) => rows,
 ) {
   let latest = 0;
   /** The chain in flight, and the one follow-up marked behind it. */
   let inFlight: Promise<void> | null = null;
   let followUp: Promise<void> | null = null;
-  return createStore<SessionListState>((set) => {
+  const store = createStore<SessionListState>((set) => {
     async function chain(guard: ReturnType<typeof verifiedSessions>) {
       const mine = ++latest;
       set({ loading: true });
       try {
-        const sessions = guard?.read ?? env.api.sessions.bind(env.api);
-        const data = await sessions();
+        const page = sessionPageReader(guard ? { sessions: guard.read } : env.api);
+        const data = await page();
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
         const retained = new Map((data.retainedConversations ?? []).map((h) => [h.id, h]));
         let cursor = data.retainedAfter;
         while (cursor && mine === latest) {
-          const next = await sessions(cursor);
+          const next = await page(cursor);
           for (const h of next.retainedConversations ?? [])
             if (!retained.has(h.id)) retained.set(h.id, h);
           if (next.retainedAfter === cursor) throw new Error("Repeated history cursor");
           cursor = next.retainedAfter;
         }
         if (mine !== latest || (guard && !guard.current())) return;
-        onList?.(data.sessions);
+        const sessions = visible([
+          ...data.sessions,
+          ...[...retained.values()].map((h) => ({
+            id: `dialogue:${h.id}`,
+            title: "Voice conversation",
+            createdAt: h.created_at,
+            lastActiveAt: h.created_at,
+            totalCostUsd: 0,
+            numTurns: 0,
+            historyOwnerId: h.id,
+            ...(h.generation !== undefined ? { generation: h.generation } : {}),
+          })),
+        ]);
+        onList?.(sessions);
         set({
-          sessions: [
-            ...data.sessions,
-            ...[...retained.values()].map((h) => ({
-              id: `dialogue:${h.id}`,
-              title: "Voice conversation",
-              createdAt: h.created_at,
-              lastActiveAt: h.created_at,
-              totalCostUsd: 0,
-              numTurns: 0,
-              historyOwnerId: h.id,
-            })),
-          ],
+          sessions,
           loaded: true,
+          refreshFailed: false,
           warning: data.unavailableBackends?.length
             ? "Some session histories are unavailable. Showing available sessions."
             : null,
         });
       } catch {
-        if (mine === latest) set({ warning: "Could not refresh sessions. Please retry." });
+        if (mine === latest)
+          set({ refreshFailed: true, warning: "Could not refresh sessions. Please retry." });
       } finally {
         // A marked follow-up keeps the list loading until it settles.
         if (mine === latest && !followUp) set({ loading: false });
@@ -103,8 +126,11 @@ export function createSessionListStore(
       sessions: [],
       loading: false,
       loaded: false,
+      refreshFailed: false,
       warning: null,
       refresh() {
+        // A reset or superseded list still waits for the read in flight.
+        if (inFlight && !store.getState().loading) set({ loading: true });
         if (followUp) return followUp;
         const guard = verifiedSessions(env.api);
         if (!inFlight) return start(guard);
@@ -115,5 +141,23 @@ export function createSessionListStore(
         return followUp;
       },
     };
+  });
+  return Object.assign(store, {
+    /**
+     * A new connection of the same login: a read begun before it can no longer
+     * change the list. The rows stay until the next read answers, except those
+     * hidden since. Follow with `refresh()`.
+     */
+    supersede() {
+      ++latest;
+      const sessions = visible(store.getState().sessions);
+      onList?.(sessions);
+      store.setState({ sessions });
+    },
+    /** Another login's list: nothing of it may stay in view. */
+    reset() {
+      ++latest;
+      store.setState(store.getInitialState(), true);
+    },
   });
 }

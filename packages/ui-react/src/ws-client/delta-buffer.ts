@@ -10,6 +10,7 @@ export interface DeltaBuffer {
   enqueue(key: ChatKey, ...args: DeltaArgs): void;
   /** Apply every buffered delta, in arrival order, and clear the buffer. */
   flush(): void;
+  discard(key: string): void;
 }
 
 type PendingDelta = { kind: DeltaArgs[0]; text: string; toolUseId?: string; turnId?: string };
@@ -79,5 +80,5 @@ export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): Delt
     }
   }
 
-  return { enqueue, flush };
+  return { enqueue, flush, discard: (key) => pending.delete(key) };
 }

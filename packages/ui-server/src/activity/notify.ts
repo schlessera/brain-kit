@@ -233,6 +233,8 @@ const JOB_ERROR_TAIL_CHARS = 500;
 const SCHEDULE_CHECK_MS = 15 * 60 * 1000;
 /** A missed job's item tag, and the synthetic run id it carries: it has no run to open. */
 const MISSED_TAG = "missed:";
+/** The first tag after every missed job's: `;` follows `:`. A range searches the tag index, a prefix test does not. */
+const MISSED_TAG_END = "missed;";
 /** A waiting question's tag, by the chat that asked (#6495): the chat keeps one live intent. */
 const QUESTION_TAG = "question:";
 /**
@@ -277,6 +279,22 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     return row.hi;
   }
 
+  /**
+   * Whether the hour before `now` already holds every intent the global rate
+   * cap lets it create, whatever their kind, tag, status or acknowledgement.
+   * It counts to the cap and no further, through an index on `created_at`
+   * (#6945): neither the kept history nor a storm adds work.
+   */
+  const hourIsFull = (now: number): boolean =>
+    countRow.one(
+      db
+        .query(
+          `SELECT COUNT(*) AS n FROM
+             (SELECT 1 FROM notification_intents WHERE created_at > ? LIMIT ?)`,
+        )
+        .get(now - 60 * 60 * 1000, MAX_INTENTS_PER_HOUR),
+    ).n >= MAX_INTENTS_PER_HOUR;
+
   function createIntent(
     input: {
       runId: string;
@@ -318,13 +336,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
            AND NOT ${LEGACY_CRON_RUN}`,
       ).run(now, input.tag);
     }
-    // Global creation rate cap.
-    const recent = countRow.one(
-      db
-        .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-        .get(now - 60 * 60 * 1000),
-    );
-    const status = input.suppressed || recent.n >= MAX_INTENTS_PER_HOUR ? "suppressed" : "pending";
+    const status = input.suppressed || hourIsFull(now) ? "suppressed" : "pending";
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at)
@@ -359,22 +371,27 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * How long a job has been failing: its root runs of the same origin since
    * its last success, up to this one, as far back as activity detail is
    * retained. A compute job named like a cron job is neither's streak.
+   *
+   * Here and in the other lookups by job, the `+` keeps SQLite from finding a
+   * root by its origin, which reads every other job's runs in the same time;
+   * the job's own index does (#6973). Runs that started together are taken in
+   * the order they were recorded, whichever index finds them.
    */
   function spanStreak(span: SpanRow & { jobName: string }): JobStreak {
     const rows = jobSpanRow.all(
       db
         .query(
           `SELECT outcome, outcome_reason, started_at FROM activity_spans
-         WHERE job_name = ? AND origin = ? AND parent_span_id IS NULL AND outcome IS NOT NULL
+         WHERE job_name = ? AND +origin = ? AND parent_span_id IS NULL AND outcome IS NOT NULL
            AND started_at <= ?
            AND started_at > COALESCE((SELECT MAX(at) FROM (
              SELECT started_at AS at FROM activity_spans
-               WHERE job_name = ? AND origin = ? AND parent_span_id IS NULL AND outcome = 'success'
+               WHERE job_name = ? AND +origin = ? AND parent_span_id IS NULL AND outcome = 'success'
                  AND started_at <= ?
              UNION ALL
              SELECT started_at FROM activity_run_rollups
                WHERE job_name = ? AND origin = ? AND outcome = 'success' AND started_at <= ?)), -1)
-         ORDER BY started_at`,
+         ORDER BY started_at, rowid`,
         )
         .all(
           span.jobName,
@@ -493,7 +510,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         .get(jobName, at) ||
       db
         .query(
-          `SELECT 1 FROM activity_spans WHERE job_name = ? AND origin = 'cron'
+          `SELECT 1 FROM activity_spans WHERE job_name = ? AND +origin = 'cron'
                AND parent_span_id IS NULL AND outcome = 'success' AND started_at > ? LIMIT 1`,
         )
         .get(jobName, at) ||
@@ -707,12 +724,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         previousSignature !== null && signature !== null && signature !== previousSignature,
       );
     const quiet = dismissed && !reopenChange && at - notice!.updated_at < JOB_REMINDER_MS;
-    const recent = countRow.one(
-      db
-        .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-        .get(now - 60 * 60 * 1000),
-    );
-    const push = !watched && !quiet && recent.n < MAX_INTENTS_PER_HOUR;
+    const push = !watched && !quiet && !hourIsFull(now);
     const title = reopenChange ? `${span.jobName} is failing differently` : failedTitle;
     db.query(
       `INSERT INTO notification_intents
@@ -757,7 +769,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   /**
    * The job's scheduled run whose `cron_runs` row started at `at`, before the
    * run in progress: its span opens a moment later, and its rollup outlives a
-   * pruned span.
+   * pruned span. Of runs that started together, one with its span comes first,
+   * then the one recorded first.
    */
   function countedRun(
     jobName: string,
@@ -768,14 +781,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       db
         .query(
           `SELECT run_id, span_id, outcome FROM (
-           SELECT run_id, span_id, outcome, started_at FROM activity_spans
-             WHERE job_name = ? AND origin = 'cron' AND parent_span_id IS NULL
+           SELECT run_id, span_id, outcome, started_at, 0 AS pruned, rowid AS recorded
+             FROM activity_spans
+             WHERE job_name = ? AND +origin = 'cron' AND parent_span_id IS NULL
                AND started_at >= ? AND started_at < ? AND run_id != ?
            UNION ALL
-           SELECT run_id, NULL, outcome, started_at FROM activity_run_rollups
+           SELECT run_id, NULL, outcome, started_at, 1, rowid FROM activity_run_rollups
              WHERE job_name = ? AND origin = 'cron'
                AND started_at >= ? AND started_at < ? AND run_id != ?)
-         ORDER BY started_at LIMIT 1`,
+         ORDER BY started_at, pruned, recorded LIMIT 1`,
         )
         .get(
           jobName,
@@ -857,9 +871,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         .query(
           `SELECT * FROM notification_intents
          WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-           AND substr(tag, 1, ${MISSED_TAG.length}) = ?`,
+           AND tag >= ? AND tag < ?`,
         )
-        .all(MISSED_TAG),
+        .all(MISSED_TAG, MISSED_TAG_END),
       skipped,
     );
     for (const item of open) {
@@ -1019,12 +1033,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       }
       return;
     }
-    const recent = countRow.one(
-      db
-        .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-        .get(now - 60 * 60 * 1000),
-    );
-    const push = recent.n < MAX_INTENTS_PER_HOUR;
+    const push = !hourIsFull(now);
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
@@ -1078,12 +1087,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
        WHERE tag = ? AND kind = 'question' AND acknowledged = 0`,
     ).run(now, tag);
-    const recent = countRow.one(
-      db
-        .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
-        .get(now - 60 * 60 * 1000),
-    );
-    const status = watched || recent.n >= MAX_INTENTS_PER_HOUR ? "suppressed" : "pending";
+    const status = watched || hourIsFull(now) ? "suppressed" : "pending";
     db.query(
       `INSERT INTO notification_intents
          (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
@@ -1193,7 +1197,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-               AND substr(tag, 1, ${"failure:".length}) = 'failure:'
+               AND tag >= 'failure:' AND tag < 'failure;'
                AND (EXISTS (SELECT 1 FROM cron_runs
                    WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
                      AND status = 'success' AND started_at > notification_intents.last_failed_at)
@@ -1207,7 +1211,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           db.query(
             `UPDATE notification_intents SET resolved_at = ?, acknowledged = 1, updated_at = ?
              WHERE kind = 'failure' AND first_failed_at IS NOT NULL AND resolved_at IS NULL
-               AND substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}'
+               AND tag >= '${MISSED_TAG}' AND tag < '${MISSED_TAG_END}'
                AND EXISTS (SELECT 1 FROM cron_runs
                  WHERE job_name = substr(notification_intents.tag, ${MISSED_TAG.length + 1})
                    AND started_at >= notification_intents.first_failed_at)`,
@@ -1318,8 +1322,9 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     inbox(limit = 50) {
       return shown(
         // An item raised again lists by its latest push, not its creation.
+        // Equal times list the newer row first (#6883).
         `SELECT * FROM notification_intents WHERE acknowledged = 0
-         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC, id`,
+         ORDER BY MAX(created_at, COALESCE(last_pushed_at, 0)) DESC, id DESC`,
         [],
         limit,
       ).map(rowToIntent);
@@ -1419,7 +1424,9 @@ export const LEGACY_RUN_START = `COALESCE(
 
 /**
  * A pre-item failure intent's run was a scheduled run, by its rollup or its
- * retained root span; each looked up by the intent's run, never by a scan.
+ * retained root span; each looked up by the intent's run. The `+` keeps SQLite
+ * from looking the root up by its origin instead, which reads every scheduled
+ * run Activity retains, for each intent and on every tick (#6970).
  * @internal Exported for its query-plan test.
  */
 export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
@@ -1427,13 +1434,14 @@ export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
       AND activity_run_rollups.origin = 'cron')
   OR EXISTS (SELECT 1 FROM activity_spans
     WHERE activity_spans.run_id = notification_intents.run_id
-      AND activity_spans.parent_span_id IS NULL AND activity_spans.origin = 'cron'))`;
+      AND activity_spans.parent_span_id IS NULL AND +activity_spans.origin = 'cron'))`;
 
 /**
  * For a job's item, the start of the job's latest run already recorded when
  * the owner dismissed it: the dismissal covers that run and every one before.
  * For a missed job's item (#5714), its latest missed due time when dismissed:
- * the dismissal covers that due time and every one before.
+ * the dismissal covers that due time and every one before. The `+` has the
+ * job's own index find its latest run (#6973), as in `spanStreak`.
  */
 const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL
   WHEN substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}' THEN last_failed_at ELSE (
@@ -1443,7 +1451,7 @@ const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL
     UNION ALL
     SELECT MAX(started_at) FROM activity_spans
       WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
-        AND origin = 'cron' AND parent_span_id IS NULL)) END`;
+        AND +origin = 'cron' AND parent_span_id IS NULL)) END`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
 interface JobStreak {

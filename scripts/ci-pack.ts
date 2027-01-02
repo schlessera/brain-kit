@@ -206,7 +206,14 @@ export const PACK_TABLE: Record<string, PackRow> = {
     react18: true,
   },
   "ui-server": {
-    files: ["dist/index.js", "dist/bin/brain-ui-cron.js", "dist/bin/brain-ui-inbox.js"],
+    files: [
+      "dist/index.js",
+      "dist/bin/brain-ui-cron.js",
+      "dist/bin/brain-ui-inbox.js",
+      "data/fonts/IBMPlexSans-Regular.ttf",
+      "data/fonts/IBMPlexSans-Medium.ttf",
+      "data/fonts/OFL.txt",
+    ],
     bun: ["@schlessera/brain-ui-server"],
     node: "bun-only",
     bins: ["brain-ui-cron-usage"],

@@ -435,6 +435,8 @@ export "." (./src/index.ts)
   NotificationCard
   type NotificationCardProps
   type OrbitAgent
+  OriginalFileActions
+  type OriginalFileActionsProps
   Overlay
   type OverlayCloseReason
   type OverlayProps
@@ -1114,7 +1116,10 @@ signatures (every public export and the types it is made of)
         preview?: {
             src?: string;
             stack?: boolean;
+            state?: PreviewState;
+            large?: boolean;
         };
+        openLabel?: string;
         onClick?: () => void;
     }
   AttachmentTone (packages/ui-kit/src/types.ts)
@@ -4038,6 +4043,16 @@ signatures (every public export and the types it is made of)
         icon?: IconName;
         tone?: Tone;
     }
+  OriginalFileActions (packages/ui-kit/src/conversation/OriginalFileActions.tsx)
+    export function OriginalFileActions(p: OriginalFileActionsProps): import("react").JSX.Element;
+  OriginalFileActionsProps (packages/ui-kit/src/conversation/OriginalFileActions.tsx)
+    export interface OriginalFileActionsProps {
+        name: string;
+        meta?: string;
+        note?: string;
+        onOpen?: () => void;
+        onDownload?: () => void;
+    }
   Overlay (packages/ui-kit/src/chrome/Overlay.tsx)
     export function Overlay(p: OverlayProps): import("react").JSX.Element | null;
   OverlayCloseReason (packages/ui-kit/src/chrome/Overlay.tsx)
@@ -4547,6 +4562,8 @@ signatures (every public export and the types it is made of)
         offset: number;
         width: number;
     };
+  PreviewState (packages/ui-kit/src/internal/PreviewThumb.tsx)
+    export type PreviewState = "loading" | "ready" | "failed";
   QueueItemRow (packages/ui-kit/src/rows/QueueItemRow.tsx)
     export function QueueItemRow(p: QueueItemRowProps): import("react").JSX.Element;
   QueueItemRowProps (packages/ui-kit/src/rows/QueueItemRow.tsx)
@@ -4801,6 +4818,7 @@ signatures (every public export and the types it is made of)
   SentPhoto (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
     export interface SentPhoto extends ViewedPhoto {
         missing?: boolean;
+        failed?: boolean;
     }
   SessionStrip (packages/ui-kit/src/chrome/SessionStrip.tsx)
     export function SessionStrip(p: SessionStripProps): import("react").JSX.Element | null;

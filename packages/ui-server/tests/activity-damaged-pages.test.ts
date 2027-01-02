@@ -166,8 +166,9 @@ describe("notices behind damaged ones", () => {
       expect(tags(world.notifier.pending(limit)), `PENDING_TIES_${limit}`).toEqual(
         whole.slice(0, limit),
       );
+      // The newer row first (#6883).
       expect(tags(world.notifier.inbox(limit)), `INBOX_TIES_${limit}`).toEqual(
-        whole.slice(0, limit),
+        whole.toReversed().slice(0, limit),
       );
     }
   });
@@ -198,10 +199,13 @@ describe("notices behind damaged ones", () => {
 
     for (const list of ["pending", "inbox"] as const) {
       const shown = measured(world, "cron_expected_jobs", () => tags(notifier[list]()));
-      expect(shown.value, `SHOWN_${list}`).toEqual(["sail", "missed:watch", "oar"]);
+      // Equal times: pushed oldest first, listed newer row first (#6883).
+      const tied = ["sail", "missed:watch", "oar"];
+      const ordered = list === "pending" ? tied : tied.toReversed();
+      expect(shown.value, `SHOWN_${list}`).toEqual(ordered);
       expect(shown.statements, `ONE_CHECK_${list}`).toBe(1);
       // Everything it needed came before any missed item was decided on.
-      expect(tags(notifier[list](1)), `ONE_${list}`).toEqual(["sail"]);
+      expect(tags(notifier[list](1)), `ONE_${list}`).toEqual(ordered.slice(0, 1));
     }
     db.query("DELETE FROM notification_intents WHERE substr(tag, 1, 7) = 'missed:'").run();
     const plain = measured(world, "cron_expected_jobs", () => tags(notifier.pending()));
@@ -351,6 +355,55 @@ describe("runs behind damaged ones", () => {
         .query("SELECT detail_pruned AS pruned FROM activity_run_rollups WHERE run_id = 'raft'")
         .get(),
     ).toEqual({ pruned: 1 });
+  });
+
+  test("and runs that never got a rollup, in what the batch has left (#5924)", () => {
+    const world = setup();
+    const { db, store } = world;
+    const insert = db.query(
+      `INSERT INTO activity_spans (span_id, run_id, parent_span_id, name, kind, origin, started_at, ended_at, outcome, writer)
+       VALUES (?, ?, 'gone', 'Native stage deletion', 'tool', 'session', ?, ?, 'error', 'test')`,
+    );
+    const old = NOW - 90 * DAY;
+    many(world, 120, (n) => rollup(world, `foam-${n}`, old));
+    db.query("UPDATE activity_run_rollups SET run_id = CAST(run_id AS BLOB)").run();
+    rollup(world, "raft", old);
+    // Two that can be pruned, and more damaged ones than a batch holds.
+    for (const run of ["stage-argo", "stage-troy"]) insert.run(`${run}:1`, run, old, old + 1);
+    many(world, 120, (n) => insert.run(`wreck-${n}:1`, `wreck-${n}`, old, old + 1));
+    db.query(
+      "UPDATE activity_spans SET run_id = CAST(run_id AS BLOB) WHERE span_id GLOB 'wreck-*'",
+    ).run();
+    const policy = {
+      now: NOW,
+      digestFloorAt: NOW,
+      detailRetentionMs: DAY,
+      hardCeilingMs: 365 * DAY,
+    };
+    const left = () =>
+      db
+        .query("SELECT run_id AS id FROM activity_spans WHERE typeof(run_id) = 'text' ORDER BY 1")
+        .all()
+        .map((row) => (row as { id: string }).id);
+    expect(store.prune({ ...policy, batch: 2 }), "ROLLED_UP_RUN_FIRST").toEqual({
+      runsPruned: 2,
+      spansDeleted: 1,
+    });
+    expect(left(), "ONE_PLACE_LEFT").toEqual(["stage-troy"]);
+    expect(store.prune({ ...policy, batch: 2 })).toEqual({ runsPruned: 1, spansDeleted: 1 });
+    expect(left()).toEqual([]);
+    expect(db.query("SELECT COUNT(*) AS n FROM activity_spans").get(), "DAMAGED_RUNS_KEPT").toEqual(
+      {
+        n: 120,
+      },
+    );
+    expect(
+      world.damageReports().map((record) => record.attributes?.error),
+      "EACH_DAMAGE_REPORTED_ONCE",
+    ).toEqual([
+      'The rollup row\'s column "run_id" must be text, but it is a blob.',
+      'The run without a rollup row\'s column "run_id" must be text, but it is a blob.',
+    ]);
   });
 
   test("so does the shorter retention of Google tool spans", () => {

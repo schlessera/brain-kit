@@ -2,15 +2,24 @@ import {
   boundStoredShares,
   clearBoundStoredShares,
 } from "@schlessera/brain-ui-sdk/internal/client";
-import type { BrainUiRoot } from "../root.js";
+import type { BrainUiRoot, BrainUiServices } from "../root.js";
 import { verifiedLogin } from "../ws-client/startup.js";
 import { accountPartition } from "./local-partitions-types.js";
 import { hasContent } from "../stores/draft-state.js";
 import { disposePhotos, unstoredCount } from "./draft-photos.js";
-import { disposeTracks, stagedTrackViews } from "./draft-tracks.js";
+import { disposeTracks, stagedTrackCount } from "./draft-tracks.js";
 import type { SignOutLoss } from "./local-work-flow.js";
 
 export type PeerWork = { drafts: string[]; tracks: number; photos: number; review: boolean };
+
+/** Every draft with something in it, those of an earlier login too: a sign-out loses them all. */
+export const heldDraftIds = (root: BrainUiServices): string[] => {
+  const state = root.stores.drafts.getState();
+  return [state, ...Object.values(state.parked)]
+    .flatMap(({ drafts }) => Object.values(drafts))
+    .filter(hasContent)
+    .map((draft) => draft.draftId);
+};
 
 export async function computeSignOutLoss(
   root: BrainUiRoot,
@@ -133,9 +142,8 @@ export async function computeSignOutLoss(
     throw new Error("Sign-in changed. Sign in again before signing out.");
   // Inventory reads and peer replies yield. Count live work at the final
   // synchronous boundary, including ASR partials that are never persisted.
-  for (const draft of Object.values(root.stores.drafts.getState().drafts).filter(hasContent))
-    ids.add(draft.draftId);
-  result.tracks += stagedTrackViews(root).reduce((n, v) => n + v.count, 0);
+  for (const id of heldDraftIds(root)) ids.add(id);
+  result.tracks += stagedTrackCount(root);
   result.photos += unstoredCount(root);
   const voice = root.stores.voice.getState();
   result.review ||= [voice.reviewText, voice.finalText, voice.partial].some(

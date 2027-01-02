@@ -206,3 +206,29 @@ describe("session-list refresh", () => {
     ]);
   });
 });
+
+test("a hung review list cannot block the next refresh or overwrite it later", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+  const deadline = new AbortController();
+  const { api, requests } = fakeApi();
+  const store = createSessionListStore({ api });
+  try {
+    AbortSignal.timeout = () => deadline.signal;
+    const first = store.getState().refresh();
+    const next = store.getState().refresh();
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    deadline.abort();
+    await settle();
+    expect(requests, "the failed list releases the follow-up").toHaveLength(2);
+    expect(store.getState().refreshFailed).toBe(true);
+    requests[1]!.resolve(answer([session("ithaca", "Home at last")]));
+    await Promise.all([first, next]);
+    requests[0]!.resolve(answer([session("ithaca", "Old course")]));
+    await settle();
+    expect(store.getState().sessions[0]?.title).toBe("Home at last");
+    expect(store.getState().refreshFailed).toBe(false);
+  } finally {
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    requests[0]?.resolve(answer([]));
+  }
+});

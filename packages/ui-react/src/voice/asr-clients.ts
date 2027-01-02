@@ -12,7 +12,7 @@ import { defaultRoot } from "../default-root.js";
 import { DeepgramClient } from "./asr-deepgram.js";
 import { GeminiAsrClient } from "./asr-gemini.js";
 import { WebSpeechClient } from "./asr-webspeech.js";
-import { providerEnded } from "./dictation-capture.js";
+import { owners, providerEnded } from "./dictation-capture.js";
 
 export function registerAsrClients(root: BrainUiRoot = defaultRoot): void {
   root.asr.register("deepgram", (opts) => {
@@ -21,7 +21,10 @@ export function registerAsrClients(root: BrainUiRoot = defaultRoot): void {
       token: opts.session.token ?? "",
       onEvent: opts.onEvent,
       onError: opts.onError,
-      onAudioLevel: (level) => root.stores.voice.getState().setAudioLevel(level),
+      onAudioLevel: (level) => {
+        if (owners.get(root.stores)?.client === client)
+          root.stores.voice.getState().setAudioLevel(level);
+      },
       // The socket closed without a stop(): end of stream, an idle timeout,
       // a drop or an expired grant. What was heard goes to review (#1189).
       onClose: () => providerEnded(root.stores, client),
@@ -36,7 +39,10 @@ export function registerAsrClients(root: BrainUiRoot = defaultRoot): void {
       params: opts.session.params ?? {},
       onEvent: opts.onEvent,
       onError: opts.onError,
-      onAudioLevel: (level) => root.stores.voice.getState().setAudioLevel(level),
+      onAudioLevel: (level) => {
+        if (owners.get(root.stores)?.client === client)
+          root.stores.voice.getState().setAudioLevel(level);
+      },
       // The session ended without a stop(): Google's session limit, an
       // expired token, an error or a drop. What was heard goes to review.
       onClose: () => providerEnded(root.stores, client),

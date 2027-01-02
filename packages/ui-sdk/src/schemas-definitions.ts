@@ -2400,6 +2400,7 @@ export const serverHelloSchema = /* @__PURE__ */ lazySchema(() =>
     // A malformed per-host review offer is dropped: the client reviews one input at a time.
     safetyHostReview: safetyHostReviewOfferSchema.optional().catch(undefined),
     type: z.literal("server_hello"),
+    runningSessionIds: z.array(z.string().min(1).max(MAX_ID_CHARS)).optional().catch(undefined),
     conversationProfile: conversationProfileSchema.optional().catch(undefined),
     // A malformed live-service roster is dropped rather than costing the whole hello (#3616).
     conversationProfiles: conversationProfilesSchema.optional().catch(undefined),
@@ -2479,6 +2480,7 @@ export const draftSchema = /* @__PURE__ */ lazySchema(() =>
           requestId: id,
           text: z.string(),
           fileIds: z.array(z.string().regex(/^[a-f0-9-]{36}$/)).max(10),
+          files: z.array(attachmentFileSchema).max(10).optional().catch(undefined),
           state: z.enum(["held", "returned", "dispatched"]),
           createdAt: byteCount,
         }),

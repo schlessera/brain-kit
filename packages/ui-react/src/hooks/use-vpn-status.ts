@@ -2,7 +2,7 @@ import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
 import { beginStartup, verifiedLogin } from "../ws-client/startup.js";
-import { canPollVpn, readVpnCheck } from "../lib/vpn-check.js";
+import { canPollVpn, readVpnCheck, validAccountKey } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
 const POLL_INTERVAL = 15_000;
@@ -17,11 +17,6 @@ type VpnReading = {
   /** A 2xx answer whose body could not be read, so its account is unknown. */
   unreadable?: boolean;
 };
-
-/** The host's account partition key (#1014): an opaque name, read defensively. */
-function validAccountKey(key: unknown): string | null {
-  return typeof key === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(key) ? key : null;
-}
 
 async function fetchVpnStatus(root: BrainUiRoot, startup: boolean): Promise<VpnReading> {
   try {

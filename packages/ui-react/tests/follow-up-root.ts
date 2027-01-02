@@ -67,6 +67,11 @@ export function busy() {
   const root = createBrainUiRoot({
     storage: null,
     storagePrefix: "follow-up-test",
+    // A changed login asks which account it is; anything else is an unplanned request.
+    request: (url, init) =>
+      new URL(url).pathname === "/api/vpn-check"
+        ? Promise.resolve(Response.json({ vpn: true, accountKey: null }))
+        : fetch(url, init),
     config: { backendUrl: "https://ithaca-harbour.example" },
   });
   roots.push(root);

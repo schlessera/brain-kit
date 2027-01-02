@@ -4,6 +4,7 @@ import type {
   AttachmentReadEntry,
   SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { isSvg } from "./image-frames.js";
 import { trackBytes } from "./track-uploads.js";
 import { fileKindLabel } from "./attachment-queue.js";
 
@@ -114,8 +115,10 @@ export function attachmentRowProps(
   recorded?: readonly AttachmentReadEntry[],
 ): AttachmentRowProps {
   // An image reaches the agent as its frame and its original, never through a
-  // reader: its row makes no claim about reading (#3155).
-  const reads = file.kind === "image" ? undefined : recorded;
+  // reader: its row makes no claim about reading (#3155). An SVG is the one
+  // image with a source the agent can read (#3988).
+  const svg = isSvg(file);
+  const reads = file.kind === "image" && !svg ? undefined : recorded;
   const read = reads ? readCopy(reads, file.reader) : null;
   if (file.kind === "track" && file.track && !file.trackRejected) {
     const row = trackRowProps({
@@ -133,6 +136,7 @@ export function attachmentRowProps(
   const size = Number.isFinite(file.bytes) && file.bytes >= 0 ? trackBytes(file.bytes) : undefined;
   const kind = file.trackRejected ? "Text" : fileKindLabel(file);
   const readable =
+    svg ||
     file.reader === "pdf" ||
     file.reader === "text" ||
     file.reader === "track" ||

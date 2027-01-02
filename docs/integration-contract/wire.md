@@ -732,7 +732,9 @@ Subsequent chunks carry `append: true` without observations. The same
 request, socket, account and session, contiguous offsets and exact end
 before applying any page. A changed or interrupted read cannot advance a
 cursor. The PWA retries invalid page assembly once without proof and
-retains a visible retry for failed earlier reads.
+retains a visible retry for failed earlier reads. While it checks
+whether a chat was deleted, it keeps an arriving page with the read that
+asked for it, and drops the page if the chat is gone (#3231).
 
 `startIndex` and `totalMessages` have the same absolute meaning in every
 replay extension. A page is distinguished by its mode and id. The extensions
@@ -3533,7 +3535,8 @@ D52's tab-only track path.
   (`.brain-ui/attachments/<fileId>/<name>`), `kind`, `bytes` and `sha256` for
   each original, and `inline` for images. It says the contents have not been
   read; since 0.46.0 (#5702) a new message's guidance also names Word
-  documents and what of them is not read, while a message recorded earlier
+  documents and what of them is not read, and since 0.47.0 (#3986) that the
+  source of an SVG image can be read as text. A message recorded earlier
   keeps its own wording. Contents are never injected. A validated track is also listed in the
   track block, at its attachment path. The block is recorded with the
   message's source and is part of the turn's prompt, so it never changes
@@ -3568,6 +3571,15 @@ D52's tab-only track path.
   unconfirmed snapshot; the single-slot write still works. `DELETE` of a draft
   holding a held or unconfirmed snapshot is 409 `DRAFT_OUTGOING_PENDING`. The
   rules are in the [HTTP API](../http-api.md#outgoing-snapshot-list-additive-0450-3588).
+- **Files of a snapshot (additive, 0.47.0, #3987).** On reads,
+  `DraftSnapshot.files?: AttachmentFile[]` lists the stored originals in
+  `fileIds` order, at most 10. Match by `fileId`. A missing original keeps
+  its id and has no record. An absent field gives no information about
+  availability, as on an older host. `DraftSnapshotWrite` still names only
+  ids. When a restored snapshot is sent by an explicit Send or Send again, the
+  React client reads these records and makes its frames again from the stored
+  originals before the message goes. A read that fails stops that send and is
+  shown on the message; a reload alone sends nothing.
 - **The React client writes the list (additive, #3155).** On a host that
   advertises `composerFiles`, `chatRequestAck` and
   `sessionDraftLimits.maxOutgoingSnapshots`, `@schlessera/brain-ui-react`
@@ -3592,7 +3604,12 @@ D52's tab-only track path.
   `MAX_IMAGES_PER_MESSAGE` and `MAX_TOTAL_IMAGE_BYTES` allow; past them, or
   when no frame can be made, the original is sent without one. After a
   reload the frame is made again from `GET /api/attachments/:fileId`. The
-  frame's shape and the host's rules are unchanged. Legacy draft images of an
+  frame's shape and the host's rules are unchanged. Since 0.47.0 (#3986) a BMP
+  and an SVG are such originals: a BMP's frame is made from its bytes, and an
+  SVG's from the PNG the host draws of it
+  ([`GET /api/attachments/:fileId/preview`](../http-api.md#get-apiattachmentsfileidpreview)).
+  One the host can't draw is sent without a frame. A host before 0.47.0 stores
+  an SVG as `text` and a BMP as `binary`. Legacy draft images of an
   existing draft, and a host without `composerFiles`, keep the inline-only
   path.
 
@@ -3744,7 +3761,8 @@ parses them, and a consumer that ignores unknown frame types is unaffected.
 `@schlessera/brain-ui-react` reads a session's records when its view opens and
 after each hello, appends each frame, and derives a sent row's read state only
 from those records. Until a session's records arrive, a sent row claims neither
-"read" nor "not read yet".
+"read" nor "not read yet". An image's row says nothing about reading, except
+that since 0.47.0 (#3988) an SVG's row shows the records of its source.
 
 <a id="markup-requests-additive-0450-3975"></a>
 
@@ -3828,6 +3846,14 @@ unaffected.
 
 A host that answers `POST /api/chat-deletions` ([HTTP API](../http-api.md#explicit-chat-deletion-additive-3230))
 sends `server_hello.capabilities.chatDeletion: true` (`CHAT_DELETION_CAPABILITY`).
+On reconnect, `server_hello.runningSessionIds?: string[]` can identify
+currently running native turns of this exact login (#3231). The host checks
+ownership and retirement before including a session. A same-login client
+can keep that active editor focused without interrupting text composition.
+The list cannot clear any outstanding restriction. Missing, malformed or
+omitted evidence proves nothing. Other retained work waits for a fresh
+owned listing or history before it can resume.
+
 When an owner's chat is retired, the host ends that chat's live conversation
 epochs (`conversation_closed`, reason `stopped`; nothing earlier sent to a
 provider is rewritten, and a later conversation needs a new identity and an
@@ -3842,6 +3868,32 @@ ServerChatRetired = {
   generation: number;          // the retired chat's terminal history generation
 };
 ```
+
+A connection that is open but has not sent its `client_hello` yet gets the
+frame as it declares the flag, and none if it leaves the flag out. A
+connection that declares nothing while more than 100 deletions wait for it is
+closed with code 1013. A list read before `client_hello` can therefore miss
+only what was deleted before the connection opened, so a client lists its
+chats again once the host has named the login on it.
+
+The close frame precedes `chat_retired`. A host that shuts down closes its
+epochs with the same reason, and loses the socket next. So a capable client
+must not automatically start another epoch on `stopped` while that socket
+lasts, and need not send `conversation_stop` for it. `chat_retired` ends the
+conversation. After a reconnect the client can resume it, as after any
+lost connection, once the host has answered that the chat still exists.
+Retirement also releases a pending opening for that chat, even if its refusal
+never arrives. If a retained dialogue has become a native session while
+offline, a matching owner snapshot response can establish the new binding.
+Unsolicited history cannot do so.
+
+The SDK opts into this capability when `BrainUiClient` has a named
+`chat_retired` handler. A general `onAny` callback alone leaves the
+declaration absent, so existing consumers that cannot invalidate a chat
+keep their previous handshake. The Sessions client uses the authenticated
+`principalKey` as a restrictive HTTP precondition on both deletion routes.
+See [review, recovery and local retirement](../decisions/chat-deletion-interaction.md)
+for the scope of a lost reply and the distinction between checking and retrying.
 
 A client clears every local projection of that chat, stops resending,
 autosaving and retrying for it, and treats a later history response for it as
@@ -4641,7 +4693,9 @@ or handoff. Existing native ID/epoch/admission guards remain unchanged.
 UI-only `dialogue:` key; that key is never submitted as a backend session ID.
 Opening retained history alone runs no task. Changed engine/destination still
 requires the ordinary disclosure and Start. Operational restore advances history
-generations; old cursors fail and generation changes invalidate capture consent.
+generations. Old cursors fail and generation changes invalidate capture consent.
+The opted-in list can report the current `generation` for both kinds of chat
+([HTTP contract](http.md#current-generation-in-the-opted-in-session-list-additive-3231)).
 
 Migration `071_session_dialogue.sql` adds operational owners, source mappings,
 records and aliases, independent of `brain.db` and native provider history.

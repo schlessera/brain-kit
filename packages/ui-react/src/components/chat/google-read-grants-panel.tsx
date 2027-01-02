@@ -27,6 +27,8 @@ export async function endGoogleReadGrant(
   sessionId: string,
   grantId: string,
 ): Promise<void> {
+  if (root.stores.deletions.blocked(sessionId)) return;
+  const principal = root.stores.deletions.getState().principal;
   const chat = root.stores.chat;
   const view = chat.getState().googleReadGrants[sessionId];
   if (view?.ending.includes(grantId) || view?.ended.some((row) => row.id === grantId)) return;
@@ -39,11 +41,20 @@ export async function endGoogleReadGrant(
   } catch (reason) {
     refused = { reason };
   }
+  // The lock cleared this view. A later sign-in's end of the same grant is not this one's to settle.
   if (root.authLock.epoch() !== signIn) return;
-  if (refused) {
-    const { reason } = refused;
-    const failure = readFailure(reason);
-    const lost = failure !== "refused" || !turnedAway(reason);
+  const failure = refused && readFailure(refused.reason);
+  const lost = refused !== null && (failure !== "refused" || !turnedAway(refused.reason));
+  const sameLogin = principal === root.stores.deletions.getState().principal;
+  if (!sameLogin || root.stores.deletions.blocked(sessionId)) {
+    // Another login's answer decides nothing for this one, and a chat that may be deleted shows
+    // nothing. If the chat stays, the host's next list says where the grant stands.
+    if (sameLogin && (!refused || lost)) doubtedEnds(root, sessionId).add(grantId);
+    chat.getState().markGoogleReadGrant(sessionId, grantId, "unsettled");
+    refreshGoogleReadGrants(root, sessionId);
+    return;
+  }
+  if (failure) {
     if (lost) {
       doubtedEnds(root, sessionId).add(grantId);
       chat.getState().markGoogleReadGrantsUnverified(sessionId);
@@ -205,12 +216,18 @@ function getGrantListSchema() {
 }
 
 function refreshGoogleReadGrants(root: BrainUiRoot, sessionId: string): void {
+  if (root.stores.deletions.blocked(sessionId)) return;
+  const principal = root.stores.deletions.getState().principal;
   const reads = booksOf(root).latestReads;
   const revision = (reads.get(sessionId) ?? 0) + 1;
   reads.set(sessionId, revision);
   const signIn = root.authLock.epoch();
   const signedOut = watchSignIn(root.authLock);
-  const latest = () => reads.get(sessionId) === revision && root.authLock.epoch() === signIn;
+  const latest = () =>
+    reads.get(sessionId) === revision &&
+    root.authLock.epoch() === signIn &&
+    principal === root.stores.deletions.getState().principal &&
+    !root.stores.deletions.blocked(sessionId);
   const failed = (failure: ReadFailure) => {
     root.stores.chat.getState().markGoogleReadGrantsUnverified(sessionId);
     if (!signedOut()) reportReadFailure(root, sessionId, failure);
@@ -320,6 +337,10 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
     s.activeSessionId ? (s.historyLoads[s.activeSessionId] ?? 0) : 0,
   );
   const sockets = useRootStore("connection", (s) => s.socketOpens);
+  const checking = useRootStore(
+    "deletions",
+    (s) => sessionId !== null && s.validating.has(sessionId),
+  );
   const running = useChatStore((s) => activeChat(s).isStreaming);
   const granted = useChatStore((s) => sessionGrantAnswers(activeChat(s)));
   const causes = useChatStore((s) => grantCauses(activeChat(s)));
@@ -335,7 +356,8 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
   const seen = useRef(new Map<string, Set<string>>());
   const last = useRef<readonly unknown[] | null>(null);
   useEffect(() => {
-    if (!sessionId) {
+    // An answer that a check outlived was dropped, so the end of the check reads the list again.
+    if (!sessionId || checking) {
       last.current = null;
       return;
     }
@@ -358,7 +380,7 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
     const joined = splitIds(settled).filter((id) => !known.has(id));
     for (const id of joined) known.add(id);
     if (changed || (!first && joined.length > 0)) refreshGoogleReadGrants(root, sessionId);
-  }, [root, sessionId, records, histories, sockets, running, granted, results, settled]);
+  }, [root, sessionId, checking, records, histories, sockets, running, granted, results, settled]);
 
   const lapse =
     view?.verified && view.grants?.length ? Math.min(...view.grants.map((g) => g.expiresAt)) : null;

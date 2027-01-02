@@ -51,6 +51,7 @@ export function createAccountServices(
   const makeAnswers = () =>
     createAnswerDelivery({
       chat: root.stores.chat,
+      deletions: root.stores.deletions,
       storage: root.answerStorage,
       activePrincipal: () => (root.authLock.state.getState().phase === "active" ? admitted : null),
       tabs: root.answerTabs,

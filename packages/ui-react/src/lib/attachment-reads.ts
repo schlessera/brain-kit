@@ -41,7 +41,7 @@ export function createAttachmentReadClient(
         await res.json().catch(() => undefined),
       );
       if (!parsed.success || parsed.data.sessionId !== sessionId) return;
-      if (disposed || asked !== epoch) return;
+      if (disposed || asked !== epoch || root.stores.deletions.blocked(sessionId)) return;
       store.getState().replace(sessionId, parsed.data.reads);
     } catch {
       // No answer: the rows keep claiming nothing, and the next view or hello asks again.

@@ -324,6 +324,15 @@ export function createConversationPermissions(
           put({ ...receipt, phase: "unknown", word: "Couldn't confirm the refusal" });
       publish();
     },
+    retire(sessionId: string) {
+      for (const [key, item] of records)
+        if (item.sessionId === sessionId) {
+          records.delete(key);
+          announced.delete(key);
+        }
+      turns.delete(sessionId);
+      publish();
+    },
     clear() {
       records.clear();
       turns.clear();

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
-import type { ClientMessage, Draft } from "@schlessera/brain-ui-sdk/protocol";
+import type { AttachmentFile, ClientMessage, Draft } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
 import { draftHold } from "../src/lib/composer-send.ts";
 import {
@@ -426,7 +426,11 @@ describe("the draft client", () => {
       .buffers[SESSION]!.messages.find((m) => m.role === "user")!;
     expect(row.attachmentFiles).toEqual(files);
     expect(row.attachments).toEqual([
-      { previewUrl: "data:image/jpeg;base64,BBBB", mediaType: "image/jpeg" },
+      {
+        previewUrl: "data:image/jpeg;base64,BBBB",
+        fileId: permitImage.fileId,
+        mediaType: "image/jpeg",
+      },
     ]);
   });
 
@@ -1431,6 +1435,72 @@ describe("one Send in one frame (#6281)", () => {
         },
       );
 
+      // The next login is another account's, or a new sign-in to the same one.
+      test.each([
+        ["another account", "typed here"],
+        ["another account", "taken from the device"],
+        ["the same account", "typed here"],
+        ["the same account", "taken from the device"],
+      ])(
+        "text whose save was lost before a login of %s is no conflict when it is back, %s",
+        async (kind, from) => {
+          const { host, lose, isLost, find } = losing();
+          const same = kind === "the same account";
+          let name = "odysseus";
+          let probes = 0;
+          const request = host.request;
+          host.request = async (url, init) => {
+            const { pathname } = new URL(url, "http://fixture.invalid");
+            if (pathname.endsWith("/vpn-check")) {
+              probes++;
+              return Response.json({ ok: true, accountKey: `${same ? "odysseus" : name}-account` });
+            }
+            if (name === "circe" && !same && pathname.endsWith("/drafts"))
+              return Response.json({ drafts: [] });
+            return request(url, init);
+          };
+          const greet = (next: string) => {
+            name = next;
+            page.socket.deliver({ ...hello, principalKey: next });
+          };
+          const page = boot(host, { ...hello, principalKey: name });
+          page.ui.stores.connection.getState().setVpnStatus("connected", "odysseus-account");
+          await until(() => page.drafts().snapshotsOn, "the host's hello");
+          // Such a draft counts as a new version each time it comes into view.
+          if (from === "taken from the device")
+            page.drafts().adoptDeviceRecord({
+              draftId: page.id(),
+              sessionId: null,
+              text: "",
+              editedAt: 1,
+              attachments: [],
+              host: null,
+            });
+          lose(true, 0);
+          page.drafts().edit(page.id(), null, { text: "Row" });
+          await isLost();
+          const draftId = page.id();
+          // Typed after the save the host kept, so its copy is not all of it.
+          page.drafts().edit(draftId, null, { text: "Row home" });
+          greet("circe");
+          await until(() => probes > 0, "circe's account is asked for");
+          find();
+          if (!same) {
+            await quiet();
+            expect(page.drafts().drafts[draftId], "kept from another account").toBeUndefined();
+            greet("odysseus");
+          }
+          await until(
+            () => host.rows.get(draftId)?.text === "Row home",
+            "the edit is saved over the lost one",
+          );
+          await quiet();
+          expect(page.drafts().drafts[draftId]).toMatchObject({ text: "Row home", conflict: null });
+          expect(Object.values(page.drafts().drafts).map((d) => d.text)).toEqual(["Row home"]);
+          expect(host.saves.map((save) => save.status)).toEqual([200, 200]);
+        },
+      );
+
       test("a message sent after an unanswered save of the text goes once", async () => {
         const { host, lose, isLost, find } = losing();
         const page = boot(host, hello);
@@ -1957,5 +2027,609 @@ describe.each([
     await until(() => page.drafts().drafts[id]!.host?.sessionId === NEW, "bound");
     stored(host, page, id);
     expect(await taken(host, page, 0)).toMatchObject({ requestId: "rB", sessionId: NEW });
+  });
+});
+
+/**
+ * A restored message names its originals by id alone. An explicit send reads
+ * the host's records and makes the previews again; nothing else ever sends it
+ * (#3987). A photo set stands for the images here: its contact sheets are sent
+ * as the host stores them, so no browser is needed to make a frame.
+ */
+describe("sending a restored message with its previews", () => {
+  const DRAFT = "draft-ithaca";
+  const set = {
+    ...photoSetFile(37),
+    photoSet: { ...photoSetFile(37).photoSet, sheets: { count: 2, photosPerSheet: 20 } },
+  } as AttachmentFile;
+  const sheet = (n: number) => ({
+    mediaType: "image/jpeg",
+    data: btoa(`s${n}!`),
+    fileId: SET_ID,
+    sheet: n,
+  });
+
+  function restored(state: "held" | "dispatched" = "held") {
+    const host = snapshotHost();
+    const crew = host.storeFile(DRAFT, "crew.txt");
+    host.files.set(SET_ID, { ...set, draftId: DRAFT });
+    host.seed(
+      DRAFT,
+      [
+        {
+          snapshotId: "s1",
+          requestId: "r1",
+          text: "Read the labels.",
+          state,
+          fileIds: [crew, SET_ID],
+        },
+      ],
+      SESSION,
+      "Written since.",
+    );
+    const net = {
+      /** The next answers to a sheet or a draft read; the fixture host answers once they run out. */
+      sheets: [] as Array<() => Response | Promise<Response>>,
+      reads: [] as Array<() => Response | Promise<Response>>,
+    };
+    const request: SnapshotHost["request"] = async (url, init) => {
+      const path = new URL(url, "http://fixture.invalid").pathname;
+      if (path.includes("/sheets/")) {
+        host.calls.push(`GET ${path}`);
+        return net.sheets.shift()?.() ?? new Response(`s${path.at(-1)}!`);
+      }
+      if (path.endsWith(`/drafts/${DRAFT}`) && (init?.method ?? "GET") === "GET") {
+        const next = net.reads.shift();
+        if (next) return next();
+      }
+      return host.request(url, init);
+    };
+    return { host, net, crew, open: () => boot({ ...host, request }) };
+  }
+  const one = (page: ReturnType<typeof boot>) =>
+    draftSnapshots(page.drafts().drafts[DRAFT]).find((s) => s.snapshotId === "s1");
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await turn();
+  };
+  const paused = async (page: ReturnType<typeof boot>) => {
+    await until(() => one(page)?.paused === true, "restored, paused");
+    await settle();
+  };
+  const refused = () => Response.json({ error: "INTERNAL", message: "" }, { status: 503 });
+  const gate = () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    return { opened, open };
+  };
+
+  test("nothing is read or sent until Send; then its own originals and previews go once", async () => {
+    const { host, crew, open } = restored();
+    const page = open();
+    await paused(page);
+    // A reconnect runs the client's send step, as every save does.
+    page.ui.stores.connection.setState({ wsStatus: "disconnected" });
+    page.ui.stores.connection.setState({ wsStatus: "connected" });
+    await settle();
+    expect(one(page)!.state, "NO_SEND_BEFORE_TAP").toBe("held");
+    expect(page.socket.messages()).toHaveLength(0);
+    expect(host.calls.filter((c) => c.includes("/attachments/"))).toEqual([]);
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => page.socket.messages().length > 0, "sent");
+    await settle();
+    expect(page.socket.messages()).toHaveLength(1);
+    const message = page.socket.messages()[0]!;
+    expect(message).toMatchObject({ requestId: "r1", text: "Read the labels." });
+    expect(message.attachmentRefs?.map((r) => r.fileId)).toEqual([crew, SET_ID]);
+    expect(message.attachments as unknown, "RESTORED_FRAMES").toEqual([sheet(1), sheet(2)]);
+    expect(page.drafts().drafts[DRAFT]!.text, "the composer is not part of it").toBe(
+      "Written since.",
+    );
+  });
+
+  test("Send again of a restored message takes its previews too", async () => {
+    const { crew, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "unconfirmed");
+    expect(page.ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+    await until(() => page.socket.messages().length === 1, "sent again");
+    const message = page.socket.messages()[0]!;
+    expect(message.requestId).not.toBe("r1");
+    expect(message.attachmentRefs?.map((r) => r.fileId)).toEqual([crew, SET_ID]);
+    expect(message.attachments as unknown).toEqual([sheet(1), sheet(2)]);
+  });
+
+  describe("Send again with a missing original", () => {
+    const WHY =
+      "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.";
+    /** The first request, as the host holds it: it left from an earlier revision than the draft has now. */
+    const first = (fileIds: string[]) => ({
+      type: "chat_message" as const,
+      text: "Read the labels.",
+      sessionId: SESSION,
+      requestId: "r1",
+      draftRef: { draftId: DRAFT, revision: 0 },
+      attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment" as const, fileId })),
+    });
+    async function lost() {
+      const fixture = restored("dispatched");
+      const page = fixture.open();
+      await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+      fixture.host.files.delete(fixture.crew);
+      const { drafts } = page.ui.connection;
+      const stop = async () => {
+        expect(drafts.resendSnapshot("r1")).toBe(true);
+        await until(() => one(page)?.why !== undefined, "stopped, with the reason");
+        await settle();
+      };
+      const accept = () => fixture.host.accept(first([fixture.crew, SET_ID]));
+      const answer = () =>
+        page.socket.deliver({
+          type: "session_info",
+          sessionId: SESSION,
+          isNew: false,
+          requestId: "r1",
+        });
+      /** Settled as sent: no bubble that Edit or Send again could post a second time. */
+      const settled = async () => {
+        await until(() => one(page) === undefined, "LATE_ACCEPTANCE_SETTLES");
+        await settle();
+        expect(drafts.resendSnapshot("r1"), "nothing left to send again").toBe(false);
+        await settle();
+        expect(page.socket.messages(), "sent once, before").toHaveLength(0);
+        expect(page.socket.combined()).toHaveLength(0);
+        expect(page.drafts().drafts[DRAFT]!.text, "the draft is kept").toBe("Written since.");
+        expect(fixture.host.rows.get(DRAFT)).toMatchObject({ text: "Written since." });
+        expect(fixture.host.snapshotsOf(DRAFT)).toHaveLength(0);
+      };
+      return { ...fixture, page, drafts, stop, accept, answer, settled };
+    }
+    const reconnect = async (page: ReturnType<typeof boot>) => {
+      page.ui.stores.connection.setState({ wsStatus: "disconnected" });
+      await settle();
+      page.ui.stores.connection.setState({ wsStatus: "connected" });
+      page.socket.deliver(HELLO);
+      await settle();
+    };
+
+    test("sends nothing, says why, and leaves the first request unconfirmed", async () => {
+      const { host, crew, page, drafts, stop } = await lost();
+      await stop();
+      await stop();
+      expect(page.socket.messages(), "RESEND_MISSING_SENDS").toHaveLength(0);
+      expect(page.socket.combined()).toHaveLength(0);
+      expect(host.saves, "RESEND_MISSING_SAVES").toEqual([]);
+      expect(one(page), "RESEND_MISSING_UNCONFIRMED").toMatchObject({
+        snapshotId: "s1",
+        requestId: "r1",
+        state: "dispatched",
+        why: { kind: "failed", reason: WHY },
+      });
+      expect(page.drafts().sends.r1?.state).toBe("unconfirmed");
+      expect(one(page)!.files.map((f) => f.fileId)).toEqual([crew, SET_ID]);
+      expect(host.snapshotsOf(DRAFT)).toMatchObject([
+        { snapshotId: "s1", requestId: "r1", state: "dispatched", fileIds: [crew, SET_ID] },
+      ]);
+      // Another device's save of the composer brings the host's list again: the message and its reason stay.
+      Object.assign(host.rows.get(DRAFT)!, { text: "Written elsewhere.", revision: 2 });
+      await reconnect(page);
+      await until(
+        () => page.drafts().drafts[DRAFT]!.text === "Written elsewhere.",
+        "the other device's save is read",
+      );
+      expect(one(page)).toMatchObject({ state: "dispatched", why: { reason: WHY } });
+      // Check still asks about the first request.
+      host.setRecovery({ revision: 4, latestRequestId: "another" });
+      await drafts.check("r1");
+      expect(page.drafts().sends.r1).toMatchObject({ state: "unconfirmed", checked: "cant_check" });
+      expect(one(page)!.why).toMatchObject({ reason: WHY });
+      expect(page.socket.messages()).toHaveLength(0);
+    });
+
+    test("a late acceptance after the stop settles it", async () => {
+      const { stop, accept, answer, settled } = await lost();
+      await stop();
+      expect(accept()).toBe("kept");
+      answer();
+      await settled();
+    });
+
+    test("an acceptance while its files are read settles it", async () => {
+      const { host, net, page, drafts, accept, answer, settled } = await lost();
+      const held = gate();
+      let asked = false;
+      net.reads.push(async () => {
+        const read = await host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+        asked = true;
+        await held.opened;
+        return read;
+      });
+      drafts.resendSnapshot("r1");
+      await until(() => asked, "the record read");
+      accept();
+      answer();
+      expect(one(page), "taken out at once").toBeUndefined();
+      held.open();
+      await settled();
+    });
+
+    test("a reconnect finds an acceptance whose answer was lost", async () => {
+      const { page, stop, accept, settled } = await lost();
+      await stop();
+      accept();
+      await reconnect(page);
+      await settled();
+    });
+
+    test("Check finds an acceptance whose answer was lost", async () => {
+      const { host, page, drafts, stop, accept, settled } = await lost();
+      await stop();
+      await reconnect(page);
+      accept();
+      host.setRecovery({ revision: 4, latestRequestId: "r1" });
+      await drafts.check("r1");
+      await settled();
+    });
+
+    test("Check that finds no request gives the message back, to edit", async () => {
+      const { host, page, drafts, stop } = await lost();
+      await stop();
+      host.setRecovery({ revision: 0, latestRequestId: null });
+      await drafts.check("r1");
+      await until(() => host.snapshotsOf(DRAFT)[0]?.state === "returned", "given back");
+      expect(one(page)).toMatchObject({
+        state: "returned",
+        why: { reason: "The brain has no record of it." },
+      });
+      expect(page.socket.messages()).toHaveLength(0);
+    });
+
+    test("Send again goes, once, when the file is back", async () => {
+      const { host, crew, page, drafts, stop } = await lost();
+      const file = { ...host.files.get(SET_ID)!, fileId: crew, name: "crew.txt" };
+      await stop();
+      host.files.set(crew, { ...file, kind: "text", reader: "text", mediaType: "text/plain" });
+      drafts.resendSnapshot("r1");
+      drafts.resendSnapshot("r1");
+      await until(() => page.socket.messages().length > 0, "sent again");
+      await settle();
+      expect(page.socket.messages()).toHaveLength(1);
+      expect(page.socket.messages()[0]!.attachmentRefs?.map((r) => r.fileId)).toEqual([
+        crew,
+        SET_ID,
+      ]);
+    });
+  });
+
+  test("Send again of a message another tab settled sends nothing", async () => {
+    const { host, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+    // The host released it: the message was accepted.
+    const row = host.rows.get(DRAFT)!;
+    row.snapshots = [];
+    row.revision++;
+    page.ui.connection.drafts.resendSnapshot("r1");
+    await until(() => page.drafts().sends.r1?.state !== "unconfirmed", "the settled send");
+    await settle();
+    expect(page.drafts().sends.r1?.state ?? "accepted").toBe("accepted");
+    expect(page.socket.messages(), "RESEND_RELEASED_SENDS").toHaveLength(0);
+    expect(draftSnapshots(page.drafts().drafts[DRAFT]!)).toHaveLength(0);
+  });
+
+  test("Send again of a message another tab took back sends nothing and says so", async () => {
+    const { host, open } = restored("dispatched");
+    const page = open();
+    await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+    const row = host.rows.get(DRAFT)!;
+    row.snapshots![0]!.state = "returned";
+    row.revision++;
+    page.ui.connection.drafts.resendSnapshot("r1");
+    const mine = () => draftSnapshots(page.drafts().drafts[DRAFT]!)[0];
+    await until(() => mine()?.state === "returned", "the message another tab took back");
+    await settle();
+    expect(mine()!.why).toMatchObject({ reason: "It was changed on another device." });
+    expect(page.socket.messages(), "RESEND_RETURNED_SENDS").toHaveLength(0);
+  });
+
+  test("a read that fails leaves the message paused and says so, and Send tries again", async () => {
+    const { net, open } = restored();
+    const page = open();
+    await paused(page);
+    net.reads.push(refused);
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    expect(one(page)!.preparing).toBe(true);
+    const stopped = () => one(page)!.preparing === false;
+    await until(stopped, "the record read failed");
+    const why = { kind: "failed", reason: expect.stringContaining("couldn't be read") };
+    expect(one(page)).toMatchObject({ state: "held", paused: true, why });
+    net.sheets.push(refused);
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    expect(one(page)!.why).toBeUndefined();
+    await until(stopped, "the preview read failed");
+    expect(one(page)).toMatchObject({ state: "held", paused: true, why });
+    await settle();
+    expect(page.socket.messages(), "FAILED_READ_NOT_SENT").toHaveLength(0);
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => page.socket.messages().length === 1, "sent on the third tap");
+    expect(page.socket.messages()[0]!.attachments).toHaveLength(2);
+    expect(one(page)!.why).toBeUndefined();
+  });
+
+  test("a file the host no longer stores is named as such, and the message is not sent without it", async () => {
+    const { host, crew, open } = restored();
+    const page = open();
+    await paused(page);
+    host.files.delete(crew);
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => one(page)!.why !== undefined, "stopped");
+    expect(one(page)).toMatchObject({
+      paused: true,
+      why: { reason: expect.stringContaining("no longer stored") },
+    });
+    await settle();
+    expect(page.socket.messages(), "MISSING_NOT_SENT").toHaveLength(0);
+  });
+
+  test.each(["sent", "cancelled", "given another file"] as const)(
+    "a message another device has %s since is not sent from here",
+    async (change) => {
+      const { host, crew, open } = restored();
+      const page = open();
+      await paused(page);
+      const row = host.rows.get(DRAFT)!;
+      if (change === "sent") row.snapshots![0]!.state = "dispatched";
+      else if (change === "cancelled") row.snapshots = [];
+      else row.snapshots![0]!.fileIds = [crew];
+      row.revision++;
+      const before = host.calls.length;
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => one(page)?.preparing !== true, "stopped");
+      await settle();
+      expect(page.socket.messages(), "MOVED_NOT_SENT").toHaveLength(0);
+      // The page sees it in the host's answer: no preview is made and no save
+      // is tried for `If-Match` to refuse.
+      const since = host.calls.slice(before);
+      expect(since.length, "the host was asked").toBeGreaterThan(0);
+      expect(
+        since.filter((c) => !c.startsWith("GET ") || c.includes("/attachments/")),
+        "MOVED_STOPS_AT_THE_READ",
+      ).toEqual([]);
+      const kept = one(page);
+      if (change === "sent") expect(kept?.state, "taken from the host").toBe("dispatched");
+      else if (change === "cancelled") expect(kept, "gone here too").toBeUndefined();
+      else expect(kept?.files.map((f) => f.fileId)).toEqual([crew]);
+    },
+  );
+
+  test.each(["cancel", "disconnect", "lock", "login", "dispose"] as const)(
+    "%s while its files are read: the late answer sends nothing",
+    async (how) => {
+      for (const stage of ["reads", "sheets"] as const) {
+        const { host, net, open } = restored();
+        const page = open();
+        await paused(page);
+        if (how === "login") {
+          page.socket.deliver({ ...HELLO, principalKey: "odysseus" });
+          await settle();
+        }
+        const held = gate();
+        let asked = false;
+        net[stage].push(async () => {
+          asked = true;
+          await held.opened;
+          return stage === "sheets"
+            ? new Response("s1!")
+            : host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+        });
+        page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+        await until(() => asked, `the ${stage} are asked for`);
+        if (how === "cancel")
+          page.drafts().patchSnapshot(DRAFT, "s1", { state: "returned", paused: false });
+        else if (how === "disconnect") {
+          page.ui.stores.connection.setState({ wsStatus: "disconnected" });
+          expect(one(page)).toMatchObject({
+            preparing: false,
+            paused: true,
+            why: { kind: "failed" },
+          });
+          page.ui.stores.connection.setState({ wsStatus: "connected" });
+        } else if (how === "lock") await page.ui.authLock.expire("Login changed");
+        else if (how === "login") page.socket.deliver({ ...HELLO, principalKey: "circe" });
+        else page.ui.dispose();
+        held.open();
+        await settle();
+        expect(page.socket.messages(), `LATE_${how}_${stage}`).toHaveLength(0);
+        const states = host.snapshotsOf(DRAFT).map((s) => s.state);
+        expect(states, "the host was told of no send").not.toContain("dispatched");
+      }
+    },
+  );
+
+  /** Holds the next answer of `stage`, and starts the message's Send, which then waits for it. */
+  const sendHeld = async (
+    { host, net }: Pick<ReturnType<typeof restored>, "host" | "net">,
+    page: ReturnType<typeof boot>,
+    stage: "reads" | "sheets",
+  ) => {
+    const held = gate();
+    let asked = false;
+    net[stage].push(async () => {
+      asked = true;
+      await held.opened;
+      return stage === "sheets"
+        ? new Response("s1!")
+        : host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+    });
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => asked, `the ${stage} are asked for`);
+    expect(one(page), "the Send is under way").toMatchObject({ preparing: true, paused: true });
+    return held;
+  };
+  const UNSENT = {
+    state: "held",
+    paused: true,
+    preparing: false,
+    why: { kind: "failed", reason: expect.stringContaining("couldn't be read") },
+  };
+
+  test.each(["reads", "sheets"] as const)(
+    "its login returns while the %s of an earlier Send are still out: it can be sent at once, and goes once",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      let name = "odysseus";
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: `${name}-account` });
+        if (name === "circe" && pathname.endsWith("/drafts")) return Response.json({ drafts: [] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (next: string) => {
+        name = next;
+        page.socket.deliver({ ...HELLO, principalKey: next });
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      page.ui.stores.connection.getState().setVpnStatus("connected", "odysseus-account");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("circe");
+      expect(one(page), "kept from the next login").toBeUndefined();
+      await greet("odysseus");
+      // The earlier answer is still out: nothing else would end that Send here.
+      expect(one(page), "RETURNED_LOGIN_CAN_SEND").toMatchObject(UNSENT);
+      expect(page.socket.messages()).toHaveLength(0);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by the new Send");
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "the late answer sends nothing more").toHaveLength(1);
+      expect(page.socket.messages()[0]).toMatchObject({
+        requestId: "r1",
+        text: "Read the labels.",
+      });
+    },
+  );
+
+  // On a host that deletes chats, a chat's drafts stay in the page through a
+  // login change, and the chat is checked again for the next login.
+  test.each(["reads", "sheets"] as const)(
+    "a new sign-in that also has the chat: the late %s of the earlier login's Send send nothing",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: "odysseus-account" });
+        if (pathname.endsWith("/sessions")) return Response.json({ sessions: [{ id: SESSION }] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (principalKey: string) => {
+        page.socket.deliver({
+          ...HELLO,
+          principalKey,
+          capabilities: { ...HELLO.capabilities, chatDeletion: true },
+        });
+        await until(
+          () => !page.ui.stores.deletions.getState().validating.has(SESSION),
+          "the chat is this login's",
+        );
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("odysseus-again");
+      expect(one(page), "the chat's draft stays").toBeDefined();
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "EARLIER_LOGIN_SEND").toHaveLength(0);
+      expect(one(page)).toMatchObject(UNSENT);
+      expect(host.snapshotsOf(DRAFT).map((s) => s.state)).toEqual(["held"]);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by this login's own Send");
+      await settle();
+      expect(page.socket.messages()).toHaveLength(1);
+    },
+  );
+
+  test.each(["kept", "deleted", "another login"] as const)(
+    "a due message's preview is read again only while its draft is here: %s",
+    async (how) => {
+      vi.useFakeTimers();
+      const { host, net, open } = restored();
+      host.rows.clear();
+      const page = open();
+      page.socket.deliver({ ...HELLO, principalKey: "odysseus" });
+      await settle();
+      for (let i = 0; i < 50; i++) net.sheets.push(refused);
+      const id = page.id();
+      host.files.set(SET_ID, { ...set, draftId: id });
+      page
+        .drafts()
+        .createSnapshot(
+          id,
+          SESSION,
+          snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: SET_ID, file: set }] }),
+          "",
+        );
+      const reads = () => host.calls.filter((c) => c.includes("/sheets/")).length;
+      for (let i = 0; i < 10 && reads() === 0; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "the first read failed, and the next one is due in 2 s").toBe(1);
+      if (how === "deleted")
+        page.ui.stores.deletions.retire({ sessionId: SESSION, historyOwnerIds: [] });
+      else if (how === "another login") {
+        host.rows.clear();
+        page.socket.deliver({ ...HELLO, principalKey: "circe" });
+      }
+      await settle();
+      expect(!!page.drafts().drafts[id], "the draft is here").toBe(how === "kept");
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "FRAME_RETRY_ENDS_WITH_ITS_DRAFT").toBe(how === "kept" ? 2 : 1);
+      expect(page.socket.messages()).toHaveLength(0);
+    },
+  );
+
+  test("a message due now whose preview can't be read tries a few times, then returns unsent", async () => {
+    vi.useFakeTimers();
+    const { host, net, crew, open } = restored();
+    host.rows.clear();
+    const page = open();
+    for (let i = 0; i < 50; i++) net.sheets.push(refused);
+    page
+      .drafts()
+      .createSnapshot(
+        page.id(),
+        SESSION,
+        snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: SET_ID, file: set }] }),
+        "",
+      );
+    host.files.set(SET_ID, { ...set, draftId: page.id() });
+    host.files.delete(crew);
+    const mine = () => draftSnapshots(page.drafts().drafts[page.id()])[0]!;
+    for (let i = 0; i < 60 && mine().state !== "returned"; i++) {
+      vi.advanceTimersByTime(1_000);
+      await settle();
+    }
+    expect(mine()).toMatchObject({
+      state: "returned",
+      why: { kind: "failed", reason: expect.stringContaining("preview of Photo set") },
+    });
+    const reads = host.calls.filter((c) => c.includes("/sheets/")).length;
+    expect(reads, "FRAME_READS_BOUNDED").toBe(4);
+    expect(page.socket.messages()).toHaveLength(0);
   });
 });

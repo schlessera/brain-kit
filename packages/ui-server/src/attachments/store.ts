@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import {
   ATTACHMENT_DIR,
   ATTACHMENT_GRACE_MS,
@@ -291,24 +292,91 @@ export function draftEnvelope(
  * Everything the attachment pool charges: every recorded original in any
  * state (grace-period and missing ones included), every live reservation and
  * the legacy draft image BLOBs. There is no persisted derivative yet.
+ *
+ * The originals' share is `attachment_pool`'s stored total, which triggers
+ * keep in step with `attachment_files` (#6886). Should that row be missing,
+ * this throws `PoolTotalMissing`: an unknown total never reads as an empty
+ * pool, and the caller repairs it once instead of adding the originals up here.
  */
 export function poolCharged(db: Database): number {
   const row = db
     .query(
-      `SELECT (SELECT COALESCE(SUM(bytes), 0) FROM attachment_files)
+      `SELECT (SELECT bytes FROM attachment_pool WHERE id = 1)
           + (SELECT COALESCE(SUM(bytes), 0) FROM attachment_reservations)
           + (SELECT COALESCE(SUM(size_bytes), 0) FROM session_draft_attachments) AS total`,
     )
-    .get() as { total: number };
+    .get() as { total: number | null };
+  if (row.total === null) throw new PoolTotalMissing();
   return row.total;
 }
 
-/** Original bytes live drafts and their outgoing snapshots reference (the draft sub-limit's share). */
+/** The pool's stored total is gone. `correctPoolTotal` restores it, then the read or write runs again. */
+export class PoolTotalMissing extends Error {
+  constructor() {
+    super("The attachment pool's stored total is missing.");
+  }
+}
+
+export interface PoolCorrection {
+  /** The stored total found, or null when it was missing. */
+  from: number | null;
+  to: number;
+}
+
+/**
+ * Recompute the stored total from the originals themselves. A wrong or missing
+ * one is corrected and the row records when and by how much; null when it was right.
+ */
+export function correctPoolTotal(db: Database, at: number): PoolCorrection | null {
+  const { stored, actual } = db
+    .query(
+      `SELECT (SELECT bytes FROM attachment_pool WHERE id = 1) AS stored,
+         (SELECT COALESCE(SUM(bytes), 0) FROM attachment_files) AS actual`,
+    )
+    .get() as { stored: number | null; actual: number };
+  if (stored === actual) return null;
+  db.query(
+    `INSERT INTO attachment_pool (id, bytes, corrected_at, corrected_bytes) VALUES (1, ?1, ?2, ?3)
+     ON CONFLICT (id) DO UPDATE SET bytes = ?1, corrected_at = ?2, corrected_bytes = ?3`,
+  ).run(actual, at, actual - (stored ?? 0));
+  return { from: stored, to: actual };
+}
+
+/**
+ * Tell the owner a committed correction happened, once, in the same line wherever it was found: at `startup`, by a
+ * `write` or by a photo set's `read`. Sizes only. A log that fails never fails what found the total wrong.
+ */
+export function logPoolCorrection(
+  log: Logger | undefined,
+  { from, to }: PoolCorrection,
+  callSite: "startup" | "write" | "read",
+): void {
+  try {
+    log?.emit({
+      severityText: "WARN",
+      body: "the attachment pool's stored total was wrong and was corrected",
+      attributes: {
+        "attachment_pool.missing": from === null,
+        "attachment_pool.stored_bytes": from ?? 0,
+        "attachment_pool.actual_bytes": to,
+        "attachment_pool.call_site": callSite,
+      },
+    });
+  } catch {
+    // `attachment_pool` keeps the correction itself.
+  }
+}
+
+/**
+ * Original bytes live drafts and their outgoing snapshots reference (the draft
+ * sub-limit's share), each file once. It starts from those references, so an
+ * original only a sent message keeps is never read (#6885).
+ */
 export function draftReferencedBytes(db: Database): number {
   const row = db
     .query(
-      `SELECT COALESCE(SUM(bytes), 0) AS total FROM attachment_files f
-     WHERE EXISTS (SELECT 1 FROM attachment_refs r WHERE r.file_id = f.file_id AND r.owner IN ('draft', 'outgoing'))`,
+      `SELECT COALESCE(SUM(bytes), 0) AS total FROM attachment_files
+     WHERE file_id IN (SELECT file_id FROM attachment_refs WHERE owner IN ('draft', 'outgoing'))`,
     )
     .get() as { total: number };
   return row.total;

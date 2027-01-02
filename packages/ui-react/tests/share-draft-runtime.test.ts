@@ -217,3 +217,66 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
   };
   test.skipIf(!executablePath)(name, runShareScenario, 30_000);
 }
+
+test.skipIf(!executablePath)(
+  "a share an open page was not told of stays on the device, and that page finds it within a minute",
+  async () => {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 60_000);
+      await page.goto(`${origin}/?scenario=${encodeURIComponent("open page")}`);
+      await until(page, "window.shareDraft.connected()");
+      await action(page, "stash");
+      await page.clock.runFor(59_000);
+      expect((await action<State>(page, "state")).queue).toBe(0);
+      await page.clock.runFor(1_000);
+      await until(page, "window.shareDraft.state().queue === 1");
+      expect((await action<State>(page, "state")).error).toBeNull();
+    } finally {
+      await context.close();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!executablePath)(
+  "a confirmed share waits while the new sign-in's account is unknown, and resumes for the same account",
+  async () => {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const start = prompts.length;
+      const uploads: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() !== "GET") uploads.push(new URL(r.url()).pathname);
+      });
+      await page.goto(`${origin}/?scenario=${encodeURIComponent("another sign-in")}`);
+      await until(page, "window.shareDraft.connected()");
+      // As in the cases above, the share is found by the page its redirect opens.
+      await page.goto(await action<string>(page, "stash"));
+      await until(page, "window.shareDraft.connected() && window.shareDraft.state().queue === 1");
+      await action(page, "unverified");
+      await action(page, "confirm");
+      await until(page, "window.shareDraft.state().error?.startsWith('Waiting for connection')");
+      expect(uploads, "nothing of the share leaves for an unknown account").toEqual([]);
+      expect(prompts).toHaveLength(start);
+
+      await action(page, "verified");
+      await until(page, "window.shareDraft.state().draft?.messages.length === 2");
+      await waiting(`odysseus-share-${start + 1}`);
+      expect(prompts[start]!.text).toContain("Penelope keeps the original loom plan.");
+      expect(uploads).toHaveLength(1);
+      await release(`odysseus-share-${start + 1}`);
+      await until(page, "window.shareDraft.state().queue === 0");
+    } finally {
+      for (const release of gates.values()) release();
+      gates.clear();
+      await Promise.all([...app.wsHost.turnTasks]);
+      await context.close();
+    }
+  },
+  30_000,
+);
