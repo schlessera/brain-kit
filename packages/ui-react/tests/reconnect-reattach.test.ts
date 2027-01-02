@@ -4884,7 +4884,10 @@ describe("a page opened during a turn whose reply is saved late", () => {
   test("keeps the host's own account of how that turn stopped", () => {
     const { root, announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
     announce();
-    history([PROMPT, reply(HALL, { ...OWN, runtimeNotice: { cause: "aborted" } })]);
+    history([
+      PROMPT,
+      reply(HALL, { ...OWN, runtimeNotice: { cause: "aborted", message: "Stopped." } }),
+    ]);
     loaded();
     expect(contents()).toEqual(asRows([HALL + BEACH]));
     expect(buffer(root).messages.at(-1)).toMatchObject({
