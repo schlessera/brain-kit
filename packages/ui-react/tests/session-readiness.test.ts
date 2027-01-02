@@ -891,7 +891,7 @@ test("a chat missed while the socket was gone is ready once it was opened and re
 
 describe("a replay withheld while the host is asked whether its chat was deleted", () => {
   /** A reconnect whose whole replay came before the host's list of chats did. */
-  function withheld() {
+  function withheld(greet?: unknown, ...first: unknown[]) {
     const lists: Array<(response: Response) => void> = [];
     const page = ready({
       capabilities: { [CHAT_DELETION_CAPABILITY]: true },
@@ -907,8 +907,8 @@ describe("a replay withheld while the host is asked whether its chat was deleted
       const sessions = ids.map((id) => ({ id }));
       for (const answer of lists.splice(0)) answer(Response.json({ sessions }));
     };
-    const socket = page.reconnect();
-    socket.deliver(info(), history(), loaded);
+    const socket = page.reconnect(greet);
+    socket.deliver(...first, info(), history(), loaded);
     expect(page.root.stores.deletions.getState().validating.has(VOYAGE)).toBe(true);
     expect([page.now(), page.recovery()]).toEqual(["resync", "pending"]);
     return { ...page, socket, list };
@@ -935,5 +935,18 @@ describe("a replay withheld while the host is asked whether its chat was deleted
     expect(now()).toBe("resync");
     socket.deliver(info(), history(), loaded);
     expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("another chat's turn that starts meanwhile is not taken for the connect snapshot", async () => {
+    const { root, socket, list, now } = withheld(snapshot, history(), loaded);
+    // The snapshot came first, but is applied later than this.
+    socket.deliver(info(LOOM, { turnId: "loom-turn" }));
+    await list(VOYAGE);
+    await until(() => now() !== "resync", "the withheld snapshot and replay are drawn");
+    expect(now()).toBe("ready");
+    root.stores.chat.getState().setActiveSession(LOOM);
+    expect(now()).toBe("resync");
+    socket.deliver(info(LOOM), history(LOOM), { ...loaded, sessionId: LOOM });
+    expect(now(), "one read is all that the other chat waits for").toBe("ready");
   });
 });
