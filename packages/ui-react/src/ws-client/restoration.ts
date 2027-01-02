@@ -25,7 +25,7 @@ export function createRestorationDriver(
   deps: { send: (message: ClientMessage) => boolean; disposed: () => boolean },
 ) {
   /** The session_resume this socket sent for the selected session, while unanswered. */
-  let restoreAsked: { sessionId: string; socket: number } | null = null;
+  let restoreAsked: { sessionId: string; socket: number; discarded?: boolean } | null = null;
   /** Counts connections, for `restoreAsked`: one request per socket. */
   let restoreSocket = 0;
   /** The deadline of the selected session's current restoration attempt. */
@@ -164,6 +164,24 @@ export function createRestorationDriver(
 
   return {
     drive,
+    /** Capture the actual request. A delayed discard cannot invalidate a
+     * new socket, a different selection or the user's own retry. */
+    onDiscard(sessionId: string) {
+      const asked = restoreAsked;
+      if (asked?.sessionId !== sessionId) return;
+      return () => {
+        if (asked !== restoreAsked) return;
+        asked.discarded = true;
+        pauseDeadline();
+      };
+    },
+    validated(sessionId: string) {
+      if (!restoreAsked?.discarded || restoreAsked.sessionId !== sessionId) return;
+      const restoring = restorationOf(root.stores.chat.getState());
+      if (restoring?.sessionId !== sessionId || restoring.phase !== "restoring") return;
+      restoreAsked = null;
+      drive();
+    },
     restoreIfNeeded,
     progress(sessionId: string) {
       if (restoreAttempt?.sessionId !== sessionId || !restoreAttempt.timer) return;

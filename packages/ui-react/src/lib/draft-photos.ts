@@ -29,7 +29,10 @@ interface DraftPhotos {
   readonly key: number;
   /** The draft the photos were taken for. Its content may have another id by now. */
   readonly draftId: string;
-  readonly sessionId: string | null;
+  /** Its chat, from when it has one. */
+  sessionId: string | null;
+  /** The earlier login these photos wait for (`DraftStoreState.parked`), null for the current one's. */
+  login: string | null;
   /** Null until the code for it is loaded. */
   capture: PhotoCapture | null;
   /** The camera is wanted as soon as there is a `capture`. */
@@ -53,9 +56,12 @@ export interface PhotoSummary {
 }
 
 interface Registry {
+  /** The current login's. */
   entries: Set<DraftPhotos>;
+  /** An earlier login's: no camera, no call to the host, and in no view. */
+  parked: Set<DraftPhotos>;
   /** Removed by the owner while a call was out, so not let go of yet. */
-  ending: Set<PhotoCapture>;
+  ending: Set<DraftPhotos>;
   listeners: Set<() => void>;
   /** Sets that left their message here. The host may not have been told yet. */
   left: Set<string>;
@@ -71,6 +77,7 @@ function registry(root: BrainUiServices): Registry {
   if (!reg) {
     reg = {
       entries: new Set(),
+      parked: new Set(),
       ending: new Set(),
       listeners: new Set(),
       left: new Set(),
@@ -105,7 +112,29 @@ export function subscribePhotos(root: BrainUiServices, fn: () => void): () => vo
 const unstored = (entry: DraftPhotos): number[] => entry.capture?.unstored() ?? [];
 /** A reload would lose photos, or a send that was promised. */
 const atRisk = (reg: Registry) =>
-  [...reg.entries].some((entry) => entry.held || unstored(entry).length > 0);
+  [...reg.entries, ...reg.parked].some((entry) => entry.held || unstored(entry).length > 0);
+
+const chatOf = (root: BrainUiServices, { draftId, sessionId }: DraftPhotos) =>
+  root.stores.drafts.getState().resolveTarget(draftId, sessionId).sessionId;
+
+/** Its chat is deleted, or its deletion or this login's access to it is still to be answered. */
+function chatHeld(root: BrainUiServices, entry: DraftPhotos): boolean {
+  const chat = chatOf(root, entry);
+  const { deletions } = root.stores;
+  return chat !== null && (deletions.hidden(chat) || deletions.getState().validating.has(chat));
+}
+
+/** Whether a call for these photos may go out now: it carries the login of the moment. */
+export const photosOnline = (root: BrainUiServices, entry: DraftPhotos): boolean => {
+  const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+  return (
+    entry.login === null &&
+    wsStatus === "connected" &&
+    // As for any Send: a new connection's first frame says what its host can do.
+    !awaitingFirstFrame &&
+    !chatHeld(root, entry)
+  );
+};
 
 function summarize({ key, capture, held, summary }: DraftPhotos): PhotoSummary {
   const state = capture?.state();
@@ -136,8 +165,13 @@ function changed(root: BrainUiServices, reg: Registry) {
     }
   }
   if (reg.entries.size && !reg.unwatch) {
-    const { drafts, connection } = root.stores;
-    const stops = [drafts, connection].map((store) => store.subscribe(() => settle(root, reg)));
+    const { drafts, connection, deletions } = root.stores;
+    const again = () => settle(root, reg);
+    const stops = [
+      drafts.subscribe(again),
+      connection.subscribe(again),
+      deletions.subscribe(again),
+    ];
     reg.unwatch = () => {
       for (const stop of stops) stop();
     };
@@ -160,6 +194,7 @@ function forget(root: BrainUiServices, reg: Registry, entry: DraftPhotos) {
 function settle(root: BrainUiServices, reg: Registry) {
   for (const entry of [...reg.entries]) {
     const { capture } = entry;
+    entry.sessionId = chatOf(root, entry);
     if (capture) {
       const { open, count, set, failures } = capture.state();
       if (open) {
@@ -189,7 +224,7 @@ function settle(root: BrainUiServices, reg: Registry) {
 }
 
 function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held: HeldSend) {
-  const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+  if (!photosOnline(root, entry)) return;
   const drafts = root.stores.drafts.getState();
   const { draftId, sessionId } = drafts.resolveTarget(entry.draftId, entry.sessionId);
   const hold = sendHold({
@@ -204,8 +239,7 @@ function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held:
     entry.held = null;
     held.refused(hold.sentence);
     changed(root, reg);
-  } else if (hold.kind === "send" && wsStatus === "connected" && !awaitingFirstFrame) {
-    // As for any Send: a new connection's first frame says what its host can do.
+  } else if (hold.kind === "send") {
     entry.held = null;
     held.sent(createOutgoing(root, draftId, sessionId, held.choices));
   }
@@ -220,6 +254,7 @@ function entryOf(root: BrainUiServices, draftId: string, sessionId: string | nul
       key,
       draftId,
       sessionId,
+      login: null,
       capture: null,
       opening: false,
       held: null,
@@ -309,8 +344,8 @@ export function removePhotos(root: BrainUiServices, draftId: string): void {
   reg.entries.delete(entry);
   const { capture } = entry;
   if (capture) {
-    reg.ending.add(capture);
-    void capture.discard().then(() => reg.ending.delete(capture));
+    reg.ending.add(entry);
+    void capture.discard().then(() => reg.ending.delete(entry));
   }
   changed(root, reg);
 }
@@ -364,9 +399,11 @@ export function unstoredPhotos(
   });
 }
 
-/** How many photos only this page has, whatever message they are for. */
-export const unstoredCount = (root: BrainUiServices): number =>
-  [...registry(root).entries].reduce((sum, entry) => sum + unstored(entry).length, 0);
+/** How many photos only this page has, whatever message and login they are for. */
+export const unstoredCount = (root: BrainUiServices): number => {
+  const { entries, parked } = registry(root);
+  return [...entries, ...parked].reduce((sum, entry) => sum + unstored(entry).length, 0);
+};
 
 /** A reload waits while photos are taken, or are only in this page. */
 export function photosBusy(root: BrainUiServices): boolean {
@@ -400,10 +437,74 @@ export function stopPhotoCameras(root: BrainUiServices): void {
 export function disposePhotos(root: BrainUiServices): void {
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entry of [...reg.entries]) {
-    reg.entries.delete(entry);
-    entry.capture?.dispose();
+  for (const entries of [reg.entries, reg.parked, reg.ending]) {
+    const all = [...entries];
+    entries.clear();
+    for (const entry of all) entry.capture?.dispose();
   }
-  for (const capture of reg.ending) capture.dispose();
+  changed(root, reg);
+}
+
+/** The chats with photos in this page: a new connection asks whether they are still there. */
+export const photoChats = (root: BrainUiServices): string[] =>
+  [...(registries.get(root.stores)?.entries ?? [])].flatMap((entry) => chatOf(root, entry) ?? []);
+
+/** Another login: a new chat's photos (`all`: every chat's) stop and wait for theirs. */
+export function parkPhotos(root: BrainUiServices, login: string, all: boolean): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  const goes = (entry: DraftPhotos) =>
+    entry.login === null && (all || chatOf(root, entry) === null);
+  for (const entry of [...reg.ending].filter(goes)) entry.login = login;
+  for (const entry of [...reg.entries].filter(goes)) {
+    entry.login = login;
+    reg.entries.delete(entry);
+    reg.parked.add(entry);
+    entry.opening = false;
+    entry.capture?.close();
+  }
+  changed(root, reg);
+}
+
+/** Their login or its account is back: the photos are in view and go on under their same keys. */
+export function unparkPhotos(root: BrainUiServices, login: string): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  for (const entry of reg.ending) if (entry.login === login) entry.login = null;
+  for (const entry of [...reg.parked].filter((parked) => parked.login === login)) {
+    reg.parked.delete(entry);
+    entry.login = null;
+    // The same draft may be on screen already, from the host. The page with photos to store stays.
+    const shown = photosFor(root, entry.draftId);
+    if (shown && unstored(shown).length) {
+      const numbers = unstored(entry);
+      const { draftId, sessionId } = entry;
+      if (numbers.length)
+        root.localWork?.restore.setState((s) => ({
+          photos: [...(s.photos ?? []), { draftId, sessionId, numbers }],
+        }));
+      entry.capture?.dispose();
+      continue;
+    }
+    if (shown) {
+      reg.entries.delete(shown);
+      shown.capture?.dispose();
+    }
+    reg.entries.add(entry);
+  }
+  changed(root, reg);
+  settle(root, reg);
+}
+
+/** Its chat was deleted: no photo of it stays in this page, and none is sent. */
+export function retirePhotos(root: BrainUiServices, sessionId: string): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  for (const entries of [reg.entries, reg.parked, reg.ending])
+    for (const entry of [...entries]) {
+      if (entry.sessionId !== sessionId && chatOf(root, entry) !== sessionId) continue;
+      entries.delete(entry);
+      entry.capture?.dispose();
+    }
   changed(root, reg);
 }

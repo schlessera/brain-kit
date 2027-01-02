@@ -139,7 +139,7 @@ const device = (): Device => ({ prefix: `odysseus-3155-${crypto.randomUUID()}` }
 
 async function mount(
   fixture: SnapshotHost,
-  options: { width?: number; height?: number; device?: Device } = {},
+  options: { width?: number; height?: number; device?: Device; newChat?: boolean } = {},
 ) {
   const width = options.width ?? 1280;
   const height = options.height ?? 900;
@@ -149,16 +149,18 @@ async function mount(
     ? createBrainUiRoot({ storagePrefix: options.device.prefix, request: fixture.request })
     : createBrainUiRoot({ storage: null, request: fixture.request });
   vi.stubGlobal("WebSocket", FixtureSocket);
-  root.stores.chat.getState().setActiveSession(SESSION);
+  if (!options.newChat) root.stores.chat.getState().setActiveSession(SESSION);
   // The account this device's work is kept under (#1014): a reload restores it.
   if (options.device) root.stores.connection.getState().setVpnStatus("connected", "odysseus");
   root.connection.connect();
   const socket = FixtureSocket.last!;
   flushSync(() => socket.open());
   socket.deliver(HELLO);
-  socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false });
-  socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
-  socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+  if (!options.newChat) {
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false });
+    socket.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+    socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+  }
   if (options.device) await root.localWork!.restoring();
   const host = document.createElement("div");
   host.style.cssText = `width:${Math.min(width, 900)}px;background:var(--bk-color-canvas);color:var(--bk-color-ink)`;
@@ -450,8 +452,95 @@ test("case 20: a file still uploading when the page closed is not restored; the 
     "the restored draft binds nothing",
   ).toEqual([]);
 
-  await userEvent.click(notice()!.querySelector<HTMLElement>("[data-bk-button]")!);
+  // From the keyboard, on a page with nothing left to write: the dismissal is all that changes.
+  const dismiss = notice()!.querySelector<HTMLElement>("[data-bk-button]")!;
+  dismiss.focus();
+  const { status, restore } = second.root.localWork!;
+  await second.root.localWork!.snapshotNow();
+  await expect.poll(() => status.getState().pending).toBe(false);
+  expect(restore.getState().uploads, "restored, not yet read").toHaveLength(1);
+  let written = 0;
+  const stop = status.subscribe((s, prev) => {
+    if (prev.pending && !s.pending) written++;
+  });
+  await userEvent.keyboard("{Enter}");
   await expect.poll(() => notice()).toBeNull();
+  await expect
+    .poll(() => written, { message: "the dismissal is written by itself", timeout: 5_000 })
+    .toBeGreaterThan(0);
+  stop();
+  second.reload();
+
+  const third = await mount(fixture, { device: here });
+  await expect
+    .poll(() => third.field().value, { timeout: 5_000 })
+    .toBe("Bring the harbour permit to the council.");
+  await third.root.localWork!.restoring();
+  expect(third.root.localWork!.restore.getState().uploads ?? [], "read once").toEqual([]);
+  expect(third.host.querySelector("[data-upload-notice]")).toBeNull();
+});
+
+test("a new chat's draft that another device put in a chat ends with that chat, and so does what its page lost", async () => {
+  const fixture = snapshotHost();
+  const here = device();
+  const first = await mount(fixture, { device: here, newChat: true });
+  await typed(first, "Will the raft float?");
+  await expect.poll(() => first.shown(), { timeout: 5_000 }).toBe("success");
+  const id = first.root.stores.drafts.getState().fresh;
+  const releaseUpload = fixture.holdUploads();
+  pickFiles(first, [new File(["%PDF-1.4 raft\n"], "raft.pdf", { type: "application/pdf" })]);
+  await expect.poll(() => fixture.uploads.length, { timeout: 5_000 }).toBe(1);
+  await first.root.localWork!.snapshotNow();
+  first.reload();
+  releaseUpload();
+
+  const second = await mount(fixture, { device: here, newChat: true });
+  const drafts = () => second.root.stores.drafts.getState();
+  const notice = () => second.host.querySelector("[data-upload-notice]");
+  await expect.poll(() => notice()?.textContent ?? "", { timeout: 5_000 }).toContain("raft.pdf");
+  expect(drafts().fresh).toBe(id);
+  // Another device saved this draft into a chat. The next save here meets that version.
+  const row = fixture.rows.get(id)!;
+  fixture.rows.set(id, {
+    ...row,
+    sessionId: SESSION,
+    revision: row.revision + 1,
+    text: "Row, do not float.",
+  });
+  await typed(second, "Will the raft float in a storm?");
+  await expect
+    .poll(() => drafts().drafts[id]?.conflict?.other.sessionId, { timeout: 5_000 })
+    .toBe(SESSION);
+  expect(drafts().fresh, "it is still the new chat's").toBe(id);
+  expect(notice()).not.toBeNull();
+
+  // The host deletes the chat, its draft with it.
+  fixture.rows.set(id, { ...fixture.rows.get(id)!, deleted: true });
+  second.socket.deliver({
+    type: "chat_retired",
+    sessionId: SESSION,
+    historyOwnerIds: [],
+    generation: 1,
+  });
+  await expect.poll(() => second.field().value).toBe("");
+  expect(notice(), "it ends with the chat").toBeNull();
+  // The new chat goes on under an id of its own.
+  await typed(second, "Ask Circe for the way home.");
+  await expect.poll(() => second.shown(), { timeout: 5_000 }).toBe("success");
+  expect(drafts().fresh).not.toBe(id);
+  expect(fixture.rows.get(drafts().fresh)).toMatchObject({
+    sessionId: null,
+    text: "Ask Circe for the way home.",
+  });
+  await second.root.localWork!.snapshotNow();
+  second.reload();
+
+  const third = await mount(fixture, { device: here, newChat: true });
+  await expect
+    .poll(() => third.field().value, { timeout: 5_000 })
+    .toBe("Ask Circe for the way home.");
+  expect(third.root.localWork!.restore.getState().uploads ?? []).toEqual([]);
+  expect(third.host.querySelector("[data-upload-notice]")).toBeNull();
 });
 
 for (const width of [320, 1280])

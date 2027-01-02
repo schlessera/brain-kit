@@ -47,11 +47,16 @@ async function boot() {
   return { t, removals };
 }
 
-async function as(t: HttpContractApp, principalId: string) {
+async function as(t: HttpContractApp, principalId: string, key?: string) {
   const cookie = (await generateSignedCookie("brain_ui_session", principalId, SECRET)).split(
     ";",
   )[0]!;
-  const headers = { cookie, origin: "http://localhost", host: "localhost" };
+  const headers = {
+    ...(key ? { "X-Brain-Principal-Key": key } : {}),
+    cookie,
+    origin: "http://localhost",
+    host: "localhost",
+  };
   return {
     read: (operationId: string) =>
       t.fetch(`/api/chat-deletions/${encodeURIComponent(operationId)}`, { headers }),
@@ -101,7 +106,21 @@ test("through the real host, the owner reads its receipt and every other caller 
     sessionId: "voyage",
   });
   await catalog.settled!();
-  const odysseus = await as(t, owner),
+  // Same owner account, but the cookie changed after review on the socket.
+  const key = new Bun.CryptoHasher("sha256")
+    .update(`brain-ui-answer-queue\u0000${owner}`)
+    .digest("base64url")
+    .slice(0, 22);
+  const replaced = await as(t, other, key);
+  expect(
+    [
+      (await replaced.read("delete-voyage")).status,
+      (await replaced.post("delete-voyage")).status,
+      removals,
+    ],
+    "REPLACED_COOKIE_CANNOT_READ_OR_ADMIT",
+  ).toEqual([401, 401, []]);
+  const odysseus = await as(t, owner, key),
     penelope = await as(t, other),
     mentor = await as(t, agent);
 

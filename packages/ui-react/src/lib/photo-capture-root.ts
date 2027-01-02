@@ -1,9 +1,14 @@
 import type { BrainUiServices } from "../root.js";
-import { draftGate } from "./draft-client.js";
-import { captureOf, photoSetOf } from "./draft-photos.js";
+import { draftGate, draftMissing } from "./draft-client.js";
+import { captureOf, photoSetOf, photosOnline, subscribePhotos } from "./draft-photos.js";
 import { takeLostPhotos } from "./local-work.js";
 import { createPhotoCamera } from "./photo-camera.js";
-import { createPhotoCapture, type PhotoCapture, type PhotoLink } from "./photo-capture.js";
+import {
+  createPhotoCapture,
+  type PhotoCapture,
+  type PhotoCaptureOptions,
+  type PhotoLink,
+} from "./photo-capture.js";
 import { PHOTO_PRESET, reducePhoto } from "./photo-reduce.js";
 import { createPhotoSetApi } from "./photo-set-api.js";
 import { photosUrl } from "./photo-set.js";
@@ -37,18 +42,29 @@ async function photoThumb(photo: Blob): Promise<string | undefined> {
   }
 }
 
-function hostLink(root: BrainUiServices): PhotoLink {
-  const { connection } = root.stores;
+type Entry = Parameters<Parameters<typeof captureOf>[3]>[0];
+
+function hostLink(root: BrainUiServices, entry: Entry): PhotoLink {
+  const { connection, deletions } = root.stores;
   return {
-    online: () => connection.getState().wsStatus === "connected" && navigator.onLine !== false,
+    online: () => photosOnline(root, entry) && navigator.onLine !== false,
     subscribe(changed) {
-      const unsubscribe = connection.subscribe((now, before) => {
-        if (now.wsStatus !== before.wsStatus) changed();
-      });
+      let was = photosOnline(root, entry);
+      const look = () => {
+        const now = photosOnline(root, entry);
+        if (now === was) return;
+        was = now;
+        changed();
+      };
+      const stops = [
+        connection.subscribe(look),
+        deletions.subscribe(look),
+        subscribePhotos(root, look),
+      ];
       window.addEventListener("online", changed);
       window.addEventListener("offline", changed);
       return () => {
-        unsubscribe();
+        for (const stop of stops) stop();
         window.removeEventListener("online", changed);
         window.removeEventListener("offline", changed);
       };
@@ -56,30 +72,50 @@ function hostLink(root: BrainUiServices): PhotoLink {
   };
 }
 
+const DEVICES = {
+  camera: createPhotoCamera,
+  reduce: (source: Blob | HTMLVideoElement) =>
+    reducePhoto(source, PHOTO_PRESET, SHEET_PHOTO_MAX_EDGE),
+  thumb: photoThumb,
+};
+
 /** The capture of the message's photos; the same one until they are sent or removed. */
 export function captureFor(
   root: BrainUiServices,
   draftId: string,
   sessionId: string | null,
+  devices: Pick<PhotoCaptureOptions, keyof typeof DEVICES> = DEVICES,
 ): PhotoCapture {
   return captureOf(root, draftId, sessionId, (entry, link) => {
     const drafts = root.stores.drafts.getState();
+    // Each call goes out under the login of the moment, so each is asked about: one step of several may
+    // come after another login. The photo layer reads a refusal as no answer, and tries again later.
+    const host: BrainUiServices = {
+      ...root,
+      request: async (url, init) => {
+        if (!photosOnline(root, entry)) throw new DOMException("Not now", "AbortError");
+        return root.request(url, init);
+      },
+    };
     return createPhotoCapture({
-      api: createPhotoSetApi(root.apiBase, root.request),
-      camera: createPhotoCamera,
-      reduce: (source) => reducePhoto(source, PHOTO_PRESET, SHEET_PHOTO_MAX_EDGE),
-      thumb: photoThumb,
-      finish: (setId, copies, signal) => finishPhotoSet(root, setId, { copies, signal }),
+      api: createPhotoSetApi(host.apiBase, host.request),
+      ...devices,
+      finish: (setId, copies, signal) => finishPhotoSet(host, setId, { copies, signal }),
       draft: {
         ...link,
         alone: (run) => draftGate(root)(entry.draftId, entry.sessionId, run),
-        answered: (answer, moved) =>
-          root.stores.drafts
-            .getState()
-            .photoSetAnswered(entry.draftId, entry.sessionId, answer, moved),
-        deleted: (id) => root.stores.drafts.getState().hostGone(id),
+        // With another login the draft is not here. Its own reads it from the host again.
+        answered(answer, moved) {
+          if (entry.login === null)
+            root.stores.drafts
+              .getState()
+              .photoSetAnswered(entry.draftId, entry.sessionId, answer, moved);
+        },
+        deleted(id) {
+          if (entry.login === null) void draftMissing(root, id, entry.sessionId);
+        },
       },
-      link: hostLink(root),
+      link: hostLink(root, entry),
       photoUrl: (setId, number) => `${photosUrl(root, setId)}/${number}`,
       maxBytes: drafts.fileLimits?.maxPhotoSetBytes ?? 0,
       set: photoSetOf(drafts.drafts[drafts.resolveId(draftId)]),

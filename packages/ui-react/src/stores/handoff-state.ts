@@ -182,7 +182,7 @@ export interface HandoffState {
 /** How many handoff request ids are remembered for late answers. */
 const SENT_REQUEST_IDS = 32;
 
-export function createHandoffStore(_env?: StoreEnvironment) {
+export function createHandoffStore(_env?: StoreEnvironment, hidden?: (key: string) => boolean) {
   return createStore<HandoffState>((set, get) => ({
     sheet: null,
     prepareId: null,
@@ -270,7 +270,7 @@ export function createHandoffStore(_env?: StoreEnvironment) {
       const from: Record<string, HandoffLink> = {};
       for (const session of sessions) {
         const link = session.handoffFrom;
-        if (!link) continue;
+        if (!link || hidden?.(session.id) || hidden?.(link.sessionId)) continue;
         from[session.id] = {
           sessionId: link.sessionId,
           title: link.title,
@@ -285,7 +285,8 @@ export function createHandoffStore(_env?: StoreEnvironment) {
       }
       set({ forward, from });
     },
-    addLink: (sourceSessionId, destination, source) =>
+    addLink: (sourceSessionId, destination, source) => {
+      if (hidden?.(sourceSessionId) || hidden?.(destination.sessionId)) return;
       set((state) => ({
         forward: {
           ...state.forward,
@@ -297,6 +298,7 @@ export function createHandoffStore(_env?: StoreEnvironment) {
           ],
         },
         from: { ...state.from, [destination.sessionId]: source },
-      })),
+      }));
+    },
   }));
 }

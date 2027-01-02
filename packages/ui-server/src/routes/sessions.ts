@@ -16,7 +16,7 @@ import { principalAccount } from "../middleware/account-partition.js";
  * caller's account comes from its own current row. Comparisons use IS, so no
  * NULL term can admit a row.
  */
-const RETAINED_CONVERSATIONS = `SELECT d.id,d.created_at FROM dialogue_owners d
+const RETAINED_CONVERSATIONS = `SELECT d.id,d.created_at,d.generation FROM dialogue_owners d
   WHERE d.session_id IS NULL AND d.id>?3
   AND (d.principal_account IS NULL OR (d.principal_account IS 'owner'
     AND NOT EXISTS (SELECT 1 FROM principals p WHERE p.id=d.principal_id AND p.kind IS NOT 'owner')))
@@ -105,9 +105,10 @@ export function createSessionRoutes(deps: {
   function retainedPage(principalId: string | undefined, after: string) {
     if (!principalId) return {};
     const account = principalAccount(db, principalId);
-    const query = db.query<{ id: string; created_at: number }, [string, string | null, string]>(
-      RETAINED_CONVERSATIONS,
-    );
+    const query = db.query<
+      { id: string; created_at: number; generation: number },
+      [string, string | null, string]
+    >(RETAINED_CONVERSATIONS);
     // Only a visible row may leave this route as a cursor. When a whole
     // batch is retired, advance the private SQL cursor and try again.
     for (;;) {
@@ -183,12 +184,24 @@ export function createSessionRoutes(deps: {
         const listed = results
           .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
           .filter((session) => !deps.retired?.({ sessionId: session.id }) && owned(session.id));
+        // A restored installation advances generations even for a chat
+        // this device has never opened. Only project metadata for the rows
+        // already admitted by the same ownership and retirement checks.
+        const generations =
+          c.req.query("includeRetainedConversations") === "true"
+            ? db.query<{ generation: number }, [string]>(
+                "SELECT generation FROM dialogue_owners WHERE session_id=?",
+              )
+            : null;
         // A handoff destination names its source (#61). The title is the one
         // the source's own backend lists, else the catalog's first prompt.
         // Another account's source is named as an unknown one: no title or backend (#5939).
         const titles = new Map(listed.map((session) => [session.id, session.title]));
         const sessions = listed
-          .map((session) => {
+          .map((listedSession) => {
+            const session = generations
+              ? { ...listedSession, generation: generations.get(listedSession.id)?.generation ?? 1 }
+              : listedSession;
             const stored = accounting.get(session.id);
             const from = stored?.handoffFrom;
             if (!from) return session;

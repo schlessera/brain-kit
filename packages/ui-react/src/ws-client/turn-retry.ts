@@ -140,7 +140,18 @@ export function createTurnRetries(
     timers.clear();
   }
 
-  return { retryTurn, checkDelivery, receipt, connected, disconnected, clearTimers };
+  return {
+    retryTurn,
+    checkDelivery,
+    receipt,
+    connected,
+    disconnected,
+    clearTimers,
+    retire(id: string) {
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+    },
+  };
 }
 
 export type TurnRetries = ReturnType<typeof createTurnRetries>;

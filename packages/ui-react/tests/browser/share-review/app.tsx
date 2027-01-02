@@ -223,6 +223,16 @@ const fixture = {
     ui.stores.connection.getState().setWsStatus("connected");
     window.dispatchEvent(new Event("online"));
   },
+  /** The hello of a new socket: another principal is another sign-in. */
+  nameLogin: (principalKey: string) =>
+    ui.connection.handleServerMessage({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey,
+      capabilities: {},
+    }),
+  account: () => ui.stores.connection.getState().accountKey,
+  owned: async () => (await ui.partitions!.openAccount().list("share:review:")).length,
   clear: async () => ui.localWorkFlow.signOut(await ui.localWorkFlow.loss(), false, () => false),
   cleared: async () => ({
     originals: (await getShareStore().list()).length,
