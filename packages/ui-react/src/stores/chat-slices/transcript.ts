@@ -1760,9 +1760,7 @@ function reconcilePage(
     (sameTurn || samePrompt || next.length > base.startIndex + count)
   ) {
     const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
-    const remaining = steps.length
-      ? joinSaved(live, steps, last, sameTurn || samePrompt)
-      : live;
+    const remaining = steps.length ? joinSaved(live, steps, last, sameTurn || samePrompt) : live;
     const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
     if (match.isStreaming) {
       next[next.length - 1] = match.messages[0]!;
