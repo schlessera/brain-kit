@@ -1024,9 +1024,15 @@ export function createScheduleService(
     if (filters.state !== null) only("state = ?", filters.state);
     if (filters.id !== null) only("id = ?", filters.id);
     if (after) only("(created_at, id) > (?, ?)", ...after);
+    // A page names its index. Between two that fit, SQLite rates the one
+    // without the state as cheap once there is a cursor, then reads every task
+    // of the creator's other states on the way to the page.
+    const filtered = `${creator === null ? "" : "_creator"}${filters.state === null ? "" : "_state"}`;
+    const index = filters.id === null ? `INDEXED BY schedule_tasks${filtered}_listing` : "";
     const rows = db
       .query(
-        `SELECT * FROM schedule_tasks WHERE ${conditions.join(" AND ")} ORDER BY created_at, id LIMIT ?`,
+        `SELECT * FROM schedule_tasks ${index} WHERE ${conditions.join(" AND ")}
+         ORDER BY created_at, id LIMIT ?`,
       )
       .all(...values, limit + 1) as TaskRow[];
     const views: ScheduleTask[] = [];
