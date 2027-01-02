@@ -1057,7 +1057,7 @@ export interface ChatState {
    * `failAssistantMessage` finds it. A turn that already shows a failure
    * keeps that, the fuller account; the same notice twice is one notice.
    */
-  setTurnNotice: (key: ChatKey, notice: TurnNotice, turnId?: string) => void;
+  setTurnNotice: (key: ChatKey, notice: TurnNotice, turnId?: string, sent?: string) => void;
   /**
    * Delivery state of submitted ask answers, by request id (#910). Held
    * outside the transcript buffers: an answer queued in one session must
@@ -1073,12 +1073,15 @@ export interface ChatState {
    * message gets one, so a failure is never left without a row. A message
    * that already records a failure keeps the first unless `replace` is set:
    * one failure is shown once, and the terminal frame's is the fullest.
+   * `sent` is the request of a message sent after that turn, whose open reply
+   * is never the one that failed.
    */
   failAssistantMessage: (
     key: ChatKey,
     failure: TurnFailure,
     turnId?: string,
     replace?: boolean,
+    sent?: string,
   ) => void;
   /** Show (or with null, clear) the retry the streaming turn is waiting on. */
   setRetry: (key: ChatKey, retry: TurnRetry | null, turnId?: string) => void;
@@ -1099,8 +1102,9 @@ export interface ChatState {
    * that would end it may never arrive.
    */
   clearHostPhases: () => void;
-  /** The newest reply's turn ended with a complete answer. `turnId` is that turn. */
-  markAnswered: (key: ChatKey, turnId?: string) => void;
+  /** The newest reply's turn ended with a complete answer. `turnId` is that turn,
+   * and `sent` the request of a message sent after it, which has no answer yet. */
+  markAnswered: (key: ChatKey, turnId?: string, sent?: string) => void;
   /**
    * Attach classified blocks (D42) to the assistant message of `turnId`, or,
    * when the turn is unknown, to the last assistant message only if it has

@@ -191,23 +191,26 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
 }
 
 /**
- * Whether the open reply is that of a message the host has not answered yet,
- * and this end is about something before it (#6269): a chat takes the next
- * message once a turn's result is in, and the turn's closing status, or the
- * answer to a history request, can still be on its way. Neither ends that
- * reply, nor takes the message out of the chat. An end that names the message,
- * or that names no turn and closes no history, is not one of these.
+ * The request of a message the host has not answered yet, when the open reply
+ * is that message's and this end is about something before it (#6269): a chat
+ * takes the next message once the backend is idle, and the turn's result
+ * (#4311), an error of it, its closing status, or the answer to a history
+ * request, can still be on its way. None of them ends that reply, nor takes
+ * the message out of the chat. An end that names the message, or that names no
+ * turn and closes no history, is not one of these.
  */
-function sentSince(
-  msg: Extract<ServerMessage, { type: "status" }>,
+export function sentSince(
+  msg: Extract<ServerMessage, { type: "status" | "result" | "error" }>,
   context: DispatchContext,
-): boolean {
+): string | undefined {
   const chat = context.buffer();
   const reply = chat?.messages.at(-1);
-  if (reply?.role !== "assistant" || !reply.isStreaming || !reply.requestId) return false;
-  if (reply.turnId || reply.streamTurnId || msg.requestId === reply.requestId) return false;
-  if (!context.frameTurnId && !chat?.replay) return false;
-  return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
+  if (reply?.role !== "assistant" || !reply.isStreaming || !reply.requestId) return undefined;
+  if (reply.turnId || reply.streamTurnId) return undefined;
+  if (msg.type !== "result" && msg.requestId === reply.requestId) return undefined;
+  if (!context.frameTurnId && (msg.type !== "status" || !chat?.replay)) return undefined;
+  const send = context.stores.drafts.getState().sends[reply.requestId];
+  return send?.state === "pending" ? reply.requestId : undefined;
 }
 
 export const chatFrameHandlers = {
@@ -389,6 +392,8 @@ export const chatFrameHandlers = {
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   result: (msg, context) => {
+    // Asked before anything below changes the rows.
+    const sent = sentSince(msg, context);
     if (context.key !== null && msg.stateRoom && stateRoomEligible(msg.failure))
       context.state.setStateRoom(context.key, msg.stateRoom);
     if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
@@ -414,12 +419,13 @@ export const chatFrameHandlers = {
           : undefined,
     );
     if (timedOut)
-      context.state.setTurnNotice(context.key, { cause: "timeout" }, context.frameTurnId);
+      context.state.setTurnNotice(context.key, { cause: "timeout" }, context.frameTurnId, sent);
     if (hostStop !== undefined)
       context.state.setTurnNotice(
         context.key,
         { cause: "host_stop", hostStop },
         context.frameTurnId,
+        sent,
       );
     // A tool the runtime never answered before it stopped shows the host's
     // account, not an empty finished card.
@@ -436,7 +442,7 @@ export const chatFrameHandlers = {
       const fallback =
         owned.length || !context.frameTurnId
           ? -1
-          : unownedReplyIndex(messages, context.frameTurnId);
+          : unownedReplyIndex(messages, context.frameTurnId, undefined, sent);
       const replies = owned.length ? owned : fallback === -1 ? [] : [messages[fallback]!];
       for (const tool of replies.flatMap((m) => m.toolCalls)) {
         if (tool.output === undefined && tool.status !== "denied")
@@ -451,11 +457,12 @@ export const chatFrameHandlers = {
           );
       }
     }
-    context.state.finishAssistantMessage(context.key);
+    // The backend's idle already closed this turn's reply, or no later one would be open.
+    if (sent === undefined) context.state.finishAssistantMessage(context.key);
     // An absent outcome is the legacy wire, where `isError` alone decides.
     const failed = msg.outcome === "error" || (msg.outcome === undefined && msg.isError);
     if (!failed && msg.outcome !== "cancelled")
-      context.state.markAnswered(context.key, context.frameTurnId);
+      context.state.markAnswered(context.key, context.frameTurnId, sent);
     if (failed) {
       // The terminal frame's failure is the fullest account, so it replaces
       // whatever a diagnostic `error` frame recorded first; without one, a
@@ -465,6 +472,7 @@ export const chatFrameHandlers = {
         msg.failure ?? unreportedFailure(msg.outcomeDetail),
         context.frameTurnId,
         msg.failure !== undefined,
+        sent,
       );
     }
     if (failed)
@@ -610,7 +618,7 @@ export const chatFrameHandlers = {
   status: (msg, context) => {
     const ended = msg.status === "idle" || msg.status === "cancelled";
     // Asked before the replay below is closed.
-    const unheard = ended && sentSince(msg, context);
+    const unheard = ended && sentSince(msg, context) !== undefined;
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {

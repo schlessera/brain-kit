@@ -9,21 +9,29 @@ import type { ChatMessage, MessagePart, ToolCall } from "../chat-state.js";
  * follow-up queued below it does not move the frame past it. Otherwise it is
  * the last assistant message, but only if it answers the latest request: a
  * stop before that request's reply opened never claims an earlier answer.
- * -1 means no such reply; the caller opens one.
+ * -1 means no such reply; the caller opens one. `sent` is the request of a
+ * message sent after that turn: neither it nor its open reply is looked at.
  */
 export function unownedReplyIndex(
   msgs: readonly ChatMessage[],
   turnId: string | undefined,
   ownerOf: (message: ChatMessage) => string | undefined = drawnTurnOf,
+  sent?: string,
 ): number {
+  const before = (m: ChatMessage) => sent === undefined || m.requestId !== sent;
   const unowned = (m: ChatMessage) =>
-    m.role === "assistant" && [undefined, turnId].includes(ownerOf(m));
+    m.role === "assistant" && before(m) && [undefined, turnId].includes(ownerOf(m));
   const streaming = msgs.findLastIndex((m) => unowned(m) && m.isStreaming);
   if (streaming !== -1) return streaming;
-  const last = msgs.findLastIndex((m) => m.role === "assistant");
-  return last !== -1 && last > msgs.findLastIndex((m) => m.role === "user") && unowned(msgs[last]!)
-    ? last
-    : -1;
+  const last = msgs.findLastIndex((m) => m.role === "assistant" && before(m));
+  const prompt = msgs.findLastIndex((m) => m.role === "user" && before(m));
+  return last !== -1 && last > prompt && unowned(msgs[last]!) ? last : -1;
+}
+
+/** Where a turn that has no row gets one: last, or above the message `sent` since. */
+export function newRowIndex(rows: readonly ChatMessage[], sent: string | undefined): number {
+  const at = sent === undefined ? -1 : rows.findIndex((m) => m.requestId === sent);
+  return at === -1 ? rows.length : at;
 }
 
 /** The turn a row was drawn for. A replay that lacks a running row keeps the row
