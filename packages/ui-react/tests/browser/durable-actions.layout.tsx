@@ -462,8 +462,7 @@ describe("durable Actions", () => {
     d.ui.stores.ui.getState().setActiveView("activity");
     await settle(4);
     await click(button(d.host, /^Open the queue/));
-    const row = () =>
-      d.host.querySelector<HTMLElement>("[data-queue-row='q-raft'] [role='button']");
+    const row = () => d.host.querySelector<HTMLElement>("[data-queue-row='q-raft'] button.bk-row");
     await click(row()!);
     expect(
       d.host.querySelector("[data-run-detail-heading]"),
@@ -703,10 +702,10 @@ describe("durable Actions", () => {
     expect((document.activeElement as HTMLElement).dataset.decisionId).toBe("a-one");
     // Pruned run → rollup with the note; no run → item receipt.
     await click(button(card(d, "a-one"), /^Open the queue item blocked on/));
-    await click(d.host.querySelector<HTMLElement>("[data-queue-row='q-pruned'] [role='button']")!);
+    await click(d.host.querySelector<HTMLElement>("[data-queue-row='q-pruned'] button.bk-row")!);
     await settle(6);
     expect(d.host.textContent).toContain("Trace pruned · this run's rollup is kept.");
-    await click(d.host.querySelector<HTMLElement>("[data-queue-row='q-ready'] [role='button']")!);
+    await click(d.host.querySelector<HTMLElement>("[data-queue-row='q-ready'] button.bk-row")!);
     expect(d.host.querySelector("[data-queue-receipt]")!.textContent).toContain("share-q-ready");
   });
 

@@ -217,7 +217,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         const before = started.length;
         if (!wide(run)) await press(run, tab(a.page, "Sessions"));
         const entry = a.page
-          .locator("[data-drafts-group] [data-draft-row] [role='button']")
+          .locator("[data-drafts-group] [data-draft-row] button.bk-row")
           .locator("visible=true")
           .first();
         expect(await entry.getAttribute("aria-label")).toBe(`Draft: ${letter}, saved. Open draft.`);
@@ -393,7 +393,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       const remove = () => a.page.getByRole("button", { name: `Remove ${name}`, exact: true });
       const entry = () =>
         a.page
-          .locator("[data-drafts-group] [data-draft-row] [role='button']")
+          .locator("[data-drafts-group] [data-draft-row] button.bk-row")
           .locator("visible=true");
       /** The staged track is in this composer, read by the real host. */
       const chipReady = async () => {
