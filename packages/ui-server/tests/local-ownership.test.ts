@@ -22,11 +22,12 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LogRecord, Logger } from "@opentelemetry/api-logs";
-import { ATTACHMENT_UNBOUND_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
+import { ATTACHMENT_DIR, ATTACHMENT_UNBOUND_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createApp } from "../src/app";
 import { PlaceTaken } from "../src/attachments/http";
 import { pruneSheets, publishInSet } from "../src/attachments/files";
+import { sweepAttachments } from "../src/attachments/sweep";
 import { processStart } from "../src/brain/process-identity";
 import { createUiDb } from "../src/db/client";
 import { journalDatabasePath } from "../src/db/journal-database";
@@ -209,6 +210,58 @@ test("a contact sheet another running server just put in a set is left to it", a
   await other.exited;
   await pruneSheets(brain, set, [], own);
   expect(existsSync(sheet), "DEAD_SERVERS_SHEET").toBe(false);
+});
+
+test("the periodic sweep removes a deleted photo only when this state made it and no running server works on it (#6619)", async () => {
+  const { brain, db } = directory(),
+    { errors, log: records } = reports(),
+    { own } = open(db, { log: records }),
+    [set, bare] = [crypto.randomUUID(), crypto.randomUUID()],
+    dir = (id: string) => join(brain, ATTACHMENT_DIR, id),
+    photo = (number: number, id = set) => join(dir(id), `photo-00${number}.jpg`);
+  for (const id of [set, bare]) mkdirSync(dir(id), { recursive: true });
+  for (const path of [1, 2, 3, 4, 5].map((number) => photo(number)).concat(photo(1, bare)))
+    writeFileSync(path, "photo");
+  // This server made photos 1 and 5. Photo 2's record is damaged, another server made 3, and 4 has no record.
+  for (const path of [dir(set), dir(bare), photo(1), photo(5), photo(1, bare)])
+    await own.claim(path);
+  const other = Bun.spawn(["sleep", "600"]);
+  cleanups.push(() => other.kill("SIGKILL"));
+  const [, table] = own.instanceId.split(":") as [string, string],
+    writable = new Database(db);
+  for (const [path, maker] of [
+    [photo(2), Buffer.from(own.instanceId)],
+    [photo(3), `local:${table}:${other.pid}:${processStart(other.pid)}:x`],
+  ] as const) {
+    const { ino, birthtimeNs } = lstatSync(path, { bigint: true });
+    writable.run("INSERT INTO local_owned_files (origin, identity, maker) VALUES (?, ?, ?)", [
+      own.origin,
+      `${ino}:${birthtimeNs}`,
+      maker,
+    ]);
+  }
+  writable.close();
+  const store = {
+    sweepMark: () => [],
+    attachmentInventory: () =>
+      [set, bare].map((fileId) => ({ fileId, kind: "photo-set", state: "stored" })),
+    photos: () => [1, 2, 3, 4, 5].map((number) => ({ number, deleted: number < 5 })),
+  } as unknown as Parameters<typeof sweepAttachments>[1];
+  const { errors: failures, log } = reports();
+  const left = async () => {
+    await sweepAttachments(brain, store, log, own);
+    return readdirSync(dir(set)).sort();
+  };
+  const kept = ["photo-002.jpg", "photo-004.jpg", "photo-005.jpg"];
+  expect(await left(), "RUNNING_SERVERS_PHOTO").toEqual([...kept, "photo-003.jpg"].sort());
+  expect(readdirSync(dir(bare)), "SWEEP_KEEPS_THE_DIRECTORY").toEqual([]);
+  other.kill("SIGKILL");
+  await other.exited;
+  expect(await left(), "DEAD_SERVERS_PHOTO").toEqual(kept);
+  expect(failures).toEqual([]);
+  expect(errors, "REPORTED_ONCE").toEqual([
+    'The local owned file row\'s column "maker" must be text, but it is a blob.',
+  ]);
 });
 
 test("space reserved by a process that is gone is given back, and one that can't be told waits an hour", async () => {

@@ -16,6 +16,7 @@ registerEndedQuestionDom();
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render as renderDom, within } from "@testing-library/react";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { sendReask } from "../../src/components/chat/reask-send.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ComponentProps } from "react";
@@ -304,6 +305,132 @@ for (const kind of Object.keys(REQUESTS) as Kind[]) {
       expect(view.container.querySelector("[data-ask-ended]")).toBeNull();
       expect(view.container.textContent).toContain("no longer waiting · the turn timed out");
     });
+  });
+}
+
+/** Every reply of the chat, as the page draws it. */
+function Transcript({ onAnswer }: { onAnswer: (requestId: string) => void }) {
+  const r = useBrainUiRoot();
+  const messages = useStore(r.stores.chat, (s) => s.buffers.s1?.messages);
+  return (messages ?? [])
+    .filter((m) => m.role === "assistant")
+    .map((message) => (
+      <MessageBubble
+        key={message.id}
+        message={message}
+        onToolApproval={() => {}}
+        onAskUserSubmit={onAnswer}
+        onAskUserListSubmit={onAnswer}
+        onAskUserRankSubmit={onAnswer}
+        onAskUserFormSubmit={onAnswer}
+        onAskUserCancel={() => {}}
+        onAskUserReask={() => {}}
+      />
+    ));
+}
+
+/** The question's saved tool call, as history replays it. */
+function savedAsk(kind: Kind, more: Record<string, unknown> = {}) {
+  const {
+    type: _t,
+    sessionId: _s,
+    turnId: _u,
+    requestId,
+    ...input
+  } = REQUESTS[kind] as unknown as Record<string, unknown>;
+  return { id: requestId, name: `mcp__brain-ui__${kind}`, input, ...more };
+}
+
+for (const kind of Object.keys(REQUESTS) as Kind[]) {
+  const deliver = (frame: Record<string, unknown>) =>
+    act(() => {
+      root.connection.handleServerMessage({ ...scoped, ...frame } as ServerMessage);
+    });
+  const carried = (view: ReturnType<typeof renderDom>) => {
+    const card = view.container.querySelector<HTMLElement>("[data-ask-ended]");
+    expect(card, "ENDED_EDITOR").not.toBeNull();
+    fireEvent.click(submitButton({ ...view, ...within(card!) } as typeof view));
+    return root.stores.chat.getState().deliveries["req-1"]?.payload;
+  };
+  const expected = {
+    ask_user: { answers: { "Which harbour first?": "Pylos" } },
+    ask_user_list: { answers: { oars: "Missing" } },
+    ask_user_rank: { order: ["scheria", "aeolia"] },
+    ask_user_form: { answers: { note: "Bind the oars, Ὀδυσσεύς" } },
+  }[kind];
+  const defer = () => {
+    root.stores.chat.getState().setActiveSession("s1");
+    deliver({
+      type: "session_history",
+      messages: [{ role: "user", content: "Plan the voyage", toolCalls: [] }],
+    });
+    deliver({ type: "status", status: "thinking" });
+    deliver(REQUESTS[kind] as unknown as Record<string, unknown>);
+    deliver({ ...REQUESTS[kind], awaiting: true });
+    deliver({ type: "result", outcome: "success", durationMs: 1, numTurns: 1, isError: false });
+    const view = renderDom(
+      <BrainUiProvider root={root}>
+        <Transcript onAnswer={() => {}} />
+      </BrainUiProvider>,
+    );
+    expect(view.container.querySelector("[data-ask-awaiting]"), "AWAITING").not.toBeNull();
+    DRAFTS[kind].enter(view);
+    return view;
+  };
+
+  test(`#6832 a confirmed deferred ${kind} keeps its answer when a later question ends it`, () => {
+    const view = defer();
+    deliver({ ...REQUESTS[kind], requestId: "req-2", turnId: "turn-pylos" });
+    const waiting = [...view.container.querySelectorAll("[data-ask-waiting]")];
+    expect(waiting, "ONE_WAITING_CARD").toHaveLength(1);
+    expect(waiting[0]!.hasAttribute("data-ask-ended"), "ENDED_IS_NOT_WAITING").toBe(false);
+    expect(carried(view), "ENDED_DRAFT").toMatchObject(expected);
+  });
+
+  test(`#6832 a deferred ${kind} replayed without its confirmation keeps its answer and is not waiting`, () => {
+    const view = defer();
+    deliver({
+      type: "session_history",
+      messages: [
+        { role: "user", content: "Plan the voyage", toolCalls: [] },
+        {
+          role: "assistant",
+          content: "",
+          turnId: TURN,
+          toolCalls: [savedAsk(kind, { output: JSON.stringify(ASK_DEFERRED_PAYLOAD) })],
+        },
+      ],
+    });
+    deliver({ type: "status", status: "idle" });
+    expect(view.container.querySelector("[data-ask-waiting]"), "ENDED_IS_NOT_WAITING").toBeNull();
+    expect(carried(view), "ENDED_DRAFT").toMatchObject(expected);
+  });
+
+  test(`#6832 an earlier unanswered ${kind} is a record while a new question holds its id`, () => {
+    root.stores.chat.getState().setActiveSession("s1");
+    deliver({
+      type: "session_history",
+      messages: [
+        { role: "user", content: "Plan the voyage", toolCalls: [] },
+        { role: "assistant", content: "", turnId: "turn-pylos", toolCalls: [savedAsk(kind)] },
+      ],
+    });
+    deliver({ type: "status", status: "thinking" });
+    deliver(REQUESTS[kind] as unknown as Record<string, unknown>);
+    const answered: string[] = [];
+    const view = renderDom(
+      <BrainUiProvider root={root}>
+        <Transcript onAnswer={(id) => answered.push(id)} />
+      </BrainUiProvider>,
+    );
+    expect(view.container.querySelectorAll("[data-ask-waiting]"), "ONE_EDITOR").toHaveLength(1);
+    expect(
+      view.getAllByRole("button").filter((b) => b.textContent === "Dismiss"),
+      "ONE_EDITOR",
+    ).toHaveLength(1);
+    DRAFTS[kind].enter(view);
+    fireEvent.click(submitButton(view));
+    expect(answered).toEqual(["req-1"]);
   });
 }
 

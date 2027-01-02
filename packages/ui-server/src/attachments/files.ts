@@ -265,6 +265,23 @@ async function moveToFree(from: string, to: string): Promise<void> {
 }
 
 /**
+ * Remove one of a set's files and leave the directory, even an empty one: for a caller without the set's lock, whose
+ * removal of it could cross a photo that is just arriving. False when the file stays, because a local server didn't
+ * make it.
+ */
+export async function unlinkKeepingSet(
+  root: string,
+  setId: string,
+  name: string,
+  own?: LocalOwnership,
+): Promise<boolean> {
+  const path = join(await photoSetDir(root, setId), name);
+  if (own) return own.remove(path);
+  await rm(path, { force: true });
+  return true;
+}
+
+/**
  * Remove one of a set's files, and the set's directory with its last one. A file that is already gone is fine. False
  * when the file stays, because a local server didn't make it.
  */

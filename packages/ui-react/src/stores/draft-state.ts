@@ -106,6 +106,8 @@ export interface ComposerSnapshot {
   why?: SnapshotReturn;
   /** Local: a held snapshot restored after a reload. It waits for an explicit Send. */
   paused?: boolean;
+  /** Local: its files' records and previews are being read, for the Send that was tapped (#3987). */
+  preparing?: boolean;
   /** Local: this tab owes its `chat_message` once the host holds it dispatched (`due`), or sent it (`sent`). */
   dispatch?: "due" | "sent";
   /** Local: the frame as composed at Send, without `draftRef` and `attachmentRefs`. */
@@ -191,7 +193,17 @@ export function snapshotSaveList(d: Pick<ComposerDraft, "snapshots" | "host">): 
   return { writes, complete };
 }
 
-/** A host list as this tab keeps it: held ones restored are paused, and what this tab knew of each is kept. */
+/** Only the fields of a save participate in acknowledging one, regardless of record or key order. */
+function savedSnapshot({
+  snapshotId,
+  requestId,
+  text,
+  fileIds,
+  state,
+}: DraftSnapshot): DraftSnapshotWrite {
+  return { snapshotId, requestId, text, fileIds: [...fileIds], state };
+}
+
 /** How far a message has gone: the host never takes one back to an earlier stage (#4566). */
 const SNAPSHOT_STAGE: Record<ComposerSnapshot["state"], number> = {
   held: 0,
@@ -199,6 +211,7 @@ const SNAPSHOT_STAGE: Record<ComposerSnapshot["state"], number> = {
   returned: 2,
 };
 
+/** A host list as this tab keeps it: held ones restored are paused, and what this tab knew of each is kept. */
 function mergeSnapshots(
   local: readonly ComposerSnapshot[] | undefined,
   host: readonly DraftSnapshot[] | undefined,
@@ -222,7 +235,7 @@ function mergeSnapshots(
         createdAt: h.createdAt,
         ...(h.state === "held" ? { paused: true } : {}),
       };
-    const { uploads, why, paused, dispatch, message, replaces } = mine;
+    const { uploads, why, paused, preparing, dispatch, message, replaces } = mine;
     return {
       snapshotId: h.snapshotId,
       requestId: h.requestId,
@@ -231,8 +244,15 @@ function mergeSnapshots(
       state: h.state,
       createdAt: h.createdAt,
       ...(h.state === "held" && uploads ? { uploads } : {}),
-      ...(h.state === "returned" && why ? { why } : {}),
+      // Why a Send or Send again here stopped, while the message is still where it was (#3987).
+      ...((h.state === "returned" ||
+        (h.state === "held" && paused) ||
+        (h.state === "dispatched" && mine.state === "dispatched")) &&
+      why
+        ? { why }
+        : {}),
       ...(h.state === "held" && paused ? { paused } : {}),
+      ...(preparing ? { preparing } : {}),
       ...(dispatch ? { dispatch } : {}),
       ...(message ? { message } : {}),
       ...(replaces ? { replaces } : {}),
@@ -425,6 +445,12 @@ export interface DraftStoreState {
     draftId: string,
     sessionId: string | null,
   ): { draftId: string; sessionId: string | null };
+  /**
+   * This page's own message named the draft and has no answer here yet, so
+   * the host may have consumed the draft with it (#6810). What the draft
+   * still holds goes on under its next id once the answer is in.
+   */
+  mayBeConsumed(draftId: string): boolean;
   /** The first id of a draft's line of rotations: what its staged tracks are kept under. */
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
@@ -691,14 +717,7 @@ function hostCopy(draft: Draft, edit: number): DraftHostCopy {
     sessionId: draft.sessionId,
     attachmentIds: draft.attachments.map((a) => a.attachmentId),
     ...(draft.files ? { fileIds: draft.files.map((f) => f.fileId) } : {}),
-    ...(draft.snapshots?.length
-      ? {
-          snapshots: draft.snapshots.map(({ createdAt: _at, ...write }) => ({
-            ...write,
-            fileIds: [...write.fileIds],
-          })),
-        }
-      : {}),
+    ...(draft.snapshots?.length ? { snapshots: draft.snapshots.map(savedSnapshot) } : {}),
     updatedAt: draft.updatedAt,
   };
 }
@@ -1179,6 +1198,13 @@ export function createDraftStore(
       },
       resolveTarget,
       originOf: (draftId) => own(links().origins, draftId) ?? draftId,
+      mayBeConsumed: (draftId) =>
+        Object.hasOwn(links().consumed, draftId) ||
+        Object.values(get().sends).some(
+          (s) =>
+            s.draftRef?.draftId === draftId && (s.state === "pending" || s.state === "unconfirmed"),
+        ),
+
       sendDraftId: (requestId) => {
         const send = get().sends[requestId];
         return send ? sendTarget(send) : undefined;
@@ -2174,7 +2200,7 @@ export function createDraftStore(
             (f, i) => f.lineage === draft.draftId && f.file.fileId === hostFiles[i]!.fileId,
           ) &&
           JSON.stringify(snapshotSaveList(local).writes) ===
-            JSON.stringify((draft.snapshots ?? []).map(({ createdAt: _at, ...w }) => w))
+            JSON.stringify((draft.snapshots ?? []).map(savedSnapshot))
         ) {
           // Bound on another device meanwhile: it is that session's draft here too.
           put({

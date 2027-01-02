@@ -256,7 +256,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
           if (!(await unlinkInSet(root, setId, photoName(number), own)))
             throw new Error("This server didn't make the file.");
         } catch (error) {
-          // The record says deleted: the next boot removes the file, unless it isn't this local server's.
+          // The record says deleted: the next sweep or boot removes the file, unless it isn't this local server's.
           deps.log?.emit({
             severityText: "WARN",
             body: "a deleted photo's file could not be removed",

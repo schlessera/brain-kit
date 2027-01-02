@@ -14,6 +14,7 @@ import {
   separateStray,
   unlinkAttachment,
   unlinkInSet,
+  unlinkKeepingSet,
 } from "./files.js";
 import { photoNumber, sheetNumber } from "./photo-sets.js";
 import type { NewAttachment } from "./store.js";
@@ -21,7 +22,10 @@ import type { NewAttachment } from "./store.js";
 /** How often the sweep runs while the server is up (§6.7). */
 export const ATTACHMENT_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 
-type SweepStore = Pick<AwaitableDraftStore, "sweepMark" | "sweepForget">;
+type SweepStore = Pick<
+  AwaitableDraftStore,
+  "sweepMark" | "sweepForget" | "attachmentInventory" | "photos"
+>;
 
 /**
  * Delete unreferenced originals in two steps (docs/plans/chat-attachments.md
@@ -34,6 +38,11 @@ type SweepStore = Pick<AwaitableDraftStore, "sweepMark" | "sweepForget">;
  *
  * A local server passes `own` (#3138): it removes only what it made. A file it
  * can't show it made stays, and its record goes, so it is charged no longer.
+ *
+ * A photo deleted from a set that stays leaves its file behind when it could
+ * not be removed then (#6619). It holds nothing of the pool, so this tries it
+ * again, by the photo's own record and one set at a time.
+ * A local server tries only what it made and nothing still works on.
  */
 export async function sweepAttachments(
   brainRoot: string,
@@ -65,7 +74,45 @@ export async function sweepAttachments(
     }
   }
   if (gone.length) await store.sweepForget(gone);
+  for (const { fileId, kind, state } of store.attachmentInventory()) {
+    if (kind !== "photo-set" || state !== "stored") continue;
+    try {
+      await removeDeletedPhotos(await attachmentRoot(brainRoot), store, fileId, own);
+    } catch (error) {
+      log?.emit({
+        severityText: "WARN",
+        body: "a deleted photo's file could not be removed",
+        attributes: {
+          "attachment.id": fileId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
   return gone;
+}
+
+/** Remove the files a set still has of its deleted photos. A number is never used twice, so none is of a new one. */
+async function removeDeletedPhotos(
+  root: string,
+  store: Pick<AwaitableDraftStore, "photos">,
+  setId: string,
+  own?: LocalOwnership,
+): Promise<void> {
+  const deleted = new Set(
+    store.photos(setId).flatMap((photo) => (photo.deleted ? [photo.number] : [])),
+  );
+  if (deleted.size === 0) return;
+  const names = await photoSetFiles(root, setId).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names) {
+    if (!deleted.has(photoNumber(name) ?? 0)) continue;
+    // As at boot: what a local server can't show it made, or a running one is working on, stays.
+    if (own && !own.settled(join(root, setId, name))) continue;
+    await unlinkKeepingSet(root, setId, name, own);
+  }
 }
 
 type ReconcileStore = Pick<

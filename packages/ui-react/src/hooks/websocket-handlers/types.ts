@@ -35,9 +35,11 @@ export interface DispatchContext {
   frameSessionId: string | undefined;
   /** The host-minted turn the frame belongs to, when scoped (rev 2+). */
   frameTurnId: string | undefined;
+  /** The turn the host has named as running here on this connection. */
+  runningTurn: string | undefined;
   key: ChatKey;
   buffer: () => SessionChat | null | undefined;
-  enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string) => void;
+  enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string, turnId?: string) => void;
   ensureActivitySubscription: (sessionId: string | null | undefined) => void;
   /**
    * (Re-)subscribe one durable view. A repeat brings it up to date, and

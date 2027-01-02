@@ -97,7 +97,7 @@ export function isBodyFailure(error: unknown): boolean {
  * unwrapped, so a caller can still tell "unreachable" apart. The headers sent
  * are exactly the ones given.
  */
-async function requestResponse(
+export async function requestResponse(
   request: Request,
   url: string,
   init?: RequestInit,

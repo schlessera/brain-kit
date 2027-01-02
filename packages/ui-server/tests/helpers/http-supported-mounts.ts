@@ -571,6 +571,14 @@ export const checks: Record<string, Check> = {
       expect(r.headers.get("cache-control")).toBe("no-store");
     },
   },
+  "GET /api/attachments/:fileId/preview": {
+    path: "/api/attachments/00000000-0000-4000-8000-000000000000/preview",
+    status: 404,
+    body: { error: "ATTACHMENT_NOT_FOUND" },
+    verify: async (r) => {
+      expect(r.headers.get("cache-control")).toBe("no-store");
+    },
+  },
   "POST /api/drafts/:draftId/photo-set": {
     path: "/api/drafts/draft-ithaca/photo-set",
     init: json("POST", { sessionId: null }),

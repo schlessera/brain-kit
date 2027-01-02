@@ -22,6 +22,7 @@ import {
   ConversationTaskContext,
 } from "../voice/conversation-outputs.js";
 import { currentAsk } from "../../lib/ask-exchanges.js";
+import { ASK_DISMISS_REASON } from "../../lib/ask-history.js";
 import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-approval.js";
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -1562,7 +1563,7 @@ export function ChatPage() {
     (requestId: string) => {
       const chat = root.stores.chat.getState();
       const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
-      return buffer && currentAsk(buffer, requestId).exchange;
+      return buffer && currentAsk(buffer, requestId);
     },
     [sessionId, root],
   );
@@ -1629,7 +1630,7 @@ export function ChatPage() {
       const sent = send({
         type: "ask_user_cancel",
         requestId,
-        reason: "User dismissed",
+        reason: ASK_DISMISS_REASON,
         ...(turnId ? { turnId } : {}),
       });
       if (!sent) return;

@@ -1,6 +1,7 @@
 import { visibleTimeout } from "./visible-timeout.js";
 import {
   COMPOSER_FILES_CAPABILITY,
+  type AttachmentFile,
   type ChatImageAttachment,
   type ClientMessage,
   type Draft,
@@ -28,7 +29,7 @@ import { detectClientEnvironment } from "./client-environment.js";
 import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
 import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
-import { ensureFrame, framesFor, subscribeFrames } from "./image-frames.js";
+import { ensureFrame, frameOf, framesFor, subscribeFrames } from "./image-frames.js";
 
 /** How long a Check again may wait for the host before it counts as unreachable. */
 const CHECK_TIMEOUT_MS = 10_000;
@@ -64,6 +65,10 @@ const SAVE_DELAY_MS = 800;
 const FULL_RECHECK_MS = 15_000;
 /** Backoff for a save that got no answer or a transient refusal. */
 const RETRY_MS = [2_000, 4_000, 8_000, 16_000, 30_000, 60_000];
+/** How often a due message's preview is read again before the message returns unsent (#3987). */
+const FRAME_TRIES = 3;
+/** Beside a restored message whose Send, or Send again, could not read its files. */
+const FILES_NOT_READ = "Its files couldn't be read, so it wasn't sent. Try again.";
 /**
  * Reads a refresh keeps out at once (#5264): a reconnect that finds many
  * drafts changed elsewhere neither waits on one read at a time nor asks for
@@ -110,6 +115,7 @@ function framePreviews(
     .map((frame) => ({
       previewUrl: `data:${frame.mediaType};base64,${frame.data}`,
       mediaType: frame.mediaType,
+      ...(frame.fileId ? { fileId: frame.fileId } : {}),
     }));
 }
 
@@ -849,7 +855,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     save: Save,
     current: () => boolean,
   ): Promise<DraftCallResult<DraftSaveResponse>> | null {
-    const frames = snapshotFrames(s);
+    const frames = snapshotFrames(d.draftId, s);
     if (!frames) return null;
     const correlation = d.sessionId === null ? crypto.randomUUID() : undefined;
     const message = snapshotMessage(d, s, frames);
@@ -1106,17 +1112,185 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         hostState(now, s)?.state === "dispatched" &&
         !drafts.getState().sends[s.requestId]
       ) {
-        const frames = snapshotFrames(s);
+        const frames = snapshotFrames(draftId, s);
         if (frames) dispatch(now, s, frames);
       }
     }
   }
 
   /** Its images' frames, which go with it (#3155). Null while one is still made: its settling advances it. */
-  function snapshotFrames(s: ComposerSnapshot) {
-    const known = s.files.flatMap((f) => (f.file ? [f.file] : []));
+  function snapshotFrames(draftId: string, s: ComposerSnapshot) {
+    const known = knownFiles(s);
+    const failed = known.filter((file) => frameOf(root, file)?.state === "failed");
+    if (failed.length) {
+      frameNotRead(draftId, s, failed);
+      return null;
+    }
     for (const file of known) ensureFrame(root, file);
-    return framesFor(root, known);
+    const frames = framesFor(root, known);
+    if (frames) frameTries.delete(s.snapshotId);
+    return frames;
+  }
+
+  const knownFiles = (s: ComposerSnapshot) => s.files.flatMap((f) => (f.file ? [f.file] : []));
+
+  /** Reads of a due snapshot's frames that failed, by snapshot, and the wait before the next. */
+  const frameTries = new Map<string, { tries: number; timer?: ReturnType<typeof setTimeout> }>();
+
+  /**
+   * A due snapshot's preview could not be read. It is not sent as if it had
+   * none: the read is tried again a few times, further apart, and then the
+   * message returns unsent and says so (#3987).
+   */
+  function frameNotRead(draftId: string, s: ComposerSnapshot, failed: readonly AttachmentFile[]) {
+    const entry = frameTries.get(s.snapshotId) ?? { tries: 0 };
+    if (entry.timer !== undefined) return;
+    if (entry.tries === FRAME_TRIES) {
+      frameTries.delete(s.snapshotId);
+      drafts.getState().patchSnapshot(draftId, s.snapshotId, {
+        state: "returned",
+        dispatch: undefined,
+        why: {
+          kind: "failed",
+          reason: `The preview of ${failed[0]!.incomingName || failed[0]!.name} couldn't be read. Edit the message to send it again.`,
+        },
+      });
+      schedule(draftId, 0);
+      return;
+    }
+    entry.timer = setTimeout(
+      () => {
+        entry.timer = undefined;
+        for (const file of failed) ensureFrame(root, file);
+      },
+      RETRY_MS[entry.tries++],
+    );
+    frameTries.set(s.snapshotId, entry);
+  }
+
+  /** Restored snapshots whose files are being read for the Send that was tapped, each with that tap's own token. */
+  const preparing = new Map<string, { draftId: string }>();
+
+  /** The tap ends without a send: the snapshot is as it was, and says why. */
+  function stopPreparing(snapshotId: string, reason: string) {
+    const tap = preparing.get(snapshotId);
+    if (!tap) return;
+    preparing.delete(snapshotId);
+    drafts
+      .getState()
+      .patchSnapshot(
+        tap.draftId,
+        snapshotId,
+        { preparing: false, why: { kind: "failed", reason } },
+        true,
+      );
+  }
+
+  /**
+   * A restored snapshot names its originals by id alone. Before an explicit
+   * send, take the host's records of exactly those originals and make their
+   * frames again, then call `send`, once (#3987). Nothing of the message
+   * changes until then: a failure, a Cancel, a lost connection or another
+   * account leaves it unsent. `unlisted` is called instead when the host no
+   * longer has the snapshot as it is here, or one of its files.
+   */
+  async function prepare(
+    draftId: string,
+    snapshotId: string,
+    send: () => void,
+    unlisted: (what: "snapshot" | "file") => void,
+  ): Promise<void> {
+    const find = () =>
+      draftSnapshots(drafts.getState().drafts[draftId]).find((x) => x.snapshotId === snapshotId);
+    const tapped = find();
+    if (!tapped || preparing.has(snapshotId)) return;
+    const tap = { draftId };
+    const { state } = tapped;
+    const epoch = root.authLock.epoch();
+    const current = () =>
+      !disposed &&
+      preparing.get(snapshotId) === tap &&
+      root.authLock.epoch() === epoch &&
+      readyToSend() &&
+      find()?.state === state;
+    /** Ends the tap. False when it is no longer this one's to end. */
+    const end = () => {
+      const mine = current();
+      if (preparing.get(snapshotId) === tap) preparing.delete(snapshotId);
+      if (!disposed)
+        drafts.getState().patchSnapshot(draftId, snapshotId, { preparing: false }, true);
+      return mine;
+    };
+    preparing.set(snapshotId, tap);
+    drafts.getState().patchSnapshot(draftId, snapshotId, { preparing: true, why: undefined }, true);
+    if (tapped.files.some((f) => !f.file)) {
+      const read = await api.get(draftId);
+      if (!current()) return void end();
+      if (!read.ok && read.status !== 404 && read.status !== 410)
+        return stopPreparing(snapshotId, FILES_NOT_READ);
+      const host = read.ok
+        ? read.value.snapshots?.find((x) => x.snapshotId === snapshotId)
+        : undefined;
+      const ids = find()!.files.map((f) => f.fileId);
+      if (host?.state !== state || host.fileIds.join() !== ids.join()) {
+        if (end()) unlisted("snapshot");
+        return;
+      }
+      // An older host has no records to give: the originals go as they always have.
+      if (host.files) {
+        const records = new Map(host.files.map((file) => [file.fileId, file]));
+        if (ids.some((id) => !records.has(id))) {
+          if (end()) unlisted("file");
+          return;
+        }
+        drafts
+          .getState()
+          .patchSnapshot(
+            draftId,
+            snapshotId,
+            { files: ids.map((fileId) => ({ fileId, file: records.get(fileId)! })) },
+            true,
+          );
+      }
+    }
+    const files = knownFiles(find()!);
+    for (const file of files) ensureFrame(root, file);
+    const made = await framesSettled(files, current);
+    if (!current()) return void end();
+    if (!made) return stopPreparing(snapshotId, FILES_NOT_READ);
+    end();
+    send();
+  }
+
+  /** The host no longer has the tapped snapshot as it is here: nothing is sent. */
+  function movedElsewhere(draftId: string, snapshotId: string): void {
+    const why = { kind: "failed" as const, reason: "It was changed on another device." };
+    drafts.getState().patchSnapshot(draftId, snapshotId, { why }, true);
+  }
+
+  /** Whether every frame of these originals could be made or is known to be impossible. */
+  function framesSettled(
+    files: readonly AttachmentFile[],
+    current: () => boolean,
+  ): boolean | Promise<boolean> {
+    const settled = (): boolean | null => {
+      if (!current()) return false;
+      const states = files.map((file) => frameOf(root, file)?.state);
+      if (states.includes("failed")) return false;
+      if (framesFor(root, files)) return true;
+      // One that waits for nothing (a set still open) would wait for ever.
+      return states.includes("pending") ? null : false;
+    };
+    const now = settled();
+    if (now !== null) return now;
+    return new Promise((resolve) => {
+      const stop = subscribeFrames(root, () => {
+        const result = settled();
+        if (result === null) return;
+        stop();
+        resolve(result);
+      });
+    });
   }
 
   /** The frame a snapshot sends when this tab has none from its Send (a restored one). */
@@ -1608,6 +1782,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
     if (prev.wsStatus === "connected" && state.wsStatus !== "connected") {
       commandsLost();
+      for (const id of [...preparing.keys()]) stopPreparing(id, FILES_NOT_READ);
       holdPending("disconnected");
     }
     if (
@@ -1945,12 +2120,32 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
      * snapshot is returned and then left out as its successor is created,
      * so the swap never needs a free slot; only then is the new one sent.
      */
-    resendSnapshot(requestId: string): boolean {
+    resendSnapshot(requestId: string, prepared = false): boolean {
       if (!readyToSend()) return false;
       const store = drafts.getState();
       const send = store.sends[requestId];
       if (!send?.snapshotId || send.state !== "unconfirmed") return false;
       const draftId = store.sendDraftId(requestId) ?? send.draftId;
+      const { snapshotId } = send;
+      const lost = draftSnapshots(store.drafts[draftId]).find((s) => s.snapshotId === snapshotId);
+      // Restored: its images' previews are made again before the new request goes (#3987).
+      if (!prepared && lost && lost.gone === undefined && lost.files.some((f) => !f.file)) {
+        const again = () => void this.resendSnapshot(requestId, true);
+        void prepare(draftId, snapshotId, again, (what) => {
+          if (what === "snapshot") {
+            movedElsewhere(draftId, snapshotId);
+            // One the host has released was accepted: this read settles that too.
+            return reconcile(draftId, drafts.getState().drafts[draftId]!.edit);
+          }
+          // Nothing was sent, so the first request is still the one to settle: a late acceptance or Check does.
+          const reason =
+            "One of its files is no longer stored here, so it wasn't sent again. Check whether it was sent before.";
+          drafts
+            .getState()
+            .patchSnapshot(draftId, snapshotId, { why: { kind: "failed", reason } }, true);
+        });
+        return true;
+      }
       // The chat the lost one may have started is no longer waited for here (#6269).
       if (send.sessionId === null && drafts.getState().drafts[draftId]?.sessionId === null)
         openOwnNewChat(send);
@@ -2050,14 +2245,28 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const d = drafts.getState().drafts[draftId];
       const s = d && draftSnapshots(d).find((x) => x.snapshotId === snapshotId);
       if (!d || !s || s.state !== "held" || !s.paused) return;
-      options.noteTurnSend?.(s.requestId);
-      drafts.getState().patchSnapshot(draftId, snapshotId, {
-        paused: false,
-        state: "dispatched",
-        dispatch: "due",
-        message: s.message ?? frameFor(d, s),
+      const send = () => {
+        options.noteTurnSend?.(s.requestId);
+        drafts.getState().patchSnapshot(draftId, snapshotId, {
+          paused: false,
+          state: "dispatched",
+          dispatch: "due",
+          why: undefined,
+          message: s.message ?? frameFor(drafts.getState().drafts[draftId] ?? d, s),
+        });
+        schedule(draftId, 0);
+      };
+      if (!s.files.length) return send();
+      void prepare(draftId, snapshotId, send, (what) => {
+        if (what === "snapshot") {
+          movedElsewhere(draftId, snapshotId);
+          return void refresh();
+        }
+        const reason = "One of its files is no longer stored here. Cancel it to edit or delete it.";
+        drafts
+          .getState()
+          .patchSnapshot(draftId, snapshotId, { why: { kind: "failed", reason } }, true);
       });
-      schedule(draftId, 0);
     },
 
     dispose(): void {
@@ -2073,6 +2282,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       for (const retry of orphanRetries.values()) clearTimeout(retry.timer);
       if (refreshRetry) clearTimeout(refreshRetry.timer);
       orphanRetries.clear();
+      preparing.clear();
+      for (const { timer } of frameTries.values()) clearTimeout(timer);
+      frameTries.clear();
       unsubscribeDrafts();
       unsubscribeFrames();
       unsubscribeConnection();

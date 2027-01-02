@@ -308,3 +308,46 @@ test("an upload Send moved into a held snapshot reports to that snapshot, and a 
     queue.dispose();
   }
 });
+
+test("a draft its own message consumed is waited for, and one that was deleted is refused (#6810)", async () => {
+  const NEXT = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a";
+  const gone = () => Response.json({ error: "DRAFT_DELETED" }, { status: 410 });
+  const calls: string[] = [];
+  const done: QueuedFile[] = [];
+  let [current, consumed] = [DRAFT, true];
+  const queue = createAttachmentQueue({
+    request: async (url) => {
+      calls.push(url.split("/")[3]!);
+      return url.includes(DRAFT) ? gone() : Response.json(stored(FILE_ID), { status: 201 });
+    },
+    apiBase: "/api",
+    stored: (item) => done.push(item),
+    changed: () => {},
+    resolveDraft: () => current,
+    mayBeConsumed: (draftId) => draftId === DRAFT && consumed,
+  });
+  try {
+    queue.add([permit()], DRAFT, { count: 0, bytes: 0 }, null);
+    await settle(() => queue.files[0]?.goneDraft === DRAFT);
+    queue.recheck();
+    expect(calls, "no second request while the answer is out").toEqual([DRAFT]);
+    expect(queue.files[0]!.state).toBe("waiting");
+    [current, consumed] = [NEXT, false];
+    queue.recheck();
+    await settle(() => done.length === 1);
+    expect(calls).toEqual([DRAFT, NEXT]);
+    expect(done[0]!.draftId, "the original belongs to the draft it is bound to").toBe(NEXT);
+
+    // The message was refused after all: the deletion was a real one.
+    [current, consumed] = [DRAFT, true];
+    queue.add([permit()], DRAFT, { count: 0, bytes: 0 }, null);
+    await settle(() => queue.files[0]?.goneDraft === DRAFT);
+    consumed = false;
+    queue.recheck();
+    await settle(() => queue.files[0]?.state === "refused");
+    expect(queue.files[0]!.refusal).toBe("gone");
+    expect(calls).toEqual([DRAFT, NEXT, DRAFT, DRAFT]);
+  } finally {
+    queue.dispose();
+  }
+});

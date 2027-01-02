@@ -85,6 +85,21 @@ async function decodeImage(file: File): Promise<{
 }
 
 /**
+ * True when `file` is a JPEG and part of its drawn picture stayed empty (#6615).
+ * A JPEG has no transparency of its own, so the file breaks off there. An
+ * `<img>`, and WebKit's `createImageBitmap`, decode such a file without an
+ * error, and the encoder would make the missing part black.
+ */
+async function breaksOff(file: File, ctx: CanvasRenderingContext2D): Promise<boolean> {
+  const [first, second] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+  if (first !== 0xff || second !== 0xd8) return false;
+  const { data } = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height);
+  // Not `!== 255`: WebKit rounds pixels of a scaled opaque photo to 254.
+  for (let at = 3; at < data.length; at += 4) if (data[at] === 0) return true;
+  return false;
+}
+
+/**
  * Turn a picked/pasted image File into a wire-ready attachment plus a preview
  * URL. GIFs pass through un-re-encoded (size-checked only) so animation
  * survives; everything else is downscaled to `DOWNSCALE_MAX_EDGE` and
@@ -125,12 +140,9 @@ export async function fileToAttachment(file: File): Promise<FileToAttachmentResu
     return { error: `${file.name}: not an image` };
   }
 
+  const unreadable = `${file.name}: couldn't read this image (unsupported format?)`;
   const decoded = await decodeImage(file);
-  if (!decoded) {
-    return {
-      error: `${file.name}: couldn't read this image (unsupported format?)`,
-    };
-  }
+  if (!decoded) return { error: unreadable };
 
   const { width, height } = decoded;
   if (!width || !height) {
@@ -155,6 +167,7 @@ export async function fileToAttachment(file: File): Promise<FileToAttachmentResu
     return { error: `${file.name}: canvas unavailable` };
   }
   decoded.draw(ctx, targetW, targetH);
+  if (await breaksOff(file, ctx)) return { error: unreadable };
 
   const blob = await new Promise<Blob | null>((resolve) =>
     canvas.toBlob(resolve, "image/jpeg", 0.85),

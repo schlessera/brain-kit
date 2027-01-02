@@ -856,6 +856,20 @@ tool's result is meant to be rendered as a component rather than read as text:
 | `turn_temp` (0.42.0) | **none** | JSON usage or purge receipt |
 | `show_block` | `{ block }`, the validated input echoed | the block, inline at the call's position in the answer; `suggestions` alone is drawn under the answer instead |
 
+**Pending ask IDs.** `ask_user`, `ask_user_list`, `ask_user_rank` and
+`ask_user_form` share one request ID space across turns. While an ID is
+pending, including a deferred question still awaiting its answer or whose late
+answer has not reached the backend yet, the host
+rejects a second call with `Duplicate ask-user request id` and logs one ERROR
+with `request.id`. It emits no second card or waiting status. Only the original
+request receives its answer or cancellation.
+
+Backends that retried `ask_user` or `ask_user_list` by opening the same ID
+again in the same turn must keep the original pending promise instead.
+Use a fresh tool-call ID for each distinct question. A client retrying
+delivery of an answer keeps the original request and submission IDs under
+the [receipt rules](wire.md#interactive-answer-receipts-breaking-910).
+
 **A deferred ask (additive, 0.46.0, #5691).** Each of the four ask tools may
 instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
 `{ deferred: true, message }`, when nobody answered within the host's grace
@@ -1706,6 +1720,10 @@ bytes per call so that the cursor stays inline. Other reads allow 65,536
 bytes per call. All reads share the 262,144-byte turn budget. Past that budget the result is `partial` with an empty text and a
 `next` for a later turn.
 
+**SVG (since 0.47.0, #3986).** An SVG original is `kind: "image"`, and its
+source is read as text, as before. A new message's `<brain-attachments>` block
+says so. Other images are `unavailable`.
+
 **Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
 is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
 and, when present, `word/comments.xml`. A recorded size past 32 MiB each or
@@ -1715,7 +1733,10 @@ never starts, lists or returns another member. A ZIP64 archive, a member whose l
 the central directory, an encrypted member or one that does not match its
 recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
 `#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and
-`| a | b |` for a table row. Tracked insertions are plain text, deletions and
+`| a | b |` for a table row. A row of a table nested in a cell is `[a; b]`
+inside that cell, and a literal `|` in a cell is `\|`, with any backslashes right
+before it doubled (#6492): each unescaped `|` separates two cells of the
+document's own row. A `;` or `]` in a nested cell is not escaped. Tracked insertions are plain text, deletions and
 moved-away text are dropped, and one line `[tracked changes: N insertions, M
 deletions]` follows the body when either is non-zero. Comments come last, one
 `[comment N] text` line each. Headers, footers, footnotes, endnotes, text boxes,

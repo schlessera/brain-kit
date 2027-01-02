@@ -336,7 +336,10 @@ test("a copied state directory owns nothing its original made", async () => {
     "ATTACHMENT_CHANGED",
   ]);
   expect(treeOf(uploads), "REQUESTS_KEEP_THE_ORIGINALS").toEqual(before);
+  // Its record calls photo 2 deleted, which the sweep acts on without waiting for the set to expire.
+  copy.sweep();
   await copy.close();
+  expect(treeOf(uploads), "DELETED_PHOTO_SWEEP_KEEPS_THE_ORIGINALS").toEqual(before);
   release(state("copy"));
   const later = await start(brain, state("copy"));
   later.sweep();

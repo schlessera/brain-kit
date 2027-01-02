@@ -4,18 +4,17 @@
  * answered from the late answer's message, or as ended until the host says it
  * still awaits.
  */
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type {
   AskUserQuestion,
   ServerMessage,
   SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { ASK_DEFERRED_PAYLOAD, askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { useChatStore } from "../src/stores/chat-store";
-import { defaultRoot } from "../src/default-root";
+import { createBrainUiRoot, type BrainUiRoot } from "../src/root";
 import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed";
 
-const { flushChatDeltas, handleServerMessage } = defaultRoot.connection;
+let root: BrainUiRoot;
 const SID = "odysseus-harbour";
 const QUESTIONS: AskUserQuestion[] = [
   {
@@ -30,22 +29,17 @@ const QUESTIONS: AskUserQuestion[] = [
 ];
 const DEFERRED = JSON.stringify(ASK_DEFERRED_PAYLOAD);
 
-function reset() {
-  flushChatDeltas();
-  useChatStore.setState({
-    buffers: {},
-    draft: null,
-    pendingDraftId: null,
-    activeSessionId: null,
-    runStates: {},
-    deliveries: {},
-  });
-  useChatStore.getState().setActiveSession(SID);
-}
+// Each case reuses the turn ids. The connection remembers ended turns
+// even after a buffer is cleared, so give each case its own connection.
+beforeEach(() => {
+  root = createBrainUiRoot({ storage: null });
+  root.stores.chat.getState().setActiveSession(SID);
+});
+afterEach(() => root.dispose());
 const frame = (msg: Record<string, unknown>) =>
-  handleServerMessage({ sessionId: SID, ...msg } as ServerMessage);
+  root.connection.handleServerMessage({ sessionId: SID, ...msg } as ServerMessage);
 const exchange = (requestId: string) =>
-  useChatStore
+  root.stores.chat
     .getState()
     .buffers[SID]!.messages.flatMap((m) => m.askUserExchanges ?? [])
     .find((e) => e.requestId === requestId);
@@ -72,12 +66,10 @@ function deferredLive(requestId = "toolu_ask", turnId = "turn-1") {
   frame({ type: "tool_result", turnId, toolUseId: requestId, output: DEFERRED, isError: false });
   frame({ type: "text_delta", turnId, text: "I will wait for your answer." });
   result(turnId);
-  flushChatDeltas();
+  root.connection.flushChatDeltas();
 }
 
 describe("a deferred question, live", () => {
-  beforeEach(reset);
-
   test("outlives its turn's end as awaiting, and takes no composer text", () => {
     deferredLive();
     expect(exchange("toolu_ask")).toMatchObject({ deferred: true, awaiting: true });
@@ -87,7 +79,7 @@ describe("a deferred question, live", () => {
     frame({ type: "status", turnId: "turn-1", status: "idle" });
     expect(exchange("toolu_ask")).toMatchObject({ awaiting: true });
     const sent: unknown[] = [];
-    const state = useChatStore.getState();
+    const state = root.stores.chat.getState();
     expect(takeComposerTextAsAnswer(state, SID, "Ithaca", (a) => sent.push(a))).toBe(false);
     expect(sent, "COMPOSER_TEXT_IS_AN_ORDINARY_MESSAGE").toEqual([]);
   });
@@ -115,7 +107,7 @@ describe("a deferred question, live", () => {
 
   test("an accepted answer marks the turn it starts and stops awaiting", () => {
     deferredLive();
-    useChatStore
+    root.stores.chat
       .getState()
       .submitAskUserAnswers(SID, "toolu_ask", { [QUESTIONS[0]!.question]: "Ithaca" });
     frame({
@@ -125,7 +117,7 @@ describe("a deferred question, live", () => {
       state: "accepted",
       turnId: "turn-1",
     });
-    const messages = useChatStore.getState().buffers[SID]!.messages;
+    const messages = root.stores.chat.getState().buffers[SID]!.messages;
     expect(messages.at(-1)).toMatchObject({ role: "user", source: "ask_answer" });
     expect(exchange("toolu_ask")?.awaiting).toBeUndefined();
     // A replayed receipt adds nothing.
@@ -136,7 +128,7 @@ describe("a deferred question, live", () => {
       state: "accepted",
       turnId: "turn-1",
     });
-    expect(useChatStore.getState().buffers[SID]!.messages).toHaveLength(messages.length);
+    expect(root.stores.chat.getState().buffers[SID]!.messages).toHaveLength(messages.length);
     // The answer turn's end leaves the answered card answered.
     frame({ type: "text_delta", turnId: "turn-2", text: "Ithaca it is." });
     result("turn-2");
@@ -148,11 +140,9 @@ describe("a deferred question, live", () => {
 });
 
 describe("a late answer queued behind a turn still finishing", () => {
-  beforeEach(reset);
-
   test("its turn's start replaces the answer's message instead of drawing it twice", () => {
     deferredLive();
-    useChatStore
+    root.stores.chat
       .getState()
       .submitAskUserAnswers(SID, "toolu_ask", { [QUESTIONS[0]!.question]: "Ithaca" });
     frame({
@@ -175,7 +165,7 @@ describe("a late answer queued behind a turn still finishing", () => {
         queuedAt: 0,
       },
     });
-    const answers = useChatStore
+    const answers = root.stores.chat
       .getState()
       .buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
     expect(answers, "ONE_ANSWER_MESSAGE").toHaveLength(1);
@@ -184,13 +174,12 @@ describe("a late answer queued behind a turn still finishing", () => {
 });
 
 describe("a late answer lost before its turn (#6497)", () => {
-  beforeEach(reset);
   const PAYLOAD = { kind: "ask_user" as const, answers: { [QUESTIONS[0]!.question]: "Ithaca" } };
 
   /** The card answered from here, the host's receipt accepted, as the answer queue leaves it. */
   function answeredHere(submissionId = "sub-1") {
     deferredLive();
-    const state = useChatStore.getState();
+    const state = root.stores.chat.getState();
     state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
     state.setDelivery("toolu_ask", {
       requestId: "toolu_ask",
@@ -207,12 +196,12 @@ describe("a late answer lost before its turn (#6497)", () => {
       state: "accepted",
       turnId: "turn-1",
     });
-    expect(useChatStore.getState().buffers[SID]!.messages.at(-1)).toMatchObject({
+    expect(root.stores.chat.getState().buffers[SID]!.messages.at(-1)).toMatchObject({
       source: "ask_answer",
     });
   }
   const answerMessages = () =>
-    useChatStore.getState().buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
+    root.stores.chat.getState().buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
 
   test("the host re-sending it as awaiting, after the stopped turn's end, opens the card again", () => {
     answeredHere();
@@ -239,7 +228,7 @@ describe("a late answer lost before its turn (#6497)", () => {
     });
     expect(exchange("toolu_ask")?.answers, "LOST_ANSWER_CLEARED").toBeUndefined();
     expect(exchange("toolu_ask")?.terminal).toBeUndefined();
-    expect(useChatStore.getState().deliveries.toolu_ask, "NOT_SHOWN_ANSWERED").toBeUndefined();
+    expect(root.stores.chat.getState().deliveries.toolu_ask, "NOT_SHOWN_ANSWERED").toBeUndefined();
     expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
   });
 
@@ -318,7 +307,10 @@ describe("a late answer lost before its turn (#6497)", () => {
       turnId: "turn-1",
     });
     expect(answerMessages(), "PHANTOM_ANSWER_WITHDRAWN_ON_END").toEqual([]);
-    expect(useChatStore.getState().deliveries.toolu_ask, "NO_DELIVERY_INVENTED").toBeUndefined();
+    expect(
+      root.stores.chat.getState().deliveries.toolu_ask,
+      "NO_DELIVERY_INVENTED",
+    ).toBeUndefined();
   });
 
   test("another device's answer that went through keeps its message on a closed receipt that is not an end", () => {
@@ -342,7 +334,7 @@ describe("a late answer lost before its turn (#6497)", () => {
 
   test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
     deferredLive();
-    const state = useChatStore.getState();
+    const state = root.stores.chat.getState();
     state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
     state.setDelivery("toolu_ask", {
       requestId: "toolu_ask",
@@ -360,7 +352,7 @@ describe("a late answer lost before its turn (#6497)", () => {
       awaiting: true,
     });
     expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
-    expect(useChatStore.getState().deliveries.toolu_ask?.state).toBe("awaiting");
+    expect(root.stores.chat.getState().deliveries.toolu_ask?.state).toBe("awaiting");
   });
 
   test("closed after it was accepted, the card offers Send as message with the answer", () => {
@@ -373,7 +365,7 @@ describe("a late answer lost before its turn (#6497)", () => {
       reason: "ended",
       turnId: "turn-1",
     });
-    expect(useChatStore.getState().deliveries.toolu_ask).toMatchObject({
+    expect(root.stores.chat.getState().deliveries.toolu_ask).toMatchObject({
       state: "closed",
       reason: "ended",
       payload: PAYLOAD,
@@ -381,7 +373,7 @@ describe("a late answer lost before its turn (#6497)", () => {
     expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
     expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
     // Another submission's receipt changes nothing.
-    useChatStore.getState().setDelivery("toolu_ask", {
+    root.stores.chat.getState().setDelivery("toolu_ask", {
       requestId: "toolu_ask",
       submissionId: "sub-1",
       sessionId: SID,
@@ -397,14 +389,13 @@ describe("a late answer lost before its turn (#6497)", () => {
       reason: "ended",
       turnId: "turn-1",
     });
-    expect(useChatStore.getState().deliveries.toolu_ask?.state, "OTHER_SUBMISSION").toBe(
+    expect(root.stores.chat.getState().deliveries.toolu_ask?.state, "OTHER_SUBMISSION").toBe(
       "answered",
     );
   });
 });
 
 describe("a deferred question, replayed", () => {
-  beforeEach(reset);
   const asked: SessionHistoryMessage[] = [
     { role: "user", content: "Ask me where to sail", toolCalls: [] },
     {
@@ -423,7 +414,11 @@ describe("a deferred question, replayed", () => {
   ];
 
   test("reads as ended until the host re-sends it as awaiting", () => {
-    handleServerMessage({ type: "session_history", sessionId: SID, messages: asked });
+    root.connection.handleServerMessage({
+      type: "session_history",
+      sessionId: SID,
+      messages: asked,
+    });
     expect(exchange("toolu_ask")).toMatchObject({ deferred: true, terminal: true });
     expect(exchange("toolu_ask")?.answers).toBeUndefined();
     frame({
@@ -442,7 +437,7 @@ describe("a deferred question, replayed", () => {
   });
 
   test("is answered from the late answer's message, which draws as the answer's turn", () => {
-    handleServerMessage({
+    root.connection.handleServerMessage({
       type: "session_history",
       sessionId: SID,
       messages: [
@@ -468,7 +463,7 @@ describe("a deferred question, replayed", () => {
   });
 
   test("a typed message shaped like an answer answers nothing", () => {
-    handleServerMessage({
+    root.connection.handleServerMessage({
       type: "session_history",
       sessionId: SID,
       messages: [
