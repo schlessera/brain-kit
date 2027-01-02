@@ -1,6 +1,6 @@
 // The shared setup of the render smoke files (#4843): the fixture root and its
-// store hooks, `render`/`renderHook` with the provider, the motion and graph
-// canvas mocks, and the per-test resets. Import it after the file's own DOM
+// store hooks, `render`/`renderHook` with the provider, the graph canvas
+// mock, and the per-test resets. Import it after the file's own DOM
 // module and call `installSmokeHarness` once at the file's top level: Bun
 // evaluates this module once per process, so hooks registered here on import
 // would attach to the first file only.
@@ -13,7 +13,7 @@ import {
   renderHook as renderHookDom,
   type RenderOptions,
 } from "@testing-library/react";
-import { createElement, forwardRef, type ReactNode } from "react";
+import { type ReactNode } from "react";
 import type { ActivityRunDetail, ActivityRunRollup } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider, useRootStore } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -99,20 +99,6 @@ export const renderHook: typeof renderHookDom = (callback, options) => {
     ),
   });
 };
-
-// happy-dom rejects an animation's `finished` promise when a mounted gate
-// changes branches. These tests exercise the rendered state transitions, not
-// the animation engine, so keep motion elements as transparent DOM wrappers.
-export function createMotionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    (
-      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
-      ref,
-    ) => createElement(tag, { ...props, ref }),
-  );
-}
-
-export const motionElements = new Map<string, ReturnType<typeof createMotionElement>>();
 
 export let realGraphFetchMeta = useGraphStore.getInitialState().fetchMeta;
 
@@ -269,24 +255,6 @@ export const supportingInput = {
 
 /** Registers the file's hooks and captures the globals its tests may replace; `unregisterDom` is the file's own DOM module's. */
 export function installSmokeHarness(unregisterDom: () => Promise<void>): void {
-  // Process-wide, and set after the file's component imports as in a single file.
-  mock.module("framer-motion", () => ({
-    useReducedMotion: () => true,
-    AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-    motion: new Proxy(
-      {},
-      {
-        get: (_target, tag: string) => {
-          const existing = motionElements.get(tag);
-          if (existing) return existing;
-          const element = createMotionElement(tag);
-          motionElements.set(tag, element);
-          return element;
-        },
-      },
-    ),
-  }));
-
   // Page lifecycle tests need SceneBody's overlay effects, not Sigma/WebGL. The
   // production canvas is already runtime-tested in a real browser; happy-dom has
   // no WebGL globals and cannot even evaluate Sigma's module body.

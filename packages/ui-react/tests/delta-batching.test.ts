@@ -1,9 +1,10 @@
-// Text and thinking deltas are coalesced into one store write per animation
+// Text, thinking and tool input deltas are coalesced into one store write per animation
 // frame. These tests pin the two properties that makes safe: a burst becomes a
 // single write, and nothing ever reorders.
 import { describe, test, expect, beforeEach, afterEach } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { useChatStore, activeChat } from "../src/stores/chat-store";
+import { lastAssistantIndices } from "../src/stores/chat-slices/buffers";
 import { defaultRoot } from "../src/default-root";
 import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -11,8 +12,7 @@ const { handleServerMessage, flushChatDeltas } = defaultRoot.connection;
 
 /** Frame callbacks the handler queued, run only when a test says to. */
 let frames: FrameRequestCallback[] = [];
-const hadRaf = "requestAnimationFrame" in globalThis;
-const originalRaf = globalThis.requestAnimationFrame;
+const originalRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
 
 function paint(): void {
   const due = frames;
@@ -36,7 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (hadRaf) globalThis.requestAnimationFrame = originalRaf;
+  if (originalRaf) Object.defineProperty(globalThis, "requestAnimationFrame", originalRaf);
   else delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
 });
 
@@ -153,6 +153,208 @@ describe("writes that change nothing", () => {
     return count;
   }
 
+  test("tool input coalesces into one write and stays with its own call across flushes", () => {
+    delta("Ithaca");
+    const start = (toolUseId: string) =>
+      handleServerMessage({ type: "tool_use_start", toolUseId, toolName: "Read" } as ServerMessage);
+    const input = (toolUseId: string, partialJson: string) =>
+      handleServerMessage({ type: "tool_input_delta", toolUseId, partialJson });
+    const message = () => activeChat(useChatStore.getState()).messages[0]!;
+    start("a");
+    const chunks = Array.from({ length: 50 }, (_, i) => String(i));
+    expect(notifications(() => chunks.forEach((s) => input("a", s)))).toBe(0);
+    expect(notifications(paint)).toBe(1);
+    expect(message().toolCalls[0]!.inputJson).toBe(chunks.join(""));
+    input("a", "!");
+    handleServerMessage({
+      type: "tool_use_complete",
+      toolUseId: "a",
+      toolName: "Read",
+      input: {},
+    } as ServerMessage);
+    expect(message().toolCalls[0]!.inputJson).toBe(chunks.join("") + "!");
+    delta("Home");
+    start("b");
+    input("b", "[]");
+    flushChatDeltas();
+    expect(message().toolCalls.map((t) => t.inputJson)).toEqual([chunks.join("") + "!", "[]"]);
+    expect(message().parts).toEqual([
+      { kind: "text", text: "Ithaca" },
+      { kind: "tool", toolIndex: 0 },
+      { kind: "text", text: "Home" },
+      { kind: "tool", toolIndex: 1 },
+    ]);
+  });
+
+  test("interleaved flat tools keep input in arrival order by id across boundaries", () => {
+    delta("Ithaca");
+    for (const toolUseId of ["a", "b"]) {
+      handleServerMessage({ type: "tool_use_start", toolUseId, toolName: "Read" });
+    }
+    const input = (toolUseId: string, partialJson: string) =>
+      handleServerMessage({ type: "tool_input_delta", toolUseId, partialJson });
+    const chunks = () =>
+      activeChat(useChatStore.getState()).messages[0]!.toolCalls.map((t) => t.inputJson);
+    const writes: string[][] = [];
+    const stop = useChatStore.subscribe(() => writes.push(chunks()));
+    try {
+      input("a", "Ith");
+      input("a", "aca");
+      input("b", "Tr");
+      input("a", "!");
+      input("absent", "lost");
+      input("b", "oy");
+      expect(writes).toEqual([]);
+      handleServerMessage({
+        type: "tool_use_complete",
+        toolUseId: "a",
+        toolName: "Read",
+        input: {},
+      });
+      expect(writes).toEqual([
+        ["Ithaca", ""],
+        ["Ithaca", "Tr"],
+        ["Ithaca!", "Tr"],
+        ["Ithaca!", "Troy"],
+        ["Ithaca!", "Troy"],
+      ]);
+      input("a", "late");
+      input("b", "!");
+      paint();
+      expect(chunks()).toEqual(["Ithaca!", "Troy!"]);
+    } finally {
+      stop();
+    }
+  });
+
+  const messages = () => useChatStore.getState().buffers.A!.messages;
+  const start = (toolUseId: string, turnId?: string) =>
+    handleServerMessage({
+      type: "tool_use_start",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      toolName: "Read",
+    });
+  const input = (toolUseId: string, partialJson: string, turnId?: string) =>
+    handleServerMessage({
+      type: "tool_input_delta",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      partialJson,
+    });
+  const complete = (toolUseId: string, turnId?: string, parentToolUseId?: string) =>
+    handleServerMessage({
+      type: "tool_use_complete",
+      sessionId: "A",
+      turnId,
+      toolUseId,
+      toolName: "Read",
+      input: { path: turnId ?? "Ithaca" },
+      parentToolUseId,
+    });
+
+  for (const kind of ["text_delta", "thinking_delta"] as const) {
+    test(`a diagnostic split before paint keeps input and completion with the call before ${kind}`, () => {
+      useChatStore.getState().setMessages("A", []);
+      const scope = { sessionId: "A", turnId: "turn-1" };
+      stampedDelta("Ithaca");
+      handleServerMessage({ type: "error", ...scope, code: "ERROR", message: "Storm" });
+      start("chart", scope.turnId);
+      input("chart", "Str", scope.turnId);
+      input("chart", "ait", scope.turnId);
+      handleServerMessage({ type: kind, ...scope, text: "Troy" });
+      stampedDelta("Home");
+      expect(messages()).toHaveLength(2);
+      expect(messages()[0]!.toolCalls[0]!.inputJson).toBe("");
+      paint();
+      expect(messages()[0]!.toolCalls[0]!.inputJson).toBe("Strait");
+      expect(messages()[1]!.parts).toEqual(
+        kind === "text_delta"
+          ? [{ kind: "text", text: "TroyHome" }]
+          : [
+              { kind: "thinking", text: "Troy" },
+              { kind: "text", text: "Home" },
+            ],
+      );
+      input("chart", "!", scope.turnId);
+      complete("chart", scope.turnId);
+      expect(messages()[0]!.toolCalls[0]).toMatchObject({
+        status: "complete",
+        input: { path: scope.turnId },
+        inputJson: "Strait!",
+      });
+      expect(messages()[1]!.toolCalls).toEqual([]);
+    });
+  }
+
+  for (const late of ["completion", "result"] as const) {
+    test(`a late ${late} for a reused ID cannot close a new turn's call`, () => {
+      useChatStore.getState().setMessages("A", []);
+      stampedDelta("Ithaca");
+      start("chart", "turn-1");
+      complete("chart", "turn-1");
+      handleServerMessage({ type: "status", sessionId: "A", turnId: "turn-1", status: "idle" });
+      start("chart", "turn-2");
+      if (late === "completion") complete("chart", "turn-1");
+      else
+        handleServerMessage({
+          type: "tool_result",
+          sessionId: "A",
+          turnId: "turn-1",
+          toolUseId: "chart",
+          isError: false,
+          output: "Troy",
+        });
+      input("chart", "Strait", "turn-2");
+      flushChatDeltas();
+      expect(messages().at(-1)!.toolCalls.at(-1)).toMatchObject({
+        status: "streaming",
+        inputJson: "Strait",
+      });
+      complete("chart", "turn-2");
+      expect(messages().at(-1)!.toolCalls.at(-1)).toMatchObject({
+        status: "complete",
+        input: { path: "turn-2" },
+      });
+    });
+  }
+
+  for (const late of ["duplicate", "nested", "ambiguous"] as const)
+    test(`a ${late} completion cannot consume another same-name call`, () => {
+      useChatStore.getState().setMessages("A", []);
+      stampedDelta("Ithaca");
+      start("chart", "turn-1");
+      start("log", "turn-1");
+      if (late === "ambiguous") complete("unknown", "turn-1");
+      complete("chart", "turn-1");
+      if (late === "duplicate") complete("chart", "turn-1");
+      if (late === "nested") complete("nested", "turn-1", "voyage");
+      input("log", "Strait", "turn-1");
+      paint();
+      expect(messages()[0]!.toolCalls.map((t) => [t.id, t.status, t.inputJson])).toEqual([
+        ["chart", "complete", ""],
+        ["log", "streaming", "Strait"],
+      ]);
+    });
+
+  test("a single unambiguous provider ID transition accepts an unstamped start only once", () => {
+    useChatStore.getState().setMessages("A", []);
+    stampedDelta("Ithaca");
+    start("temporary");
+    input("temporary", "Strait", "turn-1");
+    complete("chart", "turn-1");
+    start("log", "turn-1");
+    complete("temporary", "turn-1");
+    input("log", "Home");
+    complete("log");
+    expect(messages()[0]!.toolCalls.map((t) => [t.id, t.status, t.inputJson])).toEqual([
+      ["chart", "complete", "Strait"],
+      ["log", "complete", "Home"],
+    ]);
+  });
+
   function stampedDelta(text: string): void {
     handleServerMessage({
       type: "text_delta",
@@ -212,5 +414,31 @@ describe("writes that change nothing", () => {
     expect(msg.journalLive).toBe(true);
     // Stamped now, so the same call is a no-op again.
     expect(notifications(() => store.setRetry("A", null))).toBe(0);
+  });
+});
+
+test("the journal index agrees with the forward scan for replay and retry", () => {
+  const store = useChatStore.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A");
+  const base = useChatStore.getState().buffers.A!.messages[0]!;
+  const messages = [
+    { ...base, turnId: "a" },
+    { ...base, streamTurnId: "b" },
+    { ...base, streamTurnId: "a" },
+    { ...base, turnId: "b", streamTurnId: "a" },
+    base,
+  ];
+  const last = lastAssistantIndices(messages);
+  messages.forEach((message, index) => {
+    const turn = message.turnId ?? message.streamTurnId;
+    const visible =
+      !turn ||
+      !messages
+        .slice(index + 1)
+        .some(
+          (later) => later.role === "assistant" && (later.turnId ?? later.streamTurnId) === turn,
+        );
+    expect(!turn || last.get(turn) === index).toBe(visible);
   });
 });

@@ -758,6 +758,80 @@ describe("composition", () => {
   });
 });
 
+test("journal takeover and new receipts restamp, streaming edits skip older messages", () => {
+  const chat = createChatStore(environment(), provider().store);
+  const store = chat.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A", "turn");
+  const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+  store.setTurnJournal("A", "turn", receipt);
+  const rows = () => chat.getState().buffers.A!.messages;
+  expect(rows()[0]!.journal).toBe(receipt);
+  store.startAssistantMessage("A");
+  store.stampTurn("A", "turn");
+  expect(rows()[1]!.journal).toBe(receipt);
+  const replacement = { ...receipt, changedFiles: 2 };
+  store.setTurnJournal("A", "turn", replacement);
+  expect(rows()[1]!.journal).toBe(replacement);
+  let reads = 0;
+  Object.defineProperty(rows()[0]!, "turnId", {
+    get() {
+      reads++;
+      return "turn";
+    },
+  });
+  store.appendText("A", "Ithaca");
+  store.appendThinking("A", "Home");
+  store.startToolCall("A", "a", "Read");
+  store.appendToolInput("A", "[]");
+  expect(reads).toBe(0);
+  expect(rows()[1]!.journal).toBe(replacement);
+});
+
+test("naming a turn by its tool gives the newest reply that turn's receipt", () => {
+  const chat = createChatStore(environment(), provider().store);
+  const store = chat.getState();
+  store.setMessages("A", []);
+  store.startAssistantMessage("A", "turn");
+  const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+  store.setTurnJournal("A", "turn", receipt);
+  store.startAssistantMessage("A");
+  store.startToolCall("A", "oars", "Read");
+  store.stampToolTurn("A", "oars", "turn");
+  const rows = chat.getState().buffers.A!.messages;
+  expect(rows.map((m) => [m.turnId, m.journal])).toEqual([
+    ["turn", receipt],
+    ["turn", receipt],
+  ]);
+});
+
+for (const newest of ["a later prompt", "another message", "a finished reply"] as const) {
+  test(`a late frame of a turn leaves the reply after ${newest} without its receipt`, () => {
+    const chat = createChatStore(environment(), provider().store);
+    const store = chat.getState();
+    store.setMessages("A", []);
+    store.startAssistantMessage("A", "turn");
+    const receipt = { state: "complete", changedFiles: 1 } as unknown as TurnJournalSummary;
+    store.setTurnJournal("A", "turn", receipt);
+    if (newest === "a later prompt") store.addUserMessage("A", "Hold: Sail home");
+    if (newest === "a finished reply") store.finishAssistantMessage("A");
+    store.startAssistantMessage("A", undefined, newest === "another message" ? "r2" : undefined);
+    store.stampTurn("A", "turn");
+    const replies = () => chat.getState().buffers.A!.messages.filter((m) => m.role === "assistant");
+    expect(replies().map((m) => [m.turnId, m.journal])).toEqual([
+      ["turn", receipt],
+      [undefined, undefined],
+    ]);
+    // Its own turn still names it.
+    if (newest === "another message") store.stampTurn("A", "next", "r2");
+    else store.stampTurn("A", "next");
+    expect(replies().map((m) => [m.turnId, m.journal])).toEqual([
+      ["turn", receipt],
+      ["next", undefined],
+    ]);
+  });
+}
+
 test("#6832 a cut text keeps the places of the questions drawn in it", () => {
   const row = (text: string): ChatMessage => ({
     id: "reply",

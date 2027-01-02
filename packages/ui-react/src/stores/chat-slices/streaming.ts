@@ -36,8 +36,21 @@ type StreamingSliceSlice = Pick<
   | "setStreaming"
 >;
 
+/** Whether the newest reply goes on with the running turn's reply `own`. One that
+ * answers a later prompt, or a message sent since, waits for its own turn. */
+function continuesReply(rows: readonly ChatMessage[], own: number, last: number): boolean {
+  const row = rows[last]!;
+  return (
+    !!rows[own]!.isStreaming &&
+    !!row.isStreaming &&
+    !row.requestId &&
+    !(row.turnId ?? row.streamTurnId) &&
+    rows.slice(own).every((m) => m.role === "assistant")
+  );
+}
+
 export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice {
-  const { get, nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
+  const { get, nextId, mutateBuffer, replaceMessage, mutateLastAssistant, mutateToolHolder } = ctx;
   return {
     // A later turn's request can stand below the reply that ends.
     finishAssistantMessage: (key) =>
@@ -245,18 +258,21 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
       }),
 
     stampTurn: (key, turnId, requestId) =>
-      mutateLastAssistant(
-        key,
-        (last) =>
-          last.isStreaming &&
-          !last.turnId &&
-          !isLaterTurn(last, turnId) &&
-          (!requestId || last.requestId === requestId)
-            ? { ...last, turnId }
-            : last,
-        undefined,
-        turnId,
-      ),
+      mutateBuffer(key, (chat) => {
+        const rows = chat.messages;
+        const own = requestReplyIndex(rows, turnId);
+        const last = rows.findLastIndex((m) => m.role === "assistant");
+        const at = own === -1 || continuesReply(rows, own, last) ? last : own;
+        const row = rows[at];
+        if (
+          !row?.isStreaming ||
+          row.turnId ||
+          isLaterTurn(row, turnId) ||
+          (requestId && row.requestId !== requestId)
+        )
+          return {};
+        return { messages: replaceMessage(chat, at, { ...row, turnId }) };
+      }),
 
     joinRunningReply: (key, turnId) =>
       mutateBuffer(key, (chat) => ({

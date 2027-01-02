@@ -148,14 +148,15 @@ function unreportedFailure(outcomeDetail: string | undefined): TurnFailure {
 /**
  * A replayed local exchange's answer (#582), drawn as it was live. An answer
  * for a command this client does not know, or one it cannot read, replays
- * as the empty assistant message it is on the wire.
+ * as the empty assistant message it is on the wire, still marked as no turn's.
  */
 function localAnswerFields(msg: SessionHistoryMessage): Partial<ChatMessage> {
   const local = msg.role === "assistant" ? msg.localAnswer : undefined;
-  if (!local || local.command !== "stats") return {};
-  const sections = replayedStatsSections(local.answer);
-  if (!sections) return {};
+  if (!local) return {};
+  const sections = local.command === "stats" && replayedStatsSections(local.answer);
+  if (!sections) return { localAnswer: true };
   return {
+    localAnswer: true,
     statsAnswer: sections,
     localExchange: {
       id: local.exchangeId,
@@ -252,7 +253,7 @@ export const chatFrameHandlers = {
       context.state.stampToolTurn(context.key, msg.toolUseId, context.frameTurnId);
   },
   tool_input_delta: (msg, context) => {
-    context.state.appendToolInput(context.key, msg.partialJson, context.frameTurnId);
+    context.enqueueDelta(context.key, "tool", msg.partialJson, msg.toolUseId, context.frameTurnId);
   },
   tool_use_complete: (msg, context) => {
     // Subagent tool calls render nested (activity stream), and the flat

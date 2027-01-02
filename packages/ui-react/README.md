@@ -430,6 +430,12 @@ export function App() {
 }
 ```
 
+Keep the CSS wrapper on React 18 and later. Hidden Chat still renders stream
+updates, but it keeps the socket open and lets the composer finish a send
+waiting for uploads. React 19.2 introduced `<Activity>`. Its hidden mode
+cleans up effects, which would release this example's only socket lease
+(`useWebSocket`) and pause the composer's pending send.
+
 ## Error boundaries
 
 A render error never blanks the whole app.
@@ -484,6 +490,7 @@ passes values in.
 | `composerPlaceholder` | `"Ask your brain anything..."` | Composer placeholder |
 | `backendUrl` | `""` (same-origin) | Origin of the API/WebSocket backend, for a split topology |
 | `devTools` | `false` | Install the `window.__chatStore` / `window.__graphStore` fixture-injection handles |
+| `graphLayoutWorkerUrl` | `""` (resumable fallback) | URL of the force layout module worker |
 | `pdfWorkerUrl` | `""` (main thread) | URL of pdf.js's worker script, for the file viewer's PDF preview |
 
 Same-origin is the default topology: the server serves the built client and the
@@ -496,12 +503,27 @@ the shell's bundler knows where that script ends up, so the shell passes its
 URL. With Vite:
 
 ```ts
+import graphLayoutWorkerUrl from "@schlessera/brain-ui-react/graph-layout-worker?url";
 import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 
-configureBrainUi({ pdfWorkerUrl });
+configureBrainUi({ pdfWorkerUrl, graphLayoutWorkerUrl });
 ```
 
-Import it from the `pdfjs-dist` version this package depends on. Without a URL,
+Use the graph worker from the same package version as the page. The asset
+contains the ForceAtlas2 iteration loop. With no URL, or if the worker fails,
+the graph can pause within an iteration to let the browser handle input. It
+resumes the same calculation with `scheduler.yield()` or a zero-delay timer.
+Fixed and radial views do not start a worker.
+
+The worker uses `graphology-layout-forceatlas2` directly. The private fallback
+in `src/components/graph/lib/force-iterate.ts` adapts its 0.10.1 kernel under
+the MIT notice in `LICENSE`. When upgrading, review the installed `iterate.js`
+and notice, port the changes without reordering the arithmetic, then update
+the pin and reviewed source digest together. Run
+`bun run test packages/ui-react/tests/force-layout.test.ts` from the checkout
+root to compare the sources and both matrices after every iteration.
+
+Import the PDF worker from the `pdfjs-dist` version this package depends on. Without a URL,
 or with one that does not start a worker of that version, PDFs are parsed on the
 main thread instead. They still open, but a heavy document can stall the page
 while it loads.

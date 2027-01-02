@@ -1,5 +1,5 @@
 import { useBrainUiRoot } from "../../root-context.js";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { IconButton } from "@schlessera/brain-ui-kit";
 import { Code, ChartNetwork, Expand } from "../icons.js";
 import { peekMermaidSvg, renderMermaidSvg } from "../../lib/mermaid.js";
@@ -8,6 +8,7 @@ import { useColorScheme } from "../../hooks/use-color-scheme.js";
 import { ShareMenu } from "../share/share-menu.js";
 import { CopyButton } from "./copy-button.js";
 import { buildDiagramShareOptions } from "./mermaid-share.js";
+import { MarkdownStreaming } from "./markdown-streaming.js";
 import { MermaidViewer } from "./mermaid-viewer.js";
 
 /**
@@ -28,22 +29,27 @@ export function MermaidBlock({ source, theme }: { source: string; theme?: Mermai
   const root = useBrainUiRoot();
   const screenScheme = useColorScheme();
   const scheme = theme ?? screenScheme;
-  const [svg, setSvg] = useState<string | null>(() => peekMermaidSvg(source, scheme));
-  const [printSvg, setPrintSvg] = useState<string | null>(() => peekMermaidSvg(source, "print"));
+  // A share block requests paper even on screen. Only the paper effect may
+  // produce that SVG, and it must always belong to this exact source.
+  const share = scheme === "print";
+  const [svg, setSvg] = useState<string | null>(null);
+  const streaming = useContext(MarkdownStreaming);
+  const [paper, setPaper] = useState<{ source: string; svg: string } | null>(null);
+  const printSvg = paper?.source === source ? paper.svg : peekMermaidSvg(source, "print");
   const [showSource, setShowSource] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const latest = useRef(0);
   const lastAttempt = useRef(0);
 
-  const cachedSvg = peekMermaidSvg(source, scheme);
+  const cachedSvg = share ? null : peekMermaidSvg(source, scheme);
   if (cachedSvg && cachedSvg !== svg) {
     setSvg(cachedSvg);
   }
-  const displayedSvg = cachedSvg ?? svg;
+  const displayedSvg = share ? printSvg : (cachedSvg ?? svg);
 
   useEffect(() => {
     const id = ++latest.current;
-    if (peekMermaidSvg(source, scheme)) {
+    if (scheme === "print" || peekMermaidSvg(source, scheme)) {
       return;
     }
     // Debounce with a throttle floor: a pure debounce would starve during a
@@ -61,22 +67,29 @@ export function MermaidBlock({ source, theme }: { source: string; theme?: Mermai
     return () => clearTimeout(t);
   }, [source, scheme]);
 
-  // Browser printing cannot wait for a render in beforeprint. Prepare the paper
-  // version alongside the displayed diagram, retaining the last good streaming
-  // result just as the screen view does.
+  // Printing cannot wait for beforeprint. Until the current source has a
+  // paper rendering, print its code rather than the last good screen diagram.
   useEffect(() => {
-    if (scheme === "print") return;
-    let active = true;
-    const timer = setTimeout(() => {
-      void renderMermaidSvg(source, "print").then((result) => {
-        if (active && result) setPrintSvg(result);
+    if (streaming || printSvg) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const prepare = async () => {
+      const result = await renderMermaidSvg(source, "print");
+      if (!signal.aborted && result) setPaper({ source, svg: result });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (typeof globalThis.scheduler?.postTask === "function") {
+      void globalThis.scheduler.postTask(prepare, { priority: "background", signal }).catch(() => {
+        if (!signal.aborted) timer = setTimeout(prepare, 250);
       });
-    }, 250);
+    } else {
+      timer = setTimeout(prepare, 250);
+    }
     return () => {
-      active = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [source, scheme]);
+  }, [source, streaming, printSvg]);
 
   const diagramReady = displayedSvg !== null;
   const showDiagram = diagramReady && !showSource;
@@ -88,24 +101,36 @@ export function MermaidBlock({ source, theme }: { source: string; theme?: Mermai
     <div className="group relative my-3 rounded-lg border border-border bg-surface">
       {showDiagram ? (
         <div
-          className={`cursor-zoom-in overflow-x-auto p-4 ${scheme !== "print" && printSvg ? "print:hidden" : ""} [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full`}
+          data-mermaid-print={share ? "" : undefined}
+          className={`cursor-zoom-in overflow-x-auto p-4 ${share ? "" : "print:hidden"} [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full`}
           // The whole diagram is the affordance: a phone-sized flowchart is
           // unreadable in place, and the hover toolbar is pointer-only.
           onClick={() => setZoomed(true)}
           dangerouslySetInnerHTML={{ __html: displayedSvg ?? "" }}
         />
       ) : (
-        <pre className="overflow-x-auto p-4 font-[family-name:var(--font-mono)] text-[13px] leading-relaxed">
+        <pre
+          data-theme={share ? "print" : undefined}
+          className={`overflow-x-auto p-4 font-[family-name:var(--font-mono)] text-[13px] leading-relaxed ${share ? "whitespace-pre-wrap break-words bg-surface text-foreground" : "print:hidden"}`}
+        >
           <code>{source}</code>
         </pre>
       )}
-      {showDiagram && scheme !== "print" && printSvg && (
-        <div
-          data-mermaid-print=""
-          className="hidden p-4 print:block [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
-          dangerouslySetInnerHTML={{ __html: printSvg }}
-        />
-      )}
+      {!share &&
+        (!showSource && printSvg ? (
+          <div
+            data-mermaid-print=""
+            className="hidden p-4 print:block [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full"
+            dangerouslySetInnerHTML={{ __html: printSvg }}
+          />
+        ) : (
+          <pre
+            data-theme="print"
+            className="hidden print:block whitespace-pre-wrap break-words bg-surface text-foreground p-4 font-[family-name:var(--font-mono)] text-[13px] leading-relaxed"
+          >
+            <code>{source}</code>
+          </pre>
+        ))}
       <div className="print:hidden absolute right-2 top-2 flex items-center gap-1 opacity-0 transition-all focus-within:opacity-100 group-hover:opacity-100">
         {showDiagram && (
           <IconButton

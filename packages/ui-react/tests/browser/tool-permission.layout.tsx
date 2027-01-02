@@ -216,3 +216,85 @@ for (const width of [320, 1280])
         if (location === "main") expect(timelineHeaders(host)).toHaveLength(2);
       });
     }
+
+// One call is still streaming when another of its name asks first (F30).
+for (const order of [
+  ["nested", "main"],
+  ["main", "nested"],
+] as const) {
+  test(`two calls of one name each draw and answer their own card · ${order[0]} answered first`, async () => {
+    root = createBrainUiRoot({
+      storage: null,
+      request: async () => {
+        throw new Error("no permission lookup");
+      },
+    });
+    const chat = () => root!.stores.chat.getState();
+    const paths = { nested: "crossing/Scylla.md", main: "crossing/Charybdis.md" };
+    const ask = (id: keyof typeof paths) =>
+      chat().requestToolApproval(
+        null,
+        id,
+        "Read",
+        { file_path: paths[id] },
+        undefined,
+        "tool",
+        undefined,
+        "t1",
+      );
+    const replies: ClientMessage[] = [];
+    const send = (message: ClientMessage) => {
+      replies.push(message);
+      return true;
+    };
+    function View() {
+      const calls = useChatStore((s) => activeChat(s).messages.at(-1)?.toolCalls ?? []);
+      return (
+        <ToolMessage
+          live
+          turnId="t1"
+          toolCalls={calls}
+          onApproval={(drawn, approved, always) =>
+            replyToToolApproval(root!, null, send, drawn, approved, always)
+          }
+        />
+      );
+    }
+    host = document.createElement("div");
+    host.style.cssText = "width:720px";
+    document.body.append(host);
+    renderer = createRoot(host);
+    chat().startAssistantMessage(null, "t1");
+    chat().startToolCall(null, "main", "Read", "t1");
+    flushSync(() =>
+      renderer!.render(
+        <BrainUiProvider root={root!}>
+          <View />
+        </BrainUiProvider>,
+      ),
+    );
+    flushSync(() => ask("nested"));
+    flushSync(() => ask("main"));
+    const cards = () => [...host!.querySelectorAll<HTMLElement>("[data-kit-approval-card]")];
+    const card = (id: keyof typeof paths) => {
+      const found = cards().filter((drawn) => drawn.textContent!.includes(paths[id]));
+      expect(found, `one card shows the input of ${id}`).toHaveLength(1);
+      return found[0]!;
+    };
+    expect(cards()).toHaveLength(2);
+    expect(card("nested")).not.toBe(card("main"));
+
+    const [first, second] = order;
+    const allow = ':is(button, [role="button"])[aria-label="Allow"]';
+    await userEvent.click(card(first).querySelector<HTMLElement>(allow)!);
+    await expect.poll(() => replies.length).toBe(1);
+    await expect.poll(() => cards().length).toBe(1);
+    const deny = ':is(button, [role="button"])[aria-label="Deny"]';
+    await userEvent.click(card(second).querySelector<HTMLElement>(deny)!);
+    await expect.poll(() => cards().length).toBe(0);
+    expect(replies).toMatchObject([
+      { type: "tool_approval", toolUseId: first },
+      { type: "tool_denial", toolUseId: second },
+    ]);
+  });
+}

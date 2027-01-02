@@ -226,9 +226,17 @@ export const PACK_TABLE: Record<string, PackRow> = {
     react18: true,
   },
   "ui-react": {
-    files: ["dist/index.js", "dist/content-figures.js"],
-    bun: ["@schlessera/brain-ui-react", "@schlessera/brain-ui-react/content-figures"],
-    node: ["@schlessera/brain-ui-react", "@schlessera/brain-ui-react/content-figures"],
+    files: ["dist/index.js", "dist/content-figures.js", "dist/graph-layout-worker.js"],
+    bun: [
+      "@schlessera/brain-ui-react",
+      "@schlessera/brain-ui-react/content-figures",
+      "@schlessera/brain-ui-react/graph-layout-worker",
+    ],
+    node: [
+      "@schlessera/brain-ui-react",
+      "@schlessera/brain-ui-react/content-figures",
+      "@schlessera/brain-ui-react/graph-layout-worker",
+    ],
     react18: true,
   },
   "module-finance": {

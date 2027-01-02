@@ -40,7 +40,7 @@ import type { StatsSection } from "../lib/stats/compose-stats.js";
 import type { ProviderState } from "./provider-state.js";
 import type { StoreEnvironment } from "./store-environment.js";
 import type { ChatShellState } from "./shell-stores.js";
-import { createApprovalsSlice } from "./chat-slices/approvals.js";
+import { awaitsDecision, createApprovalsSlice } from "./chat-slices/approvals.js";
 import { createAskUserSlice } from "./chat-slices/ask-user.js";
 import { createChatSliceContext } from "./chat-slices/buffers.js";
 import { createMessagesSlice } from "./chat-slices/messages.js";
@@ -134,6 +134,8 @@ export interface ChatMessage {
   statsAnswer?: StatsSection[];
   /** On an assistant message answered by the client itself: the exchange and whether it is kept. */
   localExchange?: LocalExchangeState;
+  /** @internal On a replayed assistant message no turn produced, also when its answer cannot be read. */
+  localAnswer?: true;
   /**
    * The failure that ended this assistant message's turn (#575), live from
    * the terminal frame or replayed from history. Drawn after the content.
@@ -829,7 +831,7 @@ export interface ChatState {
     reason?: string,
   ) => void;
   startToolCall: (key: ChatKey, toolUseId: string, toolName: string, turnId?: string) => void;
-  appendToolInput: (key: ChatKey, partialJson: string, turnId?: string) => void;
+  appendToolInput: (key: ChatKey, partialJson: string, toolUseId?: string, turnId?: string) => void;
   completeToolCall: (
     key: ChatKey,
     toolUseId: string,
@@ -1269,17 +1271,7 @@ export function pendingApprovals(
   return out;
 }
 
-/**
- * The card still takes a decision: it is pending, and no restored-card
- * closure (#1072) has made it read-only.
- */
-export function awaitsDecision(tool: ToolCall): boolean {
-  return (
-    tool.status === "pending_approval" &&
-    !tool.readOnly &&
-    (!tool.voicePermission || tool.voicePermission.phase === "pending")
-  );
-}
+export { awaitsDecision };
 
 /**
  * One root's chat store, composed of slices that share its buffers (#1361):

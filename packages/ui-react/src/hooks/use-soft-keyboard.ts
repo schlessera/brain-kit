@@ -1,4 +1,3 @@
-import { visibleInterval } from "../lib/visible-interval.js";
 import { useEffect, useState } from "react";
 
 /**
@@ -24,63 +23,67 @@ export const KEYBOARD_MIN_PX = 120;
 
 const COMPOSER = "textarea[data-composer]";
 
-/** How often the composer is re-read, with the keyboard up, for changes no event reports. */
-const POLL_MS = 250;
-
-function read(): SoftKeyboard {
-  const field = document.activeElement;
-  if (!(field instanceof HTMLTextAreaElement) || !field.matches(COMPOSER))
-    return { open: false, composerLines: 1 };
-  const style = getComputedStyle(field);
-  const line = parseFloat(style.lineHeight) || 20;
-  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
-  const composerLines = Math.max(1, Math.round((field.scrollHeight - padding) / line));
-  const coarse = typeof matchMedia === "function" && matchMedia("(any-pointer: coarse)").matches;
-  const viewport = window.visualViewport;
-  const open =
-    coarse &&
-    viewport !== null &&
-    viewport !== undefined &&
-    window.innerHeight - viewport.height >= KEYBOARD_MIN_PX;
-  return { open, composerLines };
-}
-
+/**
+ * Content-box changes cover wrapping and silent value updates (a suggestion
+ * or a send). The box already excludes padding, so neither typing nor viewport
+ * changes need to read layout or poll the value.
+ */
 export function useSoftKeyboard(): SoftKeyboard {
   const [state, setState] = useState<SoftKeyboard>({ open: false, composerLines: 1 });
   useEffect(() => {
-    // While the keyboard is up, the composer's value can also change with no
-    // event at all: an accepted send clears it, a suggestion fills it. A
-    // light poll catches those, and runs only while the keyboard is up.
-    let poll: (() => void) | undefined;
-    let disposed = false;
-    const sync = () => {
-      if (disposed) return;
-      const next = read();
+    const viewport = window.visualViewport;
+    let field: HTMLTextAreaElement | null = null;
+    let observer: ResizeObserver | undefined;
+    let composerLines = 1;
+    const publish = () => {
+      const open =
+        !!field &&
+        !!viewport &&
+        typeof matchMedia === "function" &&
+        matchMedia("(any-pointer: coarse)").matches &&
+        window.innerHeight - viewport.height >= KEYBOARD_MIN_PX;
+      const next = { open, composerLines };
       setState((current) =>
         current.open === next.open && current.composerLines === next.composerLines ? current : next,
       );
-      if (next.open && poll === undefined) poll = visibleInterval(sync, POLL_MS, true);
-      if (!next.open && poll !== undefined) {
-        poll();
-        poll = undefined;
-      }
     };
-    // Focus moves before the keyboard animates in, so the viewport's resize
-    // is what settles it; input catches a composer growing past a line.
-    // Focus events are read once the focus has actually moved.
-    const later = () => setTimeout(sync, 0);
-    const viewport = window.visualViewport;
+    const sync = () => {
+      const active = document.activeElement;
+      const next =
+        active instanceof HTMLTextAreaElement && active.matches(COMPOSER) ? active : null;
+      if (field !== next) {
+        observer?.disconnect();
+        field = next;
+        composerLines = 1;
+        if (field) {
+          const line = parseFloat(getComputedStyle(field).lineHeight) || 20;
+          observer = new ResizeObserver(([entry]) => {
+            if (!entry || entry.target !== field) return;
+            const height = entry.contentBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+            composerLines = Math.max(1, Math.round(height / line));
+            publish();
+          });
+          observer.observe(field);
+        }
+      }
+      publish();
+    };
+    // Read focus after the move. The viewport then settles as the keyboard opens.
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    const later = () => {
+      clearTimeout(pending);
+      pending = setTimeout(sync, 0);
+    };
     document.addEventListener("focusin", later);
     document.addEventListener("focusout", later);
-    document.addEventListener("input", sync);
     viewport?.addEventListener("resize", sync);
     sync();
     return () => {
-      disposed = true;
-      if (poll !== undefined) poll();
+      clearTimeout(pending);
+      observer?.disconnect();
+      field = null;
       document.removeEventListener("focusin", later);
       document.removeEventListener("focusout", later);
-      document.removeEventListener("input", sync);
       viewport?.removeEventListener("resize", sync);
     };
   }, []);

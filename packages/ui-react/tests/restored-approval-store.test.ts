@@ -519,6 +519,87 @@ describe("a decision on this page while a read is out", () => {
   });
 });
 
+describe("a later turn that asks under an earlier card's ID", () => {
+  const cards = (r: BrainUiRoot) =>
+    r.stores.chat.getState().buffers[A]!.messages.flatMap((m) => m.toolCalls);
+  const ask = (r: BrainUiRoot) =>
+    frame(r, {
+      type: "tool_approval_request",
+      sessionId: A,
+      turnId: "turn-3",
+      toolUseId: "tool-wax",
+      toolName: "Bash",
+      input: { command: "seal --ears crew" },
+      kind: "command",
+    });
+  const running = envelope(
+    A,
+    { requestId: "req-3", turnId: "turn-3", state: "running", startedAt: 9 },
+    [listed("tool-wax", "turn-3")],
+    3,
+  );
+
+  test("a read that began before it closes the earlier card only", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const r = root({
+      [A]: async () => {
+        reads += 1;
+        if (reads > 1) return running();
+        await gate;
+        // The snapshot from before the later request: nothing waits.
+        return envelope(A, { requestId: "req-3", turnId: "turn-3", state: "running" }, [])();
+      },
+    });
+    hello(r);
+    restore(r, A);
+    ask(r);
+    release();
+    await settle();
+    expect(cards(r).map((t) => [t.approvalTurnId, t.readOnly])).toEqual([
+      ["turn-2", "ended"],
+      ["turn-3", undefined],
+    ]);
+    expect(reads, "the later card asks for a read of its own").toBe(2);
+  });
+
+  for (const recovery of [true, false]) {
+    for (const end of ["decision", "result", "closure"] as const) {
+      test(`the earlier card's ${end} does not settle it · recovery=${recovery}`, async () => {
+        const r = root({ [A]: running });
+        hello(r, recovery);
+        restore(r, A);
+        const chat = r.stores.chat.getState();
+        if (end === "decision") chat.resolveToolApproval(A, "tool-wax", false);
+        if (end === "closure")
+          chat.closeRestoredApprovals(A, [{ toolUseId: "tool-wax", closure: "answered" }]);
+        if (end === "result")
+          frame(r, {
+            type: "tool_result",
+            sessionId: A,
+            turnId: "turn-2",
+            toolUseId: "tool-wax",
+            output: "Sealed",
+          });
+        frame(r, { type: "result", sessionId: A, turnId: "turn-2", subtype: "success" });
+        await settle();
+        ask(r);
+        frame(r, { type: "status", sessionId: A, turnId: "turn-3", status: "thinking" });
+        await settle();
+        expect(cards(r)).toHaveLength(2);
+        expect(awaiting(r)).toEqual(["tool-wax"]);
+        expect(cards(r).at(-1)).toMatchObject({ approvalTurnId: "turn-3" });
+        expect(r.stores.trackers.getState().evidence[A]!.pending).toEqual([
+          listed("tool-wax", "turn-3"),
+        ]);
+      });
+    }
+  }
+});
+
 describe("revocation", () => {
   test("a 401 read for one session drops what another session's tracker still lists for its revoked card", async () => {
     const r = root({
@@ -562,6 +643,8 @@ describe("revocation", () => {
       expect(tool.readOnly).toBe("revoked");
       expect(["tool-wax", "tool-oar"]).not.toContain(tool.id);
       expect(tool.approvalTurnId).toBeUndefined();
+      const values = Reflect.ownKeys(tool).map((key) => Reflect.get(tool, key));
+      expect(values).not.toContain(sessionId === A ? "turn-2" : "turn-7");
       const shell = r.stores.chat.getState().buffers[sessionId]!.messages.find((m) => m.turnShell);
       expect(shell?.turnId).toBeUndefined();
     }

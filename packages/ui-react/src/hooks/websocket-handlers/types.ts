@@ -6,6 +6,7 @@ import type {
 import type { ChatKey, SessionChat } from "../../stores/chat-store.js";
 import type { ChatState } from "../../stores/chat-state.js";
 import type { BrainStores } from "../../stores/create-stores.js";
+import type { DeltaBuffer } from "../../ws-client/delta-buffer.js";
 import type { FollowUpEdits } from "../../ws-client/follow-up-edits.js";
 
 /**
@@ -39,7 +40,7 @@ export interface DispatchContext {
   runningTurn: string | undefined;
   key: ChatKey;
   buffer: () => SessionChat | null | undefined;
-  enqueueDelta: (key: ChatKey, kind: "text" | "thinking", text: string, turnId?: string) => void;
+  enqueueDelta: DeltaBuffer["enqueue"];
   ensureActivitySubscription: (sessionId: string | null | undefined) => void;
   /**
    * (Re-)subscribe one durable view. A repeat brings it up to date, and

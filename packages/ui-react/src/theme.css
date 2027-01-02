@@ -717,6 +717,12 @@ a.bk-plink:focus-visible {
   .bk-enter-fade-up-fast {
     animation: bk-fade-up-8 300ms ease-out both;
   }
+  .bk-enter-fade-up-fast [data-checking] {
+    animation: breathe 3s ease-in-out infinite;
+  }
+  .bk-connection-dot {
+    animation: breathe 2s ease-in-out infinite;
+  }
   .bk-enter-banner {
     animation: bk-fade-down-24 200ms ease-out both;
   }
@@ -737,6 +743,8 @@ a.bk-plink:focus-visible {
 [data-motion="reduce"] .answer-suggestions,
 [data-motion="reduce"] .bk-enter-fade-up,
 [data-motion="reduce"] .bk-enter-fade-up-fast,
+[data-motion="reduce"] .bk-enter-fade-up-fast [data-checking],
+[data-motion="reduce"] .bk-connection-dot,
 [data-motion="reduce"] .bk-enter-banner,
 [data-motion="reduce"] .bk-enter-pop,
 [data-motion="reduce"] .bk-enter-row,

@@ -288,11 +288,7 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
         <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-surface">
           <Brain
             className="h-8 w-8 text-primary"
-            style={
-              vpnStatus === "checking"
-                ? { animation: "breathe 3s ease-in-out infinite" }
-                : undefined
-            }
+            data-checking={vpnStatus === "checking" || undefined}
           />
         </div>
 
@@ -372,10 +368,7 @@ function OfflineBanner({ show, issue }: { show: boolean; issue: ConnectionIssue 
             onClick={root.connection.reconnectNow}
           />
         )}
-        <span
-          className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
-          style={{ animation: "breathe 2s ease-in-out infinite" }}
-        />
+        <span className="bk-connection-dot inline-block h-1.5 w-1.5 rounded-full bg-primary-mark" />
       </div>
     </div>
   );

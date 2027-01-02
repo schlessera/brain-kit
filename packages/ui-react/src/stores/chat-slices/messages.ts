@@ -5,7 +5,7 @@
  */
 import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { settleReceivedAsk } from "./ask-user.js";
-import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
+import type { ChatKey, ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import {
   appendPart,
@@ -15,6 +15,8 @@ import {
   markLaterCall,
   withoutRetry,
 } from "./buffers.js";
+import { callTurn, findTool, toolIdentity } from "./tool-identity.js";
+import { requestReplyIndex, supersededRow, toolTurnAt } from "./turn-reply.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -35,7 +37,24 @@ type MessagesSliceSlice = Pick<
 >;
 
 export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
-  const { set, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
+  const { set, nextId, mutateBuffer, mutateLastAssistant } = ctx;
+  function updateCall(
+    key: ChatKey,
+    id: string | undefined,
+    turnId: string | undefined,
+    update: (tool: ToolCall) => ToolCall,
+    transition?: Pick<ToolCall, "name" | "input">,
+  ) {
+    mutateBuffer(key, (chat) => {
+      const call = findTool(chat.messages, id, turnId, transition);
+      if (!call || call === "stale") return {};
+      const message = chat.messages[call.holder]!;
+      if (id !== undefined && message.toolCalls[call.index]!.status !== "streaming") return {};
+      const toolCalls = [...message.toolCalls];
+      toolCalls[call.index] = update(toolCalls[call.index]!);
+      return { messages: ctx.replaceMessage(chat, call.holder, { ...message, toolCalls }) };
+    });
+  }
   return {
     setMessageEffort(key, requestId, thinkingLevel, effectiveThinkingLevel) {
       mutateBuffer(key, (chat) => ({
@@ -186,6 +205,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
             name: toolName,
             input: {},
             inputJson: "",
+            ...toolIdentity(toolUseId, turnId),
             status: "streaming",
             startedAt: Date.now(),
           };
@@ -197,7 +217,8 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
               t.id === toolUseId &&
               t.status === "complete" &&
               t.output === undefined &&
-              laterTurnOf(t) === later,
+              laterTurnOf(t) === later &&
+              [undefined, turnId].includes(callTurn(t)),
           );
           if (saved !== -1 && turnId)
             return { ...last, toolCalls: last.toolCalls.with(saved, call) };
@@ -217,76 +238,69 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         turnId,
       ),
 
-    appendToolInput: (key, partialJson, turnId) =>
-      mutateLastAssistant(
-        key,
-        (last) => {
-          if (last.toolCalls.length === 0) return last;
-          const tools = [...last.toolCalls];
-          const lastTool = tools[tools.length - 1];
-          tools[tools.length - 1] = {
-            ...lastTool,
-            inputJson: lastTool.inputJson + partialJson,
-          };
-          return { ...last, toolCalls: tools };
-        },
-        undefined,
-        turnId,
-      ),
+    appendToolInput: (key, partialJson, toolUseId, turnId) =>
+      updateCall(key, toolUseId, turnId, (tool) => ({
+        ...tool,
+        ...toolIdentity(tool.id, turnId, tool),
+        inputJson: tool.inputJson + partialJson,
+      })),
 
     completeToolCall: (key, toolUseId, toolName, input, turnId) =>
-      mutateLastAssistant(
+      updateCall(
         key,
-        (last) => {
-          let index = last.toolCalls.findLastIndex(
-            (t) => t.id === toolUseId && t.status === "streaming",
-          );
-          if (index < 0)
-            index = last.toolCalls.findLastIndex(
-              (t) => t.name === toolName && t.status === "streaming",
-            );
-          if (index < 0) return last;
-          const toolCalls = [...last.toolCalls];
-          toolCalls[index] = {
-            ...toolCalls[index]!,
-            id: toolUseId,
-            input,
-            status: "complete",
-            startedAt: Date.now(),
-          };
-          return { ...last, toolCalls };
-        },
-        undefined,
+        toolUseId,
         turnId,
+        (tool) => ({
+          ...tool,
+          ...toolIdentity(toolUseId, turnId, tool),
+          id: toolUseId,
+          input,
+          status: "complete",
+          startedAt: Date.now(),
+        }),
+        { name: toolName, input },
       ),
 
     setToolResult: (key, toolUseId, output, isError, policyChange, hostStop, turnId) => {
-      mutateToolHolder(
-        key,
-        toolUseId,
-        (last) => {
-          const index = last.toolCalls.findLastIndex((t) => t.id === toolUseId);
-          if (index < 0) return { ...last, nestedResults: (last.nestedResults ?? 0) + 1 };
-          return {
-            ...last,
-            toolCalls: last.toolCalls.map((t, i) =>
-              i === index
-                ? {
-                    ...t,
-                    output,
-                    isError,
-                    ...(policyChange ? { policyChange } : {}),
-                    ...(hostStop ? { hostStop } : {}),
-                    status: "complete" as const,
-                    endedAt: Date.now(),
-                  }
-                : t,
-            ),
-          };
-        },
-        turnId,
-        laterTurnOf,
-      );
+      mutateBuffer(key, (chat) => {
+        const call = findTool(chat.messages, toolUseId, turnId);
+        if (call === "stale") return {};
+        if (!call) {
+          // A nested call's result counts on its own turn's reply.
+          const own = turnId ? requestReplyIndex(chat.messages, turnId) : -1;
+          const holder =
+            own !== -1 ? own : chat.messages.findLastIndex((m) => m.role === "assistant");
+          if (holder < 0) return {};
+          const message = chat.messages[holder]!;
+          const nestedResults = (message.nestedResults ?? 0) + 1;
+          return { messages: ctx.replaceMessage(chat, holder, { ...message, nestedResults }) };
+        }
+        const message = chat.messages[call.holder]!;
+        const tool = message.toolCalls[call.index]!;
+        // A new shell can receive a result before its saved tool arrives.
+        // A matching id in a finished reply does not make it the holder.
+        if (
+          turnId &&
+          message.fromHistory &&
+          !(callTurn(tool) ?? laterTurnOf(tool) ?? toolTurnAt(chat.messages, call.holder, tool)) &&
+          (tool.output !== undefined ||
+            tool.outputCut ||
+            tool.isError ||
+            supersededRow(chat.messages, call.holder, toolUseId, turnId))
+        )
+          return {};
+        const toolCalls = message.toolCalls.with(call.index, {
+          ...tool,
+          ...toolIdentity(toolUseId, turnId, tool),
+          output,
+          isError,
+          ...(policyChange ? { policyChange } : {}),
+          ...(hostStop ? { hostStop } : {}),
+          status: "complete",
+          endedAt: Date.now(),
+        });
+        return { messages: ctx.replaceMessage(chat, call.holder, { ...message, toolCalls }) };
+      });
       // The host's stop ends a question with its turn, not with this result.
       if (hostStop || (!isError && (!output || isAskDeferredOutput(output)))) return;
       mutateBuffer(key, (chat) => settleReceivedAsk(chat, toolUseId, output, turnId, isError));

@@ -22,7 +22,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { openRestoredCards } from "../../src/lib/restored-approvals.js";
 import { snapshotSource } from "../../src/lib/handoff.js";
-import { replyToNetworkApproval } from "../../src/lib/tool-approval.js";
+import { replyToNetworkApproval, requestNetworkRule } from "../../src/lib/tool-approval.js";
 import { pendingApprovals } from "../../src/stores/chat-store.js";
 import { ChatApprovalStack } from "../../src/components/chat/approval-stack.js";
 import { NetworkTurn } from "../../src/components/chat/network-turns.js";
@@ -602,6 +602,35 @@ describe("network approval stack (#4967, #3595)", () => {
           ),
           "UNADVERTISED_WITHOUT_METADATA_REFUSED",
         ).toBe(false);
+        // The same connection asked for again by a later turn, under the same ID.
+        chat2.requestToolApproval(
+          "pylos",
+          "net-no-meta",
+          "Network",
+          { host: "pylos.example", port: 443 },
+          "Allow pylos.example?",
+          "command",
+          false,
+          "turn-10",
+          undefined,
+          {
+            origin: "https://pylos.example:443",
+            revision: "rev-0",
+            network: offer("pylos.example", { recipientRule: true }),
+          },
+        );
+        const collect = (m: ClientMessage) => {
+          sent2.push(m);
+          return true;
+        };
+        expect(
+          [
+            replyToNetworkApproval(root2, "pylos", collect, noMeta, { approved: true }),
+            replyToNetworkApproval(root2, "pylos", collect, noMeta, { approved: false }),
+            requestNetworkRule(root2, "pylos", collect, noMeta),
+          ],
+          "EARLIER_TURN_NETWORK_REPLY_REFUSED",
+        ).toEqual([false, false, false]);
         expect(sent2).toEqual([]);
       } finally {
         root2.dispose();

@@ -3,6 +3,15 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Graph layout worker (additive, #2591)
+
+`@schlessera/brain-ui-react/graph-layout-worker` is a standalone module worker
+asset for the force graph. Set the optional `BrainUiConfig.graphLayoutWorkerUrl`
+to its URL from the same version of the package. An omitted or empty URL
+(default `""`), a failed start or a worker error uses a yielding main-thread
+fallback that can resume within an iteration. The worker's messages are
+internal to that version.
+
 <a id="ui-kit-native-actionable-button-breaking-0470-1474"></a>
 
 ## UI-kit native actionable Button (breaking, 0.47.0, #1474)

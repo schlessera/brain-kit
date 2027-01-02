@@ -3,6 +3,7 @@ import type { MessageBlock } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainMarkdownView, type FallbackRenderer } from "./brain-markdown-view.js";
 import type { BlockCardSlot } from "./chat-slots.js";
 import { holdOpenLink } from "../../lib/stream-link-hold.js";
+import { MarkdownStreaming } from "./markdown-streaming.js";
 import { MarkdownRangeContext, type MarkdownRange } from "./markdown-range.js";
 
 const noopSubscribe = () => () => {};
@@ -57,12 +58,14 @@ export function MarkdownContentView({
       key={key}
       value={range ? { start: range.start - offset, end: range.end - offset } : null}
     >
-      <BrainMarkdownView
-        content={text}
-        fileLinks
-        streaming={streaming}
-        syncFallback={syncFallback}
-      />
+      <MarkdownStreaming.Provider value={streaming}>
+        <BrainMarkdownView
+          content={text}
+          fileLinks
+          streaming={streaming}
+          syncFallback={syncFallback}
+        />
+      </MarkdownStreaming.Provider>
     </MarkdownRangeContext.Provider>
   );
   if (cuts.length === 0) return markdown(content, 0);

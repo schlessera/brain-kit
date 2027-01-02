@@ -1,5 +1,28 @@
 import { expect, test } from "bun:test";
-import { separateNodes } from "../src/components/graph/lib/separate-nodes.js";
+import { separateNodes, separationPasses } from "../src/components/graph/lib/separate-nodes.js";
+
+test("force separation can pause within the first collision pass on both grids", () => {
+  // These marks already fit, so the solver stops after a single pass.
+  const nodes = Array.from({ length: 500 }, (_, i) => ({
+    id: String(i),
+    x: i,
+    y: 0,
+    size: 0.25,
+  }));
+  for (const extent of [1000, 100_000]) {
+    const passes = separationPasses(nodes, extent, extent);
+    let pauses = 0;
+    for (;;) {
+      const step = passes.next();
+      if (step.done) {
+        expect(step.value).toEqual(nodes);
+        break;
+      }
+      pauses++;
+    }
+    expect(pauses).toBeGreaterThan(1);
+  }
+});
 
 test("separates coincident same-category nodes while retaining the input positions", () => {
   const nodes = Array.from({ length: 36 }, (_, i) => ({

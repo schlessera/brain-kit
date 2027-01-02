@@ -1,5 +1,6 @@
 import type { SessionRecovery } from "@schlessera/brain-ui-sdk/protocol";
 import type { SessionChat, ToolCall } from "../stores/chat-state.js";
+import { latestTool } from "../stores/chat-slices/tool-identity.js";
 
 /**
  * Restored approval cards (#1072, D52 §4 R3): the pure part. A restored
@@ -40,6 +41,10 @@ interface AwaitingRestoredCard {
   turnId: string | null;
 }
 
+/** Whether both are one card. A later turn can ask under an earlier card's ID. */
+export const sameRestoredCard = (a: AwaitingRestoredCard, b: AwaitingRestoredCard): boolean =>
+  a.toolUseId === b.toolUseId && (!a.turnId || !b.turnId || a.turnId === b.turnId);
+
 /** A restored card is open: pending here, and not closed, or closed only as `unlisted`. */
 function isOpenRestored(tool: ToolCall): boolean {
   return (
@@ -78,15 +83,10 @@ export function answeredByResult(
   after: SessionChat | null | undefined,
 ): string[] {
   if (!before || !after || before === after) return [];
-  const open = new Set(openRestoredCards(before).map((c) => c.toolUseId));
-  if (open.size === 0) return [];
-  const out: string[] = [];
-  for (const message of after.messages) {
-    for (const tool of message.toolCalls) {
-      if (open.has(tool.id) && tool.restored && tool.status === "complete") out.push(tool.id);
-    }
-  }
-  return out;
+  return openRestoredCards(before).flatMap(({ toolUseId }) => {
+    const tool = latestTool(after.messages, toolUseId);
+    return tool?.restored && tool.status === "complete" ? [toolUseId] : [];
+  });
 }
 
 /**

@@ -6,8 +6,10 @@ import {
   answeredByResult,
   closureFromEnvelope,
   openRestoredCards,
+  sameRestoredCard,
   type RestoredApprovalClosure,
 } from "./restored-approvals.js";
+import { latestTool } from "../stores/chat-slices/tool-identity.js";
 import { trackerViews } from "../stores/tracker-state.js";
 import { createTrackerAnnouncer } from "./tracker-announcer.js";
 
@@ -103,14 +105,15 @@ export function createTrackerClient(root: BrainUiServices) {
       const approvals = evidence.pending.filter((p) => p.kind === "approval");
       if (approvals.length === 0) continue;
       const buf = state.buffers[sessionId];
-      const tools = buf?.messages.flatMap((m) => m.toolCalls) ?? [];
       const receipts = buf?.networkReceipts ?? [];
-      const decided = approvals.filter(
-        (p) =>
-          tools.some(
-            (t) => t.id === p.requestId && (t.status === "approved" || t.status === "denied"),
-          ) || receipts.some((r) => r.toolUseId === p.requestId),
-      );
+      const decided = approvals.filter((p) => {
+        const status = latestTool(buf?.messages ?? [], p.requestId)?.status;
+        return (
+          status === "approved" ||
+          status === "denied" ||
+          receipts.some((r) => r.toolUseId === p.requestId)
+        );
+      });
       if (decided.length > 0)
         store.live(
           sessionId,
@@ -225,10 +228,8 @@ export function createTrackerClient(root: BrainUiServices) {
         if (current) {
           // A card decided on this page while the read was out is not the
           // host's to close: its absence is this page's own answer.
-          const open = new Set(
-            openRestoredCards(chat.getState().buffers[sessionId]).map((c) => c.toolUseId),
-          );
-          const still = cards.filter((card) => open.has(card.toolUseId));
+          const open = openRestoredCards(chat.getState().buffers[sessionId]);
+          const still = cards.filter((card) => open.some((c) => sameRestoredCard(c, card)));
           if (result.ok) {
             // A snapshot the evidence rejected (a rollback, or a contradiction
             // at one revision) proves nothing, its pending list included: the
@@ -297,9 +298,11 @@ export function createTrackerClient(root: BrainUiServices) {
           closure: "answered" as const,
         })),
       );
-      const known = new Set(openRestoredCards(before).map((c) => c.toolUseId));
+      const known = openRestoredCards(before);
       if (
-        openRestoredCards(chat.getState().buffers[sessionId]).some((c) => !known.has(c.toolUseId))
+        openRestoredCards(chat.getState().buffers[sessionId]).some(
+          (c) => !known.some((k) => sameRestoredCard(k, c)),
+        )
       )
         refresh(sessionId);
     }
@@ -430,16 +433,11 @@ export function createTrackerClient(root: BrainUiServices) {
       const closedHere = (requestId: string) => {
         const buf = chat.getState().buffers[sessionId];
         if (!buf) return false;
+        const card = latestTool(buf.messages, requestId);
         return (
-          buf.messages.some((m) =>
-            m.toolCalls.some(
-              (t) =>
-                t.id === requestId &&
-                t.restored &&
-                t.readOnly !== undefined &&
-                t.readOnly !== "unlisted",
-            ),
-          ) ||
+          (card?.restored === true &&
+            card.readOnly !== undefined &&
+            card.readOnly !== "unlisted") ||
           (buf.networkApprovals?.some(
             (n) =>
               n.toolUseId === requestId &&

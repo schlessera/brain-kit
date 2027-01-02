@@ -112,6 +112,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   const endedTurns = new Map<string, Set<string>>();
   /** The turn each session is running, as this socket's own frames say. */
   const runningTurns = new Map<string, string>();
+  /** Of those, the sessions whose turn only an approval has named so far. */
+  const inferredTurns = new Set<string>();
 
   /**
    * Lazily open a session-scoped activity subscription (live subagent rows,
@@ -436,7 +438,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
 
   /**
    * Which turn a session is running. The host resends a pending approval
-   * before the status that names its turn, so the first one says it too.
+   * before the status that names its turn, so the last one says it too,
+   * until a status or the session itself does.
    */
   function noteRunningTurn(msg: ServerMessage): void {
     const { sessionId, turnId } = msg as { sessionId?: string; turnId?: string };
@@ -446,16 +449,20 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       msg.type === "result" ||
       (msg.type === "status" && (msg.status === "idle" || msg.status === "cancelled"))
     ) {
-      if (!turnId || turnId === running) runningTurns.delete(sessionId);
+      if (!turnId || turnId === running) {
+        runningTurns.delete(sessionId);
+        inferredTurns.delete(sessionId);
+      }
       return;
     }
     if (!turnId) return;
-    if (
-      msg.type === "session_info" ||
-      (msg.type === "status" && msg.status !== "queued") ||
-      (msg.type === "tool_approval_request" && !running)
-    )
+    if (msg.type === "session_info" || (msg.type === "status" && msg.status !== "queued")) {
       runningTurns.set(sessionId, turnId);
+      inferredTurns.delete(sessionId);
+    } else if (msg.type === "tool_approval_request" && (!running || inferredTurns.has(sessionId))) {
+      runningTurns.set(sessionId, turnId);
+      inferredTurns.add(sessionId);
+    }
     // The host holds one request under an ID across its chats. An open card
     // of another chat is not that request.
     if (msg.type === "tool_approval_request") separateApprovals(msg.toolUseId, sessionId);
@@ -686,7 +693,12 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     // applied: the demux below reads buffer state, and the store records parts in
     // arrival order, so a tool call landing ahead of buffered text would reorder
     // the message.
-    if (msg.type !== "text_delta" && msg.type !== "thinking_delta") deps.deltas.flush();
+    if (
+      msg.type !== "text_delta" &&
+      msg.type !== "thinking_delta" &&
+      msg.type !== "tool_input_delta"
+    )
+      deps.deltas.flush();
     if (CONNECTION_WIDE.has(msg.type)) {
       dispatchConnectionWide(msg);
       return;
@@ -733,6 +745,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     resetTurns(): void {
       endedTurns.clear();
       runningTurns.clear();
+      inferredTurns.clear();
       // A connect greeting may send status before re-announcing cards.
       // It cannot settle an interrupted replay from the previous socket,
       // whose drafts and closures the next one still has to give back.

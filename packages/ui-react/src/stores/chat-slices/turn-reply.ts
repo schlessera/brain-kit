@@ -113,6 +113,11 @@ export function promptIdAt(rows: readonly ChatMessage[], index: number): string 
   return undefined;
 }
 
+/** The app answers its own commands. The rows of one, wherever the host saved
+ * it or the page drew it, are no turn's prompt and answer. */
+export const isLocalAnswer = (row: ChatMessage | undefined): boolean =>
+  row?.role === "assistant" && !!(row.localAnswer || row.statsAnswer);
+
 /** A saved row that names no turn, with a later saved prompt after it, or a
  * later card for the same request: a frame that names a turn is not its own.
  * A follow-up only this page has drawn yet can sit below a running reply. */
@@ -126,8 +131,8 @@ export function supersededRow(
   return rows
     .slice(index + 1)
     .some(
-      (m) =>
-        (m.role === "user" && m.fromHistory) ||
+      (m, i, below) =>
+        (m.role === "user" && m.fromHistory && !isLocalAnswer(below[i + 1])) ||
         m.askUserExchanges?.some((e) => e.requestId === requestId && e.turnId === turnId),
     );
 }

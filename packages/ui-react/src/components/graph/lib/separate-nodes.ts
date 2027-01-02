@@ -33,16 +33,28 @@ const defaults: LayoutSettings = {
 };
 
 const MAX_FLAT_GRID = 65_536;
+const COLLISION_BATCH = 64;
 
 /** Pull neighbors together, then separate marks on a display copy of the layout. */
-export function separateNodes(
+export function separateNodes(...args: Parameters<typeof separationPasses>): PositionedNode[] {
+  const passes = separationPasses(...args);
+  for (;;) {
+    const step = passes.next();
+    if (step.done) return step.value;
+  }
+}
+
+// Force scenes check the time budget within a collision pass as well as
+// between passes. Keep the grid intact across pauses so pair order is stable.
+// Fixed layouts and size changes drain the same iterator synchronously.
+export function* separationPasses(
   input: PositionedNode[],
   width: number,
   height: number,
   gap = 0.5,
   links: NodeLink[] = [],
   attractLinked = true,
-): PositionedNode[] {
+): Generator<void, PositionedNode[]> {
   const n = input.length;
   const nodes = input.map((node) => ({ ...node }));
   if (n < 2 || Math.min(width, height) <= 100) return nodes;
@@ -301,6 +313,7 @@ export function separateNodes(
       };
 
       for (let i = 0; i < n; i++) {
+        if (i > 0 && i % COLLISION_BATCH === 0) yield;
         const rawCx = Math.floor((xs[i]! - minX) * invCellSize);
         const rawCy = Math.floor((ys[i]! - minY) * invCellSize);
         const neigh = neighbors[i]!;
@@ -361,6 +374,7 @@ export function separateNodes(
     } else {
       const cells = new Map<number, number[]>();
       for (let i = 0; i < n; i++) {
+        if (i > 0 && i % COLLISION_BATCH === 0) yield;
         const cx = Math.floor((xs[i]! - minX) * invCellSize);
         const cy = Math.floor((ys[i]! - minY) * invCellSize);
         const neigh = neighbors[i]!;
@@ -411,6 +425,7 @@ export function separateNodes(
     // Finish with collision-only passes so the last spring step cannot leave
     // overlapping marks, including when size-by changes at an existing zoom.
     if (largestOverlap < 0.01 && pass >= attractionPasses) break;
+    yield;
   }
 
   for (let i = 0; i < n; i++) {

@@ -24,6 +24,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
+import { sameSavedInput } from "../../lib/clipped-input.js";
 import { savedCallMatches } from "../../lib/saved-input.js";
 import {
   changeOpenApprovals,
@@ -33,8 +34,17 @@ import {
   requestReplyIndex,
   toolTurnAt,
   separateOpenApprovals,
+  withCalls,
 } from "./turn-reply.js";
-import { takeLaterCall, type ChatSliceContext } from "./buffers.js";
+import {
+  callTurn,
+  findRequest,
+  findTool,
+  receiptTurn,
+  requestIdentity,
+  withoutToolIdentity,
+} from "./tool-identity.js";
+import { isLaterTurn, type ChatSliceContext } from "./buffers.js";
 
 type ApprovalsSliceSlice = Pick<
   ChatState,
@@ -214,11 +224,51 @@ const NO_GOOGLE_READ_GRANTS = {
   ended: [],
 } as const satisfies ChatState["googleReadGrants"][string];
 
+/**
+ * The card still takes a decision: it is pending, and no restored-card
+ * closure (#1072) has made it read-only.
+ */
+export function awaitsDecision(tool: ToolCall): boolean {
+  return (
+    tool.status === "pending_approval" &&
+    !tool.readOnly &&
+    (!tool.voicePermission || tool.voicePermission.phase === "pending")
+  );
+}
+
 export function createApprovalsSlice(
   ctx: ChatSliceContext,
   blocked?: (key: string) => boolean,
 ): ApprovalsSliceSlice {
-  const { set, get, nextId, mutateBuffer, mutateToolHolder } = ctx;
+  const { set, get, nextId, mutateBuffer } = ctx;
+
+  function updateTool(
+    chat: SessionChat,
+    at: number,
+    index: number,
+    change: (tool: ToolCall) => ToolCall,
+  ) {
+    const row = chat.messages[at]!;
+    const previous = row.toolCalls[index]!;
+    const next = change(previous);
+    if (previous === next) return {};
+    const toolCalls = row.toolCalls.with(index, next);
+    return { messages: ctx.replaceMessage(chat, at, { ...row, toolCalls }) };
+  }
+
+  // Mirror the first actionable match selected by currentApproval and
+  // askForTurn. During rollover even a single row can contain a reused ID.
+  function updatePending(key: ChatKey, id: string, change: (tool: ToolCall) => ToolCall) {
+    mutateBuffer(key, (chat) => {
+      for (const [at, row] of chat.messages.entries()) {
+        const index = row.toolCalls.findIndex((tool) => tool.id === id && awaitsDecision(tool));
+        if (index < 0) continue;
+        return updateTool(chat, at, index, change);
+      }
+      return {};
+    });
+  }
+
   return {
     networkGrants: {},
     setNetworkGrants: (sessionId, grants) =>
@@ -500,23 +550,18 @@ export function createApprovalsSlice(
       // A Google read card answered here is reconciled too (#5208): an answer the host never took is not claimed.
       for (const k of candidateKeys) {
         const buf = k === null ? state.draft : state.buffers[k];
-        if (
-          !buf?.messages.some((m) =>
-            m.toolCalls.some(
-              (t) =>
-                t.id === msg.toolUseId &&
-                (t.status === "pending_approval" ||
-                  t.approvalSending ||
-                  (t.approvalKind === "google" && t.googleAnswer)),
-            ),
-          )
-        ) {
+        if (!buf) continue;
+        const call = findTool(buf.messages, msg.toolUseId, msg.turnId);
+        if (!call || call === "stale") continue;
+        const target = buf.messages[call.holder]!.toolCalls[call.index]!;
+        if (!(
+          target.status === "pending_approval" ||
+          target.approvalSending ||
+          (target.approvalKind === "google" && target.googleAnswer)
+        ))
           continue;
-        }
-        const settle = (holder: ChatMessage): ChatMessage => ({
-          ...holder,
-          toolCalls: holder.toolCalls.map((t) => {
-            if (t.id !== msg.toolUseId) return t;
+        mutateBuffer(k, (chat) =>
+          updateTool(chat, call.holder, call.index, (t) => {
             if (t.approvalKind === "google" && t.googleAnswer) {
               // An allowing answer chosen here that never left (#5604 item 9): the host's resolution comes again
               // marked, and the card's line says so. A denial is sent unchecked; nothing unmarks a card.
@@ -570,9 +615,7 @@ export function createApprovalsSlice(
               ...(msg.outcome === "granted" ? { startedAt: Date.now() } : {}),
             };
           }),
-        });
-        // A resolution that names its turn settles that turn's card alone.
-        mutateToolHolder(k, msg.toolUseId, settle, msg.turnId);
+        );
         break;
       }
     },
@@ -641,19 +684,20 @@ export function createApprovalsSlice(
           return { networkApprovals: list };
         }
 
-        let msgs = [...chat.messages];
-        // The first request settles provisional rows. Even when that drops
-        // a shell, a stale re-announcement must keep its recorded closure.
+        // Without its turn, a call is this request only if it asks the same.
         const complete = (t: ToolCall) =>
           t.status === "complete" && (t.output !== undefined || t.outputCut || t.isError);
-        // Without its turn, a call is this request only if it asks the same.
         const sameRequest = (t: ToolCall) => savedCallMatches(t, toolName, input);
+        const turnAt = (rows: readonly ChatMessage[], i: number, t: ToolCall) =>
+          callTurn(t) ?? toolTurnAt(rows, i, t);
+        // The first request settles provisional rows. Even when that drops
+        // a shell, a stale re-announcement must keep its recorded closure.
         const base = chat.replay?.base.messages ?? [];
         let closed: ToolCall | undefined;
         for (let i = base.length - 1; i >= 0 && !closed; i--) {
           closed = base[i]!.toolCalls.findLast((t) => {
             if (t.id !== toolUseId) return false;
-            const owner = toolTurnAt(base, i, t);
+            const owner = turnAt(base, i, t);
             if (turnId && (owner ? turnId !== owner : !sameRequest(t))) return false;
             return (t.readOnly && t.readOnly !== "unlisted") || (owner && complete(t));
           });
@@ -662,6 +706,16 @@ export function createApprovalsSlice(
           ({ tool, turnId: owner }) =>
             tool.id === toolUseId && (!turnId || (owner ? turnId === owner : sameRequest(tool))),
         )?.tool;
+        // The client answers an ID with the turn that asked last. When this
+        // request is not drawn, an open card must name its own turn.
+        const bindOpen = (rows: ChatMessage[]) =>
+          changeOpenApprovals(rows, toolUseId, (t) => {
+            const own = callTurn(t);
+            return !turnId || !own || own === turnId || t.readOnly || t.approvalTurnId
+              ? t
+              : { ...t, approvalTurnId: own };
+          });
+        let drawn = chat.messages;
         if (turnId) {
           // One session runs one turn at a time, and the host holds one
           // request under an ID. While it says another turn is running, this
@@ -671,20 +725,26 @@ export function createApprovalsSlice(
           const over =
             !!running &&
             running !== turnId &&
-            msgs.some((m, i) =>
+            drawn.some((m, i) =>
               m.toolCalls.some(
                 (t) =>
                   t.id === toolUseId &&
                   (isOpenApproval(t)
-                    ? (!t.restored || t.approvalTurnId) && toolTurnAt(msgs, i, t) === running
-                    : t.status !== "streaming" && toolTurnAt(msgs, i, t) === turnId),
+                    ? (!t.restored || t.approvalTurnId) && turnAt(drawn, i, t) === running
+                    : t.status !== "streaming" && turnAt(drawn, i, t) === turnId),
               ),
             );
-          if (over || closed) msgs = [...separateOpenApprovals(msgs, toolUseId)];
-          if (over) return { messages: msgs };
+          if (over || closed) drawn = separateOpenApprovals(bindOpen(drawn), toolUseId);
+          if (over) return { messages: drawn };
         }
-        const request = (previous: ToolCall | undefined, restored: boolean): ToolCall =>
+        // `seen` is the call the card stands for, also when it gets a new row.
+        const request = (
+          previous: ToolCall | undefined,
+          restored: boolean,
+          seen = previous,
+        ): ToolCall =>
           closed ?? {
+            ...requestIdentity(toolUseId, turnId, seen),
             id: toolUseId,
             name: toolName,
             input,
@@ -707,56 +767,65 @@ export function createApprovalsSlice(
               : {}),
             ...(turnId ? { requestTurnId: turnId } : {}),
           };
-        const lastPrompt = msgs.findLastIndex((m) => m.role === "user");
-        const holder = msgs.findLastIndex((m, i) => {
-          if (m.role !== "assistant") return false;
-          return m.toolCalls.some((t) => {
-            if (t.id !== toolUseId) return false;
-            if (!turnId) return true;
-            const waiting = t.status === "pending_approval" && !t.readOnly;
-            const owner = toolTurnAt(msgs, i, t);
-            if (owner) return owner === turnId;
-            // A saved call can end the transcript before the next prompt is
-            // saved. Without its turn, it must be the call being approved.
-            if (m.fromHistory && !sameRequest(t)) return false;
-            if (waiting || t.status === "streaming") return true;
-            // An unnamed completed result is already accounted for, even
-            // when the next user prompt has not been saved yet.
-            return i > lastPrompt && !complete(t);
-          });
-        });
+        // A call that names no turn can be another one under this ID. A saved
+        // or closed one must ask the same, and a finished one must stand in a
+        // reply that this turn is known to have made.
+        const owns = (t: ToolCall, row: ChatMessage) => {
+          const settled = row.fromHistory || (t.readOnly && t.readOnly !== "unlisted");
+          const same = sameRequest(t) || (t.name === toolName && sameSavedInput(t.input, input));
+          return (
+            (!settled || same) &&
+            (!complete(t) || row.toolCalls.some((other) => callTurn(other) === turnId))
+          );
+        };
+        const found = findRequest(drawn, toolUseId, turnId, { name: toolName, input }, owns);
+        // A recorded closure takes no answer, so it can stand beside any card.
+        if (found.call === "stale" && !closed) return { messages: bindOpen(drawn) };
+        const call = found.call === "stale" ? undefined : found.call;
+        const current = call && found.messages[call.holder]!.toolCalls[call.index]!;
+        // A closed card and a finished call keep what they say.
+        if (current && (complete(current) || (current.readOnly && current.readOnly !== "unlisted")))
+          return { messages: bindOpen(drawn) };
+        let msgs = [...found.messages];
         // The host asks again under an ID only once the request before it is
         // over, so no earlier card with that ID takes an answer any more.
-        if (turnId && !closed)
+        if (!closed)
           msgs = [
             ...changeOpenApprovals(msgs, toolUseId, (t, i) => {
-              const owner = toolTurnAt(msgs, i, t);
-              if (i === holder && (!owner || owner === turnId)) return t;
+              if (t === current) return t;
+              const owner = turnAt(msgs, i, t);
               return {
                 ...t,
                 restored: true,
-                readOnly: owner === turnId ? "unlisted" : "ended",
+                readOnly: "ended",
                 ...(owner ? { approvalTurnId: owner } : {}),
               };
             }),
           ];
-        if (holder !== -1) {
-          const target = msgs[holder]!;
-          msgs[holder] = {
-            ...target,
-            toolCalls: target.toolCalls.map((t) =>
-              t.id !== toolUseId || complete(t) || (t.readOnly && t.readOnly !== "unlisted")
-                ? t
-                : request(t, !target.isStreaming),
-            ),
-          };
-          return { messages: msgs };
+        if (call && current) {
+          const target = msgs[call.holder]!;
+          // The page can miss that a turn ended, and draw a later turn's call
+          // on its reply. The request names its turn, so its card goes there.
+          const elsewhere =
+            isLaterTurn(target, turnId) &&
+            (current.approvalTurnId ?? current.requestTurnId) !== turnId;
+          if (!elsewhere) {
+            msgs[call.holder] = {
+              ...target,
+              toolCalls: target.toolCalls.with(call.index, request(current, !target.isStreaming)),
+            };
+            return { messages: msgs };
+          }
+          msgs[call.holder] = withCalls(
+            target,
+            target.toolCalls.filter((t) => t !== current),
+          );
         }
         if (turnId) msgs = [...settleOlderReply(msgs, turnId)];
-        if (turnId) takeLaterCall(msgs, toolUseId);
         let index = turnId ? requestReplyIndex(msgs, turnId) : -1;
         if (!turnId) {
           const last = msgs.findLastIndex((m) => m.role === "assistant");
+          const lastPrompt = msgs.findLastIndex((m) => m.role === "user");
           if (msgs[last]?.isStreaming || last > lastPrompt) index = last;
         }
         if (index === -1) {
@@ -764,7 +833,7 @@ export function createApprovalsSlice(
             id: nextId(),
             role: "assistant",
             content: "",
-            toolCalls: [request(undefined, true)],
+            toolCalls: [request(undefined, true, current)],
             parts: [{ kind: "tool", toolIndex: 0 }],
             isStreaming: false,
             timestamp: Date.now(),
@@ -775,70 +844,43 @@ export function createApprovalsSlice(
           return { messages: msgs };
         }
         const last = msgs[index]!;
-        const existingIdx = last.toolCalls.findIndex(
-          (t) => t.name === toolName && t.status === "streaming",
-        );
-        const tools = [...last.toolCalls];
-        const toolCall = request(undefined, !last.isStreaming);
-        let parts = last.parts;
-        if (existingIdx >= 0) {
-          tools[existingIdx] = toolCall;
-        } else {
-          parts = [...parts, { kind: "tool", toolIndex: tools.length }];
-          tools.push(toolCall);
-        }
-        msgs[index] = { ...last, toolCalls: tools, parts };
+        msgs[index] = {
+          ...last,
+          toolCalls: [...last.toolCalls, request(undefined, !last.isStreaming, current)],
+          parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
+        };
         return { messages: msgs };
       }),
 
     applyVoicePermission: (receipt) => {
       const key = receipt.sessionId;
       const chat = get().buffers[key];
-      const owns = (m: ChatMessage, t: ToolCall) =>
-        t.id === receipt.toolUseId &&
-        (t.approvalTurnId ?? t.requestTurnId ?? m.turnId ?? m.streamTurnId) === receipt.turnId;
-      if (
-        !chat?.messages.some((m) =>
-          m.toolCalls.some((t) => owns(m, t) && t.voicePermission !== receipt),
-        )
-      )
+      if (!chat) return;
+      for (let at = chat.messages.length - 1; at >= 0; at--) {
+        const row = chat.messages[at]!;
+        const index = row.toolCalls.findLastIndex(
+          (tool) => tool.id === receipt.toolUseId && receiptTurn(tool, row) === receipt.turnId,
+        );
+        if (index < 0) continue;
+        if (row.toolCalls[index]!.voicePermission === receipt) return;
+        mutateBuffer(key, (current) =>
+          updateTool(current, at, index, (tool) => ({ ...tool, voicePermission: receipt })),
+        );
         return;
-      mutateBuffer(key, (current) => ({
-        messages: current.messages.map((m) =>
-          !m.toolCalls.some((t) => owns(m, t) && t.voicePermission !== receipt)
-            ? m
-            : {
-                ...m,
-                toolCalls: m.toolCalls.map((t) => {
-                  if (!owns(m, t) || t.voicePermission === receipt) return t;
-                  return { ...t, voicePermission: receipt };
-                }),
-              },
-        ),
-      }));
+      }
     },
 
     markApprovalUnbound: (key, toolUseId) =>
-      mutateBuffer(key, (chat) => ({
-        messages: changeOpenApprovals(chat.messages, toolUseId, (t) =>
-          t.readOnly || t.approvalUnbound ? t : { ...t, approvalUnbound: true as const },
-        ),
-      })),
+      updatePending(key, toolUseId, (tool) =>
+        tool.approvalUnbound ? tool : { ...tool, approvalUnbound: true },
+      ),
 
     resolveToolApproval: (key, toolUseId, approved, googleAnswer) =>
-      mutateBuffer(key, (chat) => ({
-        // Only the card that was open took the answer: an earlier use of the
-        // ID, closed by now, keeps what it says.
-        messages: changeOpenApprovals(chat.messages, toolUseId, (t) =>
-          t.readOnly
-            ? t
-            : {
-                ...t,
-                status: approved ? ("approved" as const) : ("denied" as const),
-                ...(approved ? { startedAt: Date.now() } : {}),
-                ...(googleAnswer ? { googleAnswer } : {}),
-              },
-        ),
+      updatePending(key, toolUseId, (tool) => ({
+        ...tool,
+        status: approved ? "approved" : "denied",
+        ...(approved ? { startedAt: Date.now() } : {}),
+        ...(googleAnswer ? { googleAnswer } : {}),
       })),
 
     closeRestoredApprovals: (key, closures) => {
@@ -930,7 +972,7 @@ export function createApprovalsSlice(
                 if (!m.toolCalls.some((t) => t.restored && t.readOnly !== "revoked")) return m;
                 const toolCalls = m.toolCalls.map((t) => {
                   if (!t.restored || t.readOnly === "revoked") return t;
-                  const { approvalTurnId: _turn, ...rest } = t;
+                  const { approvalTurnId: _turn, ...rest } = withoutToolIdentity(t);
                   return { ...rest, id: `revoked-${nextId()}`, readOnly: "revoked" as const };
                 });
                 if (!m.turnShell) return { ...m, toolCalls };

@@ -14,6 +14,7 @@ import {
   GOOGLE_TRAINING_WARNING_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BrainUiRoot } from "../root.js";
+import { sameJsonValue } from "./same-json-value.js";
 import { bridgeToolOf } from "./tool-names.js";
 import {
   offersAlwaysAllow,
@@ -22,6 +23,7 @@ import {
   type PendingNetworkApproval,
   type ToolCall,
 } from "../stores/chat-store.js";
+import { callTurn } from "../stores/chat-slices/tool-identity.js";
 
 /** The owner's answer on a Google read card (#5208): Google's value, and whether Brain keeps it for the session. */
 export interface GoogleReadChoice {
@@ -111,37 +113,7 @@ export function googleReadApprovalFrame(
   };
 }
 
-/**
- * Whether two JSON values are the same value (#5560): an object's fields in
- * any order, and a field whose value is `undefined` counted as absent, as it
- * is once sent. A part both sides share compares by reference in one step, so
- * an unchanged input costs nothing however large it is. The walk keeps its own
- * stack, so no depth of nesting can exhaust the call stack. The values are
- * JSON the host sent, so they hold no cycles.
- */
-export function sameJsonValue(a: unknown, b: unknown): boolean {
-  const pairs: Array<[unknown, unknown]> = [[a, b]];
-  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
-    const [x, y] = pair;
-    if (x === y) continue;
-    if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) return false;
-    if (Array.isArray(x) || Array.isArray(y)) {
-      if (!Array.isArray(x) || !Array.isArray(y) || x.length !== y.length) return false;
-      for (let i = 0; i < x.length; i++) pairs.push([x[i], y[i]]);
-      continue;
-    }
-    const left = x as Record<string, unknown>,
-      right = y as Record<string, unknown>;
-    const keys = Object.keys(left).filter((key) => left[key] !== undefined);
-    if (keys.length !== Object.keys(right).filter((key) => right[key] !== undefined).length)
-      return false;
-    for (const key of keys) {
-      if (!Object.hasOwn(right, key)) return false;
-      pairs.push([left[key], right[key]]);
-    }
-  }
-  return true;
-}
+export { sameJsonValue };
 
 /** Classify once for both the controls and the outgoing answer. A Calendar
  * tool never inherits Gmail's standing choices or keyboard approval, even
@@ -214,6 +186,8 @@ export function currentApproval(
   return tool &&
     !tool.approvalSending &&
     tool.approvalTurnId === drawn.approvalTurnId &&
+    // A turn can repeat an earlier turn's ID and its exact input.
+    callTurn(tool) === callTurn(drawn) &&
     // A later turn can ask the same thing under the same ID.
     tool.requestTurnId === drawn.requestTurnId &&
     sameApprovalRequest(tool, drawn)
@@ -313,6 +287,11 @@ export function replyToToolApproval(
   return sent;
 }
 
+type DrawnNetworkApproval = Pick<
+  PendingNetworkApproval,
+  "toolUseId" | "toolName" | "revision" | "input" | "turnId"
+>;
+
 /** A network approval as a request (`sameApprovalRequest`): its tool, the host's revision and its input. */
 function networkRequest(
   item: Pick<PendingNetworkApproval, "toolName" | "revision" | "input">,
@@ -332,7 +311,7 @@ export function replyToNetworkApproval(
   root: BrainUiRoot,
   sessionId: string | null,
   send: (message: ClientMessage) => boolean,
-  drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
+  drawn: DrawnNetworkApproval,
   decision:
     | { approved: true; scope?: NetworkApprovalScope; rule?: NetworkRuleConfirm }
     | { approved: false; message?: string },
@@ -344,6 +323,7 @@ export function replyToNetworkApproval(
     !item ||
     item.sending ||
     item.readOnly ||
+    item.turnId !== drawn.turnId ||
     !sameApprovalRequest(networkRequest(item), networkRequest(drawn))
   )
     return false;
@@ -411,7 +391,7 @@ export function requestNetworkRule(
   root: BrainUiRoot,
   sessionId: string | null,
   send: (message: ClientMessage) => boolean,
-  drawn: Pick<PendingNetworkApproval, "toolUseId" | "toolName" | "revision" | "input">,
+  drawn: DrawnNetworkApproval,
 ): boolean {
   const chat = root.stores.chat.getState();
   const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
@@ -422,6 +402,7 @@ export function requestNetworkRule(
     item.readOnly ||
     item.network?.recipientRule !== true ||
     item.rule?.state === "preparing" ||
+    item.turnId !== drawn.turnId ||
     !sameApprovalRequest(networkRequest(item), networkRequest(drawn))
   )
     return false;

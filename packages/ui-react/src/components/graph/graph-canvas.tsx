@@ -1,14 +1,13 @@
 import { discoveryLayout, discoveryRootIdentity } from "../../lib/discovery-layout.js";
 /**
- * The rendering seam: this file is the ONLY module in the package that imports
- * sigma or graphology. Everything it receives is renderer-agnostic (plain
- * nodes/edges/positions + callbacks), so swapping the renderer later touches
- * this file alone.
+ * The rendering seam: only this canvas imports Sigma and builds Graphology
+ * graphs. The worker runs upstream ForceAtlas2. The fallback can suspend
+ * the same arithmetic within a pass. Callers pass renderer-agnostic data.
  *
  * Loaded via React.lazy from graph-page, so sigma lands in its own chunk and
  * the main bundle stays untouched.
  */
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Graph from "graphology";
 import Sigma from "sigma";
 import {
@@ -17,9 +16,16 @@ import {
   type NodeHoverDrawingFunction,
   type NodeLabelDrawingFunction,
 } from "sigma/rendering";
-import { colorToArray, floatColor } from "sigma/utils";
+import {
+  colorToArray,
+  createNormalizationFunction,
+  floatColor,
+  graphExtent,
+  matrixFromCamera,
+} from "sigma/utils";
 import type { NodeDisplayData } from "sigma/types";
-import forceAtlas2 from "graphology-layout-forceatlas2";
+import { FORCE_SLICE_MS, layoutForceGraph, yieldTask } from "./lib/force-layout.js";
+import { useBrainConfig } from "../../root-context.js";
 import type {
   GraphEdgePayload,
   GraphNodePayload,
@@ -34,7 +40,7 @@ import {
   type SizeBy,
 } from "../../lib/graph-helpers.js";
 import { useGraphTheme, type GraphTheme } from "./use-graph-theme.js";
-import { separateNodes } from "./lib/separate-nodes.js";
+import { separateNodes, separationPasses } from "./lib/separate-nodes.js";
 import { graphNodeSizes } from "./lib/node-size-scale.js";
 
 /** The border is part of each WebGL disc, including the hover layer and picking. */
@@ -131,11 +137,118 @@ export interface GraphCanvasProps {
   onHover: (id: number | null) => void;
 }
 
-/** Force-layout budget: enough to settle an ego graph, cheap enough for a phone. */
-function forceIterations(nodeCount: number): number {
-  if (nodeCount <= 150) return 300;
-  if (nodeCount <= 500) return 150;
-  return 60;
+// Sigma silently drops a missing hover on setGraph. Its reducers and the
+// page must agree about both IDs, including clicks on the outgoing scene.
+function focusForGraph(graph: Graph, ids: Pick<GraphCanvasProps, "selectedId" | "hoveredId">) {
+  const present = (id: number | null) => (id !== null && graph.hasNode(String(id)) ? id : null);
+  const selectedId = present(ids.selectedId);
+  const hoveredId = present(ids.hoveredId);
+  const active = hoveredId ?? selectedId;
+  const neighborsOfActive = new Set<string>();
+  if (active !== null) {
+    const key = String(active);
+    neighborsOfActive.add(key);
+    graph.forEachNeighbor(key, (n) => neighborsOfActive.add(n));
+  }
+  return { selectedId, hoveredId, neighborsOfActive };
+}
+
+const resetCamera = { x: 0.5, y: 0.5, ratio: 1, angle: 0 };
+type LabelIds = Pick<GraphCanvasProps, "selectedId" | "hoveredId" | "matchIds">;
+
+function sameProjection(
+  renderer: Sigma,
+  selection: ReturnType<typeof selectLabels>,
+  ids: LabelIds,
+) {
+  const { width, height } = renderer.getDimensions();
+  return (
+    width === selection.viewport.width &&
+    height === selection.viewport.height &&
+    renderer.getCamera().hasState(selection.camera) &&
+    selection.selectedId === ids.selectedId &&
+    selection.hoveredId === ids.hoveredId &&
+    // A new scene computes its matches again, often to the same set.
+    (selection.matchIds === ids.matchIds ||
+      (selection.matchIds.size === ids.matchIds.size &&
+        [...ids.matchIds].every((id) => selection.matchIds.has(id))))
+  );
+}
+
+function selectLabels(
+  renderer: Sigma,
+  graph: Graph,
+  data: GraphSubgraphResponse,
+  layout: GraphCanvasProps["layout"],
+  { selectedId, hoveredId, matchIds }: LabelIds,
+  extent?: ReturnType<typeof graphExtent>,
+) {
+  const viewport = renderer.getDimensions();
+  const camera = renderer.getCamera().getState();
+  const labelSize = graphLabelSize(viewport.width, viewport.height);
+  const focus = focusForGraph(graph, { selectedId, hoveredId });
+  const active = focus.hoveredId ?? focus.selectedId;
+  // Sigma's graphToViewport uses the last rendered graph's extent. Use
+  // its own normalization and matrix functions for the incoming scene.
+  const normalize = extent && createNormalizationFunction(extent);
+  const projection =
+    layout === "force"
+      ? {
+          matrix: matrixFromCamera(
+            camera,
+            viewport,
+            extent
+              ? {
+                  width: extent.x[1] - extent.x[0] || 1,
+                  height: extent.y[1] - extent.y[0] || 1,
+                }
+              : renderer.getGraphDimensions(),
+            renderer.getStagePadding(),
+          ),
+        }
+      : { viewportDimensions: viewport };
+  const visible = data.nodes.filter((node) => {
+    const key = String(node.id);
+    if (active !== null && !focus.neighborsOfActive.has(key)) return false;
+    if (!graph.hasNode(key)) return false;
+    const point = {
+      x: graph.getNodeAttribute(key, "x") as number,
+      y: graph.getNodeAttribute(key, "y") as number,
+    };
+    const position = normalize
+      ? renderer.framedGraphToViewport(normalize(point), projection)
+      : renderer.graphToViewport(point, projection);
+    return (
+      position.x >= 0 &&
+      position.x <= viewport.width &&
+      position.y >= 0 &&
+      position.y <= viewport.height
+    );
+  });
+  // Focus spends label space exclusively on its neighborhood and tries
+  // every visible neighbor. Collision filtering determines what fits.
+  const limit = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
+  const forced = labelSet({
+    nodes: visible,
+    selectedId: focus.selectedId,
+    hoveredId: focus.hoveredId,
+    matchIds,
+    viewport,
+    labelSize,
+    focusedIds: active === null ? undefined : new Set([...focus.neighborsOfActive].map(Number)),
+  });
+  return {
+    graph,
+    viewport,
+    camera,
+    selectedId,
+    hoveredId,
+    matchIds,
+    focus,
+    labelSize,
+    limit,
+    forced,
+  };
 }
 
 function displayNodeSize(
@@ -321,6 +434,152 @@ function makeDrawNodeHover(theme: GraphTheme): NodeHoverDrawingFunction {
   };
 }
 
+// Sigma otherwise compiles all shaders, resizes all layers and renders an
+// empty graph synchronously in its constructor. Force scenes are detached
+// during setup, so install the real programs before publishing any nodes.
+class EmptyProgram {
+  drawLabel = undefined;
+  drawHover = undefined;
+  reallocate() {}
+  process() {}
+  render() {}
+  kill() {}
+}
+
+class SceneRenderer extends Sigma {
+  private opening?: AbortSignal;
+  private queued = false;
+
+  constructor(...args: ConstructorParameters<typeof Sigma>) {
+    super(...args);
+    this.on("beforeRender", () => {
+      this.queued = false;
+    });
+  }
+
+  private get waitingForDraw() {
+    return this.opening && !this.opening.aborted;
+  }
+
+  // Sigma's setGraph calls refresh, which normally rebuilds both attribute
+  // caches and immediately processes and draws the entire graph. On opening
+  // there is no previous scene to keep interactive. Build the caches now,
+  // then let the caller draw them in a separate, cancellable task. Leave
+  // replacements synchronous so picking always matches the visible graph.
+  async indexOpening(graph: Graph, signal: AbortSignal) {
+    this.opening = signal;
+    try {
+      // A drag or resize may already have scheduled a render. Sigma
+      // cancels that frame on a synchronous refresh. Drain it against
+      // the empty graph before installing the still-cancellable one.
+      if (this.queued) super.refresh({ partialGraph: {}, skipIndexation: true });
+      this.setGraph(graph);
+      await yieldTask();
+    } finally {
+      if (this.opening === signal) this.opening = undefined;
+    }
+  }
+  override refresh(options?: Parameters<Sigma["refresh"]>[0]) {
+    return super.refresh(this.waitingForDraw ? { ...options, schedule: true } : options);
+  }
+  override scheduleRender() {
+    // The opening already owns a continuation, including on hidden tabs.
+    if (this.waitingForDraw) return this;
+    this.queued = true;
+    return super.scheduleRender();
+  }
+}
+
+class ForceRenderer extends SceneRenderer {
+  private ready = false;
+
+  // Sigma's constructor creates layers in stacking order and ignores the
+  // returned context. Reserve each canvas there, but give each GL driver
+  // call its own task. No program can use a layer until prepare completes.
+  // These hooks run during super(), before subclass field initializers.
+  declare private initialContext: WebGLRenderingContext;
+  declare private layers: (() => void)[];
+  override createWebGLContext(id: string, options?: Parameters<Sigma["createWebGLContext"]>[1]) {
+    if (this.ready) return super.createWebGLContext(id, options);
+    if (!this.initialContext) {
+      this.layers = [];
+      this.initialContext = super.createWebGLContext(id, options);
+    } else {
+      const canvas = this.createCanvas(id);
+      this.layers.push(() => super.createWebGLContext(id, { canvas, picking: options?.picking }));
+    }
+    return this.initialContext;
+  }
+
+  override resize(force?: boolean) {
+    return this.ready ? super.resize(force) : this;
+  }
+  override refresh(options?: Parameters<Sigma["refresh"]>[0]) {
+    return this.ready ? super.refresh(options) : this;
+  }
+  override scheduleRender() {
+    return this.ready ? super.scheduleRender() : this;
+  }
+
+  async prepare(nodeProgram: ReturnType<typeof outlinedNodeProgram>, signal: AbortSignal) {
+    for (const create of this.layers) {
+      await yieldTask();
+      if (signal.aborted) return;
+      create();
+    }
+    this.layers = [];
+    await yieldTask();
+    if (signal.aborted) return;
+    super.resize();
+    await yieldTask();
+    if (signal.aborted) return;
+    // Sigma constructs the regular, picking and hover programs together.
+    // Compile the hover shaders in their own task. Sigma owns the program
+    // and may kill it before that task, but cannot draw until ready.
+    let prepareHover: () => void;
+    const scheduleHover = (create: () => void) => {
+      if (this.ready) create();
+      else prepareHover = create;
+    };
+    class HoverProgram {
+      drawLabel = undefined;
+      drawHover = undefined;
+      private hover?: InstanceType<typeof nodeProgram>;
+      constructor(...args: ConstructorParameters<typeof nodeProgram>) {
+        scheduleHover(() => {
+          this.hover = new nodeProgram(...args);
+        });
+      }
+      reallocate(capacity: number) {
+        this.hover!.reallocate(capacity);
+      }
+      process(index: number, offset: number, data: NodeDisplayData) {
+        this.hover!.process(index, offset, data);
+      }
+      render(params: Parameters<NodeCircleProgram["render"]>[0]) {
+        this.hover!.render(params);
+      }
+      kill() {
+        this.hover?.kill();
+      }
+    }
+    this.setSettings({
+      nodeProgramClasses: { circle: nodeProgram },
+      nodeHoverProgramClasses: { circle: HoverProgram },
+    });
+    await yieldTask();
+    if (signal.aborted) return;
+    prepareHover!();
+    await yieldTask();
+    if (signal.aborted) return;
+    this.setSetting("edgeProgramClasses", { arrow: EdgeArrowProgram });
+    await yieldTask();
+    if (signal.aborted) return;
+    this.ready = true;
+    this.refresh();
+  }
+}
+
 export default function GraphCanvas({
   data,
   layout,
@@ -339,10 +598,27 @@ export default function GraphCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const radialRoot = useRef<string | null>(null);
   const ringCanvasRef = useRef<HTMLCanvasElement>(null);
-  const sigmaRef = useRef<Sigma | null>(null);
+  const sigmaRef = useRef<SceneRenderer | null>(null);
+  const needsForceLayout = layout === "force" && data.nodes.length > 2;
+  const [ready, setReady] = useState(!needsForceLayout);
+  const [mount, setMount] = useState(ready);
   const theme = useGraphTheme();
+  const { graphLayoutWorkerUrl = "" } = useBrainConfig();
+  const [forceRevision, setForceRevision] = useState(0);
+  const pendingForce = useRef(false);
   const sizes = useMemo(() => graphNodeSizes(data.nodes, sizeBy), [data.nodes, sizeBy]);
   const appliedSizes = useRef(sizes);
+  const publishedLabels = useRef<
+    (ReturnType<typeof selectLabels> & { sizes: typeof sizes }) | null
+  >(null);
+  // What is drawn now, and the labels last picked for it. Props already
+  // describe the incoming scene while a force layout is pending.
+  const shownScene = useRef<{
+    graph: Graph;
+    data: GraphSubgraphResponse;
+    layout: GraphCanvasProps["layout"];
+  } | null>(null);
+  const shownLabels = useRef<ReturnType<typeof selectLabels> | null>(null);
   // The reducers are registered once at mount and read the theme through this
   // ref, so a theme switch recolours the fade and the selection without
   // re-instantiating sigma.
@@ -373,15 +649,28 @@ export default function GraphCanvas({
   });
 
   // Latest callbacks for the event handlers registered once at mount.
-  const callbacksRef = useRef({ onSelect, onHover });
-  callbacksRef.current = { onSelect, onHover };
+  const callbacksRef = useRef({ onSelect, onHover, selectedId, hoveredId, matchIds });
+  callbacksRef.current = { onSelect, onHover, selectedId, hoveredId, matchIds };
+
+  // First render the page shell, then start WebGL in a separate task.
+  useEffect(() => {
+    if (mount) return;
+    const controller = new AbortController();
+    void yieldTask().then(() => {
+      if (!controller.signal.aborted) setMount(true);
+    });
+    return () => controller.abort();
+  }, [mount]);
 
   // Mount sigma once.
   useEffect(() => {
+    if (!mount) return;
     const container = containerRef.current;
     if (!container) return;
     const graph = new Graph({ type: "directed", multi: false });
-    const renderer = new Sigma(graph, container, {
+    const nodeProgram = outlinedNodeProgram(() => themeRef.current.background);
+    const Renderer = ready ? SceneRenderer : ForceRenderer;
+    const renderer = new Renderer(graph, container, {
       allowInvalidContainer: true,
       renderLabels: true,
       labelFont: "Plus Jakarta Sans, system-ui, sans-serif",
@@ -396,8 +685,10 @@ export default function GraphCanvas({
         viewportRef,
       ),
       defaultDrawNodeHover: makeDrawNodeHover(theme),
-      nodeProgramClasses: { circle: outlinedNodeProgram(() => themeRef.current.background) },
-      edgeProgramClasses: { arrow: EdgeArrowProgram },
+      nodeProgramClasses: { circle: ready ? nodeProgram : EmptyProgram },
+      edgeProgramClasses: ready
+        ? { arrow: EdgeArrowProgram }
+        : { arrow: EmptyProgram, line: EmptyProgram },
       defaultEdgeType: "arrow",
       minEdgeThickness: 0,
       minCameraRatio: 0.05,
@@ -500,15 +791,35 @@ export default function GraphCanvas({
     mouseCaptor.on("mousemovebody", clearHoverDuringGesture);
     touchCaptor.on("touchmovebody", clearHoverDuringGesture);
 
-    sigmaRef.current = renderer;
+    const controller = new AbortController();
+    if (renderer instanceof ForceRenderer) {
+      // The captors must not pick against partially initialized layers.
+      mouseCaptor.container.style.pointerEvents = "none";
+      void renderer
+        .prepare(nodeProgram, controller.signal)
+        .then(() => {
+          if (controller.signal.aborted) return;
+          mouseCaptor.container.style.pointerEvents = "";
+          sigmaRef.current = renderer;
+          setReady(true);
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            setReady(() => {
+              throw error;
+            });
+        });
+    } else sigmaRef.current = renderer;
     appliedThemeRef.current = theme;
     return () => {
+      controller.abort();
       renderer.kill();
       sigmaRef.current = null;
+      shownScene.current = null;
       lastBuiltStyleRef.current = null;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mount Sigma once; the theme effect below swaps theme settings in place when theme changes.
-  }, []);
+  }, [mount]);
 
   // A theme switch re-applies the colours sigma was configured with — the
   // label ink and the two label drawers — in place. Node and edge colours
@@ -530,7 +841,7 @@ export default function GraphCanvas({
       defaultDrawNodeHover: makeDrawNodeHover(theme),
     });
     renderer.refresh({ skipIndexation: true });
-  }, [theme]);
+  }, [ready, theme]);
 
   // (Re)build the graph when the scene changes.
   useEffect(() => {
@@ -550,7 +861,50 @@ export default function GraphCanvas({
       return;
     }
     lastBuiltStyleRef.current = null;
-    const graph = renderer.getGraph();
+    if (!needsForceLayout) return prepareScene(renderer).buildImmediately();
+
+    // React may run this effect in the same task as the page update. Leave
+    // that task before reading survivor positions or preparing nodes and edges.
+    pendingForce.current = true;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void yieldTask()
+      .then(() => {
+        if (!signal.aborted) return prepareScene(renderer).buildForceScene(signal);
+      })
+      .catch((error) => {
+        if (signal.aborted) return;
+        pendingForce.current = false;
+        // Report asynchronous failures through the canvas error boundary,
+        // just as for renderer setup and the synchronous layouts.
+        setForceRevision(() => {
+          throw error;
+        });
+      });
+    return () => {
+      controller.abort();
+      pendingForce.current = false;
+    };
+    // Styling props (nodeColor/edgeColor/sizeBy) are deliberately NOT deps:
+    // the restyle effect below reapplies them in place, so a display-only
+    // change never re-runs layout or resets the camera. The transition belongs
+    // to this data update; clearing a notice/loading state does not rebuild it.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
+  }, [ready, data, layout, sceneKey, graphLayoutWorkerUrl]);
+
+  function installLabels(renderer: Sigma, selection: ReturnType<typeof selectLabels>) {
+    const { labelSize, limit, forced, focus, matchIds } = selection;
+    if (renderer.getSetting("labelSize") !== labelSize) renderer.setSetting("labelSize", labelSize);
+    labelLimit.current = limit;
+    shownLabels.current = selection;
+    Object.assign(interactionRef.current, focus, { matchIds, forced });
+  }
+
+  function prepareScene(renderer: SceneRenderer) {
+    const current = renderer.getGraph();
+    // Inserting every force-layout node and edge into the live graph would
+    // schedule a Sigma refresh per item. Publish the detached scene once.
+    const graph = needsForceLayout ? new Graph({ type: "directed", multi: false }) : current;
     const identity = JSON.stringify([sceneKey ?? null, discoveryRootIdentity(data.nodes)]);
     const motion = matchMedia("(prefers-reduced-motion: reduce)");
     const animate =
@@ -563,10 +917,12 @@ export default function GraphCanvas({
 
     // Keep positions of survivors so expansion merges don't reshuffle the scene.
     const previous = new Map<string, { x: number; y: number }>();
-    graph.forEachNode((node, attrs) =>
+    current.forEachNode((node, attrs) =>
       previous.set(node, { x: attrs.x as number, y: attrs.y as number }),
     );
-    graph.clear();
+    // Keep the published graph intact until its replacement is complete.
+    // A superseding update must seed from the same visible survivors.
+    if (graph === current) current.clear();
 
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
     const targets = new Map<string, { x: number; y: number }>();
@@ -653,7 +1009,26 @@ export default function GraphCanvas({
       }
     }
 
-    if (layout === "force" && nodeCount > 2) {
+    let frame: number | undefined;
+    return { buildImmediately, buildForceScene };
+
+    function buildImmediately() {
+      buildGraph(
+        layout === "radial"
+          ? preparedNodes
+          : separateNodes(preparedNodes, containerWidth, containerHeight, 0.5, preparedEdges),
+      );
+      publish();
+      return () => {
+        if (frame !== undefined) cancelAnimationFrame(frame);
+      };
+    }
+
+    async function buildForceScene(signal: AbortSignal) {
+      // Give matrix construction its own task after scene preparation.
+      // Keep all work detached until the last cancellation check before setGraph.
+      await yieldTask();
+      if (signal.aborted) return;
       const layoutGraph = new Graph({ type: "directed", multi: false });
       for (let i = 0; i < nodeCount; i++) {
         const n = preparedNodes[i]!;
@@ -663,98 +1038,169 @@ export default function GraphCanvas({
         const e = preparedEdges[i]!;
         layoutGraph.addEdge(e.source, e.target);
       }
-      const settings = forceAtlas2.inferSettings(layoutGraph);
-      forceAtlas2.assign(layoutGraph, {
-        iterations: forceIterations(nodeCount),
-        settings: { ...settings, barnesHutOptimize: nodeCount > 300 },
-      });
-      for (let i = 0; i < nodeCount; i++) {
-        const n = preparedNodes[i]!;
+      await layoutForceGraph(layoutGraph, graphLayoutWorkerUrl, signal);
+      if (signal.aborted) return;
+      for (const n of preparedNodes) {
         n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
         n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
       }
+
+      // The final batch or worker reply, separation, graph construction
+      // and Sigma's synchronous indexing/render can together block a frame.
+      const container = containerRef.current!;
+      if (!previous.size) renderer.getCamera().setState(resetCamera);
+      let reindex = false;
+      for (;;) {
+        // The viewport can change while the worker runs or between any two
+        // display passes. Retry only display work from the same FA2 result.
+        const width = container.clientWidth;
+        const height = container.clientHeight;
+        for (let i = 0; i < nodeCount; i++) {
+          preparedNodes[i]!.size = displayNodeSize(data.nodes[i]!, sizes, nodeCount, width, height);
+        }
+        const passes = separationPasses(preparedNodes, width, height, 0.5, preparedEdges);
+        let step: ReturnType<typeof passes.next>;
+        do {
+          await yieldTask();
+          if (signal.aborted) return;
+          const until = performance.now() + FORCE_SLICE_MS;
+          step = passes.next();
+          while (!step.done && performance.now() < until) step = passes.next();
+        } while (!step.done);
+
+        await yieldTask();
+        if (signal.aborted) return;
+        buildGraph(step.value);
+        await yieldTask();
+        if (signal.aborted) return;
+        const sameSize = () => width === container.clientWidth && height === container.clientHeight;
+        if (!sameSize()) {
+          graph.clear();
+          continue;
+        }
+        // A draw before labels are ready can make the browser present
+        // an entire extra frame during the label yield. Project against
+        // the detached coordinates and keep the old scene interactive.
+        renderer.resize();
+        const extent = graphExtent(graph);
+        const prepare = () =>
+          selectLabels(renderer, graph, data, layout, callbacksRef.current, extent);
+        let selection = prepare();
+        await yieldTask();
+        if (signal.aborted) return;
+        if (!sameSize()) {
+          graph.clear();
+          continue;
+        }
+        if (!sameProjection(renderer, selection, callbacksRef.current)) selection = prepare();
+        installLabels(renderer, selection);
+        if (!previous.size) {
+          // A superseding scene must still see the empty original, never
+          // the positions from an opening which did not reach its draw.
+          const discard = () => {
+            if (sigmaRef.current === renderer) renderer.setGraph(current);
+          };
+          signal.addEventListener("abort", discard, { once: true });
+          try {
+            await renderer.indexOpening(graph, signal);
+          } finally {
+            signal.removeEventListener("abort", discard);
+          }
+          if (signal.aborted) return;
+          if (!sameSize()) {
+            discard();
+            graph.clear();
+            continue;
+          }
+          if (!sameProjection(renderer, selection, callbacksRef.current)) {
+            selection = prepare();
+            installLabels(renderer, selection);
+            // Input changed while the first index was held. Rebuild
+            // those caches so labels, focus, edges and picking agree.
+            reindex = true;
+          }
+        }
+        publishedLabels.current = { ...selection, sizes };
+        break;
+      }
+      publish(reindex);
+      // Reapply any styling or selection changed while the scene was pending.
+      setForceRevision((value) => value + 1);
     }
 
-    if (layout !== "radial") {
-      const separated = separateNodes(
-        preparedNodes,
-        containerWidth,
-        containerHeight,
-        0.5,
-        preparedEdges,
-        true,
-      );
+    function buildGraph(positions: ReadonlyArray<{ x: number; y: number }>) {
       for (let i = 0; i < nodeCount; i++) {
-        const s = separated[i]!;
-        preparedNodes[i]!.x = s.x;
-        preparedNodes[i]!.y = s.y;
+        const n = preparedNodes[i]!;
+        const { x, y } = positions[i]!;
+        targets.set(n.id, { x, y });
+        const survivor = previous.get(n.id);
+        graph.addNode(n.id, {
+          ...(animate && survivor ? survivor : { x, y }),
+          expansionOpacity: animate && !survivor ? 0 : 1,
+          size: n.size,
+          color: n.color,
+          label: n.label,
+          community: n.community,
+        });
+      }
+      for (let i = 0; i < preparedEdges.length; i++) {
+        const e = preparedEdges[i]!;
+        const attrs = { color: e.color, size: e.size };
+        // Sigma indexes the entire scene by key on each synchronous draw.
+        // Dense keys avoid fresh generated strings in those caches. They
+        // are local to the detached display graph, never the solver.
+        if (needsForceLayout) graph.addEdgeWithKey(String(i), e.source, e.target, attrs);
+        else graph.addEdge(e.source, e.target, attrs);
       }
     }
 
-    for (let i = 0; i < nodeCount; i++) {
-      const n = preparedNodes[i]!;
-      targets.set(n.id, { x: n.x, y: n.y });
-      const survivor = previous.get(n.id);
-      graph.addNode(n.id, {
-        ...(animate && survivor ? survivor : { x: n.x, y: n.y }),
-        expansionOpacity: animate && !survivor ? 0 : 1,
-        size: n.size,
-        color: n.color,
-        label: n.label,
-        community: n.community,
-      });
-    }
-    for (let i = 0; i < preparedEdges.length; i++) {
-      const e = preparedEdges[i]!;
-      graph.addEdge(e.source, e.target, {
-        color: e.color,
-        size: e.size,
-      });
-    }
-    appliedSizes.current = sizes;
-    lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
+    function publish(reindex = false) {
+      pendingForce.current = false;
+      appliedSizes.current = sizes;
+      lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
+      shownScene.current = { graph, data, layout };
 
-    if (layout !== "radial" || radialRoot.current !== identity) {
-      // Discovery scene changes and initial empty mounts cut cleanly; later
-      // non-radial scene resets animate smoothly from the prior view.
-      if (layout === "radial" || previous.size === 0)
-        renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 });
-      else renderer.getCamera().animatedReset({ duration: 250 });
+      if (layout !== "radial" || radialRoot.current !== identity) {
+        // Discovery scene changes and initial empty mounts cut cleanly; later
+        // non-radial scene resets animate smoothly from the prior view.
+        const camera = renderer.getCamera();
+        if (layout === "radial" || previous.size === 0) {
+          if (!needsForceLayout) camera.setState(resetCamera);
+        } else if (layout !== "force" || camera.isAnimated() || !camera.hasState(resetCamera))
+          camera.animatedReset({ duration: 250 });
+      }
+      radialRoot.current = layout === "radial" ? identity : null;
+      // Install the scene and its picking data in the same synchronous draw.
+      if (graph === current) renderer.refresh();
+      else if (!previous.size) {
+        // indexOpening already installed the graph and populated the caches.
+        // An empty partial refresh processes them without building them twice.
+        renderer.refresh(reindex ? undefined : { partialGraph: {} });
+      } else {
+        renderer.setGraph(graph);
+      }
+      if (animate) {
+        const started = performance.now();
+        const tick = (now: number) => {
+          const progress = motion.matches ? 1 : Math.min(1, (now - started) / 200);
+          const eased = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
+          graph.updateEachNodeAttributes((key, attrs) => {
+            const target = targets.get(key)!;
+            const source = previous.get(key);
+            return {
+              ...attrs,
+              x: source && progress < 1 ? source.x + (target.x - source.x) * eased : target.x,
+              y: source && progress < 1 ? source.y + (target.y - source.y) * eased : target.y,
+              expansionOpacity: source ? 1 : progress,
+            };
+          });
+          renderer.refresh();
+          if (progress < 1) frame = requestAnimationFrame(tick);
+        };
+        frame = requestAnimationFrame(tick);
+      }
     }
-    radialRoot.current = layout === "radial" ? identity : null;
-    // Run synchronously so Sigma indexes the graph and populates its
-    // normalizationFunction before the label effect projects viewport coords.
-    renderer.refresh();
-    let frame: number | undefined;
-    if (animate) {
-      const started = performance.now();
-      const tick = (now: number) => {
-        const progress = motion.matches ? 1 : Math.min(1, (now - started) / 200);
-        const eased = progress === 1 ? 1 : 1 - Math.pow(2, -10 * progress);
-        graph.updateEachNodeAttributes((key, attrs) => {
-          const target = targets.get(key)!;
-          const source = previous.get(key);
-          return {
-            ...attrs,
-            x: source && progress < 1 ? source.x + (target.x - source.x) * eased : target.x,
-            y: source && progress < 1 ? source.y + (target.y - source.y) * eased : target.y,
-            expansionOpacity: source ? 1 : progress,
-          };
-        });
-        renderer.refresh();
-        if (progress < 1) frame = requestAnimationFrame(tick);
-      };
-      frame = requestAnimationFrame(tick);
-    }
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-    // Styling props (nodeColor/edgeColor/sizeBy) are deliberately NOT deps:
-    // the restyle effect below reapplies them in place, so a display-only
-    // change never re-runs layout or resets the camera. The transition belongs
-    // to this data update; clearing a notice/loading state does not rebuild it.
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- restyle effect applies display-only props in place without re-running layout or resetting the camera.
-  }, [data, layout, sceneKey]);
+  }
 
   // Restyle in place when a display-only prop changes (color-by, size-by).
   // Runs after every rebuild too, which is idempotent and keeps one source of
@@ -776,6 +1222,8 @@ export default function GraphCanvas({
       return;
     }
     lastBuiltStyleRef.current = null;
+    // A detached force scene applies the latest styles after publication.
+    if (pendingForce.current) return;
     const graph = renderer.getGraph();
     const sizesChanged = appliedSizes.current !== sizes;
     const { width, height } = renderer.getDimensions();
@@ -805,67 +1253,31 @@ export default function GraphCanvas({
     if (sizesChanged && layout !== "radial") separateDisplayedNodes(renderer, false);
     appliedSizes.current = sizes;
     renderer.refresh({ skipIndexation: !sizesChanged });
-  }, [data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
+  }, [ready, forceRevision, data, layout, sceneKey, nodeColor, edgeColor, sizes, theme]);
 
   // Interaction + label policy updates (no graph rebuild).
   useEffect(() => {
     const renderer = sigmaRef.current;
     if (!renderer) return;
-    const state = interactionRef.current;
-    state.selectedId = selectedId;
-    state.hoveredId = hoveredId;
-    state.matchIds = matchIds;
-
-    const active = hoveredId ?? selectedId;
-    state.neighborsOfActive = new Set<string>();
-    if (active !== null) {
-      const graph = renderer.getGraph();
-      const key = String(active);
-      if (graph.hasNode(key)) {
-        state.neighborsOfActive.add(key);
-        graph.forEachNeighbor(key, (n) => state.neighborsOfActive.add(n));
+    // The graph on screen stays interactive through the force yields, with
+    // labels from its own nodes and layout. An opening has no graph to keep:
+    // it only tracks the container, and suppresses scheduled renders until
+    // its cancellation and geometry checks pass.
+    const waiting = pendingForce.current;
+    const scene = waiting ? shownScene.current : { graph: renderer.getGraph(), data, layout };
+    const ids = { selectedId, hoveredId, matchIds };
+    const refresh = (skipIndexation = true) => {
+      if (!scene) {
+        renderer.scheduleRender();
+        return;
       }
-    }
-
-    const recomputeLabels = (skipIndexation = true) => {
-      const viewport = renderer.getDimensions();
-      const labelSize = graphLabelSize(viewport.width, viewport.height);
-      if (renderer.getSetting("labelSize") !== labelSize)
-        renderer.setSetting("labelSize", labelSize);
-      const graph = renderer.getGraph();
-      const visible = data.nodes.filter((node) => {
-        const key = String(node.id);
-        if (active !== null && !state.neighborsOfActive.has(key)) return false;
-        if (!graph.hasNode(key)) return false;
-        const position = renderer.graphToViewport(
-          {
-            x: graph.getNodeAttribute(key, "x") as number,
-            y: graph.getNodeAttribute(key, "y") as number,
-          },
-          { viewportDimensions: viewport },
-        );
-        return (
-          position.x >= 0 &&
-          position.x <= viewport.width &&
-          position.y >= 0 &&
-          position.y <= viewport.height
-        );
-      });
-      // Focus spends label space exclusively on its neighborhood and tries
-      // every visible neighbor; collision filtering determines what fits.
-      labelLimit.current = active === null ? graphLabelBudget(viewport, labelSize) : visible.length;
-      state.forced = labelSet({
-        nodes: visible,
-        selectedId,
-        hoveredId,
-        matchIds,
-        viewport,
-        labelSize,
-        focusedIds: active === null ? undefined : new Set([...state.neighborsOfActive].map(Number)),
-      });
+      // The replacement was drawn, with its own labels, before this effect
+      // was cleaned up.
+      if (renderer.getGraph() !== scene.graph) return;
+      const selection = selectLabels(renderer, scene.graph, scene.data, scene.layout, ids);
+      installLabels(renderer, selection);
       renderer.refresh({ skipIndexation, schedule: true });
     };
-    recomputeLabels();
     const initialDims = renderer.getDimensions();
     let lastWidth = initialDims.width;
     let lastHeight = initialDims.height;
@@ -877,9 +1289,31 @@ export default function GraphCanvas({
       lastWidth = w;
       lastHeight = h;
       renderer.resize();
-      recomputeLabels(false);
+      refresh(false);
     });
     observer.observe(containerRef.current!);
+    if (!scene) return () => observer.disconnect();
+
+    if (waiting) {
+      // Starting a replacement changes nothing on screen, so it draws nothing.
+      const labels = shownLabels.current;
+      if (labels?.graph !== scene.graph || !sameProjection(renderer, labels, ids)) refresh();
+    } else {
+      const first = publishedLabels.current;
+      publishedLabels.current = null;
+      if (
+        !first ||
+        first.graph !== scene.graph ||
+        !sameProjection(renderer, first, ids) ||
+        appliedSizes.current !== first.sizes
+      )
+        refresh();
+      // A node missing from the shown graph can still be in the replacement,
+      // so only a published scene clears a selection or hover.
+      const focus = interactionRef.current;
+      if (hoveredId !== focus.hoveredId) callbacksRef.current.onHover(null);
+      if (selectedId !== focus.selectedId) callbacksRef.current.onSelect(null);
+    }
 
     // Pick fresh visible candidates as the camera moves, with steady density.
     let pending = 0;
@@ -887,7 +1321,7 @@ export default function GraphCanvas({
       if (pending) return;
       pending = window.setTimeout(() => {
         pending = 0;
-        recomputeLabels();
+        refresh();
       }, 150);
     };
     renderer.getCamera().on("updated", onCameraUpdate);
@@ -896,7 +1330,7 @@ export default function GraphCanvas({
       renderer.getCamera().off("updated", onCameraUpdate);
       if (pending) window.clearTimeout(pending);
     };
-  }, [data, selectedId, hoveredId, matchIds]);
+  }, [ready, forceRevision, data, layout, needsForceLayout, selectedId, hoveredId, matchIds]);
 
   // Distance rings under the radial layout — an underlay canvas redrawn in
   // sync with sigma's camera (the sigma canvases are transparent, so it shows
@@ -978,7 +1412,7 @@ export default function GraphCanvas({
       const ctx = canvas.getContext("2d");
       ctx?.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [ringCount, theme, data]);
+  }, [ready, ringCount, theme, data]);
 
   return (
     <div aria-hidden="true" className="absolute inset-0">

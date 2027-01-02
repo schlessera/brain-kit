@@ -213,6 +213,18 @@ export async function executeBuild(
       }
     }
 
+    if (packageName === "ui-react") {
+      // A host's ?url import copies this file as-is. Bundle the iteration
+      // kernel so the worker needs no bundler or import map at runtime.
+      await Bun.build({
+        entrypoints: [resolve(packageDir, "src/graph-layout-worker.ts")],
+        outdir: distDir,
+        target: "browser",
+        format: "esm",
+        sourcemap: "linked",
+      });
+    }
+
     if (packageName === "core") {
       const hooksSource = resolve(packageDir, "src", "hooks");
       if (!existsSync(hooksSource)) {
