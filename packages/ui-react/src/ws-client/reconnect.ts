@@ -65,12 +65,13 @@ export function createReconnectHealing(
 
   function resyncIfNeeded(sessionId: string | null): void {
     if (!sessionId) return;
-    const cutShort = runningReplays.delete(sessionId);
+    const cutShort = runningReplays.get(sessionId);
+    runningReplays.delete(sessionId);
     if (refreshFollowUpHistory(sessionId)) return;
     if (sessionId === resyncSessionId) resyncSessionId = null;
     else if (!cutShort) return;
     // The host may not have saved the turn yet, and nothing else asked for this read.
-    else root.stores.chat.getState().noteReadAgain(sessionId);
+    else root.stores.chat.getState().noteReadAgain(sessionId, cutShort.turnId);
     send({ type: "session_resume", sessionId });
   }
 

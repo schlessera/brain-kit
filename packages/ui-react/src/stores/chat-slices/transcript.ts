@@ -659,7 +659,7 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
     // The saved reply holds what the rows before the last one add to it.
     const reply =
       own.length > steps.length
-        ? own.at(-1)!
+        ? joinUnsaved(own.slice(steps.length), last)
         : afterPublishedSteps(above.pop()!, steps, last, true);
     rows = [
       ...rows.slice(0, from),
@@ -993,6 +993,21 @@ function missesCalls(
 const goesOn = (drawn: string, saved: string): boolean =>
   drawn.startsWith(saved) && !!drawn.slice(saved.length).trim();
 
+/** The rows that the page drew of a reply whose end asked for this read, for the one row
+ * that the host has of them. That row can be just their start (the page opened below a
+ * saved step), and then they stay together. Else the lowest one is what ran last. */
+function joinUnsaved(rows: ChatMessage[], saved: ChatMessage): ChatMessage {
+  const last = rows.at(-1)!;
+  if (!last.readAgain || rows.length === 1) return last;
+  const whole = rows.reduceRight((reply, row) => joinShell(row, reply));
+  const text = drawnText(whole);
+  const held = drawnText(saved);
+  const unsavedCall =
+    text.startsWith(held) &&
+    whole.toolCalls.some((t) => !saved.toolCalls.some((own) => own.id === t.id));
+  return goesOn(text, held) || unsavedCall ? whole : last;
+}
+
 /** A page opened during a turn missed the start of its reply. The host has saved that
  * start, and not the end: the drawn text begins with the last words of the saved text.
  * Only for the read that the turn's end asked for, and a row the host names as its own. */
@@ -1175,7 +1190,8 @@ function keepDrawnMessages(
           mine.length > 0 &&
           opening.text.length > 0 &&
           opening.text[0] === mine[0]);
-      const continuing = live || !!(old.turnId ?? old.streamTurnId);
+      const endedHere = !!m.turnId && m.turnId === old.readAgain?.turnId;
+      const continuing = live || !!(old.turnId ?? old.streamTurnId) || endedHere;
       const same =
         mine === theirs ||
         boundedContinuation ||
@@ -2270,7 +2286,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
-    noteReadAgain: (key) =>
+    noteReadAgain: (key, turnId) =>
       mutateBuffer(key, ({ messages }) => {
         const reply = messages.findLastIndex((m) => m.role === "assistant");
         // `keepUnsaved` places a turn that failed here.
@@ -2284,7 +2300,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         if (messages[first - 1]?.role === "user") first--;
         return {
           messages: messages.map((m, i) =>
-            i >= first && i <= reply ? { ...m, readAgain: true as const } : m,
+            i >= first && i <= reply ? { ...m, readAgain: { turnId } } : m,
           ),
         };
       }),
