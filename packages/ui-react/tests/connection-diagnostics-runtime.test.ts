@@ -1459,7 +1459,7 @@ describe.skipIf(!executablePath)("the evidence outlives its events", () => {
         };
         const drawn = () => new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
         const press = (name: string) =>
-          [...document.querySelectorAll<HTMLElement>('[data-connection-group] [role="button"]')]
+          [...document.querySelectorAll<HTMLElement>("[data-connection-group] [data-bk-button]")]
             .find((one) => (one.ariaLabel ?? one.textContent) === name)!
             .click();
         const read = async () => {

@@ -291,7 +291,7 @@ for (const width of [320, 1280])
           "Live connection",
           "Session",
         ]);
-        const offered = [...group.querySelectorAll('[role="button"]')].map(text);
+        const offered = [...group.querySelectorAll("[data-bk-button]")].map(text);
         expect(offered, name).toEqual([
           ...(action ? [action] : []),
           "Copy report",
