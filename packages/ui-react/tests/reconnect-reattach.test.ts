@@ -5116,7 +5116,10 @@ describe("a page opened during a turn whose reply is saved late", () => {
       "other words, and a later turn in the next chunk",
       [],
       [HALL, BEACH],
-      [[PROMPT, reply(OTHER, OWN)], [LAUNCH, reply("Launched.", { turnId: "launch-turn" })]],
+      [
+        [PROMPT, reply(OTHER, OWN)],
+        [LAUNCH, reply("Launched.", { turnId: "launch-turn" })],
+      ],
       [OTHER, HALL + BEACH, LAUNCH.content, "Launched."],
     ],
   ] as const)
