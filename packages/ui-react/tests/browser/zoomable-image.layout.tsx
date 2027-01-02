@@ -3,6 +3,7 @@ import { userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 
+import penelope from "../../../ui-kit/stories/github/_avatars/penelope.svg?no-inline";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainMarkdown } from "../../src/components/chat/brain-markdown.js";
@@ -10,12 +11,8 @@ import { ZoomableImage } from "../../src/components/images/zoomable-image.js";
 
 const SAMPLE_SRC =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='80'%3E%3Crect width='120' height='80' fill='%23225544'/%3E%3C/svg%3E";
-// Valid offline http:// URL on the local Vitest server: passes both fast-markdown
-// and react-markdown's defaultUrlTransform without spaces or external network calls.
-const MARKDOWN_IMAGE_SRC = new URL(
-  "../../../ui-kit/stories/github/_avatars/penelope.svg",
-  import.meta.url,
-).href;
+// Keep a real same-origin URL. Markdown drops inline data URLs.
+const MARKDOWN_IMAGE_SRC = new URL(penelope, location.origin).href;
 const VIEWER_DIALOG_SELECTOR = '[role="dialog"][aria-label="Image viewer: penelope.svg"]';
 const viewerDialog = () => document.querySelector<HTMLElement>(VIEWER_DIALOG_SELECTOR);
 
