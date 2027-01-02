@@ -1,6 +1,8 @@
 /// <reference types="@vitest/browser-playwright" />
 import { expect, test } from "vitest";
 import { userEvent } from "vitest/browser";
+import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
+import { REVIEW_BOUNDED_NOTICE } from "../../src/voice/conversation-client.js";
 import {
   SESSION,
   installConsumerStyles,
@@ -141,3 +143,73 @@ for (const action of ["send", "discard", "answer", "mute"] as const)
         expect(s.socket.frames("conversation_commit")).toHaveLength(0);
       }
     });
+
+// The longest answer a host takes is 20,000 characters; a spoken one stops at
+// the conversation's own commit limit, far below it (#1051). Recognition past
+// that limit is never submitted, whole or cut short.
+for (const [name, fragments, sent] of [
+  ["at the commit limit is submitted whole", 4, true],
+  ["past the answer limit is never submitted", 11, false],
+] as const)
+  test(`a spoken answer ${name}`, async (ctx) => {
+    const mic = controlledMicrophone(ctx, true);
+    const s = await scene(ctx);
+    await s.start();
+    mic.quiet();
+    await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(1);
+    s.deliver({
+      type: "text_delta",
+      sessionId: SESSION,
+      turnId: "ithaca-turn",
+      text: "One thing.",
+    });
+    s.deliver({
+      type: "ask_user_request",
+      sessionId: SESSION,
+      turnId: "ithaca-turn",
+      requestId: "ithaca-question",
+      questions: [
+        {
+          question: "Which day?",
+          header: "Day",
+          multiSelect: false,
+          options: [{ label: "Tomorrow", description: "Before departure" }],
+        },
+      ],
+    });
+    // Each fragment counts with its separator: four of these are 8,000.
+    const words = Array.from({ length: fragments }, (_, i) => String(i % 10).repeat(1_999));
+    const utteranceId = String(s.socket.frames("conversation_audio").at(-1)!.utteranceId);
+    words.forEach((text, sequence) =>
+      s.event({
+        kind: "input_fragment",
+        utteranceId,
+        sequence,
+        text,
+        finalization: "unknown",
+        certainty: "unknown",
+        origin: "unknown",
+      }),
+    );
+    await expect.poll(() => s.button("Send now")).not.toBeUndefined();
+    expect(s.client.state.getState().text.length, "HELD_WITHIN_THE_COMMIT_LIMIT").toBeLessThan(
+      CONVERSATION_LIMITS.maxCommitChars,
+    );
+    await userEvent.click(s.button("Send now"));
+    const chat = () => s.ui.stores.chat.getState();
+    if (sent) {
+      await expect.poll(() => s.socket.frames("ask_user_response").length).toBe(1);
+      expect(s.socket.frames("ask_user_response")[0]?.answers).toEqual({
+        "Which day?": words.join(" "),
+      });
+      return;
+    }
+    await expect.poll(() => s.host.textContent).toContain(REVIEW_BOUNDED_NOTICE);
+    expect(chat().deliveries, "NOTHING_SUBMITTED").toEqual({});
+    expect(s.socket.frames("ask_user_response")).toEqual([]);
+    expect(s.socket.frames("conversation_commit")).toEqual([]);
+    expect(chat().buffers[SESSION]?.askUser, "THE_QUESTION_STILL_WAITS").toMatchObject({
+      requestId: "ithaca-question",
+    });
+    expect(chat().buffers[SESSION]?.askUser?.answers).toBeUndefined();
+  });

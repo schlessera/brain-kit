@@ -3,6 +3,7 @@ import type { ChatCodeFacts, ChatCodeMode } from "@schlessera/brain-ui-kit";
 import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../root-context.js";
 import type { useSessionProfile } from "./use-session-profile.js";
+import { closingReply } from "../stores/chat-slices/turn-reply.js";
 import { activeChat, useChatStore } from "../stores/chat-store.js";
 
 /** One mode the host confirmed, from the first answer that said so to the last. */
@@ -129,11 +130,8 @@ export function useCodeChanges(
   const path = `${root.apiBase()}/${sessionId ? "sessions" : "drafts"}/${encodeURIComponent(sessionId ?? draftId)}/code-changes`;
 
   // The latest answer starts when this page first hears of its turn.
-  const seenAt = useChatStore((s) => {
-    const last = activeChat(s).messages.at(-1);
-    return last?.role === "assistant" ? last.timestamp : null;
-  });
-  const running = useChatStore((s) => Boolean(activeChat(s).messages.at(-1)?.isStreaming));
+  const seenAt = useChatStore((s) => closingReply(activeChat(s).messages)?.timestamp ?? null);
+  const running = useChatStore((s) => Boolean(closingReply(activeChat(s).messages)?.isStreaming));
   const ask = useChatStore((s) =>
     seenAt === null ? undefined : activeChat(s).messages.findLast((m) => m.role === "user"),
   );
@@ -141,13 +139,13 @@ export function useCodeChanges(
   const askedAt = ask && !ask.timedByReplay ? ask.timestamp : null;
   const askId = ask?.id;
   const turnId = useChatStore((s) => {
-    const last = activeChat(s).messages.at(-1);
-    return last?.role === "assistant" ? (last.turnId ?? last.streamTurnId) : undefined;
+    const last = closingReply(activeChat(s).messages);
+    return last?.turnId ?? last?.streamTurnId;
   });
   const recorded = useChatStore((s) => {
     const chat = activeChat(s);
-    const last = chat.messages.at(-1);
-    if (last?.role !== "assistant") return undefined;
+    const last = closingReply(chat.messages);
+    if (!last) return undefined;
     const id = last.turnId ?? last.streamTurnId;
     return recordedCodeMode(last.journal ?? (id ? chat.journals?.[id] : undefined));
   });

@@ -49,7 +49,8 @@ import { createSessionSlice } from "./chat-slices/session.js";
 import { createStatusSlice } from "./chat-slices/status.js";
 import { createStreamingSlice } from "./chat-slices/streaming.js";
 import { createTranscriptSlice } from "./chat-slices/transcript.js";
-import type { AnswerDelivery } from "../lib/answer-delivery/types.js";
+import { newestReplyIndex } from "./chat-slices/turn-reply.js";
+import type { AnswerDelivery, BoundDelivery } from "../lib/answer-delivery/types.js";
 import type { RestoredApprovalClosure } from "../lib/restored-approvals.js";
 
 export type { MessagePart };
@@ -121,12 +122,17 @@ export interface ChatMessage {
   linkRewrite?: { texts: string[]; links: Record<string, string>; blocks?: MessageBlock[] };
   /**
    * A turn shell (#964, D52 §4): drawn to hold a restored approval whose
-   * replay ended on the user's message, or a pending question whose history
-   * page is not loaded and has no answer to hold it (#6706). It has no text
+   * replay ended on the user's message, or a pending question whose tool
+   * has not been saved or loaded yet (#6706, #6786). It has no text
    * of its own, and its header time is the host's `startedAt` for its turn,
    * never the client clock (#1072).
    */
   turnShell?: true;
+  /** On a request's row: the reply this page had open when the request came. */
+  openReplyId?: string;
+  /** History gave the rows above this running reply their places, and it had
+   * nothing yet. It leaves if its turn ends with nothing drawn on it. */
+  heldEmpty?: true;
   /**
    * The /stats answer (#97), drawn from the kit in place of text. The
    * command answers from REST, not from a turn; `localExchange` says whether
@@ -308,9 +314,16 @@ export interface ToolCall {
   /**
    * The host turn that raised a restored approval (#1072), from its frame.
    * Only a restored card carries it: it is what a terminal frame or a
-   * recovery envelope is matched against.
+   * recovery envelope is matched against. A live card gets it too once
+   * another request has used its ID (#6832), so that its answer names it.
    */
   approvalTurnId?: string;
+  /**
+   * @internal The turn whose request drew this card (#6832), live or
+   * restored. It tells two requests under one ID apart, also after a
+   * reconnect has cleared `approvalTurnId`, and is never sent.
+   */
+  requestTurnId?: string;
   /**
    * A restored approval the host no longer lists as pending (#1072, D52 §4
    * R3): the card is read-only and says why. Set only while the host
@@ -385,6 +398,12 @@ export interface AskUserExchange {
   /** A list exchange's per-item notes, keyed by item id. */
   notes?: Record<string, string>;
   cancelled?: boolean;
+  /**
+   * @internal The ask's tool failed for a reason that is not a dismissal: it
+   * takes no answer now, and its turn's end still makes it an ended question
+   * (#3356), with its draft.
+   */
+  failed?: true;
   /**
    * The replayed history withheld this exchange's answer (#4652): its tool
    * call came back marked `outputCut`, with no output. The question was
@@ -480,6 +499,8 @@ export interface ToolApprovalMeta {
   revision?: string;
   origin?: string;
   network?: NetworkApprovalOffer;
+  /** The turn the host has named as running on this connection. */
+  runningTurn?: string;
 }
 
 /**
@@ -567,7 +588,21 @@ export interface SessionChat {
    * it, and every message its chunks have brought so far, so each appended
    * chunk is reconciled against the same transcript the first one was.
    */
-  replay?: { base: Pick<SessionChat, "messages" | "isStreaming">; received: ChatMessage[] };
+  replay?: {
+    base: Pick<SessionChat, "messages" | "isStreaming">;
+    received: ChatMessage[];
+    /** History is settled. Keep the prior drafts until all requests arrive. */
+    requests?: true;
+  };
+  /**
+   * @internal What replays cut off by a disconnect (#6832) had not yet given
+   * back: the question drafts and dismissals, and the closed or finished
+   * approvals, each with its turn. The next replay that settles drops it.
+   */
+  carried?: {
+    asks: AskUserExchange[];
+    tools: { tool: ToolCall; turnId?: string }[];
+  };
   /**
    * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
@@ -674,7 +709,12 @@ export interface ChatState {
   ): void;
   turnRetries: Record<string, PendingTurnRetry>;
   setTurnRetry(sessionId: string, retry: PendingTurnRetry | null): void;
-  setRetryHandle(key: ChatKey, retryOfTurnId: string | undefined, retrySentAt?: number): void;
+  setRetryHandle(
+    key: ChatKey,
+    retryOfTurnId: string | undefined,
+    retrySentAt?: number,
+    turnId?: string,
+  ): void;
   /** Mark the user message `requestId` sent as a Retry-on's first message (#5692). */
   markRetried(
     key: ChatKey,
@@ -788,8 +828,10 @@ export interface ChatState {
     attachmentFiles?: AttachmentFile[],
   ) => void;
   startAssistantMessage: (key: ChatKey, turnId?: string, requestId?: string) => void;
-  appendText: (key: ChatKey, text: string) => void;
-  appendThinking: (key: ChatKey, text: string) => void;
+  // `turnId` on a streamed write is the turn whose frame it is: it goes to that
+  // turn's reply. Without one it goes to the last assistant message.
+  appendText: (key: ChatKey, text: string, turnId?: string) => void;
+  appendThinking: (key: ChatKey, text: string, turnId?: string) => void;
   /** Attach the /stats answer to the assistant message being written. */
   setStatsAnswer: (key: ChatKey, sections: StatsSection[]) => void;
   /** Attach a local exchange to the assistant message being written (#582). */
@@ -803,13 +845,14 @@ export interface ChatState {
     saved: LocalExchangeState["saved"],
     reason?: string,
   ) => void;
-  startToolCall: (key: ChatKey, toolUseId: string, toolName: string) => void;
-  appendToolInput: (key: ChatKey, partialJson: string) => void;
+  startToolCall: (key: ChatKey, toolUseId: string, toolName: string, turnId?: string) => void;
+  appendToolInput: (key: ChatKey, partialJson: string, turnId?: string) => void;
   completeToolCall: (
     key: ChatKey,
     toolUseId: string,
     toolName: string,
     input: Record<string, unknown>,
+    turnId?: string,
   ) => void;
   /** Ephemeral active session network grants pushed by the host or read via REST (#3595). */
   networkGrants: Record<string, NetworkGrantView[]>;
@@ -894,12 +937,15 @@ export interface ChatState {
     isError: boolean,
     policyChange?: PolicyChangeReview,
     hostStop?: HostStopCause,
+    turnId?: string,
   ) => void;
   setAskUserRequest: (
     key: ChatKey,
     requestId: string,
     questions: AskUserQuestion[],
     turnId?: string,
+    awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   /** An `ask_user_list` request: the same exchange slot, holding a list. */
   setAskUserListRequest: (
@@ -907,18 +953,24 @@ export interface ChatState {
     requestId: string,
     list: AskUserListSpec,
     turnId?: string,
+    awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   setAskUserRankRequest: (
     key: ChatKey,
     requestId: string,
     rank: AskUserRankSpec,
     turnId?: string,
+    awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   setAskUserFormRequest: (
     key: ChatKey,
     requestId: string,
     form: AskUserFormSpec,
     turnId?: string,
+    awaiting?: boolean,
+    runningTurn?: string,
   ) => void;
   submitAskUserFormAnswers: (
     key: ChatKey,
@@ -959,14 +1011,18 @@ export interface ChatState {
    * `endedBy` records the host's stated reason on them, including on
    * questions an earlier terminal frame of the same turn already ended.
    */
-  endTurnQuestions: (key: ChatKey, turnId?: string, endedBy?: "timeout" | "host_stop") => void;
+  endTurnQuestions: (
+    key: ChatKey,
+    turnId?: string | ReadonlySet<string>,
+    endedBy?: "timeout" | "host_stop",
+  ) => void;
   /**
    * The ask's tool result was the deferred result (#5691), or the host re-sent
    * the request as awaiting (`fromHost`): the card awaits its answer. A card
    * whose late answer the host accepted from here takes an answer again: that
    * answer was lost before its turn (#6497).
    */
-  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean) => void;
+  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean, turnId?: string) => void;
   /**
    * End every awaiting question of the chat except those `keepTurnId`
    * deferred (#5691): a later turn ended, so they offer Send as message.
@@ -979,7 +1035,7 @@ export interface ChatState {
    * no longer awaiting, and the answer's message, which starts the next turn,
    * joins the transcript.
    */
-  answeredAwaiting: (key: ChatKey, requestId: string) => void;
+  answeredAwaiting: (key: ChatKey, requestId: string, turnId?: string) => void;
   /**
    * The host closed a late answer it had accepted (#6497): the answer was lost
    * before its turn and the question had ended meanwhile. The card offers Send
@@ -994,6 +1050,7 @@ export interface ChatState {
     requestId: string,
     submissionId: string,
     reason: NonNullable<AnswerDelivery["reason"]>,
+    turnId?: string,
   ) => void;
   /**
    * Record how a turn stopped (#3356) on its assistant message, as
@@ -1006,8 +1063,8 @@ export interface ChatState {
    * outside the transcript buffers: an answer queued in one session must
    * keep its state while another is in view, and survive a history replace.
    */
-  deliveries: Record<string, AnswerDelivery>;
-  setDelivery: (requestId: string, delivery: AnswerDelivery | null) => void;
+  deliveries: Record<string, BoundDelivery>;
+  setDelivery: (requestId: string, delivery: BoundDelivery | null) => void;
   finishAssistantMessage: (key: ChatKey) => void;
   /**
    * End a turn on `failure` (#575): the turn's assistant message — the one
@@ -1024,7 +1081,7 @@ export interface ChatState {
     replace?: boolean,
   ) => void;
   /** Show (or with null, clear) the retry the streaming turn is waiting on. */
-  setRetry: (key: ChatKey, retry: TurnRetry | null) => void;
+  setRetry: (key: ChatKey, retry: TurnRetry | null, turnId?: string) => void;
   /**
    * Record the phase the host reported for a turn (#4311) on its reply: null
    * when the status named none. `scoped` says the frame named the session, so
@@ -1035,15 +1092,15 @@ export interface ChatState {
     name: string | null,
     frame: { turnId?: string; requestId?: string; scoped: boolean },
   ) => void;
-  /** The newest reply's phase is over: content arrived, or the host is idle. */
+  /** The chat's phase is over: content arrived, or the host is idle. */
   clearHostPhase: (key: ChatKey) => void;
   /**
    * The connection dropped: no chat's phase is known any more, and the frame
    * that would end it may never arrive.
    */
   clearHostPhases: () => void;
-  /** The newest reply's turn ended with a complete answer. */
-  markAnswered: (key: ChatKey) => void;
+  /** The newest reply's turn ended with a complete answer. `turnId` is that turn. */
+  markAnswered: (key: ChatKey, turnId?: string) => void;
   /**
    * Attach classified blocks (D42) to the assistant message of `turnId`, or,
    * when the turn is unknown, to the last assistant message only if it has
@@ -1061,11 +1118,18 @@ export interface ChatState {
   /**
    * Record the host-minted turn on the streaming assistant message, from
    * the first scoped frame. The composer opens the message optimistically
-   * before any turn exists, so the id arrives with the deltas.
+   * before any turn exists, so the id arrives with the deltas, or before them
+   * with the host's word that it took the prompt: then only the reply to that
+   * `requestId` is stamped.
    */
-  stampTurn: (key: ChatKey, turnId: string) => void;
+  stampTurn: (key: ChatKey, turnId: string, requestId?: string) => void;
   /** Stamp `turnId` on the streaming reply holding `toolUseId`, when it has none yet. */
   stampToolTurn: (key: ChatKey, toolUseId: string, turnId: string) => void;
+  /** The host says `turnId` runs: join its waiting request shell with the unnamed streaming reply.
+   * Without a turn nothing runs: join the question of the turn that ended. */
+  joinRunningReply: (key: ChatKey, turnId?: string) => void;
+  /** Before `turnId` streams text, thinking or the call `callId`: make sure a reply of its own can take it. */
+  openTurnReply: (key: ChatKey, turnId?: string, callId?: string) => void;
   setStreaming: (key: ChatKey, streaming: boolean) => void;
   /** Replace a session's transcript (first replayed history chunk). Creates the buffer. */
   setMessages: (key: ChatKey, messages: ChatMessage[], page?: SessionChat["historyPage"]) => void;
@@ -1079,7 +1143,7 @@ export interface ChatState {
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
   /** @internal The host's status after history settles a chunked replay. */
-  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean) => void;
+  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean | "requests") => void;
 
   // Session lifecycle
   /**
@@ -1138,8 +1202,7 @@ export function restorationOf(
 
 /** The newest answer is complete and the host still works on its turn (#4311). */
 export function hostFinishing(chat: Pick<SessionChat, "messages"> | null | undefined): boolean {
-  const reply = chat?.messages.findLast((message) => message.role === "assistant");
-  return reply?.hostPhase?.name === "finishing";
+  return chat?.messages[newestReplyIndex(chat.messages)]?.hostPhase?.name === "finishing";
 }
 
 /** The buffer currently in view (draft when no session is bound). */

@@ -1,4 +1,8 @@
 import { claudePromptHistory } from "./prompt-context.js";
+import {
+  pairToolResults,
+  type ToolResult,
+} from "@schlessera/brain-common/internal/tool-result-pairing";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { stripHostContextFromTitle } from "./host-context-title.js";
 import { sessionReplay } from "@schlessera/brain-ui-sdk/server";
@@ -162,36 +166,35 @@ export async function buildSessionHistory(
     );
   const taskNotices = taskNotificationMessages(dir, sessionId, env);
 
-  // Build a tool result lookup from user messages (tool_result blocks)
-  const toolResults = new Map<string, { output: string; isError: boolean }>();
-  for (const entry of history) {
-    if (entry.type !== "user") continue;
-    for (const block of entry.blocks) {
-      if (block?.type === "tool_result") {
-        // Replay joins the blocks as the live stream did (stream-adapter.ts).
-        const output = Array.isArray(block.content)
-          ? textOfParts(block.content, "\n")
-          : (block.content ?? "");
-        toolResults.set(block.tool_use_id, { output, isError: block.is_error ?? false });
-      }
-    }
-  }
-
   const context = claudePromptHistory(dir, sessionId);
   // One prompt-context read per history read, taken at the first user entry (#4859).
   let userText: ((providerId: string, wire: string) => string) | undefined;
   const messages: SessionHistoryMessage[] = [];
+  const results = pairToolResults<Partial<ToolResult>>();
 
   for (const entry of history) {
     const { content } = entry;
 
     if (entry.type === "user") {
+      for (const block of entry.blocks) {
+        if (block?.type === "unreadable_tool_result") {
+          results.result(block.tool_use_id, undefined);
+        }
+        if (block?.type !== "tool_result") continue;
+        // Replay joins the blocks as the live stream did (stream-adapter.ts).
+        const output = Array.isArray(block.content)
+          ? textOfParts(block.content, "\n")
+          : (block.content ?? "");
+        results.result(block.tool_use_id, { output, isError: block.is_error ?? false });
+      }
       // Runtime notifications have their own native entries, even when they
       // appear prepended to a prompt after consecutive-user folding below.
       if (taskNotices.get(entry.uuid) === JSON.stringify(entry.message)) continue;
       const wire = typeof content === "string" ? content : textOfParts(content, "");
       const text = (userText ??= context.userTexts())(entry.uuid, wire);
       const attachmentCount = entry.blocks.filter((block) => block?.type === "image").length;
+      // A prompt the chat does not show still starts a turn.
+      if (wire || attachmentCount > 0) results.prompt();
       if (!text && attachmentCount === 0) continue;
 
       // Merge with previous user message if consecutive
@@ -255,13 +258,9 @@ export async function buildSessionHistory(
       }
       let text = "";
       let thinking = "";
-      const toolCalls: Array<{
-        id: string;
-        name: string;
-        input: Record<string, unknown>;
-        output?: string;
-        isError?: boolean;
-      }> = [];
+      const toolCalls: SessionHistoryMessage["toolCalls"] = [];
+      // Claude saves the blocks of one step as entries that share the message's ID.
+      const step = entry.messageId ?? entry;
       // Chronological segments: blocks arrive in true order within each
       // assistant entry (thinking/text/tool_use interleaved).
       const parts: MessagePart[] = [];
@@ -286,16 +285,22 @@ export async function buildSessionHistory(
           text += displayed;
           pushText("text", displayed);
         }
+        // Takes its own result, which is shown nowhere, as the call is not.
+        if (block.type === "unreadable_tool_use") {
+          results.call(block.id, {}, step);
+        }
         if (block.type === "tool_use") {
-          const result = toolResults.get(block.id);
-          parts.push({ kind: "tool", toolIndex: toolCalls.length });
-          toolCalls.push({
+          const call = {
             id: block.id,
             name: block.name,
             input: block.input ?? {},
-            output: result?.output,
-            isError: result?.isError,
-          });
+            // `results` fills these when the result is read.
+            output: undefined,
+            isError: undefined,
+          };
+          parts.push({ kind: "tool", toolIndex: toolCalls.length });
+          toolCalls.push(call);
+          results.call(block.id, call, step);
         }
       }
 

@@ -3,6 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { StreamingAnswer } from "@schlessera/brain-ui-kit";
 import { PHASE_DWELL_MS, useShownPhase } from "../../hooks/use-shown-phase.js";
 import { useBrainUiRoot } from "../../root-context.js";
+import { newestReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import { activeChat, useChatStore, type ChatMessage } from "../../stores/chat-store.js";
 
 /** What the person reads for each phase of the host's work (#4311). */
@@ -65,7 +66,8 @@ export const TurnPhaseAnnouncer = memo(function TurnPhaseAnnouncer() {
   const view = useChatStore((s) => s.activeSessionId);
   const { id, phase, live, retrying, accepted, answered } = useChatStore(
     useShallow((s) => {
-      const reply = activeChat(s).messages.findLast((message) => message.role === "assistant");
+      const { messages } = activeChat(s);
+      const reply = messages[newestReplyIndex(messages)];
       return {
         id: reply?.id,
         phase: reply?.hostPhase,

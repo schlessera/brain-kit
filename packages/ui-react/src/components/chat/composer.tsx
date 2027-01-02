@@ -148,8 +148,10 @@ import {
 } from "../../lib/client-environment.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { useChatCommands } from "./use-chat-commands.js";
+import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
 import { takeComposerTextAsAnswer } from "./ask-user-typed.js";
 import { trackPending, trackReady } from "../../lib/track-uploads.js";
+import { holdAnswerDraft } from "../../lib/answer-draft.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
 import { filesFor } from "../../lib/draft-files.js";
 import {
@@ -404,11 +406,9 @@ export const Composer = memo(function Composer({
   // Typing while a Send's snapshot is unacknowledged goes into the draft as
   // always (#4567): a refusal gives the snapshot's text back ahead of it, on
   // its own line (`snapshotsRefused`), so nothing typed is ever dropped.
-  /** Write the view's draft. A function reads the draft as it is now, not as rendered. */
-  const setInput = (value: string | ((current: string) => string)) => {
-    const store = root.stores.drafts.getState();
-    const current = store.drafts[draftId]?.text ?? "";
-    store.edit(draftId, sessionId, { text: typeof value === "function" ? value(current) : value });
+  /** Write the view's draft. */
+  const setInput = (text: string) => {
+    root.stores.drafts.getState().edit(draftId, sessionId, { text });
   };
   // Open other version landed on a version with no live chat (#4567): it is open on its own, and says so.
   const unattachedVersion = useRootStore(
@@ -1195,13 +1195,12 @@ export const Composer = memo(function Composer({
     const rawInput = readInput();
     const text = rawInput.trim();
     const currentTracks = trackUploads.files;
-    const currentQueued = fileQueue.files;
     const currentDraft = root.stores.drafts.getState().drafts[draftId];
     const currentFiles = currentDraft ? bindableFiles(currentDraft) : [];
     const hasAttachments =
       attachments.length > 0 ||
       currentTracks.length > 0 ||
-      currentQueued.length > 0 ||
+      fileQueue.files.some((item) => !item.snapshotId) ||
       draftFilesOf(currentDraft).length > 0 ||
       photosTaken > 0;
     if (
@@ -1255,22 +1254,7 @@ export const Composer = memo(function Composer({
     // message (D38 §1): the text binds to the question, the card quotes it,
     // and nothing goes out as `chat_message`. Attachments are not an answer
     // to a question, so a send that carries one stays a message.
-    if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          // An answer the queue could not admit lived only in the composer:
-          // put it back there rather than let it vanish with the draft.
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
-      endReview();
-      return;
-    }
+    if (hold.kind === "answer") return submitTypedAnswer(text);
     if (text) setLastPrompt(text);
     // Image originals travel with their frames, after any legacy inline image (#3155).
     const frames = framesFor(
@@ -1449,20 +1433,7 @@ export const Composer = memo(function Composer({
       return;
     }
     // A typed answer to a pending question is still an answer, never a message (D38 §1).
-    if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
-      endReview();
-      return;
-    }
+    if (hold.kind === "answer") return submitTypedAnswer(text);
     const choices: SendChoices = {
       at: sentAt,
       source: dictated ? "voice-dictate" : "typed",
@@ -1494,6 +1465,30 @@ export const Composer = memo(function Composer({
       return;
     }
     sent(createOutgoing(root, draftId, sessionId, choices));
+  }
+
+  function submitTypedAnswer(text: string) {
+    // Keep an oversized paste in place, including its original whitespace.
+    // Avoid a temporary empty draft or inserting it into a different chat.
+    const keep = text.length > MAX_ANSWER_CHARS;
+    // As written: only the answer itself is trimmed.
+    const written = readInput();
+    takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+      const giveBack = holdAnswerDraft(root, draftId, sessionId);
+      void root.answers.submit(answer).then((result) => {
+        // The queue may already have the request by the time admission
+        // runs. Keep unsent text in the draft that supplied it, ahead of
+        // anything written there since.
+        giveBack(
+          result === "admitted" || keep
+            ? undefined
+            : (current) => [written, current].filter(Boolean).join("\n\n"),
+        );
+      });
+    });
+    if (keep) frameRef.current?.querySelector("textarea")?.focus();
+    else setInput("");
+    endReview();
   }
 
   /** Whether the text alone answers a waiting question; a dry run of `takeComposerTextAsAnswer`, which submits nothing here. */

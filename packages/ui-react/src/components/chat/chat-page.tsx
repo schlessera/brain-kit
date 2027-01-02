@@ -23,6 +23,7 @@ import {
   ConversationTaskContext,
 } from "../voice/conversation-outputs.js";
 import { currentAsk } from "../../lib/ask-exchanges.js";
+import { ASK_DISMISS_REASON } from "../../lib/ask-history.js";
 import { replyToToolApproval, type GoogleReadChoice } from "../../lib/tool-approval.js";
 import type { AskUserFormAnswers } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -53,6 +54,7 @@ import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
 import { latestRefusedWrite } from "../../lib/refused-write.js";
+import { closingReply } from "../../stores/chat-slices/turn-reply.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
 import { LAZY_CHAT_SLOTS, preloadToolCallEntry } from "./chat-slots-lazy.js";
@@ -1554,7 +1556,7 @@ export function ChatPage() {
     (requestId: string) => {
       const chat = root.stores.chat.getState();
       const buffer = sessionId === null ? chat.draft : chat.buffers[sessionId];
-      return buffer && currentAsk(buffer, requestId).exchange;
+      return buffer && currentAsk(buffer, requestId);
     },
     [sessionId, root],
   );
@@ -1621,7 +1623,7 @@ export function ChatPage() {
       const sent = send({
         type: "ask_user_cancel",
         requestId,
-        reason: "User dismissed",
+        reason: ASK_DISMISS_REASON,
         ...(turnId ? { turnId } : {}),
       });
       if (!sent) return;
@@ -1823,6 +1825,8 @@ export function ChatPage() {
       (activeChat(s).calendarReceipts?.length ?? 0) > 0,
   );
   const refusedWrite = useMemo(() => latestRefusedWrite(messages), [messages]);
+  // Another turn's question can stand below the reply the host still works on.
+  const lastReply = useMemo(() => closingReply(messages), [messages]);
   const closeSessionPanel = useCallback(() => setSessionPanelOpen(false), [setSessionPanelOpen]);
   const focusComposerEnd = useCallback(() => {
     composerRef.current?.focusEnd();
@@ -2243,8 +2247,7 @@ export function ChatPage() {
                                   }
                                   // A reply split around spoken turns shows none, as voice does.
                                   phaseRow={
-                                    entry.section === "whole" &&
-                                    entry.message === messages[messages.length - 1]
+                                    entry.section === "whole" && entry.message === lastReply
                                   }
                                   closing={
                                     entry === closingEntry &&

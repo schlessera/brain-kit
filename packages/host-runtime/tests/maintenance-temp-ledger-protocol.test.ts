@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { ledgerChildLine, ledgerLine } from "./maintenance-temp-ledger-protocol";
+import { watchdogMs } from "../../../scripts/test-deadlines";
+import { ledgerChildLine, ledgerChildStderr, ledgerLine } from "./maintenance-temp-ledger-protocol";
 
 const children: Bun.Subprocess<"ignore", "pipe", "pipe">[] = [];
 afterEach(async () => {
@@ -17,9 +18,9 @@ function spawn(program: string) {
   children.push(child);
   return child;
 }
-async function failure(child: ReturnType<typeof spawn>) {
+async function failure(child: ReturnType<typeof spawn>, timeoutMs?: number) {
   try {
-    await ledgerChildLine(child, "controlled recovery");
+    await ledgerChildLine(child, "controlled recovery", undefined, timeoutMs);
   } catch (error) {
     expect(error).toBeInstanceOf(Error);
     const observed = error as Error;
@@ -103,13 +104,16 @@ test("excessive stdout fails with bounded diagnostics", async () => {
   expect(Buffer.byteLength(evidence.stdout)).toBe(8192);
 });
 
-test("closed stdout from a live child keeps the original five-second deadline and caller cleanup", async () => {
+test("closed stdout from a live child fails at its receipt deadline and leaves cleanup to the caller", async () => {
   const child = spawn(
-    'const {writeSync,closeSync}=require("node:fs"); writeSync(2,"stdout closed, child alive"); closeSync(1); setInterval(()=>{},1000);',
+    'const {writeSync,closeSync}=require("node:fs"); writeSync(2,"stdout closed, child alive"); writeSync(1,"ready\\n"); closeSync(1); setInterval(()=>{},1000);',
   );
+  // Read past the child's startup first, so that only the wait under test is short.
+  expect(await ledgerChildLine(child, "startup")).toBe("ready");
   const started = performance.now();
-  const evidence = await failure(child);
-  expect(performance.now() - started).toBeLessThan(6000);
+  const evidence = await failure(child, 1_000);
+  // Neither diagnostic wait extends the deadline: the default one is 15 s.
+  expect(performance.now() - started).toBeLessThan(watchdogMs(6_000));
   expect(evidence.exitStatus).toBeNull();
   expect(evidence.signalCode).toBeNull();
   expect(evidence.stderr).toBe("stdout closed, child alive");
@@ -129,4 +133,27 @@ test("the original stream reader reproduces identical empty EOF for distinct exi
     );
     await child.exited;
   }
+});
+
+test("each phase of one child is its own receipt, however the pipe groups the lines", async () => {
+  const child = spawn(
+    'const {writeSync}=require("node:fs"); writeSync(1,"started\\nreserved\\nrel"); setTimeout(()=>{writeSync(1,"eased\\n"); writeSync(2,"done"); process.exit(0)},10);',
+  );
+  const phases = ["started", "reserved", "released"];
+  for (const phase of phases) expect(await ledgerChildLine(child, phase)).toBe(phase);
+  expect(await child.exited).toBe(0);
+  expect(await ledgerChildStderr(child)).toBe("done");
+});
+
+test("a silent live child fails naming the phase that never came, with the bound it waited", async () => {
+  const child = spawn(
+    'const {writeSync}=require("node:fs"); writeSync(1,"started\\n"); setInterval(()=>{},1000);',
+  );
+  expect(await ledgerChildLine(child, "startup")).toBe("started");
+  const error = (await ledgerChildLine(child, "reservation", undefined, 200).catch(
+    (cause: unknown) => cause,
+  )) as Error;
+  expect(error.message).toContain('"phase":"reservation"');
+  expect(error.message).toContain('"exitStatus":null');
+  expect(String(error.cause)).toContain(`did not report its phase within ${watchdogMs(200)} ms`);
 });

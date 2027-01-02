@@ -1,3 +1,4 @@
+import { closingReply } from "../stores/chat-slices/turn-reply.js";
 import type { ChatMessage, ToolCall } from "../stores/chat-store.js";
 
 /** The host's own rule for a read-only failure (`workspaceWriteRefusal`, `packages/host-runtime/src/server/workspace-refusal.ts`). */
@@ -13,13 +14,15 @@ const READ_ONLY = /\bEROFS\b|read[- ]only/iu;
 export function latestRefusedWrite(messages: readonly ChatMessage[]): ToolCall | undefined {
   let found: ToolCall | undefined;
   let turn: string | undefined;
-  for (let i = messages.length - 1; i >= 0; i--) {
+  // A question sent since has no answer yet: the notice goes with its turn.
+  const last = closingReply(messages);
+  if (!last) return undefined;
+  for (let i = messages.lastIndexOf(last); i >= 0; i--) {
     const message = messages[i]!;
-    if (message.role !== "assistant") {
-      // A question sent since has no answer yet: the notice goes with its turn.
-      break;
-    }
+    if (message.role !== "assistant") break;
     const id = message.turnId ?? message.streamTurnId;
+    // Another turn's request can stand in a row of its own between these.
+    if (message.turnShell && turn !== undefined && id !== turn) continue;
     if (turn !== undefined && id !== turn) break;
     turn ??= id;
     found =

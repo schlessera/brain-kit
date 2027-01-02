@@ -2082,6 +2082,7 @@ export "./internal/backend" (./src/server/backend.ts)
 export "./internal/client" (./src/internal-client.ts)
   type FrontmatterBlock
   type LinkEdit
+  MAX_ANSWER_CHARS
   type NetworkTurnEntry
   askUserFormPayload
   askUserFormSpec

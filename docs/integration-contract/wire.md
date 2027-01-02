@@ -806,9 +806,39 @@ backend's record and keeps its exact bytes: the agent received the whole
 output when the tool ran, and `GET /api/sessions/:id` still returns it uncut.
 A client that cannot read the marker (an older one, or a value other than
 `true`) drops the marker, never the history; an older client sees a withheld
-output as a call with no output. The bound, the `…[N tool calls elided]`
-notice for calls past the array limit, and live `tool_result` frames are
+output as a call with no output. The bound and live `tool_result` frames are
 unchanged. The protocol revision remains 5.
+
+<a id="answered-questions-in-a-long-replayed-message-additive-6960"></a>
+
+### Answered questions in a long replayed message (additive, #6960)
+
+A replayed message over its bound also loses calls. The host keeps the first
+ones that the pass it needs allows, and appends `\n…[N tool calls elided]` to
+`content` and, when the message has `parts`, as the last text part. N counts
+every call left out. A message within the bound is sent as recorded.
+
+The answered questions of such a message (`ask_user`, `ask_user_list`,
+`ask_user_rank`, `ask_user_form`, under the backend's `bridgeToolPrefix`) come
+before its other calls (`questionsThatFit`, `packages/ui-server/src/ws/shrink.ts`):
+
+- **Which ones.** From the first question on, each one that still fits beside
+  those before it is sent as recorded, with its whole input and answer. One
+  that is too long is passed over, and a later, shorter one can still fit.
+  Fewer other calls may fit beside them.
+- **Order.** The calls sent keep their recorded order and identity. Each
+  `toolIndex` names its call's place in the array that is sent.
+- **What is not whole.** An answered question that does not fit whole has no
+  priority. If it is among the first calls and its input is uncut, it is sent
+  with its answer withheld as above (`outputCut: true`). Otherwise it is left
+  out.
+- **The count.** If questions are among the calls left out, answered or not,
+  the notice has a second line: `\n…[N tool calls elided]\n…[M questions among them]`.
+  N still counts all calls left out, M included.
+
+The first line and its place are unchanged, so a client that reads only that
+line still finds N. Questions without an answer (dismissed, deferred or open)
+have no priority. Page boundaries and digests are those of the messages sent.
 
 <a id="inbox-catch-up-additive-0470-6278"></a>
 
@@ -3213,6 +3243,15 @@ id: live delivery still works, but a card rebuilt from history cannot
 correlate with it. A card rebuilt from `session_history` and the live
 request therefore share one `requestId`. Clients key ask cards by it within a
 session: a re-sent request updates its card and never adds a second one.
+
+**Client admission.** Before minting a submission ID, the React client checks
+the answer frame against its shared client schema. A rejected frame stays
+editable, outside the answer queue, with no automatic retry. The delivery
+state is `invalid` for a malformed frame or `tooLong` for an `ask_user` value
+over 20,000 UTF-16 code units. In the latter state, `answerLength` tracks
+the longest value after trimming custom text and joining multi-select picks.
+The editor counts JavaScript string length, so a supplementary character
+uses two units even when the wire schema counts it as one code point.
 
 **Submission.** `submissionId` (1–128 characters) names one explicitly
 submitted answer. The client mints it at Submit and reuses it for every retry
