@@ -242,12 +242,10 @@ export const AnUnreachableActiveRowDoesNotStrandTheRail = meta.story({
 });
 
 /**
- * An app that tracks no spend and has no palette passes `null` for each, and
- * the footer draws neither — `undefined` keeps the fixture defaults the other
- * stories render. A printed ⌘K that opens nothing would break the design's
- * "every shortcut is printed where it applies", so the cap goes with the
- * hint. The status line takes a tone for a rail that has to say the
- * connection is gone.
+ * Omitting spendPct or passing null hides the meter. An omitted hint keeps
+ * the "Command palette" label. An app without a palette passes null to hide
+ * both the hint and the ⌘K shortcut. The red status line indicates a lost
+ * connection.
  */
 export const NoSpendNoPalette = Expanded.extend({
   args: { spendPct: null, hint: null, status: "offline", statusTone: "red" },

@@ -40,9 +40,7 @@ export const WithCode = Default.extend({
   },
 });
 
-/** An EMPTY array is not a missing one: the source's `p.steps || fallback`
- * treats `[]` as a deliberate choice, so nothing renders rather than the
- * stand-in list. */
+/** An empty array and an omitted steps prop both render zero steps. */
 export const EmptyList = Default.extend({ args: { steps: [] } });
 
 export const Wide = Default.extend({ parameters: wide });

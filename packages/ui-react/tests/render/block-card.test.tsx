@@ -161,8 +161,7 @@ describe("BlockCard", () => {
   }
 
   test("a sparse block shows nothing the model did not say — never the kit's demo defaults", () => {
-    // The kit ports the design's demo defaults for optional text props; a
-    // block that omits them must not inherit the Odysseus fixture world.
+    // Missing fields must stay empty all the way through the kit renderer.
     const sparse: Block[] = [
       { kind: "quote", quote: "Only these words." },
       { kind: "contact", label: "Eurycleia" },
