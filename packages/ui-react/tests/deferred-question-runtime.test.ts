@@ -513,12 +513,16 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       idle: PromiseWithResolvers<void>;
     }
   >();
-  async function waitForQuestionTurn(page: Page) {
+  async function activeQuestion(page: Page) {
     const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
     const question = questions.get(sessionId);
-    if (!question) throw new Error("No question for the active session");
-    await question.idle.promise;
-    return { sessionId, requestId: question.requestId, turnId: question.turnId };
+    if (!question?.requestId) throw new Error("No question for the active session");
+    return { sessionId, ...question };
+  }
+  async function waitForQuestionTurn(page: Page) {
+    const { sessionId, requestId, turnId, idle } = await activeQuestion(page);
+    await idle.promise;
+    return { sessionId, requestId, turnId };
   }
   const explicitResumes: boolean[] = [];
   await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
@@ -583,6 +587,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     context,
     up,
     down,
+    activeQuestion,
     waitForQuestionTurn,
     explicitResumes,
     drop: () => drop(),
@@ -675,25 +680,25 @@ async function resumeQuestion(page: Page) {
 
 describe.skipIf(!executablePath)("a pending question after a full reload (#6786)", () => {
   test("#6832 live tools move together onto a second saved step", async () => {
-    const { context, up, down } = await newContext(390);
+    const { context, up, activeQuestion } = await newContext(390);
     try {
       const page = await openPage(context, "light");
       await page.locator("textarea.bk-composer").fill(WITH_APPROVAL);
       await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
       const option = page.getByRole("radio", { name: /Pylos/ });
       await option.press("Space");
-      const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+      const { sessionId, requestId, turnId } = await activeQuestion(page);
       const deny = page.getByRole("button", { name: "Deny", exact: true });
-      histories.set(sessionId!, [
+      histories.set(sessionId, [
         { role: "user", content: WITH_APPROVAL, toolCalls: [] },
         { role: "assistant", content: "Before we sail: ", toolCalls: [] },
         {
           role: "assistant",
           content: "Check the wax.",
           toolCalls: [
-            { id: requestId!, name: TOOL, input: { questions: QUESTIONS } },
+            { id: requestId, name: TOOL, input: { questions: QUESTIONS } },
             {
-              id: "wax-" + requestId!.split("_").at(-1),
+              id: "wax-" + requestId.split("_").at(-1),
               name: "Bash",
               input: { command: "seal --ears crew" },
             },
@@ -710,7 +715,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       expect(up.filter((f) => f.type === "ask_user_response").map((f) => f.turnId)).toEqual([
         turnId,
       ]);
-      expect(settlements.get(requestId!)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
+      expect(settlements.get(requestId)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
     } finally {
       await context.close();
     }
@@ -771,9 +776,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         "window.__answers?.historySettles() > 0 && window.__answers.activeAsk()",
       );
       await option.press("Space");
-      const { sessionId, requestId, turnId } = wire.down.find(
-        (f) => f.type === "ask_user_request",
-      )!;
+      const { sessionId, requestId, turnId } = await wire.activeQuestion(page);
       const settled = await page.evaluate<number>("window.__answers.historySettles()");
       let cut = false;
       wire.filter((frame) => {
@@ -783,11 +786,11 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       });
       const n = await page.evaluate<number>("window.__answers.resume()");
       await page.waitForFunction(`window.__answers.historyLoads() > ${n}`);
-      histories.get(sessionId!)!.push({
+      histories.get(sessionId)!.push({
         role: "assistant",
         content: "Before we sail: ",
         turnId,
-        toolCalls: [{ id: requestId!, name: TOOL, input: { questions: QUESTIONS } }],
+        toolCalls: [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }],
       });
       wire.filter();
       wire.drop();
@@ -822,12 +825,10 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         "window.__answers?.historySettles() > 0 && window.__answers.activeAsk()",
       );
       await option.press("Space");
-      const { sessionId, requestId, turnId } = wire.down.find(
-        (f) => f.type === "ask_user_request",
-      )!;
+      const { sessionId, requestId, turnId } = await wire.activeQuestion(page);
       // The prompt replaces the card's temporary row. Lose the socket before
       // the host re-sends the question.
-      histories.get(sessionId!)!.push({ role: "user", content: UNSAVED, toolCalls: [] });
+      histories.get(sessionId)!.push({ role: "user", content: UNSAVED, toolCalls: [] });
       const settled = await page.evaluate<number>("window.__answers.historySettles()");
       let cut = false;
       wire.filter((frame) => {
@@ -852,7 +853,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           .filter((f) => f.type === "ask_user_response")
           .map((f) => [f.sessionId, f.requestId, f.turnId]),
       ).toEqual([[sessionId, requestId, turnId]]);
-      expect(settlements.get(requestId!)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
+      expect(settlements.get(requestId)).toEqual([{ answers: { [QUESTION_TEXT]: "Pylos" } }]);
     } finally {
       await wire.context.close();
       await peer.context.close();
@@ -907,22 +908,22 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
   }, 120_000);
 
   test("#6832 an earlier turn's unanswered question with the same ID has no editor", async () => {
-    const { context, up, down } = await newContext(390);
+    const { context, up, activeQuestion } = await newContext(390);
     try {
       const page = await openPage(context, "light");
       await page.locator("textarea.bk-composer").fill(REUSE);
       await page.getByRole("button", { name: "Send", exact: true }).press("Enter");
       const option = page.getByRole("radio", { name: /Pylos/ });
       await option.waitFor();
-      const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+      const { sessionId, requestId, turnId } = await activeQuestion(page);
       // The current prompt is not saved yet, only the turn before it.
-      histories.set(sessionId!, [
+      histories.set(sessionId, [
         { role: "user", content: "Where did we land?", toolCalls: [], turnId: "earlier" },
         {
           role: "assistant",
           content: "An earlier landing.",
           turnId: "earlier",
-          toolCalls: [{ id: requestId!, name: TOOL, input: { questions: QUESTIONS } }],
+          toolCalls: [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }],
         },
       ]);
       for (let i = 0; i < 2; i++) {
@@ -1031,12 +1032,6 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       const wire = await newContext(390);
       const { context, up, down } = wire;
       const start = settlements.get("toolu_harbour_again")?.length ?? 0;
-      let first: string | undefined;
-      if (!received)
-        wire.filter((f) => {
-          if (f.type === "ask_user_request") first ??= f.turnId;
-          return f.type !== "ask_answer_receipt" || f.turnId !== first;
-        });
       try {
         const page = await openPage(context, "light");
         for (const [i, choice] of ["Pylos", "Ithaca"].entries()) {
@@ -1048,6 +1043,13 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           for (let j = 0; j < 2; j++) await resumeQuestion(page);
           const option = page.getByRole("radio", { name: new RegExp(choice) });
           expect(await option.count(), "REUSED_ID_EDITABLE").toBe(1);
+          if (!received && i === 0) {
+            const { sessionId, turnId } = await wire.activeQuestion(page);
+            wire.filter(
+              (f) =>
+                f.type !== "ask_answer_receipt" || f.sessionId !== sessionId || f.turnId !== turnId,
+            );
+          }
           if (i === 1 && !received) {
             const composer = page.locator("textarea.bk-composer");
             await composer.fill(choice);
@@ -1123,7 +1125,10 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         await page.getByRole("button", { name: "Send", exact: true }).click();
         const options = page.getByRole("radio", { name: /Ithaca/ });
         await options.nth(1).waitFor();
-        const requests = down.filter((f) => f.type === "ask_user_request");
+        const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+        const requests = down.filter(
+          (f) => f.type === "ask_user_request" && f.sessionId === sessionId,
+        );
         expect(requests).toHaveLength(2);
         const ids = requests.map((r) => r.requestId!);
         expect(new Set(ids).size).toBe(2);
@@ -1172,7 +1177,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
     test(`#6832 a ${later ? "later turn beside a waiting question" : "turn that runs on after its question is deferred"} keeps its own call, failure and Retry`, async () => {
       finishReply = Promise.withResolvers();
       deferOnly = later;
-      const { context, up, down, drop, filter, waitForQuestionTurn } = await newContext(390);
+      const { context, up, down, drop, filter, activeQuestion, waitForQuestionTurn } =
+        await newContext(390);
       try {
         const page = await openPage(context, "light");
         const send = async (text: string) => {
@@ -1182,11 +1188,11 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         await send(RUNS_ON);
         const card = page.locator("[data-ask-awaiting]");
         await card.waitFor();
-        const asked = down.find((f) => f.type === "ask_user_request")!.turnId!;
+        const { sessionId, turnId: asked } = await activeQuestion(page);
         if (later) {
           // The page keeps the question only as the host sends it again: the
           // saved chat does not have that turn yet.
-          const { sessionId } = await waitForQuestionTurn(page);
+          expect(await waitForQuestionTurn(page)).toMatchObject({ sessionId, turnId: asked });
           expect(histories.get(sessionId)!.pop()!.content).toBe("I will wait.");
           await page.reload();
           await page.waitForFunction("window.__answers?.historySettles() > 0");
@@ -1214,7 +1220,10 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
             ),
             "QUESTION_BELOW_LIVE_REPLY",
           ).toEqual([0, 0, 1]);
-        const own = later ? down.findLast((f) => f.type === "text_delta")!.turnId! : asked;
+        const own = later
+          ? down.findLast((f) => f.type === "text_delta" && f.sessionId === sessionId)?.turnId
+          : asked;
+        if (!own) throw new Error("No reply for the active session");
         expect(own === asked).toBe(!later);
         // The page reads the chat again after the turn. Hold that, to see
         // first what the frames alone drew.
@@ -1228,7 +1237,13 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
             // sends one once it has the status that closes its history.
             await until(
               () =>
-                down.some((f) => f.type === "status" && f.status === "idle" && f.turnId === own),
+                down.some(
+                  (f) =>
+                    f.type === "status" &&
+                    f.sessionId === sessionId &&
+                    f.status === "idle" &&
+                    f.turnId === own,
+                ),
               "the failed turn to be idle",
               30_000,
             );
@@ -1260,7 +1275,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         }
         await retry.press("Enter");
         await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
-        const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+        expect(await page.evaluate<string>("window.__answers.activeSession()")).toBe(sessionId);
         await expectOneRetry(page, { up, down }, sessionId, own);
       } finally {
         finishReply.resolve();
@@ -1287,7 +1302,9 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         );
         await page.waitForFunction("!!window.__answers.activeSession()");
         const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
-        const own = down.find((f) => f.type === "session_info" && !!f.turnId)!.turnId!;
+        const own = down.find(
+          (f) => f.type === "session_info" && f.sessionId === sessionId && !!f.turnId,
+        )!.turnId!;
         const prompt = { role: "user" as const, content: RUNS_ON, toolCalls: [] };
         histories.set(sessionId, saved ? [prompt] : []);
         // The page hears nothing of the question, or of its grace window.
@@ -1904,7 +1921,10 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       await page.reload();
       await page.getByRole("button", { name: "Show all for Find" }).waitFor();
       const asks = () =>
-        down.filter((f) => f.type === "ask_user_request" && f.requestId === requestId);
+        down.filter(
+          (f) =>
+            f.type === "ask_user_request" && f.sessionId === sessionId && f.requestId === requestId,
+        );
       const pages = () =>
         down.filter((f) => f.type === "session_history" && f.sessionId === sessionId);
       await page.locator("[data-ask-awaiting]").waitFor();
@@ -1994,7 +2014,12 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         const older = page.getByRole("button", { name: "Show all for Find" });
         await older.waitFor();
         const asks = () =>
-          down.filter((f) => f.type === "ask_user_request" && f.requestId === requestId);
+          down.filter(
+            (f) =>
+              f.type === "ask_user_request" &&
+              f.sessionId === sessionId &&
+              f.requestId === requestId,
+          );
         const pages = () =>
           down.filter((f) => f.type === "session_history" && f.sessionId === sessionId);
         const card = page.locator("[data-ask-awaiting]");
