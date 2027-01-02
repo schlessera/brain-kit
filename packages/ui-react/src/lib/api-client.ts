@@ -1041,10 +1041,10 @@ export function createBrainApi(
         body: "{}",
       }),
 
-    sessions: (retainedAfter?: string) =>
+    sessions: (retainedAfter?: string, signal?: AbortSignal) =>
       fetchJson<{
         unavailableBackends?: string[];
-        retainedConversations?: { id: string; created_at: number }[];
+        retainedConversations?: { id: string; created_at: number; generation?: number }[];
         retainedAfter?: string;
         sessions: Array<{
           id: string;
@@ -1055,6 +1055,7 @@ export function createBrainApi(
           numTurns: number;
           backendId?: string;
           historyOwnerId?: string;
+          generation?: number;
           handoffFrom?: {
             sessionId: string;
             title: string | null;
@@ -1066,6 +1067,8 @@ export function createBrainApi(
         }>;
       }>(
         `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}&retainedOnly=true` : ""}`,
+        // Always revalidated: never stale, and an unchanged list costs a 304 (#6276).
+        { cache: "no-cache", signal },
       ),
 
     /** Whether a brain-relative path exists and what it is; for handoff references (#61). */
@@ -1524,7 +1527,8 @@ export function createBrainApi(
 
     logout: () => fetchJson<{ ok: true }>("/auth/logout", { method: "POST" }),
 
-    principals: () => fetchJson<{ principals: PrincipalSummary[] }>("/auth/principals"),
+    principals: (signal?: AbortSignal) =>
+      fetchJson<{ principals: PrincipalSummary[] }>("/auth/principals", { signal }),
 
     principalMint: (label: string, ttlDays: number) =>
       fetchJson<MintedAgent>("/auth/principals", {

@@ -1,5 +1,5 @@
 import { useOpenSession } from "./use-open-session.js";
-import { useBrainUiRoot } from "../root-context.js";
+import { useBrainUiRoot, useRootStore } from "../root-context.js";
 import { useCallback, useEffect, useRef } from "react";
 import { type ShareIntakeResult } from "@schlessera/brain-ui-sdk/protocol";
 import { readShareLaunchParams, type StoredShare } from "@schlessera/brain-ui-sdk/share-target";
@@ -7,6 +7,7 @@ import { useConnectionStore } from "../stores/connection-store.js";
 import { useShareStore } from "../stores/share-store.js";
 import {
   SHARE_REVIEW_PREFIX,
+  accountSettled,
   acquireShareReviewSession,
   releaseShareReviewSession,
   type ShareReviewSession,
@@ -74,13 +75,18 @@ export function useShareIntake(): {
   const canUpload = useCallback(() => {
     const state = root.stores.connection.getState();
     return (
-      state.wsStatus === "connected" && !state.awaitingFirstFrame && navigator.onLine !== false
+      state.wsStatus === "connected" &&
+      !state.awaitingFirstFrame &&
+      // After another sign-in, `accountKey` is the earlier login's until the host answers.
+      !root.stores.drafts.getState().unverified &&
+      navigator.onLine !== false
     );
   }, [root]);
   const reviewSession = useRef<ShareReviewSession | null>(null);
   const ready = useConnectionStore(
     (state) => state.wsStatus === "connected" && !state.awaitingFirstFrame,
   );
+  const unverified = useRootStore("drafts", (state) => state.unverified);
   const busy = useShareStore((state) => state.busy);
   const queue = useShareStore((state) => state.queue);
   const account = useConnectionStore((state) => state.accountKey);
@@ -117,6 +123,7 @@ export function useShareIntake(): {
         queued.set(id, request);
         const signal = AbortSignal.any([lease, request.signal]);
         void holdShareReview(id, signal, async () => {
+          await accountSettled(root, signal);
           if (!current()) return;
           const review = await recoverShareReview(root, id);
           if (!review || !current()) return;
@@ -447,7 +454,7 @@ export function useShareIntake(): {
       window.removeEventListener("online", connectionChanged);
       window.removeEventListener("offline", connectionChanged);
     };
-  }, [root, ready, canUpload, busy, queue, confirm, setError]);
+  }, [root, ready, unverified, busy, queue, confirm, canUpload, setError]);
 
   const dismiss = useCallback(
     (record: StoredShare) => {

@@ -34,6 +34,7 @@ import {
   APPROVAL_UPDATES_CAPABILITY,
   ASK_RECEIPTS_CAPABILITY,
   ATTACHMENT_READS_CAPABILITY,
+  CHAT_DELETION_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
   HISTORY_PAGING_CAPABILITY,
@@ -428,6 +429,9 @@ export class BrainUiClient {
               type: "client_hello",
               protocolRev: PROTOCOL_REV,
               capabilities: {
+                ...(this.options.handlers?.chat_retired
+                  ? { [CHAT_DELETION_CAPABILITY]: true }
+                  : {}),
                 [SESSION_SAFETY_CAPABILITY]: true,
                 [ASK_RECEIPTS_CAPABILITY]: true,
                 [FOLLOW_UP_QUEUE_CAPABILITY]: true,

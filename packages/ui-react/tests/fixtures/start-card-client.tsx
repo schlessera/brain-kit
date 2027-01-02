@@ -13,12 +13,18 @@ Object.assign(window, {
   __start: {
     ready: () => root.stores.connection.getState().wsStatus === "connected" && conversation.state.getState().available,
     connected: () => root.stores.connection.getState().wsStatus === "connected",
+    /** The host greeted this page, and no list of chats and no check of one is still on its way. */
+    chatsSettled: () => {
+      const { principal, validating } = root.stores.deletions.getState();
+      return principal !== null && !validating.size && !root.stores.sessions.getState().loading;
+    },
+    voiceChatRetired: (owner: string) => root.stores.deletions.known(`dialogue:${owner}`),
     enter: () => conversation.enter(),
     leave: () => conversation.leave(),
     state: () => {
       const s = conversation.state.getState();
       return { active: s.active, disclosureOpen: s.disclosureOpen, disclosed: s.conversationProfile?.providerId ?? null,
-        opened: s.profile?.providerId ?? null, source: s.profile?.providerSource ?? null, capture: s.capture, micOn: s.micOn,
+        opened: s.profile?.providerId ?? null, source: s.profile?.providerSource ?? null, capture: s.capture, micOn: s.micOn, owner: s.profile?.historyOwnerId ?? null,
         persona: s.livePersona?.selected ?? null, personaChoice: s.personaChoice };
     },
   },

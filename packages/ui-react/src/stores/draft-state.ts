@@ -307,6 +307,8 @@ export interface ComposerDraft {
   deviceEpoch?: number;
   /** @internal A device-local keep-both branch; its other version stays reachable. */
   deviceConflict?: { otherId: string; sessionId: string | null };
+  /** Words a voice-only chat put in this unbound draft: they go when that chat does. */
+  spoken?: readonly SpokenWords[];
   /** Bumped by every change to the content. */
   edit: number;
   host: DraftHostCopy | null;
@@ -325,6 +327,12 @@ export interface ComposerDraft {
   uncertain: boolean;
   /** The accepted request that started this draft's session, to bind it on the host. */
   bind: { sessionId: string; requestId: string } | null;
+}
+
+/** Recognized words, and the retained voice chat (`dialogue:<owner>`) they are from. */
+interface SpokenWords {
+  chat: string;
+  text: string;
 }
 
 type DraftSendState = "pending" | "accepted" | "refused" | "unconfirmed";
@@ -391,6 +399,7 @@ export interface LocalDraft {
   /** @internal A device-local keep-both branch; its other version stays reachable. */
   deviceConflict?: { otherId: string; sessionId: string | null };
   host: { revision: number; sessionId: string | null; updatedAt: number; clean: boolean } | null;
+  spoken?: readonly SpokenWords[];
   /** A first save got no answer: the host may hold it, and a reconciliation is owed (#1214). */
   uncertain?: boolean;
   /** The host refused this content as it is (#4566): its reason. Not sent again until it changes. */
@@ -399,8 +408,28 @@ export interface LocalDraft {
   bind?: { sessionId: string; requestId: string } | null;
 }
 
-export interface DraftStoreState {
+/** One login's work with no chat to check it against, while the page holds another login. */
+interface ParkedWork {
+  /** The account that login was known to be; null while it was not. */
+  account: string | null;
   drafts: Record<string, ComposerDraft>;
+  sends: Record<string, DraftSend>;
+  fresh: string;
+  orphans: DraftStoreState["orphans"];
+}
+
+export interface DraftStoreState {
+  /** Only what the current login may see, save and send. */
+  drafts: Record<string, ComposerDraft>;
+  /**
+   * Work of earlier logins, by `principalKey` ("" for a host that names
+   * none). A sign-in mints a new principal, so the next login can be the
+   * same person or another one: nothing here is listed, shown, saved or
+   * sent until its login returns or the host names the same account.
+   */
+  parked: Readonly<Record<string, ParkedWork>>;
+  /** The login changed and the host has not said which account it is. */
+  unverified: boolean;
   /** The draft the new-chat view shows. Not stored until it has content. */
   fresh: string;
   sends: Record<string, DraftSend>;
@@ -461,6 +490,23 @@ export interface DraftStoreState {
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
   sendDraftId(requestId: string): string | undefined;
+  /**
+   * Forget one session's editable drafts, links and held sends. Returns every id those drafts had,
+   * parked ones included: whatever else is kept under one of them ends too.
+   */
+  retire(sessionId: string): string[];
+  /**
+   * Another login: park the previous one's unbound work (`all`: every draft,
+   * for a host that cannot check a chat) and bring back `next`'s. Returns
+   * the logins whose work is back.
+   */
+  switchLogin(
+    previous: string | null,
+    next: string | null,
+    options: { account: string | null; all?: boolean; orphans?: DraftStoreState["orphans"] },
+  ): string[];
+  /** The host named the current login's account: that account's work is back. Returns its logins. */
+  accountVerified(account: string): string[];
   /** The root is going: previews no transcript message owns are released. */
   release(): void;
   /** The draft a view shows: its session's, or `fresh`. Pure; mints nothing into state. */
@@ -474,8 +520,15 @@ export interface DraftStoreState {
       attachments?: PendingAttachment[];
       files?: DraftFile[];
       deviceOnly?: boolean;
+      /** Recognized words now in `text`, in place of `was`. */
+      spoken?: SpokenWords & { was?: string };
     },
   ): void;
+  /**
+   * What a take heard before its chat closed, kept in that chat's draft.
+   * Nothing shows or saves it while the chat is closed, and `retire` drops it.
+   */
+  recoverTake(sessionId: string, heard: string): void;
   /** These previews belong to a transcript message now: never revoked here. */
   transfer(attachments: readonly PendingAttachment[]): void;
   /** New chat: the new-chat view gets a fresh identity; the old draft stays where it is. */
@@ -653,7 +706,10 @@ const SETTLED_SENDS_KEPT = 16;
  * this root's memory, and a session's draft is not on screen while another
  * session is.
  */
-export function holdsUnsaved(state: Pick<DraftStoreState, "drafts" | "sends">): boolean {
+export function holdsUnsaved(
+  state: Pick<DraftStoreState, "drafts" | "sends"> & Partial<Pick<DraftStoreState, "parked">>,
+): boolean {
+  if (Object.values(state.parked ?? {}).some((work) => holdsUnsaved(work))) return true;
   for (const d of Object.values(state.drafts)) {
     if (hasContent(d) && !(d.host !== null && d.host.edit === d.edit)) return true;
     // A Send's snapshot the host never acknowledged lives only here (#4566), as does a refused edit.
@@ -679,6 +735,51 @@ export const hasContent = (
   d: (Pick<ComposerDraft, "text" | "attachments"> & { files?: readonly DraftFile[] }) | undefined,
 ): boolean =>
   Boolean(d && (d.text.length > 0 || d.attachments.length > 0 || (d.files?.length ?? 0) > 0));
+
+/** Every binding that can give a draft content from a particular chat. */
+export function draftSessionIds(d: ComposerDraft | LocalDraft): string[] {
+  return [
+    d.sessionId,
+    d.host?.sessionId,
+    d.bind?.sessionId,
+    d.deviceConflict?.sessionId,
+    "conflict" in d ? d.conflict?.other.sessionId : null,
+  ].filter((id): id is string => !!id);
+}
+
+/** The voice-only chats whose words an unbound draft holds. */
+export const spokenChats = (d: ComposerDraft | LocalDraft): string[] =>
+  d.spoken?.map((words) => words.chat) ?? [];
+
+/** The text without one chat's recognized words, wherever later typing left them. */
+function withoutSpoken(text: string, words: string): string {
+  let at = text.length;
+  while (words && at >= 0 && (at = text.lastIndexOf(words, at)) >= 0) {
+    const before = text.slice(0, at);
+    const after = text.slice(at + words.length);
+    // Never the same letters inside a word the person typed.
+    if (/(^|\s)$/.test(before) && !/^[\p{L}\p{N}]/u.test(after))
+      return [before.trimEnd(), after.trimStart()].filter(Boolean).join("\n\n");
+    at--;
+  }
+  return text;
+}
+
+function unspoken(
+  d: { text: string; spoken?: readonly SpokenWords[] },
+  gone: (chat: string) => boolean,
+) {
+  let { text } = d;
+  // The longest first: a shorter take can be part of a longer one.
+  for (const words of [...(d.spoken ?? [])].sort((a, b) => b.text.length - a.text.length))
+    if (gone(words.chat)) text = withoutSpoken(text, words.text);
+  const kept = d.spoken?.filter((words) => !gone(words.chat));
+  return { text, spoken: kept?.length ? kept : undefined };
+}
+
+/** A take joins what is written, with one space between them. */
+export const joinTake = (written: string, heard: string): string =>
+  written === "" ? heard : /\s$/.test(written) ? `${written}${heard}` : `${written} ${heard}`;
 
 /** The draft's content is the revision the host acknowledged. */
 const isClean = (d: ComposerDraft): boolean => d.host !== null && d.host.edit === d.edit;
@@ -795,8 +896,16 @@ function fnv(text: string, basis: number): string {
 }
 
 export function createDraftStore(
-  options: { now?: () => number; revoke?: (url: string) => void } = {},
+  options: {
+    blocked?: (key: string | null) => boolean;
+    /** The chat is gone for good, not only waiting for its host's answer. */
+    known?: (key: string) => boolean;
+    now?: () => number;
+    revoke?: (url: string) => void;
+  } = {},
 ) {
+  const blocked = (d: ComposerDraft | LocalDraft) =>
+    !!options.blocked && draftSessionIds(d).some(options.blocked);
   const now = options.now ?? Date.now;
   const revoke =
     options.revoke ??
@@ -823,6 +932,11 @@ export function createDraftStore(
     api.subscribe((state) => {
       if (state === api.getInitialState())
         set({ fresh: mintDraftId(), links: { ...state.links, seed: mintDraftId() } });
+    });
+    /** New-chat ids left since the login changed: late work on any other unknown id is an earlier login's. */
+    const left = new Set<string>();
+    api.subscribe((state, prev) => {
+      if (state.fresh !== prev.fresh) left.add(prev.fresh);
     });
     const links = () => get().links;
     /** Change the links, alone. */
@@ -886,6 +1000,7 @@ export function createDraftStore(
 
     /** Store a draft; `change` changes the links in the same step. */
     function put(draft: ComposerDraft, change?: (l: DraftLinks) => Partial<DraftLinks>) {
+      if (blocked(draft)) return;
       let patch: Partial<DraftLinks> = {};
       if (draft.sessionId !== null) {
         // A draft that belongs to a session is no session's branch view: a
@@ -985,6 +1100,7 @@ export function createDraftStore(
         edit: 1,
         deviceOnly: d.deviceOnly,
         deviceConflict: d.deviceConflict,
+        spoken: d.spoken,
         ...(carried.length ? { snapshots: carried } : {}),
       };
       set((state) => {
@@ -1125,6 +1241,100 @@ export function createDraftStore(
         };
       });
     }
+    /** The parked login a late write belongs to, if it is not the current one's. */
+    function parkedLogin(draftId: string, sessionId: string | null): string | undefined {
+      const { parked, drafts, fresh } = get();
+      const logins = Object.keys(parked);
+      if (!logins.length || drafts[draftId]) return undefined;
+      const home = logins.find(
+        (login) => parked[login]!.drafts[draftId] || parked[login]!.fresh === draftId,
+      );
+      if (home !== undefined || sessionId !== null || draftId === fresh || left.has(draftId))
+        return home;
+      return logins.at(-1);
+    }
+    /** An image decoded, or a file stored, after its login went: it joins what waits. */
+    function editParked(
+      login: string,
+      draftId: string,
+      sessionId: string | null,
+      patch: { text?: string; attachments?: PendingAttachment[]; files?: DraftFile[] },
+    ) {
+      set((s) => {
+        const work = s.parked[login]!;
+        const d = work.drafts[draftId] ?? blank(draftId, sessionId, now());
+        const files = draftFiles(d);
+        const next: ComposerDraft = {
+          ...d,
+          text: patch.text && !d.text.includes(patch.text) ? joinTake(d.text, patch.text) : d.text,
+          attachments: [...new Set([...d.attachments, ...(patch.attachments ?? [])])],
+          files: [
+            ...files,
+            ...(patch.files ?? []).filter(
+              (f) => !files.some((mine) => mine.file.fileId === f.file.fileId),
+            ),
+          ],
+          edit: d.edit + 1,
+          editedAt: now(),
+        };
+        return {
+          parked: {
+            ...s.parked,
+            [login]: { ...work, drafts: { ...work.drafts, [draftId]: next } },
+          },
+        };
+      });
+    }
+    /** `state` with these logins' work back in view. */
+    function unpark<
+      T extends Pick<DraftStoreState, "drafts" | "sends" | "fresh" | "orphans" | "parked">,
+    >(state: T, logins: readonly string[]): T {
+      const next = { ...state, drafts: { ...state.drafts }, parked: { ...state.parked } };
+      for (const login of logins) {
+        const work = next.parked[login]!;
+        delete next.parked[login];
+        next.sends = { ...next.sends, ...work.sends };
+        next.orphans = [...next.orphans, ...work.orphans];
+        const shown = work.drafts[work.fresh];
+        if (
+          !hasContent(next.drafts[next.fresh]) &&
+          !(shown && options.known && draftSessionIds(shown).some(options.known))
+        )
+          next.fresh = work.fresh;
+        for (const parked of Object.values(work.drafts)) {
+          // Its chat, or the voice chat its words came from, can be gone by now.
+          if (options.known && draftSessionIds(parked).some(options.known)) {
+            release(parked.attachments, []);
+            continue;
+          }
+          const d =
+            options.known && spokenChats(parked).some(options.known)
+              ? { ...parked, ...unspoken(parked, options.known), edit: parked.edit + 1 }
+              : parked;
+          const here = next.drafts[d.draftId];
+          const rival = Object.values(next.drafts).some(
+            (x) => d.sessionId !== null && x.sessionId === d.sessionId && x !== here && !isClean(x),
+          );
+          // The host's copy, read meanwhile, is older than what waited here.
+          if (!rival && (!here || isClean(here))) {
+            next.drafts[d.draftId] = d;
+            continue;
+          }
+          // Both logins typed here: what waited stays reachable as a draft of its own.
+          const id = mintDraftId();
+          next.drafts[id] = {
+            ...blank(id, null, d.editedAt),
+            text: d.text,
+            attachments: d.attachments,
+            files: d.files,
+            edit: 1,
+            deviceOnly: d.deviceOnly,
+            spoken: d.spoken,
+          };
+        }
+      }
+      return next;
+    }
     /** Change one draft's snapshot list as its next revision, or locally only. */
     function withSnapshots(
       draftId: string,
@@ -1165,6 +1375,8 @@ export function createDraftStore(
 
     return {
       drafts: {},
+      parked: {},
+      unverified: false,
       fresh: mintDraftId(),
       sends: {},
       supported: null,
@@ -1216,23 +1428,178 @@ export function createDraftStore(
         return send ? sendTarget(send) : undefined;
       },
 
+      retire(sessionId) {
+        const s = get(),
+          drafts = { ...s.drafts },
+          sends = { ...s.sends };
+        const ids = new Set([handed(s.links, sessionId)]);
+        for (const d of Object.values(drafts)) {
+          if (!draftSessionIds(d).includes(sessionId)) {
+            // The person's own words stay: only what this chat put here goes.
+            if (spokenChats(d).includes(sessionId))
+              drafts[d.draftId] = {
+                ...d,
+                ...unspoken(d, (chat) => chat === sessionId),
+                edit: d.edit + 1,
+                editedAt: now(),
+              };
+            continue;
+          }
+          ids.add(d.draftId);
+          release(d.attachments, []);
+          delete drafts[d.draftId];
+        }
+        // Another login's leave when their login is back: `unpark` checks them.
+        for (const { drafts: away } of Object.values(s.parked))
+          for (const d of Object.values(away))
+            if (draftSessionIds(d).includes(sessionId)) ids.add(d.draftId);
+        let targets = s.links.sendTargets;
+        for (const send of Object.values(sends)) {
+          if (
+            send.sessionId !== sessionId &&
+            send.acceptedSessionId !== sessionId &&
+            !ids.has(send.draftId)
+          )
+            continue;
+          if (send.state === "unconfirmed") for (const a of send.attachments) revoke(a.previewUrl);
+          delete sends[send.requestId];
+          targets = minus(targets, send.requestId);
+        }
+        const l = s.links;
+        const former = new Set(ids);
+        for (const id of [...Object.keys(l.successors), ...Object.keys(l.deviceRedirects)])
+          if (ids.has(follow(id).id)) former.add(id);
+        for (const id of Object.keys(l.retired)) if (l.retired[id] === sessionId) former.add(id);
+        for (const id of ids) if (Object.hasOwn(l.origins, id)) former.add(l.origins[id]!);
+        // The next words in the new-chat view are no part of the draft it showed. Voice work of
+        // that view is found by where its line of ids began.
+        const next = ids.has(s.fresh) ? mintDraftId() : null;
+        const keepLinks = (links: Readonly<Record<string, string>>) =>
+          Object.fromEntries(
+            Object.entries(links).filter(
+              ([id, v]) => !ids.has(id) && !ids.has(v) && v !== sessionId,
+            ),
+          );
+        set({
+          drafts,
+          sends,
+          ...(next ? { fresh: next } : {}),
+          orphans: s.orphans.filter((o) => !ids.has(o.draftId)),
+          links: {
+            ...l,
+            sendTargets: targets,
+            minted: minus(l.minted, sessionId),
+            deviceViews: minus(l.deviceViews, sessionId),
+            // Work still being made for one of them is the closed chat's: it is refused with it.
+            retired: {
+              ...keepLinks(l.retired),
+              ...Object.fromEntries([...former].map((id) => [id, sessionId])),
+            },
+            deviceRedirects: keepLinks(l.deviceRedirects),
+            successors: keepLinks(l.successors),
+            origins: {
+              ...keepLinks(l.origins),
+              ...(next ? { [next]: own(l.origins, s.fresh) ?? s.fresh } : {}),
+            },
+          },
+          ...(s.outgoingFull?.sessionId === sessionId ? { outgoingFull: null } : {}),
+          ...(s.versionSwitch && ids.has(s.versionSwitch.draftId) ? { versionSwitch: null } : {}),
+        });
+        // The new-chat view keeps its queues where its line began: a repeated retirement ends none.
+        const after = get();
+        const live = new Set([...Object.keys(drafts), after.fresh].map(after.originOf));
+        return [...former].filter((id) => next !== null || !live.has(id));
+      },
+      switchLogin(previous, next, { account, all = false, orphans = [] }) {
+        const s = get();
+        const away: Record<string, ComposerDraft> = {},
+          drafts: Record<string, ComposerDraft> = {};
+        let { minted } = s.links;
+        for (const d of Object.values(s.drafts)) {
+          const goes = all || draftSessionIds(d).length === 0;
+          (goes ? away : drafts)[d.draftId] = d;
+          // The next login's draft of the same chat never shares its id.
+          if (goes && d.sessionId !== null) minted = plus(minted, d.sessionId, mintDraftId());
+        }
+        const sent: Record<string, DraftSend> = {},
+          sends: Record<string, DraftSend> = {};
+        for (const send of Object.values(s.sends)) {
+          const goes = all || send.sessionId === null || !!away[sendTarget(send)];
+          (goes ? sent : sends)[send.requestId] =
+            goes && send.state === "pending"
+              ? { ...send, state: "unconfirmed", reason: "disconnected" }
+              : send;
+        }
+        const back = own(s.parked, next ?? "");
+        const logins = back ? [next ?? ""] : [];
+        const state = unpark(
+          {
+            drafts,
+            sends,
+            fresh: mintDraftId(),
+            orphans: [],
+            parked: {
+              ...s.parked,
+              [previous ?? ""]: {
+                account,
+                drafts: away,
+                sends: sent,
+                fresh: s.fresh,
+                orphans: [...s.orphans, ...orphans],
+              },
+            },
+          },
+          logins,
+        );
+        set({
+          ...state,
+          unverified: !back?.account,
+          outgoingFull: null,
+          versionSwitch: null,
+          links: { ...s.links, minted },
+        });
+        left.clear();
+        return logins;
+      },
+      accountVerified(account) {
+        const s = get();
+        const logins = Object.keys(s.parked).filter(
+          (login) => s.parked[login]!.account === account,
+        );
+        set({ ...unpark(s, logins), unverified: false });
+        return logins;
+      },
       release() {
-        for (const d of Object.values(get().drafts)) release(d.attachments, []);
-        // A held send's rows left the transcript: its snapshot alone owns its previews.
-        for (const s of Object.values(get().sends))
-          if (s.state === "unconfirmed") for (const a of s.attachments) revoke(a.previewUrl);
+        for (const work of [get(), ...Object.values(get().parked)]) {
+          for (const d of Object.values(work.drafts)) release(d.attachments, []);
+          // A held send's rows left the transcript: its snapshot alone owns its previews.
+          for (const s of Object.values(work.sends))
+            if (s.state === "unconfirmed") for (const a of s.attachments) revoke(a.previewUrl);
+        }
         set({ links: noLinks() });
       },
 
       edit(requested, requestedSession, patch) {
         // Late work for a rotated draft, or one forgotten as its session accepted it.
         const { draftId, sessionId } = resolveTarget(requested, requestedSession);
+        const login = parkedLogin(draftId, sessionId);
+        if (login !== undefined) return editParked(login, draftId, sessionId, patch);
         const current = get().drafts[draftId] ?? blank(draftId, sessionId, now());
         const text = patch.text ?? current.text;
         const attachments = patch.attachments ?? current.attachments;
         const files = patch.files ?? current.files;
         if (text === current.text && attachments === current.attachments && files === current.files)
           return;
+        const { spoken: words } = patch;
+        const spoken = [
+          ...(current.spoken ?? []).filter(
+            (s) => !(words && s.chat === words.chat && s.text === words.was),
+          ),
+          ...(words?.text ? [{ chat: words.chat, text: words.text }] : []),
+        ].filter((s) => text.includes(s.text));
+        // A closed chat takes no more content: what it holds keeps its
+        // previews, and those this late edit brought have no other owner.
+        if (blocked(current)) return release(attachments, current.attachments);
         if (patch.attachments) release(current.attachments, attachments);
         put({
           ...current,
@@ -1242,9 +1609,23 @@ export function createDraftStore(
           edit: current.edit + 1,
           editedAt: now(),
           deviceOnly: patch.deviceOnly === true,
+          spoken: spoken.length ? spoken : undefined,
           failure: current.failure?.kind === "unsaved" ? current.failure : null,
         });
         settle(draftId);
+      },
+
+      recoverTake(sessionId, heard) {
+        if (!heard || options.known?.(sessionId)) return;
+        const id = get().idFor(sessionId);
+        const d = get().drafts[id] ?? blank(id, sessionId, now());
+        // Past `put`: its chat is closed, and this is that chat's own draft.
+        set((s) => ({
+          drafts: {
+            ...s.drafts,
+            [id]: { ...d, text: joinTake(d.text, heard), edit: d.edit + 1, editedAt: now() },
+          },
+        }));
       },
 
       transfer(attachments) {
@@ -1278,7 +1659,17 @@ export function createDraftStore(
       },
 
       restoreLocal(kept) {
-        for (const k of kept) {
+        for (const saved of kept) {
+          if (blocked(saved)) continue;
+          // A chat deleted while this device was closed takes its words here too.
+          const k =
+            options.known && spokenChats(saved).some(options.known)
+              ? {
+                  ...saved,
+                  ...unspoken(saved, options.known),
+                  host: saved.host && { ...saved.host, clean: false },
+                }
+              : saved;
           const state = get();
           if (
             state.drafts[k.draftId] ||
@@ -1320,6 +1711,7 @@ export function createDraftStore(
               ...blank(k.draftId, k.sessionId, k.editedAt),
               deviceOnly: k.deviceOnly === true,
               deviceConflict: k.deviceConflict,
+              spoken: k.spoken,
               text: k.text,
               attachments: k.attachments,
               files: k.files ?? [],
@@ -1358,6 +1750,8 @@ export function createDraftStore(
         // another branch. Its direct content is a separate incoming version.
         const liveId = state.drafts[sourceId] ? sourceId : followed;
         const live = state.drafts[liveId] ?? blank(sourceId, sessionId, now());
+        if (options.blocked?.(sessionId) || blocked(live)) return;
+        if (other && blocked(other)) other = null;
         const viewSession = live.sessionId ?? sessionId;
         const viewed =
           viewSession !== null &&
@@ -1426,6 +1820,7 @@ export function createDraftStore(
         });
       },
       adoptDeviceRecord(kept) {
+        if (blocked(kept)) return;
         const current = get().drafts[kept.draftId];
         if (current) release(current.attachments, []);
         const edit = 1;
@@ -1535,6 +1930,7 @@ export function createDraftStore(
             editedAt: d.editedAt,
             edit: 1,
             deviceOnly: d.deviceOnly,
+            spoken: d.spoken,
           };
           // Branches naming this version, directly or through a rotation that moved it here.
           const naming = Object.entries(get().drafts)
@@ -2153,6 +2549,7 @@ export function createDraftStore(
       restore(draft) {
         const state = get();
         const local = state.drafts[draft.draftId];
+        if (options.blocked?.(draft.sessionId) || (local && blocked(local))) return;
         if (!local) {
           // A second draft for a session that already keeps one here is a
           // conflict on that one, never a silent switch under the reader.
@@ -2229,6 +2626,7 @@ export function createDraftStore(
           ...fromHost(draft),
           snapshots: mergeSnapshots(local.snapshots, draft.snapshots),
           deviceConflict: local.deviceConflict,
+          spoken: local.spoken,
           edit: local.edit + 1,
           host: hostCopy(draft, local.edit + 1),
         });
@@ -2258,7 +2656,7 @@ export function createDraftStore(
 
       resolve(draftId, choice) {
         const d = get().drafts[draftId];
-        if (!d?.conflict) return;
+        if (!d?.conflict || blocked(d)) return;
         const { other, sameId } = d.conflict;
         const otherHost = hostCopy(other, -1);
         const orphan = (draftId: string, revision: number) =>
@@ -2270,6 +2668,7 @@ export function createDraftStore(
               ...fromHost(other),
               snapshots: mergeSnapshots(d.snapshots, other.snapshots),
               deviceConflict: d.deviceConflict,
+              spoken: d.spoken,
               edit: d.edit + 1,
               host: hostCopy(other, d.edit + 1),
             });

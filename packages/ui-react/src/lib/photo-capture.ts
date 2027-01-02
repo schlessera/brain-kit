@@ -52,7 +52,7 @@ export interface PhotoLink {
   subscribe(changed: () => void): () => void;
 }
 
-interface PhotoCaptureOptions {
+export interface PhotoCaptureOptions {
   api: PhotoSetApi;
   camera: (options: PhotoCameraOptions) => PhotoCamera;
   reduce: (source: Blob | HTMLVideoElement) => Promise<ReducedPhoto>;

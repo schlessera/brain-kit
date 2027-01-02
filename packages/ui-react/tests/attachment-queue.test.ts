@@ -351,3 +351,37 @@ test("a draft its own message consumed is waited for, and one that was deleted i
     queue.dispose();
   }
 });
+
+test("a queue that ended while a file waited for its next draft uploads nothing when that draft comes", async () => {
+  const NEXT = "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a";
+  for (const ended of ["before", "after"] as const) {
+    const calls: string[] = [];
+    let current = DRAFT;
+    const queue = createAttachmentQueue({
+      request: async (url) => {
+        calls.push(url.split("/")[3]!);
+        return Response.json({ error: "DRAFT_DELETED" }, { status: 410 });
+      },
+      apiBase: "/api",
+      stored: () => {},
+      changed: () => {},
+      resolveDraft: () => current,
+      mayBeConsumed: (draftId) => draftId === DRAFT,
+    });
+    try {
+      queue.add([permit()], DRAFT, { count: 0, bytes: 0 }, null);
+      await settle(() => queue.files[0]?.goneDraft === DRAFT);
+      // The upload's own last step is over.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      current = NEXT;
+      if (ended === "before") queue.dispose();
+      queue.recheck();
+      // A retirement ends the queue in the turn of the change that asked for this check.
+      if (ended === "after") queue.dispose();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(calls, `ENDED_QUEUE_UPLOADS_NOTHING, ${ended} the check`).toEqual([DRAFT]);
+    } finally {
+      queue.dispose();
+    }
+  }
+});

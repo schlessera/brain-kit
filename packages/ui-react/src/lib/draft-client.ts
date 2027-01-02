@@ -14,6 +14,8 @@ import type { BrainUiServices } from "../root.js";
 import { createDraftApi, type DraftApi, type DraftCallResult } from "./draft-api.js";
 import {
   bindableFiles,
+  draftSessionIds,
+  spokenChats,
   draftSnapshots,
   savedSnapshots,
   hasContent,
@@ -29,7 +31,11 @@ import {
 import { detectClientEnvironment } from "./client-environment.js";
 import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
-import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
+import { moveTracks, parkTracks, removeTracks, trackKey, unparkTracks } from "./draft-tracks.js";
+import { parkFiles, unparkFiles } from "./draft-files.js";
+import { parkPhotos, unparkPhotos } from "./draft-photos.js";
+import { parkDictation } from "../voice/dictation-capture.js";
+import { readVpnCheck, validAccountKey } from "./vpn-check.js";
 import { ensureFrame, frameOf, framesFor, subscribeFrames } from "./image-frames.js";
 
 /** How long a Check again may wait for the host before it counts as unreachable. */
@@ -157,18 +163,25 @@ const gates = new WeakMap<object, DraftGate>();
 /** @internal One root's gate, for the photo sets of its drafts. */
 export const draftGate = (root: BrainUiServices): DraftGate => gates.get(root.stores)!;
 
+const missed = new WeakMap<object, (draftId: string, sessionId: string | null) => Promise<void>>();
+/** @internal The host has no such draft. Its chat may have been deleted: that is asked before the draft moves on. */
+export const draftMissing = (root: BrainUiServices, draftId: string, sessionId: string | null) =>
+  missed.get(root.stores)!(draftId, sessionId);
+
 export function createDraftClient(root: BrainUiServices, options: DraftClientOptions) {
   const drafts = root.stores.drafts;
   const chat = root.stores.chat;
-  const api = options.api ?? createDraftApi(root.apiBase, root.request);
+  const calls = options.api ?? createDraftApi(root.apiBase, root.request);
   let disposed = false;
   /** Drafts with a call in flight: one at a time per draft. */
   const busy = new Set<string>();
+  /** The ones a gate call has: they outlast a login change, as the call may still have to be asked about. */
+  const gateRuns = new Set<string>();
   /** Gate calls that wait for a draft to be free. */
-  const waiting = new Set<() => void>();
+  const gateWaits = new Set<() => void>();
   const freed = () => {
-    const all = [...waiting];
-    waiting.clear();
+    const all = [...gateWaits];
+    gateWaits.clear();
     for (const again of all) again();
   };
   /**
@@ -229,6 +242,66 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** A device fork replaces an entry with another writer's retained version. */
   const deviceSeq = new Map<string, number>();
   let listing = false;
+  let refreshAgain = false;
+  const deferredReads = new Map<string, string>();
+  let principal: string | null = null;
+  /** A host has named a login on this page: the next change is another sign-in. */
+  let named = false;
+  /**
+   * The account of that login. The connection store's key follows the cookie,
+   * which another tab can replace while this page's socket is down.
+   */
+  let account: string | null = null;
+  let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+  let generation = 0;
+  // HTTP and the socket can outlive each other. Compare the generation,
+  // including when the login changes twice before an earlier call returns.
+  function watchLogin() {
+    const own = generation;
+    return () => !disposed && own === generation;
+  }
+
+  /** Learn the current login's account while its own socket is up. */
+  function noteAccount() {
+    const { wsStatus, accountKey } = root.stores.connection.getState();
+    if (named && account === null && wsStatus === "connected" && !drafts.getState().unverified)
+      account = accountKey;
+  }
+
+  /** The account the browser's cookie names now; undefined with no answer. */
+  async function probeAccount(): Promise<string | null | undefined> {
+    try {
+      const { accountKey } = await readVpnCheck(root, {
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+      return accountKey === undefined ? undefined : validAccountKey(accountKey);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // While the socket is down nothing says whose cookie a call would carry:
+  // ask first, and leave the call unanswered unless it is still this login's.
+  function own<A extends unknown[], T>(call: (...args: A) => Promise<DraftCallResult<T>>) {
+    return (...args: A): Promise<DraftCallResult<T>> => {
+      if (!named || root.stores.connection.getState().wsStatus === "connected")
+        return call(...args);
+      const active = watchLogin();
+      return probeAccount().then((key) =>
+        active() && account !== null && key === account
+          ? call(...args)
+          : { ok: false, status: 0, body: {} },
+      );
+    };
+  }
+  const api: DraftApi = {
+    list: own(calls.list),
+    get: own(calls.get),
+    save: own(calls.save),
+    upload: own(calls.upload),
+    remove: own(calls.remove),
+    bind: own(calls.bind),
+  };
 
   const key = () => crypto.randomUUID();
   /** The host said something of a message whose save was not answered yet: it stored that save first. */
@@ -270,8 +343,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (!live()) return;
     clearTimeout(timers.get(draftId));
     timers.delete(draftId);
+    const current = watchLogin();
     queueMicrotask(() => {
-      void sync(draftId);
+      if (current()) void sync(draftId);
     });
   }
 
@@ -396,10 +470,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (
         busy.has(draftId) ||
         sendingSnapshot(draftId) ||
+        // Which id its content has next is being asked.
+        leaving.has(draftId) ||
         // The host may have stored that save. Its retry finds out.
         (saved && unsaved && unproven.has(draftId))
       )
-        await new Promise<void>((again) => waiting.add(again));
+        await new Promise<void>((again) => gateWaits.add(again));
       // The host has to know first which files this draft lists now.
       else if (!saved && unsaved) {
         saved = true;
@@ -410,9 +486,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (disposed) return;
     const { draftId } = target;
     busy.add(draftId);
+    gateRuns.add(draftId);
     try {
       await run(target);
     } finally {
+      gateRuns.delete(draftId);
       busy.delete(draftId);
       bumpHost(draftId);
       freed();
@@ -423,6 +501,93 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   function bumpHost(draftId: string) {
     hostSeq.set(draftId, (hostSeq.get(draftId) ?? 0) + 1);
+  }
+
+  // Draft absence can mean a send on another device, or chat deletion. A
+  // dirty draft may rotate to an unbound id only after a fresh lifecycle
+  // check. Keep its binding while that check is outstanding or inconclusive.
+  const { deletions } = root.stores;
+  const gated = (key?: string | null) =>
+    !!key && (deletions.hidden(key) || deletions.getState().validating.has(key));
+  const waiting = (d: ComposerDraft) =>
+    deferredReads.has(d.draftId) ||
+    draftSessionIds(d).some(gated) ||
+    // Words of a closed voice chat are not saved while its deletion is unanswered.
+    spokenChats(d).some(deletions.blocked);
+  function heldRead(draftId: string, key?: string | null) {
+    if (!key || !gated(key)) return false;
+    // Keep an id, never the text from an inconclusive lifetime. Ask
+    // again after validation, including a refusal of a pending deletion.
+    if (!deletions.known(key) || drafts.getState().drafts[draftId]) deferredReads.set(draftId, key);
+    return true;
+  }
+  /** The chat was answered for: the host reads that waited for it are taken again. */
+  function releaseReads(key: string) {
+    let held = false;
+    for (const [id, session] of deferredReads)
+      if (session === key) {
+        deferredReads.delete(id);
+        held = true;
+      }
+    if (!held) return;
+    if (listing) refreshAgain = true;
+    else void refresh();
+  }
+  const leaving = new Set<string>();
+  async function missing(draftId: string) {
+    const active = watchLogin();
+    const d = drafts.getState().drafts[draftId];
+    if (!d) return;
+    const seq = hostSeq.get(draftId);
+    const keys = draftSessionIds(d);
+    if (keys.length && hasContent(d) && (d.host?.edit !== d.edit || held(draftId))) {
+      leaving.add(draftId);
+      await deletions.validate(keys);
+      leaving.delete(draftId);
+      // After what follows: the calls that wait find the draft under its next id.
+      queueMicrotask(freed);
+    }
+    const current = drafts.getState().drafts[draftId];
+    if (
+      !active() ||
+      !current ||
+      hostSeq.get(draftId) !== seq ||
+      waiting(current) ||
+      current.edit !== d.edit ||
+      current.sessionId !== d.sessionId
+    )
+      return;
+    bumpHost(draftId);
+    drafts.getState().hostGone(draftId);
+  }
+  missed.set(root.stores, async (draftId, sessionId) => {
+    const active = watchLogin();
+    if (sessionId !== null) await deletions.validate([sessionId]);
+    if (!active() || gated(sessionId)) return;
+    if (drafts.getState().drafts[draftId]) return missing(draftId);
+    drafts.getState().hostGone(draftId);
+  });
+  function retiredResponse(
+    draftId: string,
+    result: DraftCallResult<unknown>,
+    sessionId?: string | null,
+  ) {
+    if (result.ok || result.status !== 410 || result.body.error !== "DRAFT_CHAT_RETIRED")
+      return false;
+    const d = drafts.getState().drafts[draftId];
+    const key = sessionId ?? d?.host?.sessionId ?? d?.bind?.sessionId ?? d?.sessionId;
+    if (key) {
+      deletions.retire(
+        key.startsWith("dialogue:")
+          ? { historyOwnerIds: [key.slice(9)] }
+          : { sessionId: key, historyOwnerIds: [] },
+      );
+    } else if (d) {
+      // The response identifies the draft but supplies no chat identity.
+      // Refuse the edit without guessing which unrelated chat to close.
+      refuse(draftId, d.edit, result.body);
+    }
+    return true;
   }
 
   /**
@@ -436,6 +601,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     edit?: number,
     save = false,
   ): void {
+    if (retiredResponse(draftId, result)) return;
     const body = result.body;
     const store = drafts.getState();
     if (
@@ -454,7 +620,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         schedule(draftId, 0);
         return;
       }
-      store.conflictWith(draftId, body.current as Draft, true);
+      if (!heldRead(draftId, body.current.sessionId))
+        store.conflictWith(draftId, body.current as Draft, true);
       return;
     }
     if (result.status === 409 && body.error === "DRAFT_OUTGOING_FULL") {
@@ -492,8 +659,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       return;
     }
     if (result.status === 410 || (result.status === 404 && body.error === "DRAFT_NOT_FOUND")) {
-      bumpHost(draftId);
-      store.hostGone(draftId);
+      void missing(draftId);
       for (const id of Object.keys(drafts.getState().drafts))
         if (owed(drafts.getState().drafts[id]!)) schedule(id, 0);
       return;
@@ -533,27 +699,33 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       endReconcile(draftId);
     }
     const d = drafts.getState().drafts[draftId];
-    if (!d || !owed(d)) return;
+    if (!d || !owed(d) || waiting(d)) return;
+    const active = watchLogin();
     busy.add(draftId);
     try {
-      await step(d);
+      await step(d, active);
     } finally {
-      busy.delete(draftId);
-      drafts.getState().saving(draftId, null);
+      if (active()) {
+        busy.delete(draftId);
+        drafts.getState().saving(draftId, null);
+      }
       freed();
     }
+    if (!active()) return;
     const after = drafts.getState().drafts[draftId];
     if (after && owed(after) && !timers.has(draftId)) schedule(draftId, 0);
     flushOrphans();
   }
 
-  async function step(d: ComposerDraft): Promise<void> {
+  async function step(d: ComposerDraft, active: () => boolean): Promise<void> {
     const store = drafts.getState();
     const deviceGeneration = deviceSeq.get(d.draftId) ?? 0;
-    const current = () => !disposed && deviceGeneration === (deviceSeq.get(d.draftId) ?? 0);
+    const mine = () => active() && deviceGeneration === (deviceSeq.get(d.draftId) ?? 0);
+    const current = (result?: DraftCallResult<unknown>, sessionId?: string | null) =>
+      mine() && (!result || !retiredResponse(d.draftId, result, sessionId)) && !waiting(d);
     if (d.bind && d.host) {
       const result = await settles(d.draftId, api.bind(d.draftId, d.bind));
-      if (!current()) return;
+      if (!current(result, d.bind.sessionId)) return;
       if (result.ok) {
         bumpHost(d.draftId);
         drafts.getState().bound(d.draftId, result.value.revision);
@@ -570,7 +742,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Emptied after a save that got no answer: ask what the host holds,
       // and delete what it stored, rather than let a refresh bring it back.
       const read = await api.get(d.draftId);
-      if (!current()) return;
+      if (!current(read) || (read.ok && heldRead(d.draftId, read.value.sessionId))) return;
       // The lost save created revision 1. A later one is another device's
       // edit since: never deleted unseen, it is a conflict on the empty draft.
       if (read.ok && read.value.revision > 1) {
@@ -582,9 +754,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         // Send waits while this is out, as for any delete of a draft (#4567).
         drafts.getState().deleting(d.draftId, true);
         const result = await settles(d.draftId, api.remove(d.draftId, read.value.revision)).finally(
-          () => drafts.getState().deleting(d.draftId, false),
+          () => {
+            if (active()) drafts.getState().deleting(d.draftId, false);
+          },
         );
-        if (!current()) return;
+        if (!current(result)) return;
         if (!result.ok && pendingOnHost(d, result)) return;
         if (!result.ok && result.status !== 404 && result.status !== 410) {
           failed(d.draftId, result, d.edit);
@@ -605,10 +779,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (!d.host) return;
       // Send waits while this is out: a message made now would be one of a draft the host is deleting (#4567).
       drafts.getState().deleting(d.draftId, true);
-      const result = await settles(d.draftId, api.remove(d.draftId, d.host.revision)).finally(() =>
-        drafts.getState().deleting(d.draftId, false),
+      const result = await settles(d.draftId, api.remove(d.draftId, d.host.revision)).finally(
+        () => {
+          if (active()) drafts.getState().deleting(d.draftId, false);
+        },
       );
-      if (!current()) return;
+      if (!current(result)) return;
       if (result.ok) {
         bumpHost(d.draftId);
         failures.delete(d.draftId);
@@ -641,7 +817,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         d.draftId,
         api.save(d.draftId, lost.ifMatch, lost.idempotencyKey, lost.body),
       );
-      if (!current()) return;
+      if (!current(result, lost.body.sessionId)) return;
       // Turned away before the draft was looked at: the first try may still have been stored.
       if (!result.ok && turnedAway(result.status)) {
         failed(d.draftId, result, d.edit, true);
@@ -675,7 +851,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         base64: attachment.attachment.data,
         name: attachment.name || null,
       });
-      if (!current()) return;
+      if (!current(result)) return;
       if (!result.ok) {
         failed(d.draftId, result, d.edit);
         return;
@@ -732,13 +908,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       uploads,
     };
     const due = dueSnapshot(d, save);
-    const command = due && saveAndSend(d, due, save, current);
+    // Until its answer is applied, the host may have stored it without this page knowing.
+    unanswered.set(d.draftId, save);
+    const command = due && saveAndSend(d, due, save, mine);
     const result = await settles(
       d.draftId,
       command ?? api.save(d.draftId, ifMatch, idempotencyKey, body),
     );
-    if (!current()) return;
-    if (noVerdict(result)) unanswered.set(d.draftId, save);
+    if (!current(result, body.sessionId)) return;
+    if (!noVerdict(result)) unanswered.delete(d.draftId);
     if (result.ok) {
       if (!command) saveAcknowledged(d.draftId, save, result.value);
       return;
@@ -746,7 +924,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     // The host's version was too large for the frame that refused the save (#6281): read it.
     if (result.body.currentOmitted) {
       const read = await api.get(d.draftId);
-      if (!current()) return;
+      if (!current(read)) return;
       failed(
         d.draftId,
         read.ok ? { ...result, body: { ...result.body, current: read.value } } : read,
@@ -799,6 +977,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** The host stored this save: the draft takes it as acknowledged, and what waited for it goes on. */
   function saveAcknowledged(draftId: string, save: Save, answer: DraftSaveResponse) {
     const { body } = save;
+    unanswered.delete(draftId);
     saveKeys.delete(draftId);
     failures.delete(draftId);
     refusals.delete(draftId);
@@ -898,7 +1077,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
    * not list is. Null: the read got no answer, so nothing is proven.
    */
   async function goneFiles(d: ComposerDraft, fileIds: readonly string[]): Promise<string[] | null> {
+    const active = watchLogin();
     const read = await api.get(d.draftId);
+    if (
+      !active() ||
+      retiredResponse(d.draftId, read) ||
+      waiting(d) ||
+      (read.ok && heldRead(d.draftId, read.value.sessionId))
+    )
+      return null;
     // No answer is no evidence; any other refusal of the read proves nothing gone either.
     if (!read.ok && transient(read.status)) return null;
     if (!read.ok && read.status !== 404 && read.status !== 410) return [];
@@ -939,9 +1126,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       schedule(draftId, 0);
       return;
     }
+    const active = watchLogin();
     reconciling.set(draftId, edit);
     void reconcileSnapshots(draftId, edit).then((again) => {
-      if (reconciling.get(draftId) !== edit) return;
+      if (!active() || reconciling.get(draftId) !== edit) return;
       if (again && !disposed && drafts.getState().drafts[draftId]?.edit === edit) {
         reconcileTimers.set(
           draftId,
@@ -972,9 +1160,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   ): boolean {
     if (result.status !== 409 || result.body.error !== "DRAFT_OUTGOING_PENDING") return false;
     bumpHost(d.draftId);
-    if (result.body.current)
-      drafts.getState().adoptHostSnapshots(d.draftId, result.body.current as Draft);
-    else refuse(d.draftId, d.edit, result.body);
+    if (result.body.current) {
+      const current = result.body.current as Draft;
+      if (!heldRead(d.draftId, current.sessionId))
+        drafts.getState().adoptHostSnapshots(d.draftId, current);
+    } else refuse(d.draftId, d.edit, result.body);
     return true;
   }
 
@@ -995,17 +1185,17 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** True when the read got no answer and is owed again. */
   async function reconcileSnapshots(draftId: string, edit: number): Promise<boolean> {
     const seq = hostSeq.get(draftId) ?? 0;
+    const active = watchLogin();
     const read = await api.get(draftId);
-    if (disposed) return false;
+    if (!active() || (read.ok && heldRead(draftId, read.value.sessionId))) return false;
     // A newer edit took over, or the host's copy changed here meanwhile: this read is stale.
     if (reconciling.get(draftId) !== edit || (hostSeq.get(draftId) ?? 0) !== seq) return false;
     const store = drafts.getState();
     const d = store.drafts[draftId];
-    if (!d) return false;
+    if (!d || waiting(d)) return false;
     if (!read.ok) {
       if (read.status === 404 || read.status === 410) {
-        bumpHost(draftId);
-        store.hostGone(draftId);
+        if (!retiredResponse(draftId, read)) await missing(draftId);
         return false;
       }
       // No answer, or a transient refusal: read again. Any other answer is the
@@ -1048,7 +1238,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   /** Whether a snapshot of this draft may send now: connected, and a new chat's only from its own view. */
   function canDispatch(d: ComposerDraft): boolean {
-    if (!readyToSend()) return false;
+    if (waiting(d) || !readyToSend()) return false;
     // A conversation still being restored takes no message yet (#1328): it waits, never fails.
     if (d.sessionId !== null && restorationOf(chat.getState())?.sessionId === d.sessionId)
       return false;
@@ -1122,7 +1312,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const knownFiles = (s: ComposerSnapshot) => s.files.flatMap((f) => (f.file ? [f.file] : []));
 
   /** Reads of a due snapshot's frames that failed, by snapshot, and the wait before the next. */
-  const frameTries = new Map<string, { tries: number; timer?: ReturnType<typeof setTimeout> }>();
+  const frameTries = new Map<
+    string,
+    { draftId: string; tries: number; timer?: ReturnType<typeof setTimeout> }
+  >();
 
   /**
    * A due snapshot's preview could not be read. It is not sent as if it had
@@ -1130,7 +1323,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
    * message returns unsent and says so (#3987).
    */
   function frameNotRead(draftId: string, s: ComposerSnapshot, failed: readonly AttachmentFile[]) {
-    const entry = frameTries.get(s.snapshotId) ?? { tries: 0 };
+    const entry = frameTries.get(s.snapshotId) ?? { draftId, tries: 0 };
     if (entry.timer !== undefined) return;
     if (entry.tries === FRAME_TRIES) {
       frameTries.delete(s.snapshotId);
@@ -1194,8 +1387,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const tap = { draftId };
     const { state } = tapped;
     const epoch = root.authLock.epoch();
+    const active = watchLogin();
     const current = () =>
-      !disposed &&
+      active() &&
       preparing.get(snapshotId) === tap &&
       root.authLock.epoch() === epoch &&
       readyToSend() &&
@@ -1212,7 +1406,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     drafts.getState().patchSnapshot(draftId, snapshotId, { preparing: true, why: undefined }, true);
     const read = await api.get(draftId);
     if (!current()) return void end();
-    if (!read.ok && read.status !== 404 && read.status !== 410)
+    // A chat that is being checked, or is deleted, gives no records (#3231).
+    if (
+      retiredResponse(draftId, read) ||
+      (read.ok && heldRead(draftId, read.value.sessionId)) ||
+      (!read.ok && read.status !== 404 && read.status !== 410)
+    )
       return stopPreparing(snapshotId, FILES_NOT_READ);
     const host = read.ok
       ? read.value.snapshots?.find((x) => x.snapshotId === snapshotId)
@@ -1405,9 +1604,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     // A read of it begun before this delete is stale whatever the delete's answer.
     bumpHost(orphan.draftId);
     deleting.add(orphan.draftId);
+    const active = watchLogin();
     void api.remove(orphan.draftId, orphan.revision).then((result) => {
+      if (!active()) return;
       bumpHost(orphan.draftId);
-      if (disposed) return;
       orphanRetries.delete(orphan.draftId);
       if (result.ok || !transient(result.status)) deleting.delete(orphan.draftId);
       // An outstanding deletion must reach the host even if the tab hides,
@@ -1454,6 +1654,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** The host's drafts, applied: newer versions restored or raised as conflicts. */
   async function refresh(): Promise<void> {
     if (!live() || listing || !visible()) return;
+    const active = watchLogin();
     listing = true;
     try {
       // What this device kept goes back first (#1014), so the host's
@@ -1462,7 +1663,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     } catch {
       /* restoring never rejects; nothing to wait for */
     }
-    if (disposed || !visible()) {
+    if (!active()) return;
+    if (!visible()) {
       listing = false;
       return;
     }
@@ -1472,7 +1674,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // image bodies again just to find out which drafts changed.
       const cold = !Object.values(drafts.getState().drafts).some((draft) => draft.host);
       const result = await api.list(cold);
-      if (disposed || !visible()) return;
+      if (!active() || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
         return;
@@ -1483,10 +1685,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Gone from the host while nothing here is newer: deleted or sent
       // elsewhere. First, so a draft that replaced it for the same session
       // is restored as itself rather than as a conflict on a draft that is gone.
+      const absent = new Map<string, Promise<void>>();
       for (const d of Object.values(drafts.getState().drafts)) {
         if (!d.host || listed.has(d.draftId) || busy.has(d.draftId)) continue;
         if ((hostSeq.get(d.draftId) ?? 0) !== (before.get(d.draftId) ?? 0)) continue;
-        drafts.getState().hostGone(d.draftId);
+        const removed = missing(d.draftId);
+        if (d.sessionId) absent.set(d.sessionId, removed);
         freed = true;
       }
       // Each read starts once the drafts before it are within reach, and is
@@ -1523,7 +1727,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (!out) continue;
         const { draftId, seq } = out;
         const full = await out.full;
-        if (disposed || !visible()) return;
+        if (!active()) return;
+        // Only a replacement for the same chat needs to wait for the missing draft.
+        if (full.ok && full.value.sessionId && absent.has(full.value.sessionId))
+          await absent.get(full.value.sessionId);
+        // A lifecycle check can release this device's newer draft while
+        // the host read is in flight. Let its serialized read finish first.
+        if (full.ok && active()) await root.localWork?.restoring();
+        if (!active() || !visible()) return;
         // Something here changed what the host holds while the read was out
         // (a save, a delete, a send that consumed it): the read is stale.
         if (
@@ -1533,8 +1744,23 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           deleting.has(draftId)
         )
           continue;
-        if (full.ok) drafts.getState().restore(full.value);
-        else if (transient(full.status)) readFailed = true;
+        if (full.ok) {
+          const local = drafts.getState().drafts[draftId];
+          if (
+            heldRead(draftId, summaries[i]?.sessionId) ||
+            heldRead(draftId, full.value.sessionId) ||
+            // This device's copy knows the chat it was sent to. The host's
+            // may not yet, so it cannot stand in while that chat is checked.
+            root.localWork?.deferred?.(draftId).some((key) => heldRead(draftId, key)) ||
+            (local && draftSessionIds(local).some((key) => heldRead(draftId, key)))
+          )
+            continue;
+          drafts.getState().restore(full.value);
+        } else if (
+          !retiredResponse(draftId, full, summaries[i]?.sessionId) &&
+          transient(full.status)
+        )
+          readFailed = true;
       }
       // A draft deleted or sent elsewhere freed a place on the host.
       if (freed) retryFull();
@@ -1544,7 +1770,13 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         refreshRetry = null;
       }
     } finally {
-      listing = false;
+      if (active()) {
+        listing = false;
+        if (refreshAgain) {
+          refreshAgain = false;
+          void refresh();
+        }
+      }
     }
     for (const d of Object.values(drafts.getState().drafts)) if (owed(d)) schedule(d.draftId, 0);
   }
@@ -1662,12 +1894,16 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
   });
 
+  /** Kept for an earlier login: out of view, with its unanswered save still to be asked about. */
+  const parked = (state: DraftStoreState, id: string) =>
+    Object.values(state.parked).some((work) => work.drafts[id]);
+
   function draftsChanged(state: DraftStoreState, prev: DraftStoreState) {
     for (const [id, d] of Object.entries(state.drafts))
       if (d.deviceEpoch !== undefined && d.deviceEpoch !== prev.drafts[id]?.deviceEpoch) {
         deviceSeq.set(id, (deviceSeq.get(id) ?? 0) + 1);
         bumpHost(id);
-        forgetVersion(id);
+        if (!parked(prev, id)) forgetVersion(id);
         // Its edit count starts again, so the change below may not look like one: it is owed as itself.
         if (owed(d)) schedule(id, 0);
       }
@@ -1687,7 +1923,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           }
       }
     // A draft forgotten here leaves nothing to recover: an id typed into again is new work.
-    for (const id of Object.keys(prev.drafts)) if (!state.drafts[id]) forgetVersion(id);
+    for (const id of Object.keys(prev.drafts))
+      if (!state.drafts[id] && !parked(state, id)) forgetVersion(id);
     if (!live()) return;
     for (const [id, d] of Object.entries(state.drafts)) {
       const before = prev.drafts[id];
@@ -1767,6 +2004,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       for (const id of [...preparing.keys()]) stopPreparing(id, FILES_NOT_READ);
       holdPending("disconnected");
     }
+    noteAccount();
     if (
       (prev.wsStatus !== "connected" || prev.awaitingFirstFrame) &&
       state.wsStatus === "connected" &&
@@ -1819,10 +2057,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       scheduleFullCheck();
       return;
     }
+    const active = watchLogin();
     fullChecking = true;
     try {
       const listed = await api.list();
-      if (disposed || !visible() || drafts.getState().outgoingFull !== full) return;
+      if (!active() || !visible() || gated(full.sessionId)) return;
+      if (drafts.getState().outgoingFull !== full) return;
       if (!listed.ok) return;
       const ids = listed.value.drafts
         .filter(
@@ -1834,18 +2074,23 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       let count = 0;
       for (const id of ids) {
         const read = await api.get(id);
-        if (disposed || !visible() || drafts.getState().outgoingFull !== full) return;
+        if (!active() || !visible() || gated(full.sessionId)) return;
+        if (drafts.getState().outgoingFull !== full) return;
         // A draft gone since the list holds nothing; any other failure proves nothing.
         if (!read.ok) {
+          if (retiredResponse(id, read, full.sessionId)) return;
           if (read.status === 404 || read.status === 410) continue;
           return;
         }
+        if (gated(read.value.sessionId)) return;
         count += read.value.snapshots?.length ?? 0;
       }
       if (count < full.limit) drafts.getState().clearOutgoingFull();
     } finally {
-      fullChecking = false;
-      scheduleFullCheck();
+      if (active()) {
+        fullChecking = false;
+        scheduleFullCheck();
+      }
     }
   }
   const unsubscribeFull = drafts.subscribe((state, prev) => {
@@ -1877,10 +2122,170 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
   if (typeof window !== "undefined") window.addEventListener("online", onOnline);
 
+  function resetCalls() {
+    // The socket they went out on is gone, or this client is.
+    commandsLost();
+    generation++;
+    listing = false;
+    refreshAgain = false;
+    deferredReads.clear();
+    fullChecking = false;
+    if (fullTimer) clearTimeout(fullTimer);
+    if (!disposed)
+      for (const id of busy) {
+        drafts.getState().saving(id, null);
+        drafts.getState().deleting(id, false);
+      }
+    for (const id of busy) if (!gateRuns.has(id)) busy.delete(id);
+    freed();
+    deleting.clear();
+    reconciling.clear();
+    // Not `unanswered`: a draft that outlives the login still owes the host that question.
+    saveKeys.clear();
+    refusals.clear();
+    for (const stop of reconcileTimers.values()) stop();
+    reconcileTimers.clear();
+    recoveries.clear();
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    for (const retry of orphanRetries.values()) clearTimeout(retry.timer);
+    if (refreshRetry) clearTimeout(refreshRetry.timer);
+    orphanRetries.clear();
+    refreshRetry = null;
+    // While their drafts are still here: a tap of the earlier login sends nothing for the next.
+    if (!disposed) for (const id of [...preparing.keys()]) stopPreparing(id, FILES_NOT_READ);
+    preparing.clear();
+    for (const { timer } of frameTries.values()) clearTimeout(timer);
+    frameTries.clear();
+    clearTimeout(verifyTimer);
+  }
+
+  /**
+   * Another sign-in. It can be the same person: every sign-in mints a new
+   * principal. A draft with no chat has nothing to check it against, so the
+   * earlier login's leave the page's view, and are neither saved nor sent,
+   * until that login returns or a fresh probe names the same account.
+   */
+  function changeLogin(next: string | null, all: boolean) {
+    const previous = principal;
+    const orphans = [...orphanRetries.values()].map((r) => r.orphan);
+    principal = next;
+    resetCalls();
+    if (!named) {
+      named = next !== null;
+      noteAccount();
+      return;
+    }
+    // Words still being heard are the earlier login's, as is its last edit on this device.
+    parkDictation(root.stores);
+    root.localWork?.loginChanged?.();
+    // Before their drafts go: photos without a draft would read as sent.
+    parkPhotos(root, previous ?? "", all);
+    for (const send of Object.values(drafts.getState().sends))
+      if (send.sessionId === null) withdraw(send);
+    if (chat.getState().activeSessionId === null) {
+      // The empty view is the next login's; the draft it showed keeps its place for this one.
+      const { fresh } = drafts.getState();
+      chat.getState().clearMessages();
+      drafts.getState().showNewChat(fresh);
+    }
+    const known = drafts.getState().parked[next ?? ""]?.account ?? null;
+    const back = drafts.getState().switchLogin(previous, next, { account, all, orphans });
+    parkTracks(root, previous ?? "", all);
+    parkFiles(root, previous ?? "", all);
+    returned(back);
+    account = known;
+    if (known !== null) return showAccount(known);
+    // After the frame that named the login: a probe begun during it would be the earlier login's.
+    const current = watchLogin();
+    queueMicrotask(() => {
+      if (current()) void verifyAccount();
+    });
+  }
+
+  function showAccount(key: string | null) {
+    const { connection } = root.stores;
+    if (connection.getState().accountKey !== key)
+      connection.getState().setVpnStatus("connected", key);
+  }
+
+  /** A frame's login: its hello's, or none on a host too old to name one. */
+  function login(msg: ServerMessage) {
+    const next = msg.type === "server_hello" ? msg : undefined;
+    if (disposed || principal === (next?.principalKey ?? null)) return;
+    changeLogin(next?.principalKey ?? null, next?.capabilities?.chatDeletion !== true);
+  }
+
+  function returned(logins: readonly string[]) {
+    for (const login of logins) {
+      unparkTracks(root, login);
+      unparkFiles(root, login);
+      unparkPhotos(root, login);
+    }
+  }
+
+  /** Which account this login is: asked after the login changed, so no earlier probe answers it. */
+  async function verifyAccount(tries = 0): Promise<void> {
+    const active = watchLogin();
+    const key = await probeAccount();
+    if (!active()) return;
+    if (key === undefined) {
+      // Also while hidden: this login's saves and sends wait for the answer.
+      verifyTimer = setTimeout(
+        () => void verifyAccount(tries + 1),
+        RETRY_MS[Math.min(tries, RETRY_MS.length - 1)],
+      );
+      return;
+    }
+    account = key;
+    showAccount(key);
+    // A login with no account can own nothing kept here.
+    if (key === null) return;
+    returned(drafts.getState().accountVerified(key));
+    // Nothing else sends what came due before this answer.
+    advanceAll();
+    void refresh();
+  }
+
   return {
+    validated(key: string) {
+      releaseReads(key);
+      for (const d of Object.values(drafts.getState().drafts))
+        if ([...draftSessionIds(d), ...spokenChats(d)].includes(key)) {
+          if (owed(d)) schedule(d.draftId, 0);
+          advanceSnapshots(d.draftId);
+        }
+    },
+    /** Returns every id the chat's drafts had. */
+    retire(key: string): ReadonlySet<string> {
+      const gone = new Set(drafts.getState().retire(key));
+      for (const id of gone) {
+        deferredReads.delete(id);
+        bumpHost(id);
+        deviceSeq.set(id, (deviceSeq.get(id) ?? 0) + 1);
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+        endReconcile(id);
+        for (const map of [failures, refusals, recoveries, saveKeys, unanswered]) map.delete(id);
+      }
+      for (const [id, tap] of preparing) if (gone.has(tap.draftId)) preparing.delete(id);
+      for (const [id, { draftId, timer }] of frameTries)
+        if (gone.has(draftId)) {
+          clearTimeout(timer);
+          frameTries.delete(id);
+        }
+      // Only this device tied these to the chat. The host's copies are not part of it.
+      releaseReads(key);
+      return gone;
+    },
+    /** Whether a host has named a login here: a later socket may be another one's. */
+    named: () => named,
+    /** The login a new socket named, before anything is sent on it. */
+    login,
     /** The host's hello: whether it keeps drafts, and its limits. */
     hello(msg: Extract<ServerMessage, { type: "server_hello" }>): void {
       if (disposed) return;
+      login(msg);
       const supported = msg.capabilities?.sessionDrafts === true;
       // Composer originals need durable drafts to bind them (#3155, design §9).
       const files =
@@ -1903,6 +2308,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       void refresh();
       for (const d of Object.values(drafts.getState().drafts)) if (owed(d)) schedule(d.draftId, 0);
       if (drafts.getState().outgoingFull) void recheckFull();
+      // Due under a login or a host that could not send it until this answer.
+      advanceAll();
     },
 
     /**
@@ -2050,10 +2457,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         return;
       }
       drafts.getState().setChecked(requestId, "checking");
+      const active = watchLogin();
       const result = await root.api.sessionRecovery(sessionId, {
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
       });
-      if (disposed) return;
+      if (!active() || gated(sessionId)) return;
       const current = drafts.getState().sends[requestId];
       if (!current || current.state !== "unconfirmed") return;
       if (!result.ok) {
@@ -2165,11 +2573,18 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const attempt = unanswered.get(draftId);
       if (!attempt || disposed) return "none";
       const seq = hostSeq.get(draftId) ?? 0;
+      const active = watchLogin();
       const read = await api.get(draftId);
-      if (disposed) return "none";
+      if (
+        !active() ||
+        gated(attempt.body.sessionId) ||
+        (read.ok && heldRead(draftId, read.value.sessionId))
+      )
+        return "none";
       // Another answer arrived while the read was out: it is the newer evidence.
       if (unanswered.get(draftId) !== attempt || (hostSeq.get(draftId) ?? 0) !== seq)
         return "changed";
+      if (retiredResponse(draftId, read)) return "changed";
       if (!read.ok)
         return read.status === 404 || read.status === 410
           ? attempt.ifMatch === 0
@@ -2254,20 +2669,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     dispose(): void {
       disposed = true;
-      commandsLost();
-      freed();
-      refusals.clear();
-      for (const stop of reconcileTimers.values()) stop();
-      reconcileTimers.clear();
-      recoveries.clear();
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      for (const retry of orphanRetries.values()) clearTimeout(retry.timer);
-      if (refreshRetry) clearTimeout(refreshRetry.timer);
-      orphanRetries.clear();
-      preparing.clear();
-      for (const { timer } of frameTries.values()) clearTimeout(timer);
-      frameTries.clear();
+      resetCalls();
       unsubscribeDrafts();
       unsubscribeFrames();
       unsubscribeConnection();
@@ -2276,7 +2678,6 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         document.removeEventListener("visibilitychange", onVisible);
       if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
       if (typeof window !== "undefined") window.removeEventListener("focus", onFocus);
-      if (fullTimer) clearTimeout(fullTimer);
       unsubscribeFull();
     },
   };

@@ -1,3 +1,4 @@
+import { principalKey } from "../principal-key.js";
 import { Hono } from "hono";
 import { readJsonBody } from "../middleware/body-limit.js";
 import type {
@@ -98,7 +99,8 @@ export function createChatDeletionRoutes(deps: {
       .post("/chat-deletions", async (c) => {
         c.header("Cache-Control", "no-store");
         const principal = c.get("principal");
-        if (!principal)
+        const reviewed = c.req.header("X-Brain-Principal-Key");
+        if (!principal || (reviewed !== undefined && reviewed !== principalKey(principal.id)))
           return c.json({ error: "Authentication required", authRequired: true }, 401);
         const body = await readJsonBody(c).catch(() => null);
         if (body instanceof Response) return body;
@@ -154,7 +156,8 @@ export function createChatDeletionRoutes(deps: {
       .get("/chat-deletions/:operationId", async (c) => {
         c.header("Cache-Control", "no-store");
         const principal = c.get("principal");
-        if (!principal)
+        const reviewed = c.req.header("X-Brain-Principal-Key");
+        if (!principal || (reviewed !== undefined && reviewed !== principalKey(principal.id)))
           return c.json({ error: "Authentication required", authRequired: true }, 401);
         const operationId = c.req.param("operationId");
         if (!id(operationId))

@@ -175,6 +175,15 @@ describe("socket closes", () => {
 });
 
 describe("dispatch", () => {
+  test("only a retirement handler opts a client into chat deletion", () => {
+    const generic = setup({ onAny: () => {} });
+    const capable = setup({ chat_retired: () => {} });
+    expect(JSON.parse(generic.socket.sent[0]!).capabilities.chatDeletion).toBeUndefined();
+    expect(JSON.parse(capable.socket.sent[0]!).capabilities.chatDeletion).toBe(true);
+    // Budget wording is every client's opt-in, whichever chats it can close (#3349).
+    for (const { socket } of [generic, capable])
+      expect(JSON.parse(socket.sent[0]!).capabilities.budgetCompute).toBe(true);
+  });
   test("a valid frame reaches its typed handler", () => {
     const seen: ServerMessage[] = [];
     const { socket } = setup({ text_delta: (f: ServerMessage) => seen.push(f) });
@@ -407,6 +416,23 @@ describe("a Google approval this client cannot read (#5478)", () => {
 });
 
 describe("server_hello", () => {
+  test("a malformed running-session hint is discarded without losing the hello", () => {
+    const seen: unknown[] = [];
+    const { socket, errors } = setup({
+      server_hello: (frame: { runningSessionIds?: string[] }) => seen.push(frame.runningSessionIds),
+    });
+    for (const runningSessionIds of [["ithaca"], ["ithaca", null], "ithaca", undefined]) {
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { chatDeletion: true },
+        runningSessionIds,
+      });
+    }
+    expect(seen).toEqual([["ithaca"], undefined, undefined, undefined]);
+    expect(errors).toEqual([]);
+  });
+
   test("is captured, so protocolRev stops being advisory", () => {
     const { client, socket } = setup({});
     expect(client.protocolRev).toBeNull();

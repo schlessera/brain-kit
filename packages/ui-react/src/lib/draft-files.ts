@@ -32,6 +32,8 @@ type Entry = {
 };
 type Registry = {
   entries: Map<string, Entry>;
+  /** Queues of an earlier login (`DraftStoreState.parked`): stopped, and in no view. */
+  parked: Map<string, Map<string, Entry>>;
   leaving: ((event: BeforeUnloadEvent) => void) | null;
   watchers: Set<() => void>;
 };
@@ -41,15 +43,25 @@ const registries = new WeakMap<object, Registry>();
 function registry(root: BrainUiServices): Registry {
   let reg = registries.get(root.stores);
   if (!reg) {
-    reg = { entries: new Map(), leaving: null, watchers: new Set() };
+    reg = { entries: new Map(), parked: new Map(), leaving: null, watchers: new Set() };
     registries.set(root.stores, reg);
   }
   return reg;
 }
 
+/** Every queue a reload would lose: the parked ones come back with their login or its account. */
+const allQueues = (reg: Registry): Entry[] =>
+  [reg.entries, ...reg.parked.values()].flatMap((entries) => [...entries.values()]);
+
+/** A queue that is gone for good: it stops, and no longer follows the drafts. */
+function end(entry: Entry) {
+  entry.unfollow();
+  entry.queue.dispose();
+}
+
 function guardLeaving(reg: Registry) {
   if (typeof window === "undefined") return;
-  const queued = [...reg.entries.values()].some((entry) => entry.queue.files.length > 0);
+  const queued = allQueues(reg).some((entry) => entry.queue.files.length > 0);
   if (queued && !reg.leaving) {
     reg.leaving = (event) => {
       event.preventDefault();
@@ -166,12 +178,42 @@ export function disposeFiles(root: BrainUiServices): void {
   disposeFrames(root);
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entry of reg.entries.values()) {
-    entry.unfollow();
-    entry.queue.dispose();
-  }
+  for (const entry of allQueues(reg)) end(entry);
   reg.entries.clear();
+  reg.parked.clear();
   guardLeaving(reg);
+}
+
+/** Another login: a new chat's uploads (`all`: every chat's) stop and wait for theirs. */
+export function parkFiles(root: BrainUiServices, login: string, all: boolean): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  const away = new Map([...reg.entries].filter(([key]) => all || key.startsWith("draft:")));
+  for (const key of away.keys()) reg.entries.delete(key);
+  // Before any of them reports its stop: the page keeps asking for all of them.
+  reg.parked.set(login, away);
+  for (const entry of away.values()) entry.queue.setOnline(false);
+  guardLeaving(reg);
+  for (const watch of reg.watchers) watch();
+}
+
+/** Their login or its account is back: the uploads go on under their same keys. */
+export function unparkFiles(root: BrainUiServices, login: string): void {
+  const reg = registries.get(root.stores);
+  const back = reg?.parked.get(login);
+  if (!reg || !back) return;
+  reg.parked.delete(login);
+  for (const [key, entry] of back) {
+    // A view opened meanwhile keeps its queue: its composer adds to that one.
+    const shown = reg.entries.get(key);
+    if (shown) {
+      shown.queue.adopt(entry.queue.files);
+      end(entry);
+    } else reg.entries.set(key, entry);
+  }
+  for (const key of back.keys()) reg.entries.get(key)?.queue.setOnline(true);
+  guardLeaving(reg);
+  for (const watch of reg.watchers) watch();
 }
 
 /** A held snapshot was cancelled: its uploads stop, in whichever view's queue they wait. */
@@ -179,4 +221,25 @@ export function dropSnapshotUploads(root: BrainUiServices, snapshotId: string): 
   const reg = registries.get(root.stores);
   if (!reg) return;
   for (const entry of reg.entries.values()) entry.queue.dropSnapshot(snapshotId);
+}
+
+/** Its chat was deleted, and with it the drafts that had the ids in `gone`: their uploads end. */
+export function retireFiles(
+  root: BrainUiServices,
+  sessionId: string,
+  gone: ReadonlySet<string> = new Set(),
+) {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  for (const entries of [reg.entries, ...reg.parked.values()])
+    for (const [key, entry] of entries)
+      if (
+        entry.sessionId === sessionId ||
+        key === `session:${sessionId}` ||
+        (key.startsWith("draft:") && gone.has(key.slice(6)))
+      ) {
+        end(entry);
+        entries.delete(key);
+      }
+  guardLeaving(reg);
 }

@@ -190,7 +190,7 @@ describe("reads client", () => {
     const attachmentReads = createAttachmentReadStore();
     const asked: string[] = [];
     const client = createAttachmentReadClient({
-      stores: { chat, attachmentReads } as never,
+      stores: { ...root.stores, attachmentReads },
       apiBase: () => "/api",
       request: async (url) => {
         asked.push(url);
@@ -215,7 +215,7 @@ describe("reads client", () => {
         });
         roots.push({ dispose: off });
       });
-    return { chat, store: attachmentReads, client, asked, hello, loaded };
+    return { root, chat, store: attachmentReads, client, asked, hello, loaded };
   }
   test("a host without the capability is never asked, and rows stay without a claim", async () => {
     const r = rig(async () => Response.json({}));
@@ -237,6 +237,23 @@ describe("reads client", () => {
     r.client.frame({ type: "attachment_read", sessionId: SESSION, read: later });
     r.client.frame({ type: "attachment_read", sessionId: SESSION, read: later });
     expect(r.store.getState().reads[SESSION]![PERMIT.fileId]).toHaveLength(2);
+  });
+  test("a delayed attachment read cannot restore the retired session", async () => {
+    const wait = Promise.withResolvers<Response>();
+    const r = rig(() => wait.promise);
+    r.chat.getState().setActiveSession(SESSION);
+    r.hello(true);
+    expect(r.asked).toHaveLength(1);
+    r.root.connection.handleServerMessage({
+      type: "chat_retired",
+      sessionId: SESSION,
+      historyOwnerIds: [],
+      generation: 2,
+    });
+    await withQueuedCallbacks(() =>
+      wait.resolve(Response.json({ sessionId: SESSION, reads: [pdf("read", [1, 3])] })),
+    );
+    expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
   test("an answer from before a new hello is dropped; the new connection asks again", async () => {
     let release!: () => void;

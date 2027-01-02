@@ -119,7 +119,8 @@ test("configured CORS preflight runs before authentication and refuses unapprove
       headers: {
         origin: "https://client.example",
         "access-control-request-method": "PUT",
-        "access-control-request-headers": "Content-Type,Content-SHA256,Speech-Provider",
+        "access-control-request-headers":
+          "Content-Type,Content-SHA256,Speech-Provider,X-Brain-Principal-Key,X-File-Name",
       },
     });
     expect(response.status).toBe(204);
@@ -131,7 +132,7 @@ test("configured CORS preflight runs before authentication and refuses unapprove
       "PUT",
     ]);
     expect(response.headers.get("access-control-allow-headers")).toBe(
-      "Content-Type,If-Match,Idempotency-Key,Content-SHA256,Speech-Provider",
+      "Content-Type,If-Match,Idempotency-Key,Content-SHA256,Speech-Provider,X-Brain-Principal-Key,X-File-Name",
     );
     expect(response.headers.get("access-control-allow-credentials")).toBe("true");
     expect(await response.text()).toBe("");

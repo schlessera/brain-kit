@@ -308,8 +308,9 @@ Range. WebSocket upgrade requires an actual GET.
 `ALL /api/*` installs origin policy, configured CORS and authentication.
 With nonempty `ALLOWED_ORIGINS`, CORS middleware answers allowed **OPTIONS
 /api/** preflights with 204 before authentication, advertising GET, POST, PUT,
-DELETE, the `Content-Type`, `If-Match`, `Idempotency-Key`, `Content-SHA256` and `Speech-Provider` headers, and credentials. Origin policy runs first; a rejected
-origin gets 403. Without that configured middleware there is no universal
+DELETE, the `Content-Type`, `If-Match`, `Idempotency-Key`, `Content-SHA256`,
+`Speech-Provider`, `X-Brain-Principal-Key` and `X-File-Name` headers, and
+credentials. Origin policy runs first; a rejected origin gets 403. Without that configured middleware there is no universal
 OPTIONS endpoint: authentication/routing decide the response. These are
 transport behaviors, not independently supported OPTIONS resource operations.
 
@@ -854,7 +855,7 @@ brackets and separators, also within bootstrap. Neither truncates a record.
 Read missing details individually as needed. A summary-only host accepts the
 original reads. Discard inconsistent counts before inferring draft deletion.
 
-**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. With `includeRetainedConversations=true`, add `retainedOnly=true` to skip native scans and receive `sessions: []` on continuations. Without that include option the flag returns 400. Fully retired batches are skipped internally and cursors name only visible rows. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
+**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`, `generation`), without fabricating backend sessions or tasks. The same opt-in includes the current dialogue `generation` on native session rows (1 before any history owner exists). Older hosts may omit it. Read it again before confirming deletion, as a backup restore advances existing generations. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. With `includeRetainedConversations=true`, add `retainedOnly=true` to skip native scans and receive `sessions: []` on continuations. Without that include option the flag returns 400. Fully retired batches are skipped internally and cursors name only visible rows. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
 id, nullable title, createdAt, lastActiveAt, totalCostUsd, numTurns and
 backendId. Stored nonzero accounting supplements a backend's zero figures.
@@ -1840,6 +1841,15 @@ generation }`, what the caller reviewed (a dialogue page's `generation`, or 1 fo
 chat with no host-retained dialogue). Any other shape is 400
 `{ error: "INVALID_CHAT_DELETION", message }`. Every response is
 `Cache-Control: no-store`.
+
+Both deletion routes accept an optional `X-Brain-Principal-Key` precondition
+(#3231). The Sessions client echoes the `principalKey` from its authenticated
+`server_hello` on submissions, receipt reads and retries. The host compares
+this value with the opaque key of the current HTTP principal before reading or
+admitting the operation. A changed login, even on the same account, gets 401
+and no operation information. The key grants no access. Calls that omit it
+still require the same authenticated owner and operation checks. An older
+host may ignore the precondition.
 
 Before anything is retired, a refusal is `{ error: "CHAT_DELETION_REFUSED",
 reason, message }`: 403 `unauthorized` (not a usable owner principal: agents,

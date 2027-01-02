@@ -198,6 +198,8 @@ export interface FollowUpState {
   endEdit(sessionId: string): void;
   /** Retain pills until the new connection reports each authoritative queue. */
   reconnect(supported: boolean, principalKey?: string, deletable?: boolean): void;
+  /** Discard one retired chat's queue and release its accepted previews. */
+  retire(sessionId: string): void;
   /** Discard a principal's queues and release accepted previews. */
   reset(): void;
 }
@@ -279,6 +281,16 @@ function withSession<T>(
   if (value.length) next[sessionId] = value;
   else delete next[sessionId];
   return next;
+}
+
+/** Only accepted entries own previews. The composer still owns unsent ones. */
+function releaseAccepted(state: FollowUpState, sessionId: string) {
+  const reported = new Set(state.reported[sessionId]?.map((row) => row.requestId));
+  releasePreviews(
+    (state.local[sessionId] ?? []).filter(
+      (entry) => entry.accepted || reported.has(entry.requestId),
+    ),
+  );
 }
 
 export function createFollowUpStore() {
@@ -846,6 +858,28 @@ export function createFollowUpStore() {
         }));
       },
 
+      retire(sessionId) {
+        const state = get();
+        releaseAccepted(state, sessionId);
+        refreshing.delete(sessionId);
+        doubtedMoves = without(doubtedMoves, sessionId);
+        const others = (entries: Record<string, Removal>) =>
+          Object.fromEntries(
+            Object.entries(entries).filter(([, entry]) => entry.sessionId !== sessionId),
+          );
+        doubted = others(doubted);
+        set({
+          reported: without(state.reported, sessionId),
+          local: without(state.local, sessionId),
+          pending: without(state.pending, sessionId),
+          moving: without(state.moving, sessionId),
+          notices: without(state.notices, sessionId),
+          edits: without(state.edits, sessionId),
+          waiting: without(state.waiting, sessionId),
+          removing: others(state.removing),
+          announcement: state.announcement?.sessionId === sessionId ? null : state.announcement,
+        });
+      },
       reset() {
         refreshing.clear();
         doubted = {};
@@ -853,14 +887,7 @@ export function createFollowUpStore() {
         // An entry the host had reported was accepted, so its previews are the
         // entry's alone. One it never reported is still the composer's draft.
         const state = get();
-        for (const [sessionId, entries] of Object.entries(state.local)) {
-          const accepted = new Set(
-            (state.reported[sessionId] ?? []).map((entry) => entry.requestId),
-          );
-          releasePreviews(
-            entries.filter((entry) => entry.accepted || accepted.has(entry.requestId)),
-          );
-        }
+        for (const sessionId of Object.keys(state.local)) releaseAccepted(state, sessionId);
         set({
           reported: {},
           local: {},

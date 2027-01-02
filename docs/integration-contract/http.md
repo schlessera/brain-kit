@@ -875,6 +875,26 @@ cursor. With `retainedOnly=true`, the server skips native discovery and returns
 first page’s sessions and warnings even if an older server repeats them
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
 
+### Current generation in the opted-in session list (additive, #3231)
+
+With `includeRetainedConversations=true`, both native sessions and retained
+conversations can include `generation`, the current positive integer used
+by deletion review. A native session without a dialogue owner starts at 1.
+Restore advances existing generations. Refresh the list for review and again
+before submission. A change requires new consent. Older hosts may omit the
+field. The unqualified list is unchanged.
+
+The browser client accepts an optional abort signal as the second argument
+to `sessions(retainedAfter?, signal?)`. Revalidation bounds a complete list
+read, including its cursor pages, to ten seconds. The first check after the
+host names the login, and Check again, each start one fresh read for every
+pending chat and ignore superseded replies. A list the page read earlier
+answers neither, however recent it is. A missing row or a
+timeout alone proves neither retirement nor ownership. The browser client
+also accepts `principals(signal?)`. Each deletion review, including the final
+check before submission, allows ten seconds for both reads together. An
+expired or dismissed review cannot submit a deletion.
+
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
 
 ### Session reads answer only the chat's account (additive, #5939)
@@ -1796,7 +1816,8 @@ no access. The client matches each pending read and socket against the probe
 in the same root and authentication epoch. Only the probe's `accountKey`
 can open the partition. Hosts without login evidence on the probe keep
 ordinary startup. After a probe establishes a login, the session list checks
-it again for each refresh and retained page with `X-Brain-Login: 1`. That
+it again for each refresh, each check of whether kept chats still exist, and
+each retained page with `X-Brain-Login: 1`. That
 opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
 but keeps the list's `private, no-cache` revalidation, and the weak validator
 then covers the login too, so a 304 never confirms a list stored for another

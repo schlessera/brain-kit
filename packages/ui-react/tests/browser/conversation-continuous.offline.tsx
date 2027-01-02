@@ -8,6 +8,7 @@ import {
   installConsumerStyles,
   scene,
   controlledMicrophone as microphone,
+  asSceneLogin,
 } from "./conversation-scene.js";
 
 installConsumerStyles();
@@ -70,7 +71,7 @@ async function contextualScene(
     });
     upstream.push(...evidence.sent);
     downstream.push(...evidence.frames);
-    for (const frame of evidence.frames) s.deliver(frame);
+    for (const frame of evidence.frames) s.deliver(asSceneLogin(frame));
     return evidence;
   };
   await pump();
