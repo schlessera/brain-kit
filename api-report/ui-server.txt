@@ -3489,10 +3489,11 @@ signatures (every public export and the types it is made of)
         configurationCoverage(): ConfigurationCoverageRead;
         coverPaths(turnId: string, paths: readonly string[]): void;
         details(sessionId: string, turnId: string): TurnJournalDetails | null;
-        evidence(turnId: string, record?: (hold: ActivityTurnHold) => void, inference?: () => boolean): void;
+        evidence(turnId: string, record?: (hold: ActivityTurnHold) => void, inference?: () => boolean, now?: () => number | undefined): void;
         finish(turnId: string, lifecycle?: PhaseTimer): Promise<void>;
         finishReserved(turnId: string): Promise<void>;
         hasRetainedVersion(turnId: string, selected: JournalVersion): boolean;
+        holdTime(turnId: string): null | number;
         idle(): Promise<void>;
         inferenceInFlight(turnId: string): boolean | null;
         isHeld(): boolean;
@@ -3538,7 +3539,8 @@ signatures (every public export and the types it is made of)
         reserveRevert(turnId: string, sourceTurnId: string, versions: readonly (JournalVersion | null)[], principalId?: null | string): Promise<void>;
         restrictedCheckouts(turnId: string): string[];
         retainBefore(turnId: string, path: string, signal?: AbortSignal): Promise<JournalVersion | null>;
-        scopeHold(turnId: string, requestedAt: number, toolUseId?: string, changedPaths?: null | number): ActivityTurnHold | undefined;
+        runningRestrictedCheckouts(): string[];
+        scopeHold(turnId: string, toolUseId?: string, changedPaths?: null | number): ActivityTurnHold | undefined;
         summaries: (turnIds: readonly string[]) => Map<string, TurnJournalSummary>;
         summary: (turnId: string) => TurnJournalSummary;
         toolEnded(turnId: string, toolUseId: string): Promise<void>;

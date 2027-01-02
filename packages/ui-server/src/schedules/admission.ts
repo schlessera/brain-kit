@@ -52,6 +52,7 @@ interface ScheduleAdmissionDeps extends Pick<
   | "privateIndex"
   | "brainPath"
   | "applicationPlanner"
+  | "isolationRefusal"
   | "indexBatch"
   | "identitySentinelDirectory"
   | "governanceWrites"
@@ -653,6 +654,7 @@ export function createScheduleAdmission(db: Database, deps: ScheduleAdmissionDep
           privateIndex: deps.privateIndex,
           brainPath: deps.brainPath,
           applicationPlanner: deps.applicationPlanner,
+          isolationRefusal: deps.isolationRefusal,
           indexBatch: deps.indexBatch,
           // No durable decision path is wired for scheduled work yet: a run that
           // needs one fails closed instead of waiting on a live promise.

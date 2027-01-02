@@ -14,6 +14,7 @@ import type { ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import type { WorkerHostProbe, WorkerStateLimits } from "@schlessera/brain-host-runtime/internal";
 import {
   assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
   type OperationalStateLayout,
 } from "./operational-state.js";
 import { openSharedUiDb } from "../db/client.js";
@@ -114,10 +115,13 @@ export function createHostExecution(options: {
   workerHost?: () => WorkerHostProbe | undefined;
   /** Launch-qualification diagnostics (#4301). */
   privateStateEvents?: import("./host-boundary.js").HostBoundaryOptions["privateStateEvents"];
+  /** Every completed isolation check's result (#4495). */
+  isolationChecks?: import("./host-boundary.js").HostBoundaryOptions["isolationChecks"];
   /** Unreadable subtrees each maintenance launch's attribute walk skipped (#5700). */
   unreadableSubtrees?: import("./host-boundary.js").HostBoundaryOptions["unreadableSubtrees"];
 }): HostExecution {
-  assertOperationalStateOutsideBrain(options);
+  // Every caller is starting a process: the repeat gets the budget its first check had (#4499).
+  assertOperationalStateOutsideBrain(options, BOOT_ALIAS_CHECK_BUDGET_MS);
   let gate: WriterGate | null = null;
   let manifests: GovernedManifests | null = null;
   let history = false;
@@ -159,6 +163,7 @@ export function createHostExecution(options: {
     ...(options.requireGate ? { requireGate: true } : {}),
     ...(options.workerHost ? { workerHost: options.workerHost } : {}),
     ...(options.privateStateEvents ? { privateStateEvents: options.privateStateEvents } : {}),
+    ...(options.isolationChecks ? { isolationChecks: options.isolationChecks } : {}),
     ...(options.unreadableSubtrees ? { unreadableSubtrees: options.unreadableSubtrees } : {}),
     gate: () => gate,
     history: () => (manifests ? manifests.hasHistory() : history),

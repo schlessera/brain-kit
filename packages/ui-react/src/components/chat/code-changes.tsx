@@ -3,6 +3,19 @@ import type { CodeChangeReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { Button, DiffBlock } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
 
+const KINDS: readonly unknown[] = ["added", "deleted", "modified"];
+/** A receipt's paths, or none when any of them is damaged: a shorter list would read as the whole change (#4430). */
+function receiptPaths(receipt: CodeChangeReceipt): CodeChangeReceipt["paths"] | undefined {
+  const paths: unknown = receipt.paths;
+  return Array.isArray(paths) &&
+    paths.every(
+      (item: { path?: unknown; kind?: unknown } | null) =>
+        typeof item?.path === "string" && KINDS.includes(item.kind),
+    )
+    ? (paths as CodeChangeReceipt["paths"])
+    : undefined;
+}
+
 /** One checkout entry inside the existing turn history. */
 export function CodeChanges({
   receipt,
@@ -16,6 +29,8 @@ export function CodeChanges({
   canRevert: boolean;
 }) {
   const root = useBrainUiRoot();
+  const paths = receiptPaths(receipt),
+    complete = receipt.state === "complete" && paths !== undefined;
   const [preview, setPreview] = useState<{
     inline: boolean;
     diff?: string;
@@ -83,13 +98,14 @@ export function CodeChanges({
     <section className="grid gap-2 min-w-0" aria-label={`Code changes ${receipt.checkout}`}>
       <h3 className="font-medium">Code changes · {receipt.checkout}</h3>
       <p>
-        {receipt.paths.length} paths · {receipt.bytes} changed bytes · {receipt.untracked} untracked
+        {paths ? `${paths.length} paths` : "Path list unavailable"} · {receipt.bytes} changed bytes
+        · {receipt.untracked} untracked
         {receipt.ignore_changed ? " · Ignore rules changed" : ""}
-        {receipt.state !== "complete" ? " · Incomplete endpoint capture" : ""}. Ignored files and
-        intermediate versions are not kept.
+        {!complete ? " · Incomplete endpoint capture" : ""}. Ignored files and intermediate versions
+        are not kept.
       </p>
       <ul>
-        {receipt.paths.map((path) => (
+        {paths?.map((path) => (
           <li key={path.path} className="break-all">
             {path.path} · {path.kind}
             {path.untracked ? " · untracked" : ""}
@@ -107,7 +123,7 @@ export function CodeChanges({
             void review();
           }}
         />
-        {canRevert && receipt.state === "complete" && receipt.paths.length > 0 && !operation && (
+        {canRevert && complete && paths.length > 0 && !operation && (
           <Button
             label="Revert code changes"
             size="sm"

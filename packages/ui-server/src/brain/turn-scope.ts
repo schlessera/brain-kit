@@ -283,7 +283,7 @@ export function createTurnScope(
       return undefined;
     }
   };
-  const stamp = () => timing(now) ?? null;
+  const stamp = (turnId: string) => timing(() => options.journal.holdTime(turnId)) ?? null;
   const overlap = (record: ActivityTurnHold, read: () => boolean | null | undefined) => {
     const value = timing(read);
     record.inferenceInFlight =
@@ -304,9 +304,9 @@ export function createTurnScope(
     stoppedWorkers.set(record, owned);
   };
   const confirmed = (worker: Worker) => confirmedStops.has(worker);
-  const freeze = (worker: Worker) => {
+  const freeze = (turnId: string, worker: Worker) => {
     const result = worker.freeze();
-    if (result === true) confirmedStops.set(worker, stamp());
+    if (result === true) confirmedStops.set(worker, stamp(turnId));
     else confirmedStops.delete(worker);
     return result !== false; // Preserve legacy void control semantics without a timing mark.
   };
@@ -321,7 +321,7 @@ export function createTurnScope(
       if (!turn.checkoutReceipt) {
         let frozen = false;
         try {
-          frozen = [...turn.workers].map((worker) => freeze(worker)).some(Boolean);
+          frozen = [...turn.workers].map((worker) => freeze(turnId, worker)).some(Boolean);
         } catch {
           for (const worker of turn.workers) killWorker(worker);
         }
@@ -551,19 +551,14 @@ export function createTurnScope(
       )
         continue;
       const hold = timing(() =>
-        options.journal.scopeHold?.(
-          turnId,
-          stamp() ?? Date.now(),
-          cause.toolUseId,
-          cause.changedPaths ?? null,
-        ),
+        options.journal.scopeHold?.(turnId, cause.toolUseId, cause.changedPaths ?? null),
       );
       if (hold) scopeCapRecords.set(turnId, hold);
       let frozen = false,
         freezeFailure: string | undefined;
       try {
         const results = [...turn.workers].map((worker) => {
-          const result = freeze(worker);
+          const result = freeze(turnId, worker);
           if (hold && confirmed(worker))
             timing(() => {
               attachStopped(hold, [worker], confirmedStops.get(worker) ?? null);
@@ -706,7 +701,7 @@ export function createTurnScope(
       confirmedStops.delete(worker);
       if (acknowledged !== true) continue;
       timing(() => {
-        const at = stamp();
+        const at = stamp(turnId);
         for (const record of new Set([
           ...(holdRecords.get(turnId) ?? []),
           ...(scopeCapRecords.has(turnId) ? [scopeCapRecords.get(turnId)!] : []),
@@ -734,7 +729,7 @@ export function createTurnScope(
         periodicHeld.set(turnId, { turn, workers: held });
         for (const worker of turn.workers) {
           held.push(worker);
-          freeze(worker);
+          freeze(turnId, worker);
         }
         if (hold) timing(() => recordStop(hold, turnId, held.filter(confirmed)));
       }
@@ -861,7 +856,7 @@ export function createTurnScope(
         turn.summary.receipts.some((receipt) => receipt.state === "paused") ||
         observationHolds > 0
       ) {
-        freeze(worker);
+        freeze(turnId, worker);
         const cap = scopeCapRecords.get(turnId);
         if (cap && confirmed(worker))
           timing(() => {

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createNativeJournalCapture } from "../src/brain/native-journal-capture.js";
 import { createJournalObjects } from "../src/brain/journal-objects.js";
+import { until } from "../../../tests/helpers/until.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 
 test("copied checkpoint deltas retain actual bytes across a live overwrite", async () => {
@@ -95,14 +96,14 @@ test("an inspect-only capture never retains checkout bytes while notes keep exac
   writeFileSync(join(brain, "notes/voyage.md"), "Odysseus");
   writeFileSync(join(brain, "workspaces/ithaca/source.ts"), "checkout before");
   const native = createNativeJournalFixture(brain, root);
-  const retained: string[] = [],
-    afterRetained = Promise.withResolvers<void>();
+  const retained: string[] = [];
   const capture = createNativeJournalCapture(native.manager, async (fd) => {
     const bytes = readFileSync(fd, "utf8");
     // Retention is batched: force the after-version to finish first.
-    if (bytes === "Odysseus") await afterRetained.promise;
+    // The bound lets a lost after-version fail here, with the teardown still run (#4460).
+    if (bytes === "Odysseus")
+      await until(() => retained.includes("Athena"), "the after-version to be retained");
     retained.push(bytes);
-    if (bytes === "Athena") afterRetained.resolve();
     return bytes;
   });
   try {
@@ -122,7 +123,6 @@ test("an inspect-only capture never retains checkout bytes while notes keep exac
     ).toMatchObject({ before: { hash: "Odysseus" }, after: { hash: "Athena" } });
     await observation.commit();
   } finally {
-    afterRetained.resolve();
     await capture.close();
     await native.close();
     rmSync(root, { recursive: true, force: true });

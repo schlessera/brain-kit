@@ -143,6 +143,56 @@ test("three tool holds share exact control stop and resume acknowledgements acro
   }
 });
 
+test("a wall-clock correction during a turn moves none of its holds outside the turn", async () => {
+  // Only the wall clock is stepped; the lifecycle's own monotonic clock is real.
+  const real = Date.now.bind(Date);
+  let correction = 0;
+  const wall = spyOn(Date, "now").mockImplementation(() => real() + correction);
+  const f = scopeFixture({ max_tool_calls: 2 });
+  const store = createActivityStore(f.db);
+  const voyage = createTurnLifecycle(store, "voyage", "ithaca", Date.now(), () => {});
+  const exit = Promise.withResolvers<number>();
+  try {
+    f.journal.evidence?.("voyage", voyage.hold, () => false, voyage.now);
+    await f.begin();
+    f.scope.workerStarted("voyage", {
+      exited: exit.promise,
+      freeze: () => true,
+      resume: () => true,
+      kill() {},
+    } as unknown as Parameters<NonNullable<StartTurnRequest["workerStarted"]>>[0]);
+    for (const [call, step] of [60_000, -60_000].entries()) {
+      correction = step;
+      f.journal.toolStarted("voyage", `oar-${call}`, "bash", true);
+      writeFileSync(join(f.brain, `ithaca-${call}.md`), "Odysseus rows.");
+      await f.journal.toolEnded("voyage", `oar-${call}`);
+      f.scope.toolCall("voyage", `oar-${call}`);
+    }
+    correction = 60_000;
+    f.scope.toolCall("voyage", "oar-over-the-cap");
+    voyage.finish("success");
+    const record = store.lifecycle("voyage")!;
+    expect(
+      new Set(record.holds!.map((hold) => hold.cause)),
+      "TOOL_AND_SCOPE_HOLDS_ARE_COVERED",
+    ).toEqual(new Set(["begin", "tool", "scope"]));
+    expect(
+      record.holds!.some((hold) => hold.stoppedAt !== null && hold.resumedAt !== null),
+      "A_STOP_AND_ITS_RESUME_ARE_COVERED",
+    ).toBe(true);
+    const outside = record.holds!.flatMap((hold) =>
+      [hold.requestedAt, hold.stoppedAt, hold.resumedAt].filter(
+        (at) => at !== null && (at < record.acceptedAt || at > record.endedAt!),
+      ),
+    );
+    expect(outside, "EVERY_HOLD_LIES_INSIDE_ITS_TURN").toEqual([]);
+  } finally {
+    exit.resolve(0);
+    await f.close();
+    wall.mockRestore();
+  }
+});
+
 test("the 15 second observation records a periodic hold and a failed resume stays unknown", async () => {
   const interval = globalThis.setInterval;
   let tick: (() => void) | undefined;
@@ -868,7 +918,7 @@ test("finished journal participants receive no new holds during remaining teardo
     first.length = 0;
     second.length = 0;
     expect(
-      f.journal.scopeHold("voyage", Date.now()),
+      f.journal.scopeHold("voyage"),
       "FINISHED_WINDOW_CANNOT_CREATE_SCOPE_HOLD",
     ).toBeUndefined();
     writeFileSync(join(f.brain, "ithaca-after.md"), "Odysseus returns.\n");

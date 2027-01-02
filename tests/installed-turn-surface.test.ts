@@ -1,6 +1,10 @@
 // The installed Claude CLI's serialisation of the shipped tool surface under
-// `createClaudeSdkTurn`'s production defaults: the five core reads load eagerly, remaining core brain tools stay deferred,
-// the complete stable bridge roster (including unavailable tools) loads eagerly with
+// `createClaudeSdkTurn`'s options with tool search on, which the capture sets
+// explicitly. Production selects it for a new bridged session whose host inference
+// relays to the first-party origin (`bridgedToolSearch`, #4894), keeps it off for
+// other new sessions, and a resumed session keeps the setting it began with. The
+// five core reads load eagerly, remaining core brain tools stay deferred, the
+// complete stable bridge roster (including unavailable tools) loads eagerly with
 // their schemas, and the emitted skill listing reaches the request. Package
 // tests check only the MCP `_meta` stamp; this is the half where the CLI
 // honours it. Split verbatim from the turn-surface measurement test (#1386),
@@ -15,6 +19,14 @@ import { offlineClaudeSuite } from "./helpers/offline-claude-suite";
 
 // This test starts the installed Claude Code CLI in this process (#6509).
 const { afterEach, beforeEach, test } = offlineClaudeSuite(import.meta.path);
+
+const CORE_READS = [
+  "mcp__brain__brain_context",
+  "mcp__brain__brain_list",
+  "mcp__brain__brain_read",
+  "mcp__brain__brain_read_many",
+  "mcp__brain__brain_search",
+];
 
 // The host's prompt-context store is separate from the scripted CLI's home.
 // Own it per test, including repetitions after the preload's cleanup (#4244).
@@ -31,21 +43,20 @@ test("actual installed CLI request preserves eager core reads, deferred remainin
   const capture = await captureSurface();
   expect(capture.request.model).toBe("claude-sonnet-5-5");
   expect(capture.cliVersion).toBe(capture.runtime.claudeCode);
-  // #4306: the maintainer requires the five common reads inline. This
-  // in-process capture explicitly enables search; production keeps it off
-  // until the non-blocking startup qualification in #4325 passes.
+  // #4306: the maintainer requires the five common reads inline. The capture turns
+  // tool search on itself; production does so for a new bridged session on host
+  // inference to the first-party origin (#4894).
+  for (const name of CORE_READS) {
+    const tool = capture.request.tools.find((candidate) => candidate.name === name);
+    expect(tool?.input_schema, `${name}_CARRIES_ITS_SCHEMA`).toBeDefined();
+    expect(tool?.defer_loading, `${name}_IS_NOT_DEFERRED`).not.toBe(true);
+  }
   expect(
     capture.request.tools
       .filter((tool) => tool.name.startsWith("mcp__brain__"))
       .map((tool) => tool.name)
       .sort(),
-  ).toEqual([
-    "mcp__brain__brain_context",
-    "mcp__brain__brain_list",
-    "mcp__brain__brain_read",
-    "mcp__brain__brain_read_many",
-    "mcp__brain__brain_search",
-  ]);
+  ).toEqual(CORE_READS);
   expect(
     deferredToolNames(capture.request)
       .filter((name) => name.startsWith("mcp__brain__"))

@@ -1961,10 +1961,9 @@ test("google journal projects reversible and irreversible admission while preser
     await f.close();
   }
 });
-test("a refused finish write removes the ended turn before the next note observation", async () => {
-  let refuse = false,
-    injected = 0,
-    idleScrubs = 0;
+/** Refuses the finish record (`ended_at`) while `refusing.now`, as storage would. */
+function refusingFinish() {
+  const refusing = { now: false, injected: 0 };
   const f = fixture(undefined, (writer) => ({
     ...writer,
     channel(module, options, revive) {
@@ -1972,10 +1971,14 @@ test("a refused finish write removes the ended turn before the next note observa
       return {
         ...channel,
         call(name, ...args) {
-          if (name === "scrubObjects") idleScrubs++;
-          if (refuse && name === "statements") {
-            refuse = false;
-            injected++;
+          if (
+            refusing.now &&
+            name === "statements" &&
+            (args[0] as JournalStatement[]).some(
+              (row) => "sql" in row && row.sql.includes("SET ended_at=?,failure=trim(failure)"),
+            )
+          ) {
+            refusing.injected++;
             return Promise.reject(new JournalCapacityError());
           }
           return channel.call(name, ...args);
@@ -1983,11 +1986,22 @@ test("a refused finish write removes the ended turn before the next note observa
       };
     },
   }));
+  const endedAt = () =>
+    (
+      f.db.query("SELECT ended_at FROM turn_journal_turns WHERE turn_id='ended'").get() as {
+        ended_at: number | null;
+      }
+    ).ended_at;
+  return { ...f, refusing, endedAt };
+}
+test("a refused finish write removes the ended turn before the next note observation", async () => {
+  const f = refusingFinish();
   try {
     await f.begin("ended");
-    refuse = true;
+    writeFileSync(join(f.brain, "notes/odysseus.md"), "# Ogygia\n");
+    f.refusing.now = true;
     await expect(f.journal.finish("ended")).rejects.toThrow();
-    expect(injected).toBe(1);
+    expect(f.refusing.injected).toBe(1);
     await f.begin("later");
     writeFileSync(join(f.brain, "notes/penelope.md"), "Penelope returns to Ithaca.\n");
     await f.journal.observe();
@@ -2002,10 +2016,79 @@ test("a refused finish write removes the ended turn before the next note observa
     expect(f.journal.summary("ended").state, "REFUSED_FINISH_NEVER_READS_RECORDING").toBe(
       "partial",
     );
+    f.refusing.now = false;
     await f.journal.finish("later");
     expect(f.journal.isHeld(), "FINISH_RELEASES_HOLD").toBe(false);
+    const object = f.db
+      .query("SELECT hash FROM turn_journal_object_refs WHERE turn_id='ended'")
+      .all();
+    expect(object.length, "ENDED_TURN_STILL_PINS_ITS_OBJECTS").toBeGreaterThan(0);
+    expect(f.endedAt(), "RECORD_IS_STILL_REFUSED").toBeNull();
     await f.journal.maintain();
-    expect(idleScrubs, "ENDED_TURN_DOES_NOT_BLOCK_IDLE_MAINTENANCE").toBe(1);
+    expect(f.endedAt(), "IDLE_MAINTENANCE_RECORDS_THE_END").toBeNumber();
+    const scrub = f.db
+      .query(
+        "SELECT attrs FROM activity_spans WHERE job_name='journal-scrub' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      )
+      .get() as { attrs: string };
+    expect(
+      JSON.parse(JSON.parse(scrub.attrs)["maintenance.journal_scrub"]),
+      "ENDED_TURN_DOES_NOT_BLOCK_IDLE_SCRUB",
+    ).toMatchObject({ state: "complete", reason: null });
+    await f.journal.writeOperation([
+      journalStatement("UPDATE turn_journal_turns SET ended_at=1 WHERE turn_id='ended'"),
+    ]);
+    await f.journal.maintain();
+    expect(
+      f.db.query("SELECT 1 FROM turn_journal_object_refs WHERE turn_id='ended'").all(),
+      "ENDED_TURN_IS_COLLECTABLE",
+    ).toEqual([]);
+  } finally {
+    await f.close();
+  }
+});
+test.each([
+  ["the next admission", (f: ReturnType<typeof refusingFinish>) => f.begin("later")],
+  ["a repeated finish", (f: ReturnType<typeof refusingFinish>) => f.journal.finish("ended")],
+])("a refused finish record is retried by %s, keeping the original end", async (_, retry) => {
+  const f = refusingFinish();
+  try {
+    await f.begin("ended");
+    f.refusing.now = true;
+    const before = Date.now();
+    await expect(f.journal.finish("ended")).rejects.toThrow();
+    const after = Date.now();
+    f.refusing.now = false;
+    await retry(f);
+    expect(f.endedAt(), "RETRY_RECORDS_THE_END").toBeGreaterThanOrEqual(before);
+    expect(f.endedAt()!, "THE_END_IS_WHEN_THE_TURN_ENDED").toBeLessThanOrEqual(after);
+    expect(f.journal.summary("ended").state).toBe("partial");
+  } finally {
+    await f.close();
+  }
+});
+test("a refused finish record resumes the other turn's workers; a failed observation does not", async () => {
+  const f = refusingFinish();
+  const settled: boolean[] = [];
+  f.journal.onObservation(() => {}, {
+    before() {},
+    after: (completed) => settled.push(completed),
+  });
+  try {
+    await f.begin("ended");
+    await f.begin("later");
+    settled.length = 0;
+    f.refusing.now = true;
+    await expect(f.journal.finish("ended")).rejects.toThrow();
+    await expect(f.journal.finish("ended")).rejects.toThrow();
+    expect(settled, "REFUSED_RECORD_RESUMES_OTHER_TURNS").toEqual([true, true]);
+    f.refusing.now = false;
+    settled.length = 0;
+    f.native.manager.checkpoint = async () => {
+      throw new Error("Aeolus closed the checkpoint");
+    };
+    await expect(f.journal.finish("later")).rejects.toThrow("Aeolus closed the checkpoint");
+    expect(settled, "FAILED_OBSERVATION_STILL_STOPS_OTHER_TURNS").toEqual([false]);
   } finally {
     await f.close();
   }

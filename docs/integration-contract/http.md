@@ -2033,8 +2033,12 @@ strict turn is refused rather than run without the proxy (#3314).
 `TurnJournal.restrictedCheckouts(turnId)` returns checkout paths with recorded
 capture failures for that turn, including before a new session is bound. Only
 a checkout-local refusal with a durable cause and an enforceable mask admits
-the remaining turn. The host masks that checkout before worker
-launch and retains its cause in journal detail `missing` entries. Shared
+the remaining turn. The host masks that checkout, and any other workspace
+directory that shares or may share a hard-linked file with it, before worker
+launch. The masks need no governed check in a strict turn. The worker note and,
+while such a turn runs, `runtime.workerHost.governed.protectedPaths` list each
+one as `mask_directory` with a reason that names the failed capture
+(`TurnJournal.runningRestrictedCheckouts()`, #4504). The host retains its cause in journal detail `missing` entries. Shared
 capacity, object-store, maintenance-input, checkpoint and retained-pack failures
 refuse admission with their original cause. A completed turn with a checkout
 capture gap remains partial. Non-repository `.git` entries stay under ordinary
@@ -2051,7 +2055,8 @@ The hosting guide documents migration and the retained directory masks.
 
 The additive `private_state_unverified` reason means the operational-state alias
 check could not finish within three complete attempts per path (for example,
-concurrent journal quarantine renames or an I/O error). Its detail begins with
+private files that keep changing or an I/O error), or ran out of its time
+budget on a tree of more than 200,000 entries. Its detail begins with
 `OperationalStateAliasVerificationUnavailable` and retains the underlying cause.
 At boot, the host refuses before opening operational state or evaluating brain
 code, through the same path as a confirmed exposure. The thrown error is named
@@ -2062,8 +2067,23 @@ incomplete scan on another path and refuses as `OperationalStateInBrainError`.
 After boot, status and turn admission retry the check. An incomplete check
 refuses that governed or strict turn with `PRIVATE_STATE_UNVERIFIED` and failure
 class `private_state_unverified`; status advertises no strict fallback. The next
-check recovers automatically once verification succeeds. Direct host reads and
-native checkpoint operations retain their existing checks.
+check recovers automatically once verification succeeds.
+Every private-state reason (`private_state_unverified`, `private_state_exposed`,
+`private_state_in_brain`, `database_in_brain`) refuses governed and strict turns
+alike (#4502). For each, `workerHost.governed` carries `available: false`, the
+reason, its detail and the `egress` facts, and no `profile`, `profileFallback`
+or `configurationView`. `GET /api/status` reports the latest completed check
+without running one while it refuses, so a refusal that appears after a verified
+boot shows there, and the next check that passes clears it. A CLI version check
+deferred at boot for private state is reported the same way until it first
+runs through. These reasons take precedence over `server_cwd_in_brain`, which
+refuses only `governed`. Native checkpoint
+operations retain their existing checks.
+A turn that is already running follows the latest completed check too (#4496):
+once one refuses with `private_state_unverified`, `private_state_in_brain` or
+`database_in_brain`, `brain_read_base` fails for that turn, hosted or
+autonomous, with a message that starts with the reason. The next check that
+verifies restores it. The read itself runs no check.
 The additive `private_state_exposed` reason (#4301) means a launched worker's
 own mount table made host private state reachable: a state root, a directory
 above one or part of one is live at a name the launch's UID can open. The host
@@ -2120,8 +2140,12 @@ line goes to stderr instead. A skip is never silent.
 The authenticated status field `runtime.operationalStateLastFailure` retains
 the last incomplete check across recovery and restart: `{ at,
 errorClass: "OperationalStateAliasVerificationUnavailable", callSite:
-"operationalStateRefusal", scope: "governed", detail }`. It is a diagnostic,
-not a cached availability verdict.
+"operationalStateRefusal", scope: "governed", detail }`. Boot, status, turn
+admission and worker launch checks all record it. `at` is when the failure last
+began: a repeat with no completed check in between keeps it, and a failure that
+returns after one, or that outlives a restart, gets a new time (#4495). It is a
+diagnostic, not a cached availability verdict, and a failed write never changes
+a check's result.
 
 
 
@@ -2307,7 +2331,7 @@ backend durations and costs remain unchanged. Envelope-only attempts are in
 `lifecycles`, never disguised as backend runs. `GET /api/activity/runs/:runId`
 adds optional `lifecycle` plus its `lifecycleSeq` high-water, also on its rollup, and resolves an envelope-only
 turn with no spans/rollup and `detailPruned: false`. Historical records omit
-it. The agent Activity query returns the same envelope on run/recent reads.
+both. The agent Activity query returns the same envelope on run/recent reads.
 See [host turn lifecycle](wire.md#host-turn-lifecycle-additive) for timestamp,
 terminal, missing-phase and historical semantics. No inference aggregation
 includes envelope records.

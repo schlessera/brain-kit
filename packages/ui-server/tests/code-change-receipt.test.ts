@@ -9,13 +9,18 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
   CODE_CHANGE_PROGRAM,
   CODE_CHECKOUT_LIST_PROGRAM,
 } from "../src/brain/code-change-program.js";
+import {
+  codeMetadata,
+  codeCheckout as fixture,
+  inBrainCodeJournal,
+} from "./helpers/code-checkout-journal.js";
 import { processAlive, SELF } from "../src/brain/writer-gate.js";
 
 const env = {
@@ -24,17 +29,21 @@ const env = {
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
 };
-function fixture(format = "sha1") {
-  const root = mkdtempSync("/var/tmp/odysseus-code-receipt-"),
-    checkout = join(root, "checkout");
-  mkdirSync(checkout);
-  git(checkout, "init", "--object-format=" + format, "-q", "-b", "main");
-  writeFileSync(join(checkout, "chart.md"), "Ithaca\n");
-  writeFileSync(join(checkout, "lost.md"), "Troy\n");
-  writeFileSync(join(checkout, ".gitignore"), "build/\n");
-  git(checkout, "add", ".");
-  git(checkout, "commit", "-qm", "Set sail");
-  return { root, checkout, close: () => rmSync(root, { recursive: true, force: true }) };
+/** Runs discovery over `workspaces`, with another Git or a shorter probe bound when a test needs one. */
+function discover(
+  workspaces: string,
+  options: { git?: string; probeSeconds?: number; allSeconds?: number } = {},
+) {
+  const program = CODE_CHECKOUT_LIST_PROGRAM.replace(
+    'git_program = "/usr/bin/git"',
+    `git_program = ${JSON.stringify(options.git ?? "/usr/bin/git")}`,
+  ).replace(
+    "all_probes_seconds = 2, 20",
+    `all_probes_seconds = ${options.probeSeconds ?? 2}, ${options.allSeconds ?? 20}`,
+  );
+  return Bun.spawnSync(["python3", "-I", "-S", "-c", program, workspaces, join(workspaces, "..")], {
+    env,
+  });
 }
 function capture(checkout: string, previous?: unknown) {
   const result = Bun.spawnSync(
@@ -514,6 +523,71 @@ test("inspection-only turns invoke no checkout maintenance and write no receipt"
         .all(),
       "INSPECTION_NEVER_ALLOCATES_RECEIPT_TABLES",
     ).toEqual([]);
+  } finally {
+    await journal.close();
+    await native.close();
+    db.close();
+    f.close();
+  }
+});
+
+test("a failed checkout's mask widens to the directories that share its hard-linked files, and to no other", async () => {
+  const f = fixture(),
+    brain = join(f.root, "brain"),
+    dbPath = join(f.root, "ui.db"),
+    at = (path: string) => join(brain, "workspaces", path);
+  mkdirSync(at("ithaca"), { recursive: true });
+  renameSync(f.checkout, at("argo"));
+  for (const name of ["zeus", "circe"]) cpSync(at("argo"), at(name), { recursive: true });
+  // `zeus` cannot be captured. `argo` is a healthy checkout and `ithaca` a plain
+  // directory; both hold another name of a file in it. `circe` holds none.
+  writeFileSync(at("zeus/.gitattributes"), "*.md filter=lfs\n");
+  linkSync(at("zeus/chart.md"), at("argo/shared.md"));
+  linkSync(at("argo/lost.md"), at("ithaca/lost.md"));
+  const native = createNativeJournalFixture(brain, f.root),
+    db = createUiDb(dbPath);
+  const journal = createTurnJournal(db, {
+    nativeManager: native.manager,
+    brainPath: brain,
+    dbPath,
+    objectsRoot: join(f.root, "objects"),
+    codeChanges: { maintenance: createFixtureMaintenanceHost(brain) },
+  });
+  try {
+    await journal.begin(
+      "writer",
+      {
+        sessionId: "ithaca",
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        policyHash: null,
+        workspaceReadOnly: false,
+        workspacesWritable: true,
+      },
+      () => {},
+    );
+    const linked = ["workspaces/argo", "workspaces/ithaca", "workspaces/zeus"];
+    expect(journal.restrictedCheckouts("writer"), "NO_WRITABLE_ALIAS_OF_A_FAILED_CHECKOUT").toEqual(
+      linked,
+    );
+    expect(journal.runningRestrictedCheckouts(), "STATUS_SEES_THE_RUNNING_TURN").toEqual(linked);
+    await journal.finish("writer");
+    const details = journal.details("ithaca", "writer")!,
+      cause = (path: string) =>
+        details.missing.find((item) => item.path === path)?.reason ?? "no cause";
+    expect(cause("workspaces/argo"), "WIDENED_CAUSE_OUTLIVES_THE_TURN").toContain(
+      "hard-linked files with workspaces/zeus",
+    );
+    expect(cause("workspaces/ithaca"), "WIDENING_FOLLOWS_A_CHAIN").toContain(
+      "hard-linked files with workspaces/argo",
+    );
+    expect(
+      details.codeChanges?.map((item) => [item.checkout, item.state]),
+      "THE_UNLINKED_CHECKOUT_KEEPS_ITS_RECEIPT",
+    ).toContainEqual(["workspaces/circe", "complete"]);
+    expect(details.summary.state, "WIDENED_TURN_IS_PARTIAL").toBe("partial");
+    expect(journal.runningRestrictedCheckouts(), "AN_ENDED_TURN_RESTRICTS_NOTHING").toEqual([]);
   } finally {
     await journal.close();
     await native.close();
@@ -1127,55 +1201,6 @@ test("receipt restores a file over an empty replacement directory", () => {
   }
 });
 
-function inBrainCodeJournal(capBytes?: number) {
-  const f = fixture(),
-    brain = join(f.root, "brain"),
-    dbPath = join(f.root, "ui.db");
-  mkdirSync(join(brain, "workspaces"), { recursive: true });
-  const checkout = join(brain, "workspaces", "argo");
-  renameSync(f.checkout, checkout);
-  const native = createNativeJournalFixture(brain, f.root),
-    maintenance = createFixtureMaintenanceHost(brain),
-    db = createUiDb(dbPath);
-  db.query(
-    "INSERT INTO sessions(id,title,created_at,last_active_at) VALUES ('ithaca','Voyage',0,0)",
-  ).run();
-  const journal = createTurnJournal(db, {
-    nativeManager: native.manager,
-    brainPath: brain,
-    dbPath,
-    objectsRoot: join(f.root, "objects"),
-    capBytes,
-    codeChanges: { maintenance },
-  });
-  return {
-    ...f,
-    brain,
-    dbPath,
-    checkout,
-    native,
-    maintenance,
-    db,
-    journal,
-    async close() {
-      await journal.close();
-      maintenance.cleanup();
-      await native.close();
-      db.close();
-      f.close();
-    },
-  };
-}
-const codeMetadata = {
-  sessionId: "ithaca",
-  actor: "interactive" as const,
-  profile: "governed" as const,
-  model: null,
-  policyHash: null,
-  workspaceReadOnly: false,
-  workspacesWritable: true,
-};
-
 test("receipt-covered checkout growth pauses the live turn at its byte cap without retaining file bytes", async () => {
   const f = inBrainCodeJournal(),
     events: string[] = [],
@@ -1306,9 +1331,10 @@ test("checkout discovery mounts only workspaces and cannot read checkpoint root 
     return original(input);
   });
   try {
-    expect(await listCodeCheckouts(f.brain, checkpoint.path, f.maintenance)).toEqual([
-      "workspaces/argo",
-    ]);
+    expect(await listCodeCheckouts(f.brain, checkpoint.path, f.maintenance)).toEqual({
+      checkouts: ["workspaces/argo"],
+      uncertain: [],
+    });
     expect(probes).toBe(1);
   } finally {
     spy.mockRestore();
@@ -1415,6 +1441,8 @@ test("a worker-forced release capture failure stops only its holding turn and re
     stderrDrain = new Response(worker.stderr).text();
     expect(await ready.promise).toBe("ready");
     await journal.releaseWorktree("sail", tree.id);
+    // The running worker still has this worktree mounted writable. Unless the
+    // turn stops, the write requested below lands after the last endpoint.
     expect(current, "FAILED_RELEASE_ENDS_HOLDING_TURN").toBe(false);
     expect(stopped).toContain("Submodule receipts are unsupported");
     expect(await worker.exited, "FAILED_RELEASE_KILLS_PRODUCTIVE_WORKER").not.toBe(0);
@@ -1426,6 +1454,10 @@ test("a worker-forced release capture failure stops only its holding turn and re
       "ENDED_CODE_TURN_ACCEPTS_NO_LATER_WRITES",
     ).toBe(false);
     expect(journal.summary("sail").state).toBe("partial");
+    expect(
+      journal.details("ithaca", "sail")!.codeChanges?.map((receipt) => receipt.state),
+      "FAILED_RELEASE_KEEPS_PARTIAL_RECEIPT",
+    ).toEqual(["partial"]);
     expect(journal.summary("other").state, "FAILED_RELEASE_LEAVES_OTHER_TURN_USABLE").toBe(
       "recording",
     );
@@ -2415,15 +2447,12 @@ for (const kind of [
         mkdirSync(join(invalid, ".git"));
         if (kind === "invalid HEAD") writeFileSync(join(invalid, ".git/HEAD"), "not a ref\n");
       }
-      const result = Bun.spawnSync(
-        ["python3", "-I", "-S", "-c", CODE_CHECKOUT_LIST_PROGRAM, workspaces],
-        { env },
-      );
+      const result = discover(workspaces);
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(
         JSON.parse(result.stdout.toString()),
         "NON_REPOSITORY_STAYS_IN_ORDINARY_OBSERVATION",
-      ).toEqual(["workspaces/argo"]);
+      ).toEqual({ checkouts: ["workspaces/argo"], uncertain: [] });
     } finally {
       f.close();
     }
@@ -2492,18 +2521,241 @@ for (const kind of ["unborn checkout", "gitfile"] as const)
         renameSync(join(f.checkout, ".git"), join(workspaces, "metadata"));
         writeFileSync(join(candidate, ".git"), "gitdir: ../metadata\n");
       }
-      const result = Bun.spawnSync(
-        ["python3", "-I", "-S", "-c", CODE_CHECKOUT_LIST_PROGRAM, workspaces],
-        { env },
-      );
+      const result = discover(workspaces);
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      expect(JSON.parse(result.stdout.toString()), "GIT_REPOSITORIES_REACH_CAPTURE_GUARD").toEqual([
-        "workspaces/ithaca",
-      ]);
+      expect(JSON.parse(result.stdout.toString()), "GIT_REPOSITORIES_REACH_CAPTURE_GUARD").toEqual({
+        checkouts: ["workspaces/ithaca"],
+        uncertain: [],
+      });
     } finally {
       f.close();
     }
   });
+
+/** Two checkouts; Git answers for `argo` and does `ithaca` for the directory of that name. */
+function probedCheckouts(ithaca: string) {
+  const f = fixture(),
+    workspaces = join(f.root, "workspaces"),
+    program = join(f.root, "git");
+  mkdirSync(workspaces);
+  renameSync(f.checkout, join(workspaces, "argo"));
+  mkdirSync(join(workspaces, "ithaca"));
+  git(join(workspaces, "ithaca"), "init", "-q", "-b", "main");
+  writeFileSync(
+    program,
+    `#!/bin/sh\ncase "$3" in */ithaca/.git) ${ithaca} ;; esac\nexec /usr/bin/git "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { ...f, workspaces, program };
+}
+for (const [probe, action, cause] of [
+  ["signalled", "kill -KILL $$", "stopped by signal 9"],
+  ["failing", "echo 'fatal: error reading .git: Input/output error' >&2; exit 128", "Input/output"],
+] as const)
+  test(`a ${probe} probe names its checkout uncertain and leaves peers classified (#4492)`, () => {
+    const f = probedCheckouts(action);
+    try {
+      const result = discover(f.workspaces, { git: f.program });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "UNFINISHED_PROBE_IS_UNCERTAIN").toEqual({
+        checkouts: ["workspaces/argo"],
+        uncertain: [{ path: "workspaces/ithaca", cause: expect.stringContaining(cause) }],
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+// What `git rev-parse --resolve-git-dir` prints for a directory that is no repository. Git 2.56
+// renamed the dangling gitfile's text, so the installed Git alone cannot show both.
+for (const [diagnostic, git] of [
+  ["not a gitdir '.git'", "every version"],
+  ["not a git repository: ../missing", "before 2.56"],
+  ["gitfile does not point to a valid repository: ithaca/.git", "2.56"],
+  ["invalid gitfile format: ithaca/.git", "every version"],
+  ["no path in gitfile: ithaca/.git", "every version"],
+  ["too large to be a .git file: 'ithaca/.git'", "every version"],
+] as const)
+  test(`Git's "${diagnostic}" (${git}) leaves a plain directory`, () => {
+    const f = probedCheckouts(`echo "fatal: ${diagnostic}" >&2; exit 128`);
+    try {
+      const result = discover(f.workspaces, { git: f.program });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "A_PLAIN_DIRECTORY_IS_NOT_UNCERTAIN").toEqual({
+        checkouts: ["workspaces/argo"],
+        uncertain: [],
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+for (const [file, linked] of [
+  ["HEAD", false],
+  ["HEAD", true],
+  ["objects", true],
+  ["refs", true],
+] as const)
+  test(`an unreadable ${file} ${linked ? "behind a gitfile" : "in .git"} is uncertain, not a plain directory`, () => {
+    const f = fixture(),
+      workspaces = join(f.root, "workspaces"),
+      candidate = join(workspaces, "ithaca");
+    mkdirSync(workspaces);
+    renameSync(f.checkout, candidate);
+    const metadata = join(linked ? workspaces : candidate, linked ? "metadata" : ".git");
+    if (linked) {
+      renameSync(join(candidate, ".git"), metadata);
+      writeFileSync(join(candidate, ".git"), "gitdir: ../metadata\n");
+    }
+    const locked = join(metadata, file);
+    chmodSync(locked, 0);
+    try {
+      const result = discover(workspaces);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "UNREADABLE_METADATA_IS_UNCERTAIN").toEqual({
+        checkouts: [],
+        uncertain: [
+          { path: "workspaces/ithaca", cause: expect.stringContaining("Permission denied") },
+        ],
+      });
+    } finally {
+      chmodSync(locked, 0o700);
+      f.close();
+    }
+  });
+
+test("each stuck probe spends its own bound, never the whole discovery deadline (#4492)", () => {
+  const f = probedCheckouts("exec sleep 60");
+  try {
+    renameSync(join(f.workspaces, "argo"), join(f.workspaces, "scheria"));
+    writeFileSync(f.program, "#!/bin/sh\nexec sleep 60\n");
+    // With one shared bound the first candidate would leave none for the second.
+    const stuck = discover(f.workspaces, { git: f.program, probeSeconds: 0.3, allSeconds: 8 });
+    expect(stuck.exitCode, stuck.stderr.toString()).toBe(0);
+    expect(JSON.parse(stuck.stdout.toString()), "EVERY_STUCK_PROBE_HAS_ITS_OWN_BOUND").toEqual({
+      checkouts: [],
+      uncertain: ["workspaces/ithaca", "workspaces/scheria"].map((path) => ({
+        path,
+        cause: "Git probe exceeded its deadline",
+      })),
+    });
+    const spent = discover(f.workspaces, { allSeconds: 0 });
+    expect(JSON.parse(spent.stdout.toString()), "UNREACHED_CANDIDATES_ARE_NAMED").toEqual({
+      checkouts: [],
+      uncertain: ["workspaces/ithaca", "workspaces/scheria"].map((path) => ({
+        path,
+        cause: "Git probe did not run within the discovery deadline",
+      })),
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("a checkout discovery without Git fails by name instead of returning a partial inventory (#4492)", () => {
+  const f = fixture(),
+    workspaces = join(f.root, "workspaces");
+  mkdirSync(workspaces);
+  renameSync(f.checkout, join(workspaces, "argo"));
+  try {
+    const result = discover(workspaces, { git: join(f.root, "no-git") });
+    expect(result.exitCode, "MISSING_GIT_FAILS_CLASSIFICATION").not.toBe(0);
+    expect(result.stderr.toString(), "MISSING_GIT_IS_NAMED").toContain(
+      "Git executable is unavailable",
+    );
+    expect(result.stdout.toString(), "MISSING_GIT_RETURNS_NO_INVENTORY").toBe("");
+  } finally {
+    f.close();
+  }
+});
+
+for (const shape of ["non-regular", "oversized"] as const)
+  test(`a ${shape} checkout .gitignore restricts only its checkout (#4493)`, async () => {
+    const f = inBrainCodeJournal(),
+      raft = join(f.brain, "workspaces", "raft"),
+      rules = join(raft, ".gitignore");
+    mkdirSync(join(raft, "build"), { recursive: true });
+    git(raft, "init", "-q", "-b", "main");
+    writeFileSync(join(raft, "mast.md"), "Pine\n");
+    git(raft, "add", ".");
+    git(raft, "commit", "-qm", "Fell the pines");
+    if (shape === "non-regular") symlinkSync("elsewhere", rules);
+    else writeFileSync(rules, "build/\n".repeat(200_000));
+    try {
+      const refusal = await f.journal
+        .begin("sail", codeMetadata, () => {})
+        .then(
+          () => undefined,
+          (error) => String(error),
+        );
+      expect(refusal, "BAD_CHECKOUT_RULES_ADMIT_THE_TURN").toBeUndefined();
+      expect(f.journal.restrictedCheckouts("sail"), "ONLY_THAT_CHECKOUT_IS_RESTRICTED").toEqual([
+        "workspaces/raft",
+      ]);
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      writeFileSync(join(f.brain, "note.md"), "Return to Ithaca\n");
+      writeFileSync(join(raft, "build", "sail.txt"), "Linen\n");
+      await f.journal.finish("sail");
+      const details = f.journal.details("ithaca", "sail")!;
+      expect(details.missing, "BAD_CHECKOUT_RULES_CAUSE_IS_DURABLE").toEqual([
+        {
+          path: "workspaces/raft",
+          reason: expect.stringContaining(
+            "ignore rules require a bounded regular file. (workspaces/raft/.gitignore)",
+          ),
+        },
+      ]);
+      expect(
+        details.codeChanges?.map((receipt) => [receipt.checkout, receipt.paths.map((p) => p.path)]),
+        "BAD_CHECKOUT_RULES_LEAVE_SIBLING_RECEIPT",
+      ).toEqual([["workspaces/argo", ["chart.md"]]]);
+      // Without usable rules nothing in it counts as ignored, build output included.
+      expect(
+        details.changes.map((change) => change.path).sort(),
+        "BAD_CHECKOUT_RULES_KEEP_FILE_COVERAGE",
+      ).toEqual(["note.md", "workspaces/raft/build/sail.txt"]);
+    } finally {
+      await f.close();
+    }
+  });
+
+test("a submodule gitfile into the brain's own .git restricts only its checkout (#4492)", async () => {
+  const f = inBrainCodeJournal(),
+    submodule = join(f.brain, "workspaces", "raft"),
+    modules = join(f.brain, ".git", "modules");
+  mkdirSync(submodule);
+  mkdirSync(modules, { recursive: true });
+  git(submodule, "init", "-q", "-b", "main");
+  writeFileSync(join(submodule, "mast.md"), "Pine\n");
+  git(submodule, "add", ".");
+  git(submodule, "commit", "-qm", "Fell the pines");
+  renameSync(join(submodule, ".git"), join(modules, "raft"));
+  writeFileSync(join(submodule, ".git"), "gitdir: ../../.git/modules/raft\n");
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    writeFileSync(join(submodule, "mast.md"), "Oak\n");
+    await f.journal.finish("sail");
+    const details = f.journal.details("ithaca", "sail")!;
+    expect(details.missing, "OUTSIDE_GITFILE_RESTRICTION_IS_RECORDED").toEqual([
+      {
+        path: "workspaces/raft",
+        reason: expect.stringContaining("Git metadata outside workspaces/ is unsupported"),
+      },
+    ]);
+    expect(
+      details.codeChanges?.map((receipt) => [receipt.checkout, receipt.paths.map((p) => p.path)]),
+      "OUTSIDE_GITFILE_LEAVES_PEER_RECEIPT",
+    ).toEqual([["workspaces/argo", ["chart.md"]]]);
+    expect(
+      details.changes.map((change) => change.path),
+      "OUTSIDE_GITFILE_KEEPS_ORDINARY_COVERAGE",
+    ).toContain("workspaces/raft/mast.md");
+    expect(details.summary.state, "RESTRICTED_CHECKOUT_LEAVES_A_PARTIAL_TURN").toBe("partial");
+  } finally {
+    await f.close();
+  }
+});
 
 for (const fault of ["capacity", "I/O"] as const)
   test(`shared pack ${fault} refuses writable admission and preserves its cause`, async () => {
@@ -2581,7 +2833,7 @@ for (const fault of ["capacity", "I/O"] as const)
       });
       f.journal.evidence("store-refused", () => {});
       expect(
-        f.journal.scopeHold("store-refused", 0),
+        f.journal.scopeHold("store-refused"),
         "SHARED_PACK_FAILURE_LEAVES_NO_ACTIVE_TURN",
       ).toBeUndefined();
       await f.journal.begin(
@@ -2591,7 +2843,7 @@ for (const fault of ["capacity", "I/O"] as const)
       );
       f.journal.evidence("notes-after-refusal", () => {});
       expect(
-        f.journal.scopeHold("notes-after-refusal", 0),
+        f.journal.scopeHold("notes-after-refusal"),
         "A_SMALLER_NOTE_TURN_REMAINS_ACTIVE_AND_USABLE",
       ).toMatchObject({ cause: "scope", causeTurnId: "notes-after-refusal" });
       await f.journal.finish("notes-after-refusal");
@@ -2654,7 +2906,7 @@ test("retained pack corruption refuses writable admission with its original read
     expect(cause.message).not.toContain("maintenance worker failed");
     f.journal.evidence("after-corruption", () => {});
     expect(
-      f.journal.scopeHold("after-corruption", 0),
+      f.journal.scopeHold("after-corruption"),
       "CORRUPT_PACK_REFUSAL_LEAVES_NO_ACTIVE_TURN",
     ).toBeUndefined();
     await f.journal.begin(
@@ -2664,7 +2916,7 @@ test("retained pack corruption refuses writable admission with its original read
     );
     f.journal.evidence("inspect-after-corruption", () => {});
     expect(
-      f.journal.scopeHold("inspect-after-corruption", 0),
+      f.journal.scopeHold("inspect-after-corruption"),
       "UNRELATED_NOTE_ADMISSION_SURVIVES_RETAINED_PACK_CORRUPTION",
     ).toMatchObject({ cause: "scope", causeTurnId: "inspect-after-corruption" });
     await f.journal.finish("inspect-after-corruption");

@@ -11,6 +11,7 @@ import {
   validatePlan,
 } from "../../brain/application.js";
 import type { IndexBatch } from "../../brain/index-batch.js";
+import { assertIsolatedRead } from "../../brain/operational-state.js";
 import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js";
 
 /** A tool name per application operation, as the backend registers it. */
@@ -113,6 +114,7 @@ export function createApplication(
           !host.isPrincipalAuthorized(principalId)
         )
           throw new Error("This turn no longer has current principal authority.");
+        assertIsolatedRead(host.isolationRefusal);
         return readBrainApplicationBase(
           root,
           path,

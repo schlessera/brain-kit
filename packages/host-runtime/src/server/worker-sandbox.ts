@@ -368,6 +368,12 @@ const WORKTREE_GUIDANCE = [
   "- A worktree left without explicit activity for three days expires. Only requesting access again or renewing it resets that clock; reading, writing and running commands do not. Expiry and release never delete unfinished work: it is kept for the user to decide.",
   "- Release a worktree once you no longer need it; a released worktree cannot be resumed. When a request is refused, say why instead of working around it.",
 ];
+/** A strict worker is told only about its masked checkouts: the rest of its brain is read-only anyway (#4504). */
+const failedCheckoutsNote = (sandbox: WorkerSandbox) =>
+  (sandbox.protection?.paths ?? [])
+    .filter((path) => path.mode === "mask_directory" && path.rel.startsWith("workspaces/"))
+    .map((path) => `\n- \`${path.rel}\`: ${path.reason} (masked).`)
+    .join("");
 const PROFILE_LINES: Record<
   Exclude<WorkerProfile, "restricted">,
   (sandbox: WorkerSandbox, identityNote: string, egress: boolean) => string
@@ -375,7 +381,7 @@ const PROFILE_LINES: Record<
   governed: (sandbox, identityNote, egress) =>
     `**Profile: \`governed\`.** The brain is writable, except the protected paths below. Direct Markdown changes are indexed after the turn.\n${(sandbox.protection?.paths ?? []).map((path) => `- \`${path.rel}\`: ${path.reason} (${path.mode === "absent" ? "quarantined if created" : path.mode === "read_only" ? "read-only" : "masked"}).`).join("\n")}\nHost runtime and home directories are masked. ${identityNote} ${egress ? `${EGRESS_NOTE} Maintenance workers hold no provider keys either: they use the same metered relay.` : "Egress is unrecorded. Maintenance workers receive provider credentials unless the host relays the `brain` CLI's providers."}`,
   strict: (sandbox, identityNote, egress) =>
-    `**Profile: \`strict\`.** ${sandbox.fallbackReason ? `Governed was unavailable: ${sandbox.fallbackReason}. ` : ""}${READ_ONLY_BRAIN_RULE} Any other write, \`git commit\` or index command in the brain fails with \`EROFS\` (\`Read-only file system\`), and so do hard links, renames and symlinks from the writable areas into it: that is the sandbox, not something to work around.\n${identityNote}${egress ? ` ${EGRESS_NOTE}` : ""}`,
+    `**Profile: \`strict\`.** ${sandbox.fallbackReason ? `Governed was unavailable: ${sandbox.fallbackReason}. ` : ""}${READ_ONLY_BRAIN_RULE} Any other write, \`git commit\` or index command in the brain fails with \`EROFS\` (\`Read-only file system\`), and so do hard links, renames and symlinks from the writable areas into it: that is the sandbox, not something to work around.${failedCheckoutsNote(sandbox)}\n${identityNote}${egress ? ` ${EGRESS_NOTE}` : ""}`,
 };
 
 /** The line for each state an area's mount can be in, naming the area by its resolved path. */

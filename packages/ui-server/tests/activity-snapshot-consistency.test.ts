@@ -359,6 +359,45 @@ test("a prior store's terminal lifecycle replaces running at sequence 1 after on
   }
 });
 
+for (const [route, path] of [
+  ["run", "/activity/runs/ithaca-watch"],
+  ["batch", "/activity/runs?include=spans"],
+] as const)
+  test(`a run without a lifecycle gets no lifecycle sequence from a prior store on the ${route} route (#4423)`, async () => {
+    const db = createUiDb(":memory:"),
+      store = createActivityStore(db);
+    store.startSpan({
+      spanId: "ithaca-watch:root",
+      runId: "ithaca-watch",
+      name: "Night watch",
+      kind: "cron",
+      origin: "cron",
+      jobName: "night-watch",
+      startedAt: 1000,
+    });
+    // The batch carries the details of finished runs only.
+    store.endSpan("ithaca-watch:root", { outcome: "success", endedAt: 2000 });
+    store.rollupRun("ithaca-watch");
+    const prior = { ...store, lifecycleSnapshot: undefined, snapshotLifecycles: undefined };
+    try {
+      const response = await asOwner(
+        db,
+        createActivityRoutes({ db, store: prior, hostOwner: hostOwnerRule(db) }),
+      ).request(path);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      const detail = route === "batch" ? body.details[0] : body;
+      expect(detail.runId, "THE_RUN_ITSELF_IS_FOUND").toBe("ithaca-watch");
+      expect(detail.spans, "THE_RUN_ITSELF_IS_FOUND").toHaveLength(1);
+      expect(Object.keys(detail), "NO_LIFECYCLE_IS_INVENTED").not.toContain("lifecycle");
+      expect(Object.keys(detail), "NO_SEQUENCE_WITHOUT_ITS_LIFECYCLE").not.toContain(
+        "lifecycleSeq",
+      );
+    } finally {
+      db.close();
+    }
+  });
+
 test("a lifecycle watermark cannot overtake its record when a writer commits during subscription", () => {
   const db = createUiDb(":memory:"),
     store = createActivityStore(db);

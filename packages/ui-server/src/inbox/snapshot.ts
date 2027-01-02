@@ -15,6 +15,7 @@ import {
   JOURNAL_CODE_TABLES,
   JOURNAL_CODE_GUARDS,
   JOURNAL_CHANGE_PATH_INDEX,
+  JOURNAL_CODE_PACK_INDEX,
   JOURNAL_CONFLICT_TABLES,
   JOURNAL_CONFLICT_GUARDS,
   JOURNAL_OBJECT_REFS_INDEX,
@@ -171,6 +172,7 @@ const derivedJournalIndex = (row: SchemaRow) =>
   [
     { ...JOURNAL_OBJECT_REFS_INDEX, table: "turn_journal_object_refs" },
     { ...JOURNAL_CHANGE_PATH_INDEX, table: "turn_journal_changes" },
+    { ...JOURNAL_CODE_PACK_INDEX, table: "turn_journal_code_receipts" },
   ].some(
     (index) => row.name === index.name && row.tbl_name === index.table && row.sql === index.sql,
   );

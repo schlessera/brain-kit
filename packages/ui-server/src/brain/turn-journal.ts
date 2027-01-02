@@ -10,9 +10,10 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 /** Concrete host journal: observations, durable ownership and completed-turn collection. */
 import type { CodeChangeReceipt, JournalRecoveryStatus } from "@schlessera/brain-ui-sdk/protocol";
+import type { Meter } from "@opentelemetry/api";
 import type { Logger } from "@opentelemetry/api-logs";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { BRAIN_WORKSPACES_DIR } from "@schlessera/brain-common/internal/worker-areas";
+import { JournalCheckoutTotals } from "./journal-checkout-totals.js";
 import { JournalObservationCounters } from "./journal-observation-counters.js";
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type {
@@ -35,10 +36,20 @@ import {
 } from "./code-change-worker.js";
 import { observeDiagnostic } from "@schlessera/brain-ui-sdk/internal";
 import {
+  scanForOutsideLinks,
   type MaintenanceHost,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
 import { createHash, randomUUID } from "node:crypto";
+import {
+  CODE_RECEIPT_COUNTS,
+  DAMAGED_CODE_RECEIPT,
+  DAMAGED_CODE_RECEIPT_CLASS,
+  quarantineReceipts,
+  LATEST_CODE_ENDPOINT,
+  USABLE_CODE_RECEIPT,
+  usableReceipt,
+} from "./code-receipt-store.js";
 import { recordedConfigurationSet } from "./journal-configuration-sets.js";
 import { openSqliteWriter, untilStable, type SqliteWriter } from "../db/write-worker.js";
 import {
@@ -76,7 +87,7 @@ import {
   type ReferenceWorktreeCheckpointLedger,
   type ReferenceWorktreeJournalPool,
 } from "./reference-worktree-journal.js";
-import { constants, lstatSync, realpathSync } from "node:fs";
+import { constants, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -87,12 +98,6 @@ import { createOffloopActivityStore } from "../activity/store-writes.js";
 import { queryGovernanceEvents } from "../governance/events.js";
 
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
-/** CASE prevents SQLite evaluating JSON accessors on malformed historical text. */
-const USABLE_CODE_RECEIPT = `CASE WHEN json_valid(receipt) THEN
-  json_type(receipt) IS 'object' AND json_type(receipt,'$.paths') IS 'array'
-  AND json_type(receipt,'$.state') IS 'text' AND json_type(receipt,'$.checkout') IS 'text'
-  ELSE 0 END`;
-
 /** Historical index-family rows keep their existing summary semantics (#4302). */
 const DISPOSABLE_INDEX_PATHS = JSON.stringify(INDEX_FAMILY_PATHS);
 /**
@@ -110,7 +115,10 @@ const KEPT_CHANGE = `NOT (path IN (SELECT value FROM json_each(?)) OR path GLOB 
 const storageError = (error: unknown): Error =>
   error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable
     ? error
-    : new JournalStorageUnavailable(error instanceof Error ? error.message : String(error));
+    : // The cause stays: a private-state refusal is reported as itself, not as a journal failure (#4502).
+      new JournalStorageUnavailable(error instanceof Error ? error.message : String(error), {
+        cause: error,
+      });
 type TurnRow = {
   turn_id: string;
   session_id: string | null;
@@ -213,6 +221,8 @@ export interface TurnJournalOptions {
   idleObservationMs?: number;
   /** Structured log for cleanup retries; absent, they are recorded durably only. */
   log?: Logger;
+  /** @internal Counts what recovery left for a later pass, on authenticated status. */
+  meter?: Meter;
   /**
    * @internal Diagnostic timing of one held observation (#2915): admission,
    * finish, a call's result or the periodic pass. Every step reports to the
@@ -339,54 +349,109 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     writer.offloop &&
     (db.query("PRAGMA query_only").get() as { query_only: number }).query_only !== 1;
   if (guarded()) installEscapeGuard(db);
+  const settingsWrites = createSettingsWrites(db, writer);
   let recoveryStatus: JournalRecoveryStatus = { unresolvedRecords: 0, firstCause: null };
-  const recoverAtOpen = async (
-    step: string,
-    recover: () => Promise<unknown>,
-    context: { turnId?: string; checkout?: string } = {},
-  ): Promise<boolean> => {
+  type DeferredRecovery = {
+    step: string;
+    turnId?: string;
+    checkout?: string;
+    at: number;
+    errorClass: string;
+    cause: string;
+    /** Rows one refused statement left; absent, the record is one row. */
+    records?: number;
+  };
+  type RecoveryNotice = { kind: string; at: number } & Record<string, unknown>;
+  /** Records whose recovery storage refused, by step and record. Idle maintenance retries them (#4437). */
+  let deferredRecovery = new Map<string, DeferredRecovery>();
+  const deferredRecords = diagnostic(() =>
+    options.meter?.createGauge("journal.recovery.deferred", {
+      description: "Records of ended processes whose recovery storage refused, by step",
+    }),
+  );
+  /** Each step's current count. A settled step reads 0; a later failure's record never changes it. */
+  function setDeferredRecovery(next: typeof deferredRecovery) {
+    const counts = new Map([...deferredRecovery.values()].map(({ step }) => [step, 0]));
+    for (const { step, records = 1 } of next.values())
+      counts.set(step, (counts.get(step) ?? 0) + records);
+    deferredRecovery = next;
+    for (const [step, count] of counts) diagnostic(() => deferredRecords?.record(count, { step }));
+  }
+  /** The latest recovery notice the settings storage refused; the next idle pass writes it. */
+  let unrecordedNotice: RecoveryNotice | undefined;
+  const warn = (body: string, attributes: Record<string, string>) =>
+    diagnostic(() => options.log?.emit({ severityText: "WARN", body, attributes }));
+  /** Records a recovery notice. A failed diagnosis neither stops recovery nor refuses boot (#4437). */
+  async function recordRecovery(notice: RecoveryNotice) {
     try {
-      await recover();
-      return true;
+      await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
+      unrecordedNotice = undefined;
     } catch (error) {
-      if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
-        throw error;
-      // Recovery cannot make an uncertain historical row clean. Keep it for
-      // the next open while serving other history and the durable diagnosis.
-      const notice = {
+      unrecordedNotice = notice;
+      warn("Journal recovery notice could not be recorded; retrying while idle", {
+        "journal.recovery.notice": notice.kind,
+        "error.message": String(error).slice(0, 2000),
+      });
+    }
+  }
+  /** `lastFailure` is the latest failure, so a late notice never replaces a newer one. */
+  async function retryRecoveryNotice() {
+    if (!unrecordedNotice) return;
+    const stored = getSetting<{ at?: number } | null>(db, "journal.cleanup.lastFailure", null);
+    if ((stored?.at ?? 0) > unrecordedNotice.at) unrecordedNotice = undefined;
+    else await recordRecovery(unrecordedNotice);
+  }
+  /**
+   * Settles rows an ended process left behind. A refused record keeps its row
+   * and is counted until a later pass settles it; other history stays served.
+   * Returns the turns it ended.
+   */
+  async function recoverRows(callSite: string): Promise<string[]> {
+    const deferred: typeof deferredRecovery = new Map(),
+      endedTurns: string[] = [];
+    const defer = async (key: string, record: DeferredRecovery) => {
+      const known = deferredRecovery.get(key);
+      const repeated = known?.errorClass === record.errorClass && known.cause === record.cause;
+      deferred.set(key, repeated ? { ...known, records: record.records } : record);
+      // A repeat says nothing new, and would replace a later failure's record.
+      if (repeated) return;
+      const { records: _records, ...notice } = record;
+      await recordRecovery({
         kind: "journal_recovery_deferred",
         scope: "journal_recovery",
-        step,
-        ...context,
-        at: now(),
-        errorClass: error.constructor.name,
-        cause: error.message.slice(0, 2000),
-        callSite: "turn-journal.ready",
+        ...notice,
+        callSite,
         retrying: true,
-      };
-      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
-      diagnostic(() =>
-        options.log?.emit({
-          severityText: "WARN",
-          body: "Journal startup recovery deferred until the next open",
-          attributes: {
-            "journal.recovery.step": step,
-            "error.type": notice.errorClass,
-            "error.message": notice.cause,
-          },
-        }),
-      );
-      return false;
-    }
-  };
-  /** Startup recovery settles before later writes; deferred storage work retries on the next open. */
-  const ready = (async () => {
-    await ledger.ready;
-    if (guarded()) installEscapeGuard(db);
-    recoveryStatus = await ledger.call("recover");
-    // Governance events live in the UI database; a commit split between the
-    // two files is completed from the journal's rows (#2789).
-    await createGovernanceWrites(db, writer).replaySteering();
+      });
+      warn("Journal recovery deferred until storage accepts it", {
+        "journal.recovery.step": record.step,
+        "error.type": record.errorClass,
+        "error.message": record.cause,
+      });
+    };
+    const attempt = async (
+      step: string,
+      recover: () => Promise<unknown>,
+      record: { turnId?: string; checkout?: string; records?: number } = {},
+      id = JSON.stringify([record.turnId, record.checkout]),
+    ): Promise<"recovered" | "full" | "unavailable"> => {
+      try {
+        await recover();
+        return "recovered";
+      } catch (error) {
+        if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
+          throw error;
+        // Recovery cannot make an uncertain historical row clean.
+        await defer(`${step}:${id}`, {
+          step,
+          ...record,
+          at: now(),
+          errorClass: error.constructor.name,
+          cause: error.message.slice(0, 2000),
+        });
+        return error instanceof JournalCapacityError ? "full" : "unavailable";
+      }
+    };
     const interrupted = (
       db
         .query(
@@ -402,22 +467,26 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             { path: ".", reason: "interrupted_observation" },
           ]
         : [...parsed.entries, { path: ".", reason: "interrupted_observation" }];
-      const recovered = await recoverAtOpen(
+      const recovered = await attempt(
         "interrupted_turn",
         () =>
           ledger.call("statements", [
             statement(
               parsed.malformed
-                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=?"
-                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=?",
+                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=? AND ended_at IS NULL AND pid=? AND pid_start=?"
+                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=? AND ended_at IS NULL AND pid=? AND pid_start=?",
               now(),
               JSON.stringify(nextMissing),
               row.turn_id,
+              row.pid,
+              row.pid_start,
             ),
           ]),
         { turnId: row.turn_id },
       );
-      if (parsed.malformed && recovered) {
+      if (recovered !== "recovered") continue;
+      endedTurns.push(row.turn_id);
+      if (parsed.malformed) {
         const notice = {
           kind: "turn_missing_invalid",
           scope: "retained_turn_missing",
@@ -425,10 +494,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           at: now(),
           errorClass: FIRST_PARTY_FAILURE_CLASSES.journal_unavailable,
           cause: "Retained interrupted turn missing-observations JSON is unusable.",
-          callSite: "turn-journal.ready",
+          callSite,
           retrying: false,
         };
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
+        await recordRecovery(notice);
         diagnostic(() =>
           options.log?.emit({
             severityText: "ERROR",
@@ -444,80 +513,86 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       WHERE t.ended_at IS NOT NULL AND NOT (${USABLE_CODE_RECEIPT}) ORDER BY c.turn_id,c.checkout`)
           .all() as { turn_id: string; checkout: string }[])
       : [];
-    if (invalidReceipts.length) {
-      // Each quarantine atomically replaces the unusable endpoint with its
-      // durable checkout-specific cause; no later reader sees damaged JSON.
-      const row = invalidReceipts[invalidReceipts.length - 1]!;
-      const quarantined = await recoverAtOpen(
+    // One commit each, so a refusal keeps what is already set aside. A full
+    // journal is not asked again for the rest; their readers skip them.
+    let quarantined = 0,
+      row: (typeof invalidReceipts)[number] | undefined;
+    for (const [index, damaged] of invalidReceipts.entries()) {
+      const outcome = await attempt(
         "receipt_quarantine",
         () =>
           ledger.call(
             "statements",
-            invalidReceipts.flatMap((row) => [
-              statement(
-                "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
-                row.turn_id,
-                row.checkout,
-                JSON.stringify({
-                  checkout: row.checkout,
-                  at: now(),
-                  callSite: "turn-journal.ready",
-                  errorClass: "code_receipt_malformed",
-                  message: "Retained checkout receipt is unusable.",
-                }),
-              ),
-              statement(
-                "DELETE FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
-                row.turn_id,
-                row.checkout,
-              ),
-              statement(
-                "UPDATE turn_journal_turns SET state='partial',failure=CASE WHEN trim(failure)='' THEN 'code_receipt_malformed' ELSE failure END WHERE turn_id=?",
-                row.turn_id,
-              ),
-            ]),
+            quarantineReceipts(damaged.turn_id, now(), callSite, damaged.checkout),
           ),
-        { turnId: row.turn_id, checkout: row.checkout },
+        { turnId: damaged.turn_id, checkout: damaged.checkout },
       );
-      if (quarantined) {
-        const notice = {
-          kind: "code_receipt_invalid",
-          scope: "retained_code_receipt",
-          turnId: row.turn_id,
-          checkout: row.checkout,
-          at: now(),
-          errorClass: "code_receipt_malformed",
-          cause: "Retained checkout receipt is unusable.",
-          callSite: "turn-journal.ready",
-          invalidReceipts: invalidReceipts.length,
-          retrying: false,
-        };
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
-        diagnostic(() =>
-          options.log?.emit({
-            severityText: "ERROR",
-            body: "Malformed retained checkout receipt skipped during startup",
-            attributes: {
-              "turn.id": row.turn_id,
-              checkout: row.checkout,
-              "error.type": notice.errorClass,
-            },
-          }),
-        );
+      if (outcome === "full") {
+        const { cause, errorClass, at } = [...deferred.values()].at(-1)!;
+        for (const rest of invalidReceipts.slice(index + 1)) {
+          const record = { turnId: rest.turn_id, checkout: rest.checkout };
+          deferred.set(`receipt_quarantine:${JSON.stringify([record.turnId, record.checkout])}`, {
+            step: "receipt_quarantine",
+            ...record,
+            at,
+            errorClass,
+            cause,
+          });
+        }
+        break;
       }
+      if (outcome !== "recovered") continue;
+      quarantined++;
+      row = damaged;
+    }
+    // A deferral's own notice names what is left; it is not replaced here.
+    if (row && quarantined === invalidReceipts.length) {
+      const notice = {
+        kind: "code_receipt_invalid",
+        scope: "retained_code_receipt",
+        turnId: row.turn_id,
+        checkout: row.checkout,
+        at: now(),
+        errorClass: DAMAGED_CODE_RECEIPT_CLASS,
+        cause: DAMAGED_CODE_RECEIPT,
+        callSite,
+        invalidReceipts: quarantined,
+        retrying: false,
+      };
+      await recordRecovery(notice);
+      diagnostic(() =>
+        options.log?.emit({
+          severityText: "ERROR",
+          body: "Malformed retained checkout receipt skipped during startup",
+          attributes: {
+            "turn.id": row.turn_id,
+            checkout: row.checkout,
+            "error.type": notice.errorClass,
+          },
+        }),
+      );
     }
     const recordingReceipt = `CASE WHEN (${USABLE_CODE_RECEIPT}) THEN json_extract(receipt,'$.state') END='recording'
       AND turn_id IN (SELECT turn_id FROM turn_journal_turns WHERE ended_at IS NOT NULL)`;
-    if (
-      codeReceiptTablesExist(db) &&
-      db.query(`SELECT 1 FROM turn_journal_code_receipts WHERE ${recordingReceipt} LIMIT 1`).get()
-    ) {
-      await recoverAtOpen("recording_receipts", () =>
-        ledger.call("statements", [
-          statement(
-            `UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE ${recordingReceipt}`,
-          ),
-        ]),
+    const recording = codeReceiptTablesExist(db)
+      ? (
+          db
+            .query(
+              `SELECT count(*) AS records FROM turn_journal_code_receipts WHERE ${recordingReceipt}`,
+            )
+            .get() as { records: number }
+        ).records
+      : 0;
+    if (recording) {
+      await attempt(
+        "recording_receipts",
+        () =>
+          ledger.call("statements", [
+            statement(
+              `UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE ${recordingReceipt}`,
+            ),
+          ]),
+        { records: recording },
       );
     }
     for (const row of codeReceiptTablesExist(db)
@@ -528,12 +603,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .all() as { id: string; turn_id: string; pid: number; pid_start: string }[])
       : []) {
       if (processAlive(row.pid, row.pid_start)) continue;
-      await recoverAtOpen(
+      await attempt(
         "interrupted_code_revert",
         () =>
           ledger.call("statements", [
             statement(
-              "UPDATE turn_journal_code_reverts SET state='unknown',result=? WHERE id=? AND state='applying'",
+              "UPDATE turn_journal_code_reverts SET state='unknown',result=? WHERE id=? AND state='applying' AND pid=? AND pid_start=?",
               JSON.stringify({
                 id: row.id,
                 status: "unknown",
@@ -543,22 +618,25 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 callSite: "turn-journal.recover",
               }),
               row.id,
+              row.pid,
+              row.pid_start,
             ),
           ]),
         { turnId: row.turn_id },
+        row.id,
       );
     }
     // Index bytes earlier releases retained are purged once, a step per
     // commit, after interrupted turns have ended (#2903). A refused step is
-    // left for the next open; until then history already presents them as
+    // left for the next pass; until then history already presents them as
     // metadata-only.
-    await recoverAtOpen("purge_index_versions", async () => {
+    await attempt("purge_index_versions", async () => {
       while (await ledger.call("purgeIndexVersions"));
     });
     // Per-turn configuration arrays recorded before #3257 move into stored
-    // sets, a batch per commit. A refused step is left for the next open;
+    // sets, a batch per commit. A refused step is left for the next pass;
     // readers understand the arrays until then.
-    await recoverAtOpen("configuration_sets", async () => {
+    await attempt("configuration_sets", async () => {
       while (
         db
           .query("SELECT 1 FROM turn_journal_turns WHERE steering_inventory_missing!='[]' LIMIT 1")
@@ -566,6 +644,18 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       )
         await ledger.call("migrateConfigurationSets");
     });
+    setDeferredRecovery(deferred);
+    return endedTurns;
+  }
+  /** Startup recovery settles before later writes; what storage refused is retried while idle. */
+  const ready = (async () => {
+    await ledger.ready;
+    if (guarded()) installEscapeGuard(db);
+    recoveryStatus = await ledger.call("recover");
+    // Governance events live in the UI database; a commit split between the
+    // two files is completed from the journal's rows (#2789).
+    await createGovernanceWrites(db, writer).replaySteering();
+    await recoverRows("turn-journal.ready");
   })();
   ready.catch(() => {});
   // Every later call passes through `ready` the same way, so calls reach the
@@ -673,7 +763,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     },
   };
   const cleanupActivity = createOffloopActivityStore(db, writer);
-  const cleanupSettings = createSettingsWrites(db, writer);
   /** Superseded checkpoint cleanup reclaims space; its committed observation remains valid. */
   const releaseFailed = (error: unknown, checkpointId: string) => {
     const notice = {
@@ -696,7 +785,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       },
     });
     tracked(
-      Promise.resolve(cleanupSettings.setSetting("journal.cleanup.lastFailure", notice)),
+      Promise.resolve(settingsWrites.setSetting("journal.cleanup.lastFailure", notice)),
     ).catch(() => {});
     // The root span is kept with the turn in authenticated Activity, even
     // though its observation is complete and its workers keep running.
@@ -803,11 +892,134 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       await temporary.release();
     }
   }
-  const codeScopeFacts = new Map<string, { paths: Set<string>; sizes: Map<string, number> }>();
+  // Active turns only, like `counters`: every write of a receipt invalidates its checkout here.
+  const checkoutTotals = new Map<string, JournalCheckoutTotals>();
+  function totalsOf(turnId: string): JournalCheckoutTotals {
+    let totals = checkoutTotals.get(turnId);
+    if (!totals) {
+      totals = new JournalCheckoutTotals();
+      checkoutTotals.set(turnId, totals);
+    }
+    if (codeReceiptTablesExist(db))
+      totals.refresh((checkout) =>
+        (
+          db
+            .query(
+              `SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts
+               WHERE turn_id=?1 AND (?2 IS NULL OR checkout=?2) AND ${USABLE_CODE_RECEIPT}`,
+            )
+            .all(turnId, checkout) as { checkout: string; paths: string }[]
+        ).map((row) => ({
+          checkout: row.checkout,
+          paths: (JSON.parse(row.paths) as { path: string }[]).map((item) => item.path),
+        })),
+      );
+    return totals;
+  }
   // The very same typed refusal reaches both the checkout ledger and fail().
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
   const checkoutFailureHash = (cause: string) => createHash("sha256").update(cause).digest("hex");
+  /**
+   * Causes whose own row the journal could not take: its tables were never
+   * admitted, or the write was refused (#4450). They live in the UI database,
+   * newest last, until a later capture of that turn's checkout succeeds or
+   * the turn expires.
+   */
+  type RefusedCause = { turnId: string; checkout: string; message: string };
+  const REFUSED_CAUSES = "journal.checkoutFailures";
+  let refusedCauses: RefusedCause[] | undefined;
+  const refusals = () =>
+    (refusedCauses ??= (() => {
+      const stored = getSetting<unknown>(db, REFUSED_CAUSES, []);
+      return Array.isArray(stored)
+        ? (stored as Partial<RefusedCause>[]).filter(
+            (item): item is RefusedCause =>
+              typeof item?.turnId === "string" &&
+              typeof item.checkout === "string" &&
+              typeof item.message === "string",
+          )
+        : [];
+    })());
+  /** Best effort: losing a notice must not replace the failure it describes. */
+  async function keepRefusals(next: RefusedCause[]): Promise<void> {
+    refusedCauses = next.slice(-64);
+    await Promise.resolve(settingsWrites.setSetting(REFUSED_CAUSES, refusedCauses)).catch(() => {});
+  }
+  async function forgetRefusals(turnId: string, checkout?: string): Promise<void> {
+    const kept = refusals().filter(
+      (item) => item.turnId !== turnId || (checkout !== undefined && item.checkout !== checkout),
+    );
+    if (kept.length < refusals().length) await keepRefusals(kept);
+  }
+  /** Names one checkout's failure durably before the caller restricts it or refuses the turn. */
+  async function recordCheckoutFailure(
+    turnId: string,
+    checkout: string,
+    error: unknown,
+    site: { callSite: string; final?: boolean },
+  ): Promise<void> {
+    const cause = {
+      checkout,
+      at: now(),
+      callSite: site.callSite,
+      errorClass: error instanceof Error ? error.name : "UnknownError",
+      message: String(error).slice(0, 2000),
+    };
+    diagnostic(() =>
+      options.log?.emit({
+        severityText: "ERROR",
+        body: "Checkout receipt capture failed",
+        attributes: { "turn.id": turnId, checkout: checkout, "error.type": cause.errorClass },
+      }),
+    );
+    const keepOutsideJournal = async () => {
+      await keepRefusals([
+        ...refusals().filter((item) => item.turnId !== turnId || item.checkout !== checkout),
+        { turnId, ...cause },
+      ]);
+      const notice = {
+        kind: "code_capture_failed",
+        scope: "checkout",
+        turnId,
+        ...cause,
+        cause: cause.message,
+        retrying: true,
+      };
+      await Promise.resolve(settingsWrites.setSetting("journal.cleanup.lastFailure", notice)).catch(
+        () => {},
+      );
+    };
+    try {
+      // Bind before attempting the write. A refused write must leave
+      // the cause unknown, just like a lost row after a restart.
+      const recorded = JSON.stringify(cause);
+      if (site.final && error instanceof ChangingWorktreeCheckpoint)
+        finalCheckoutFailures.set(error, checkoutFailureHash(recorded));
+      if (codeReceiptTablesExist(db)) {
+        await write([
+          statement(
+            "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
+            turnId,
+            checkout,
+            recorded,
+          ),
+          statement(
+            "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=? AND json_valid(receipt)",
+            turnId,
+            checkout,
+          ),
+        ]);
+        checkoutTotals.get(turnId)?.invalidate(checkout);
+      } else await keepOutsideJournal();
+    } catch {
+      // The preallocated turn failure slot remains authoritative; this only
+      // names the checkout, which that slot cannot.
+      await keepOutsideJournal();
+    }
+  }
+  /** The first capture creates these tables, reclaiming ended turns as any other write does. */
+  const admitReceiptTables = () => retain(() => call("ensureCodeReceiptTables"));
   async function captureCheckout(
     turnId: string,
     checkout: string,
@@ -830,24 +1042,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       previousBody: ReadableStream<Uint8Array> | undefined,
       checkpointAttempted = false;
     try {
-      if (!(await call("ensureCodeReceiptTables")))
-        throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
-      const previous =
-        held ??
-        (db
-          .query(`SELECT c.receipt,c.pack_hash FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id)
-        WHERE checkout=? AND json_extract(c.receipt,'$.state')='complete' ORDER BY t.started_at DESC LIMIT 1`)
-          .get(checkout) as { receipt: string; pack_hash: string } | null);
-      const earlier = previous
-        ? typeof previous.receipt === "string"
-          ? (JSON.parse(previous.receipt) as CodeChangeReceipt)
-          : previous.receipt
-        : undefined;
-      const previousHash = previous
-        ? "hash" in previous
-          ? previous.hash
-          : previous.pack_hash
-        : undefined;
+      await admitReceiptTables();
+      // A damaged receipt, set aside or not, may have been the latest complete one. An older
+      // endpoint would charge this turn with changes made since, so it starts
+      // from the checkout's own commit instead (#4430).
+      const stored = held
+        ? null
+        : (db.query(LATEST_CODE_ENDPOINT).get(checkout, checkout) as {
+            receipt: string;
+            pack_hash: string;
+            usable: number;
+          } | null);
+      const earlier = held?.receipt ?? (stored && usableReceipt(stored)) ?? undefined;
+      const previousHash = held?.hash ?? (earlier ? stored?.pack_hash : undefined);
       checkpointAttempted = true;
       const checkpoint = await manager.checkpoint(checkpointId, signal);
       const directory = await checkedCodeDirectory(checkpoint.path, relative);
@@ -912,6 +1119,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             : []),
         ]),
       );
+      checkoutTotals.get(turnId)?.invalidate(checkout);
+      await forgetRefusals(turnId, checkout);
       const files = new Map(
         inventory.map((item) => [relative ? `${relative}/${item.path}` : item.path, item.bytes]),
       );
@@ -927,54 +1136,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       });
       publish(turnId);
     } catch (error) {
-      const cause = {
-        checkout,
-        at: now(),
-        callSite: "captureCheckout",
-        errorClass: error instanceof Error ? error.name : "UnknownError",
-        message: String(error).slice(0, 2000),
-      };
-      diagnostic(() =>
-        options.log?.emit({
-          severityText: "ERROR",
-          body: "Checkout receipt capture failed",
-          attributes: { "turn.id": turnId, checkout: checkout, "error.type": cause.errorClass },
-        }),
-      );
-      if (!codeReceiptTablesExist(db)) {
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", {
-          kind: "code_capture_failed",
-          scope: "checkout",
-          turnId,
-          ...cause,
-          cause: cause.message,
-          retrying: true,
-        });
-      }
-      try {
-        // Bind before attempting the write. A refused write must leave
-        // the cause unknown, just like a lost row after a restart.
-        const recorded = JSON.stringify(cause);
-        if (final && error instanceof ChangingWorktreeCheckpoint)
-          finalCheckoutFailures.set(error, checkoutFailureHash(recorded));
-        if (codeReceiptTablesExist(db)) {
-          await write([
-            statement(
-              "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
-              turnId,
-              checkout,
-              recorded,
-            ),
-            statement(
-              "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=?",
-              turnId,
-              checkout,
-            ),
-          ]);
-        }
-      } catch {
-        /* The preallocated turn failure slot remains authoritative. */
-      }
+      await recordCheckoutFailure(turnId, checkout, error, { callSite: "captureCheckout", final });
       throw error;
     } finally {
       await previousBody?.cancel().catch(() => {});
@@ -982,37 +1144,121 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       if (checkpointAttempted) await releaseCodeCheckpoint(checkpointId, manager);
     }
   }
+  /**
+   * A mask hides a checkout's own names. A workspace directory that shares a
+   * hard-linked file with it would keep a writable alias, so it is restricted
+   * too, with its own recorded cause (#4504). A shared inode is an outside link
+   * from both sides, so a directory whose links could not all be read counts
+   * as sharing with every other that has one.
+   */
+  async function restrictLinkedCheckouts(
+    turnId: string,
+    refuse: (path: string, message: string, callSite: string) => Promise<void>,
+  ): Promise<void> {
+    if (!active.get(turnId)?.restrictedCheckout) return;
+    const restricted = (
+      db
+        .query("SELECT checkout FROM turn_journal_code_failures WHERE turn_id=? ORDER BY checkout")
+        .all(turnId) as { checkout: string }[]
+    ).map((row) => row.checkout);
+    const links = new Map<string, Set<string> | "unverified">();
+    const linksOf = (path: string) => {
+      const known = links.get(path);
+      if (known) return known;
+      const scan = scanForOutsideLinks(options.brainPath, join(options.brainPath, path));
+      const found =
+        scan.unverified !== undefined || scan.overLimit || scan.brainInside
+          ? ("unverified" as const)
+          : new Set(scan.aliases.map((alias) => alias.inode));
+      links.set(path, found);
+      return found;
+    };
+    const has = (found: Set<string> | "unverified") => found === "unverified" || found.size > 0;
+    const shares = (a: Set<string> | "unverified", b: Set<string> | "unverified") =>
+      a === "unverified" || b === "unverified"
+        ? has(a) && has(b)
+        : [...a].some((inode) => b.has(inode));
+    let others: string[] | undefined;
+    // `restricted` grows as it is walked: a widened directory's own links count.
+    for (const path of restricted) {
+      const own = linksOf(path);
+      if (!has(own)) continue;
+      others ??= readdirSync(join(options.brainPath, "workspaces"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `workspaces/${entry.name}`);
+      for (const other of others) {
+        if (restricted.includes(other) || !shares(own, linksOf(other))) continue;
+        await refuse(
+          other,
+          `It shares, or may share, hard-linked files with ${path}, whose changes cannot be captured`,
+          "restrictLinkedCheckouts",
+        );
+        // Its worker sees an empty mask, so a later capture must not replace the cause.
+        checkouts.delete(checkoutKey(turnId, other));
+        restricted.push(other);
+      }
+    }
+  }
   async function attachBrainCheckouts(turnId: string, signal?: AbortSignal): Promise<void> {
     const id = randomUUID();
     try {
       const checkpoint = await options.nativeManager.checkpoint(id, signal);
-      for (const path of await withCodeMaintenance(
+      const { checkouts: found, uncertain } = await withCodeMaintenance(
         (host) => listCodeCheckouts(options.brainPath, checkpoint.path, host, signal),
         signal,
-      )) {
-        if (checkouts.has(checkoutKey(turnId, path))) continue;
+      );
+      /**
+       * Only typed checkout-content refusals with a durable cause may continue
+       * under the host's checkout mask. Maintenance, checkpoint, pack-read and
+       * shared-storage failures still refuse.
+       */
+      const restrict = (path: string, error: unknown) => {
+        if (
+          !(error instanceof CheckoutCaptureRefused) ||
+          !codeReceiptTablesExist(db) ||
+          !db
+            .query("SELECT 1 FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
+            .get(turnId, path)
+        )
+          throw error;
+        // The restriction is known even if its own row is lost before finish.
+        active.get(turnId)!.restrictedCheckout = true;
+      };
+      /** Restricts a checkout before any capture of it, naming where its cause was found. */
+      const refuse = async (path: string, message: string, callSite: string) => {
+        const error = new CheckoutCaptureRefused(message);
+        try {
+          await admitReceiptTables();
+        } catch (refusal) {
+          // Storage refuses the turn, and this checkout keeps its own cause.
+          await recordCheckoutFailure(turnId, path, error, { callSite });
+          throw refusal;
+        }
+        await recordCheckoutFailure(turnId, path, error, { callSite });
+        restrict(path, error);
+      };
+      const refusedRules = active.get(turnId)!.policy.refusedCheckouts;
+      for (const [path, cause] of refusedRules)
+        await refuse(path, cause, "freezeNativeJournalPolicy");
+      for (const path of found) {
+        if (checkouts.has(checkoutKey(turnId, path)) || refusedRules.has(path)) continue;
         try {
           await captureCheckout(turnId, path, options.nativeManager, path, signal);
         } catch (error) {
           signal?.throwIfAborted();
-          // Only typed checkout-content refusals with a durable cause may
-          // continue under the host's read-only checkout mask. Maintenance,
-          // checkpoint, pack-read and shared-storage failures still refuse.
-          if (
-            !(error instanceof CheckoutCaptureRefused) ||
-            !codeReceiptTablesExist(db) ||
-            !db
-              .query("SELECT 1 FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
-              .get(turnId, path)
-          )
-            throw error;
-          // The restriction is known even if its own row is lost before finish.
-          active.get(turnId)!.restrictedCheckout = true;
+          restrict(path, error);
           continue;
         }
         // Exclusion changes only after the receipt and its pack are durable.
         active.get(turnId)!.policy.excludeCheckout(path);
       }
+      // Discovery could not tell what these are. Each keeps its ordinary file
+      // coverage and the restriction a failed capture has, with its own cause.
+      for (const { path, cause } of uncertain) {
+        if (checkouts.has(checkoutKey(turnId, path)) || refusedRules.has(path)) continue;
+        await refuse(path, `Checkout discovery is uncertain: ${cause}`, "listCodeCheckouts");
+      }
+      await restrictLinkedCheckouts(turnId, refuse);
     } finally {
       await releaseCodeCheckpoint(id, options.nativeManager);
     }
@@ -1159,7 +1405,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   }>();
   const evidence = new Map<
     string,
-    { record: (hold: ActivityTurnHold) => void; inference: () => boolean }
+    {
+      record: (hold: ActivityTurnHold) => void;
+      inference: () => boolean;
+      now: () => number | undefined;
+    }
   >();
   let currentHold: JournalHold | undefined;
   const observers = new Set<
@@ -1204,10 +1454,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       turnId: string | null;
       toolUseId?: string;
       hold?: ActivityTurnHold;
+      /** Whether nothing the other turns depend on is still unobserved, whatever a later step did. */
+      observed?: () => boolean;
     } = { kind: "scope", turnId: null },
   ): Promise<T> {
-    const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
-      requestedAt = Date.now();
+    const holdId = cause.hold?.holdId ?? crypto.randomUUID();
     const interval: JournalHold = {
       records: new Map(),
       stoppedTurns: new Set(),
@@ -1226,7 +1477,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                 cause: cause.kind,
                 causeTurnId: cause.turnId === id ? id : null,
                 ...(cause.turnId === id && cause.toolUseId ? { toolUseId: cause.toolUseId } : {}),
-                requestedAt,
+                requestedAt: diagnostic(sink.now) ?? Date.now(),
                 stoppedAt: null,
                 resumedAt: null,
                 changedPaths: null,
@@ -1271,8 +1522,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         } finally {
           // A cancelled/refused new admission made no worker writes. Existing
           // participants resume when their shared observation itself succeeded,
-          // even if reclaiming a superseded checkpoint failed.
-          const safe = completed || (admission && observationFailures === failedBefore);
+          // even if reclaiming a superseded checkpoint failed. Neither does an
+          // ended turn's refused terminal record: it concerns that turn alone (#4448).
+          const safe =
+            completed ||
+            (admission && observationFailures === failedBefore) ||
+            cause.observed?.() === true;
           holds--;
           for (const holder of holders) holder.after(safe, interval);
           currentHold = undefined;
@@ -1356,7 +1611,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       keptFiles: number;
       sharedAttribution: number;
     };
-    codeCount: number;
+    code: { n: number; damaged: number };
     checkpoint: TurnJournalSummary["checkpointFailure"];
     cost: { effective_cost_usd: number | null; pricing_estimate: number | null } | null;
     scope: { summary: string } | null;
@@ -1471,15 +1726,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .get(DISPOSABLE_INDEX_PATHS, INDEX_PUBLICATION_COPY, turnId) as SummaryFacts["counts"])),
     };
     const hasCode = codeReceiptTablesExist(db);
-    const codeCount = hasCode
-      ? (
-          db
-            .query(
-              "SELECT coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id=?",
-            )
-            .get(turnId) as { n: number }
-        ).n
-      : 0;
+    const code = active.has(turnId)
+      ? // Damage is reported once the turn has ended.
+        { n: totalsOf(turnId).receiptPaths, damaged: 0 }
+      : hasCode
+        ? (db
+            .query(`SELECT ${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id=?`)
+            .get(turnId) as SummaryFacts["code"])
+        : { n: 0, damaged: 0 };
     const cost = db
       .query("SELECT effective_cost_usd,pricing_estimate FROM activity_run_rollups WHERE run_id=?")
       .get(turnId) as SummaryFacts["cost"];
@@ -1490,7 +1744,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     return summarize({
       ...turn,
       counts,
-      codeCount,
+      code,
       checkpoint: checkpointFailures([turn], hasCode).get(turnId),
       cost,
       scope,
@@ -1530,9 +1784,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       hasCode
         ? (db
             .query(
-              `SELECT turn_id,coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
+              `SELECT turn_id,${CODE_RECEIPT_COUNTS} FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
             )
-            .all(ids) as { turn_id: string; n: number }[])
+            .all(ids) as (SummaryFacts["code"] & { turn_id: string })[])
         : [],
     );
     const costs = new Map(
@@ -1586,7 +1840,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                       sharedAttribution: count.sharedAttribution,
                     }
                   : { changedFiles: 0, steeringFiles: 0, keptFiles: 0, sharedAttribution: 0 },
-                codeCount: codeCounts.get(turnId)?.n ?? 0,
+                code: codeCounts.get(turnId) ?? { n: 0, damaged: 0 },
                 checkpoint: checkpoints.get(turnId),
                 cost: costs.get(turnId) ?? null,
                 scope: scopes.get(turnId) ?? null,
@@ -1613,7 +1867,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         sharedAttribution: false,
         observedAt: null,
       };
-    const { row, counts, codeCount, checkpoint, cost, scope, configuration } = facts;
+    const { row, counts, code, checkpoint, cost, scope, configuration } = facts;
     const retained =
       row.state === "expired" && row.summary
         ? (JSON.parse(row.summary) as {
@@ -1623,11 +1877,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             sharedAttribution: boolean;
           })
         : undefined;
-    counts.changedFiles += codeCount;
-    counts.keptFiles += codeCount;
+    counts.changedFiles += code.n;
+    counts.keptFiles += code.n;
     const partial =
       row.state !== "expired" &&
-      (failures.has(row.turn_id) || row.failure.trim() || row.state === "partial");
+      (failures.has(row.turn_id) ||
+        row.failure.trim() ||
+        row.state === "partial" ||
+        // A damaged receipt whose quarantine is still deferred (#4430).
+        (row.ended_at !== null && code.damaged > 0));
     // Coverage is complete only for a set this turn actually recorded: a
     // legacy row without one never reads as complete (#3257).
     return {
@@ -1721,6 +1979,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     ]);
     failures.delete(turnId);
     counters.delete(turnId);
+    await forgetRefusals(turnId);
     await collectObjects();
     publish(turnId);
   }
@@ -1827,6 +2086,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       // Retry unresolved dead-producer barriers while idle, not on admission.
       // Refresh the authenticated status once the existing recovery path settles.
       recoveryStatus = await call("recover");
+      await retryFinishes();
+      await retryRecoveryNotice();
+      if (deferredRecovery.size)
+        await recoverRows("turn-journal.maintain").then(
+          (ended) => ended.forEach(publish),
+          (error) => warn("Deferred journal recovery failed", { "error.message": String(error) }),
+        );
       await scrub().catch(() => {});
       if (active.size) return;
       await capture.initialize(shutdown.signal, { workspaces: false });
@@ -1883,6 +2149,94 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     failedAdmissions.delete(turnId);
     await collectObjects();
     publish(turnId);
+  }
+  /**
+   * Turns whose terminal record storage refused. Their workers are gone and
+   * their observation is over; only the record is missing, so it is retried
+   * at the next admission, a repeated finish and idle maintenance (#4448).
+   */
+  type PendingFinish = {
+    endedAt: number;
+    checkpoint: NonNullable<ReturnType<typeof active.get>>["finalCheckpoint"];
+  };
+  const pendingFinishes = new Map<string, PendingFinish>();
+  async function recordFinish(turnId: string, pending: PendingFinish) {
+    const { endedAt, checkpoint } = pending;
+    await write([
+      ...(codeReceiptTablesExist(db)
+        ? [
+            ...quarantineReceipts(turnId, now(), "turn-journal.finish"),
+            statement(
+              "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND json_extract(receipt,'$.state')='recording'",
+              turnId,
+            ),
+            statement(
+              "UPDATE turn_journal_turns SET state='partial' WHERE turn_id=? AND EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=?)",
+              turnId,
+              turnId,
+            ),
+          ]
+        : []),
+      ...(failures.has(turnId)
+        ? [
+            statement(
+              "UPDATE turn_journal_turns SET state='partial',failure=? WHERE turn_id=?",
+              failures.get(turnId)!.padEnd(64),
+              turnId,
+            ),
+          ]
+        : []),
+      statement(
+        "UPDATE turn_journal_turns SET ended_at=?,failure=trim(failure),state=CASE WHEN state='partial' OR missing!='[]' THEN 'partial' ELSE 'complete' END WHERE turn_id=?",
+        endedAt,
+        turnId,
+      ),
+      statement("DELETE FROM turn_journal_manifests WHERE turn_id=?", turnId),
+      statement(
+        codeReceiptTablesExist(db)
+          ? FINISH_REFERENCE_CLEANUP
+          : FINISH_REFERENCE_CLEANUP_WITHOUT_CODE,
+        turnId,
+      ),
+    ]);
+    pendingFinishes.delete(turnId);
+    // Keep the preallocated partial/ended marker independent of any
+    // extra storage. A failed diagnostic write leaves the cause unknown.
+    if (!checkpoint) return;
+    // Losing independent detail later cannot make this a sole refusal.
+    const retained = diagnostic(() => {
+      const row = db
+        .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
+        .get(turnId) as TurnRow | null;
+      if (!row) return;
+      const turn = {
+        row: { ...row, summary: JSON.stringify(checkpoint) },
+        configuration: configurationOf(row),
+      };
+      const projected = checkpointFailures([turn], codeReceiptTablesExist(db)).get(turnId);
+      if (projected)
+        return JSON.stringify({ ...checkpoint, multipleFailures: projected.multipleFailures });
+    });
+    if (retained)
+      await write([
+        statement(
+          "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
+          retained,
+          turnId,
+        ),
+      ]).catch(() => {});
+  }
+  /** Retry one refused terminal record, reclaiming older ended turns when capacity refused it. */
+  async function retryFinish(turnId: string) {
+    const pending = pendingFinishes.get(turnId);
+    if (!pending) return;
+    await retain(() => recordFinish(turnId, pending));
+    await collectObjects();
+    publish(turnId);
+  }
+  /** A record storage still refuses stays pending; it refuses neither an admission nor maintenance. */
+  async function retryFinishes() {
+    for (const turnId of [...pendingFinishes.keys()]) await retryFinish(turnId).catch(() => {});
   }
   const pin = (turnId: string, entry: JournalVersion | null): JournalStatement[] =>
     entry?.hash
@@ -2037,10 +2391,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         step?.();
         step = timing?.("observe_facts");
         const facts = { ...advanceCounters(turnId).facts };
-        const code = codeScopeFacts.get(turnId) ?? {
-          paths: new Set<string>(),
-          sizes: new Map<string, number>(),
-        };
+        const code = totalsOf(turnId);
         const covered = [...checkouts.values()].filter(
           (root) => root.turnId === turnId && root.relative,
         );
@@ -2063,30 +2414,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             change.before?.kind === change.after?.kind
           )
             continue;
-          code.paths.add(change.path);
-          if (change.after?.kind === "file")
-            code.sizes.set(
-              change.path,
-              Math.max(code.sizes.get(change.path) ?? 0, change.after.bytes),
-            );
+          code.observe(change.path, change.after?.kind === "file" ? change.after.bytes : undefined);
         }
-        codeScopeFacts.set(turnId, code);
-        facts.observedBytes += [...code.sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
-        const paths = new Set(code.paths);
-        const codeFacts = codeReceiptTablesExist(db)
-          ? (db
-              .query(
-                "SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=?",
-              )
-              .all(turnId) as { checkout: string; paths: string }[])
-          : [];
-        for (const receipt of codeFacts)
-          for (const item of JSON.parse(receipt.paths) as { path: string }[])
-            paths.add(`${receipt.checkout.replace(/\/$/, "")}/${item.path}`);
-        facts.changedPaths += paths.size;
-        facts.workspacePaths += [...paths].filter((path) =>
-          isWithin(BRAIN_WORKSPACES_DIR, path),
-        ).length;
+        facts.observedBytes += code.observedBytes;
+        facts.changedPaths += code.changedPaths;
+        facts.workspacePaths += code.workspacePaths;
         for (const observer of observers)
           observer(turnId, {
             ...(currentHold?.records.get(turnId)?.toolUseId
@@ -2140,7 +2472,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      */
     scopeHold(
       turnId: string,
-      requestedAt: number,
       toolUseId?: string,
       changedPaths: number | null = null,
     ): ActivityTurnHold | undefined {
@@ -2150,7 +2481,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         holdId: crypto.randomUUID(),
         cause: "scope",
         causeTurnId: turnId,
-        requestedAt,
+        requestedAt: diagnostic(sink.now) ?? Date.now(),
         ...(toolUseId ? { toolUseId } : {}),
         stoppedAt: null,
         resumedAt: null,
@@ -2161,6 +2492,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       diagnostic(() => sink.record(record));
       return record;
     },
+    /**
+     * The time on the clock of this turn's own record (#4421): what its holds are
+     * stamped with, so a wall-clock correction cannot move one outside the turn.
+     */
+    holdTime(turnId: string): number | null {
+      const sink = evidence.get(turnId);
+      return (sink && diagnostic(sink.now)) ?? null;
+    },
     inferenceInFlight(turnId: string): boolean | null {
       return diagnostic(() => evidence.get(turnId)?.inference() ?? false) ?? null;
     },
@@ -2168,8 +2507,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       turnId: string,
       record?: (hold: ActivityTurnHold) => void,
       inference: () => boolean = () => false,
+      now: () => number | undefined = Date.now,
     ) {
-      if (record) evidence.set(turnId, { record, inference });
+      if (record) evidence.set(turnId, { record, inference, now });
       else evidence.delete(turnId);
     },
     onObservation(
@@ -2232,6 +2572,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             for (const refused of failedAdmissions) await finalizeRefusedAdmission(refused);
             end?.();
           }
+          if (pendingFinishes.size) {
+            end = steps?.("refused_finishes");
+            await retryFinishes();
+            end?.();
+          }
           end = steps?.("observe");
           await observe(false, steps);
           end?.();
@@ -2267,6 +2612,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             const policy = await capture.policy(
               metadata.coveredPaths,
               {
+                // Nothing beneath a refused checkout is ignored, so its coverage
+                // stays complete. A turn with checkout receipts masks it as well.
+                isolateCheckouts: true,
                 workspaces: metadata.workspaceReadOnly !== true || metadata.actor === "user",
                 ordinaryWorkspaces: metadata.workspaceMissing === true,
               },
@@ -2312,6 +2660,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               error instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable",
             );
             active.delete(turnId);
+            checkoutTotals.delete(turnId);
             for (const [key, root] of checkouts) if (root.turnId === turnId) checkouts.delete(key);
             failedAdmissions.add(turnId);
             try {
@@ -2496,6 +2845,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             await captureCheckout(turnId, checkout, root.manager, "");
           } catch (error) {
             await fail(turnId, error);
+            // Stopping the turn is the narrowest restriction that holds. Its
+            // running workers were launched with this worktree mounted
+            // writable, no mask reaches a live mount, and nothing they write
+            // after this failed endpoint would be recorded. Other turns and
+            // the partial receipt are kept.
             try {
               active.get(turnId)?.stop(storageError(error));
             } catch {
@@ -2634,10 +2988,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       );
     },
     finish(turnId: string, lifecycle?: PhaseTimer) {
+      let observed = false;
       return held(
         async (timing) => {
           if (!active.has(turnId)) {
+            // Nothing is left to observe: only this turn's own record can be refused.
+            observed = true;
             if (failedAdmissions.has(turnId)) await finalizeRefusedAdmission(turnId);
+            else await retryFinish(turnId);
             return;
           }
           try {
@@ -2660,6 +3018,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             // or another checkout's independently recoverable endpoint. A successful
             // shared observation must resume other turns' held workers.
             await observe(false, timing, undefined, turnId);
+            observed = true;
             end?.();
           } catch (error) {
             await fail(turnId, error);
@@ -2669,7 +3028,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             const checkpoint = active.get(turnId)?.finalCheckpoint;
             active.delete(turnId);
             counters.delete(turnId);
-            codeScopeFacts.delete(turnId);
+            checkoutTotals.delete(turnId);
             lasting.delete(turnId);
             for (const [key, call] of calls) if (call.turnId === turnId) calls.delete(key);
             let step = [...worktrees.values()].some((root) => root.turnId === turnId)
@@ -2681,76 +3040,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               scopeTimer = undefined;
             }
             step = timing?.("finish_record");
-            await write([
-              ...(codeReceiptTablesExist(db)
-                ? [
-                    statement(
-                      "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND json_extract(receipt,'$.state')='recording'",
-                      turnId,
-                    ),
-                    statement(
-                      "UPDATE turn_journal_turns SET state='partial' WHERE turn_id=? AND EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=?)",
-                      turnId,
-                      turnId,
-                    ),
-                  ]
-                : []),
-              ...(failures.has(turnId)
-                ? [
-                    statement(
-                      "UPDATE turn_journal_turns SET state='partial',failure=? WHERE turn_id=?",
-                      failures.get(turnId)!.padEnd(64),
-                      turnId,
-                    ),
-                  ]
-                : []),
-              statement(
-                "UPDATE turn_journal_turns SET ended_at=?,failure=trim(failure),state=CASE WHEN state='partial' OR missing!='[]' THEN 'partial' ELSE 'complete' END WHERE turn_id=?",
-                now(),
-                turnId,
-              ),
-              statement("DELETE FROM turn_journal_manifests WHERE turn_id=?", turnId),
-              statement(
-                codeReceiptTablesExist(db)
-                  ? FINISH_REFERENCE_CLEANUP
-                  : FINISH_REFERENCE_CLEANUP_WITHOUT_CODE,
-                turnId,
-              ),
-            ]).catch(async (error) => {
+            const pending: PendingFinish = { endedAt: now(), checkpoint };
+            await recordFinish(turnId, pending).catch(async (error) => {
+              pendingFinishes.set(turnId, pending);
               await fail(turnId, error);
               throw error;
             });
-            // Keep the preallocated partial/ended marker independent of any
-            // extra storage. A failed diagnostic write leaves the cause unknown.
-            if (checkpoint) {
-              // Losing independent detail later cannot make this a sole refusal.
-              const retained = diagnostic(() => {
-                const row = db
-                  .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
-                  .get(turnId) as TurnRow | null;
-                if (!row) return;
-                const turn = {
-                  row: { ...row, summary: JSON.stringify(checkpoint) },
-                  configuration: configurationOf(row),
-                };
-                const projected = checkpointFailures([turn], codeReceiptTablesExist(db)).get(
-                  turnId,
-                );
-                if (projected)
-                  return JSON.stringify({
-                    ...checkpoint,
-                    multipleFailures: projected.multipleFailures,
-                  });
-              });
-              if (retained)
-                await write([
-                  statement(
-                    "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
-                    retained,
-                    turnId,
-                  ),
-                ]).catch(() => {});
-            }
             step?.();
             step = timing?.("finish_collect");
             await collectObjects();
@@ -2763,7 +3058,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         false,
         traceFor("finish", turnId),
         lifecycle,
-        { kind: "finish", turnId },
+        { kind: "finish", turnId, observed: () => observed },
       );
     },
     /** Ordinary current coverage only; never adds selected paths to ignored content. */
@@ -2962,6 +3257,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     /** All operation metadata uses the journal's existing physical allocation owner: one accounted write of these statements. */
     async writeOperation(statements: readonly JournalStatement[]): Promise<number[]> {
       const result = await call("operationStatements", [...statements]);
+      // The statements are the caller's own, so any turn's receipts may be among them.
+      for (const totals of checkoutTotals.values()) totals.invalidate();
       for (const row of result.turns) {
         if (row.reset) counters.delete(row.turn_id);
         const turn = active.get(row.turn_id);
@@ -3064,16 +3361,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         throw new JournalStorageUnavailable("checkout receipt unavailable");
       const row = db
         .query(
-          "SELECT receipt,pack_hash FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
+          `SELECT receipt,pack_hash,${USABLE_CODE_RECEIPT} AS usable FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?`,
         )
-        .get(turnId, checkout) as { receipt: string; pack_hash: string } | null;
-      if (!row) throw new JournalStorageUnavailable("checkout receipt unavailable");
+        .get(turnId, checkout) as { receipt: string; pack_hash: string; usable: number } | null;
+      const receipt = row && usableReceipt(row);
+      if (!receipt) throw new JournalStorageUnavailable("checkout receipt unavailable");
       const lease = await call("openRead", row.pack_hash, turnId);
       try {
-        return await operation(
-          JSON.parse(row.receipt) as CodeChangeReceipt,
-          await packBytes(row.pack_hash),
-        );
+        return await operation(receipt, await packBytes(row.pack_hash));
       } finally {
         await releaseRead(lease);
       }
@@ -3120,6 +3415,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               .all(turnId) as { checkout: string }[]
           ).map((row) => row.checkout)
         : [];
+    },
+    /** Every checkout some running turn sees masked now, for the owner's status. */
+    runningRestrictedCheckouts(): string[] {
+      const paths = [...active]
+        .filter(([, turn]) => turn.restrictedCheckout)
+        .flatMap(([turnId]) => this.restrictedCheckouts(turnId));
+      return [...new Set(paths)].sort();
     },
     /** The principal recorded for this session turn, or null when absent or unattributed. */
     turnPrincipal(sessionId: string, turnId: string): string | null {
@@ -3253,19 +3555,29 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         revertible: false,
         undoAvailable: false,
       }));
-      const codeChanges = (
+      const receipts = (
         codeReceiptTablesExist(db)
           ? (db
               .query(
-                "SELECT receipt FROM turn_journal_code_receipts WHERE turn_id=? ORDER BY checkout",
+                `SELECT checkout,receipt,${USABLE_CODE_RECEIPT} AS usable FROM turn_journal_code_receipts WHERE turn_id=? ORDER BY checkout`,
               )
-              .all(turnId) as { receipt: string }[])
+              .all(turnId) as { checkout: string; receipt: string; usable: number }[])
           : []
-      ).map((item) => JSON.parse(item.receipt) as CodeChangeReceipt);
+      ).map((row) => ({ checkout: row.checkout, receipt: usableReceipt(row) }));
+      const codeChanges = receipts.flatMap((item) => item.receipt ?? []);
       const parsedMissing = parseMissingObservations(row.missing);
       const missingEntries = parsedMissing.malformed
         ? [{ path: ".", reason: "missing_json_malformed" }]
         : parsedMissing.entries;
+      const recordedFailures = new Map(
+        codeReceiptTablesExist(db)
+          ? (
+              db
+                .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=?")
+                .all(turnId) as { checkout: string; cause: string }[]
+            ).map((item) => [item.checkout, item.cause])
+          : [],
+      );
       return {
         turnId,
         sessionId,
@@ -3279,15 +3591,22 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ? { outwardActions, outwardActionsTruncated: outward.length > 1000 }
           : {}),
         missing: [
-          ...(codeReceiptTablesExist(db)
-            ? (db
-                .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=?")
-                .all(turnId) as { checkout: string; cause: string }[])
-            : []
-          ).map((item) => {
-            const cause = diagnostic(() => JSON.parse(item.cause) as { message?: unknown } | null);
-            return {
+          ...refusals()
+            .filter((item) => item.turnId === turnId && !recordedFailures.has(item.checkout))
+            .map((item) => ({
               path: item.checkout,
+              reason: `code_capture_failed: ${item.message}`,
+            })),
+          ...receipts
+            .filter((item) => !item.receipt)
+            .map((item) => ({
+              path: item.checkout,
+              reason: `code_capture_failed: ${DAMAGED_CODE_RECEIPT}`,
+            })),
+          ...[...recordedFailures].map(([checkout, stored]) => {
+            const cause = diagnostic(() => JSON.parse(stored) as { message?: unknown } | null);
+            return {
+              path: checkout,
               reason: `code_capture_failed: ${typeof cause?.message === "string" ? cause.message : "Retained checkout failure cause is unavailable."}`,
             };
           }),

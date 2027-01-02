@@ -10,6 +10,7 @@ import { ordinaryIdentityPhases } from "./fixtures/ordinary-identity-phases.js";
 
 test("default native proof keeps every control and fresh/warm/strict app phase", () => {
   expect(DEFAULT_IDENTITY_PHASES, "DEFAULT_NATIVE_FULL_PHASE_INVENTORY").toEqual([
+    "first-git",
     "controls",
     "fresh",
     "warm",
@@ -30,7 +31,7 @@ test("default phase requests cannot select foreign, duplicate, parent or shared 
 });
 
 test("native parent and launcher select the complete existing phase inventory for each composition", () => {
-  expect(ordinaryIdentityPhases({})).toEqual(["controls", "fresh", "warm", "strict"]);
+  expect(ordinaryIdentityPhases({})).toEqual(["first-git", "controls", "fresh", "warm", "strict"]);
   expect(ordinaryIdentityPhases({ sharedGit: true })).toEqual(["fresh", "warm", "strict"]);
   expect(ordinaryIdentityPhases({ sharedGit: true, privateGitInputs: true })).toEqual([
     "private",

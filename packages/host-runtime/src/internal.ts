@@ -144,6 +144,7 @@ export { restrictedReadPaths } from "./server/worker-launcher.js";
 export { prepareWorkerSandbox, prepareWorkerSandboxAsync } from "./server/worker-launcher.js";
 export {
   resolveWorkspacesMount,
+  scanForOutsideLinks,
   workerProfile,
   workerSandboxNote,
   workerSandboxWarnings,
@@ -228,6 +229,7 @@ export {
   type MaintenanceTempKind,
 } from "./server/maintenance-temp-budget.js";
 export {
+  isManagedBrainRoot,
   prepareNativeWorkerStartupView,
   retainWorkerStartupView,
   nativeWorkerStartupInput,
@@ -256,6 +258,8 @@ export {
   envMaskedPaths,
   PROVIDER_CACHE_DIR,
   PROVIDER_CACHE_FILES,
+  FAILED_CHECKOUT_REASON,
+  failedCheckoutMasks,
   resolveWorkerProtection,
 } from "./server/worker-protection.js";
 export { hostOutputStagingLimits, outputStagingLimit } from "./server/worker-state-limits.js";

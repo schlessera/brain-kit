@@ -99,8 +99,8 @@ function countDirectoryBarriers(objects: string) {
 
 /*
  * What the timing below establishes: with the reference index, collecting 2,000 objects does not visit every pin once
- * per object. Everything else in the collection is production code on the migrated schema, in memory, but each object's
- * directory flush is counted and not performed: 2,000 real flushes take as long as the host's disk makes them (#6780).
+ * per object. Everything else in the collection is production code on the migrated schema, in memory, but the object
+ * directory's flush is counted and not performed: a real one takes as long as the host's disk makes it (#6780).
  * So it says nothing about how long a collection takes on a real disk, about file-backed SQLite, or about removing
  * files that exist, and an overloaded CPU can still delay it. "an object's removal waits for its directory barrier"
  * in journal-objects.test.ts covers the real flush, and journal-scrub.test.ts a charge kept while that flush fails.

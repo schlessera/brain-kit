@@ -43,6 +43,36 @@ test("ignored parent directories remain excluded, while raw Git reference covera
   expect(journalPathScope("notes/.git/HEAD")).toBeNull();
 });
 
+test("a refused checkout's rules leave the brain's rules and other checkouts in force", async () => {
+  const entries = [
+    file(".gitignore"),
+    { path: "workspaces/raft/.gitignore", kind: "symlink" as const, bytes: 12 },
+    file("workspaces/raft/hold/.gitignore"),
+    file("workspaces/voyage/.gitignore"),
+  ];
+  const read = async (path: string) =>
+    Buffer.from(path === ".gitignore" ? "secret.txt\n" : "*.tmp\n");
+  await expect(
+    freezeNativeJournalPolicy(entries, read),
+    "ISOLATION_IS_THE_CALLERS_CHOICE",
+  ).rejects.toThrow("bounded regular file");
+  const policy = await freezeNativeJournalPolicy(entries, read, [], { isolateCheckouts: true });
+  expect([...policy.refusedCheckouts.keys()], "REFUSED_CHECKOUT_NAMED").toEqual([
+    "workspaces/raft",
+  ]);
+  expect(policy.ignored("workspaces/raft/hold/a.tmp"), "REFUSED_CHECKOUT_IGNORES_NOTHING").toBe(
+    false,
+  );
+  expect(policy.ignored("workspaces/voyage/a.tmp"), "OTHER_CHECKOUT_RULES_HOLD").toBe(true);
+  expect(policy.ignored("secret.txt"), "BRAIN_RULES_HOLD").toBe(true);
+  await expect(
+    freezeNativeJournalPolicy([{ path: ".gitignore", kind: "symlink", bytes: 12 }], read, [], {
+      isolateCheckouts: true,
+    }),
+    "BRAIN_RULES_STILL_REFUSE",
+  ).rejects.toThrow("bounded regular file");
+});
+
 test("native ignore inputs reject symlinks and excessive sizes before reading", async () => {
   let reads = 0;
   const read = async () => {

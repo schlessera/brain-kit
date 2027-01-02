@@ -186,11 +186,16 @@ test("real original and variant boundary methods preserve owned operation order,
       launch = { command: ["/bin/true"] };
     const areas = ["scratch"];
     const enteredCleanup = Promise.withResolvers<void>(),
-      releaseCleanup = Promise.withResolvers<void>();
+      releaseCleanup = Promise.withResolvers<void>(),
+      enteredView = Promise.withResolvers<void>(),
+      releaseView = Promise.withResolvers<void>();
+    let settled = false;
     const calls: string[] = [],
       view = {
         async cleanup() {
           calls.push("view-cleanup");
+          enteredView.resolve();
+          await releaseView.promise;
         },
       };
     const output = {
@@ -301,20 +306,38 @@ test("real original and variant boundary methods preserve owned operation order,
       (result) => ({ result, error: undefined, calls }),
       (error) => ({ error, result: undefined, calls }),
     );
+    void flight.then(() => {
+      settled = true;
+    });
     try {
-      // Force asynchronous output cleanup to remain pending. View cleanup
-      // must wait for it, on success, worker failure and discarded output.
-      const early = await Promise.race([enteredCleanup.promise.then(() => undefined), flight]);
+      // Hold each cleanup in turn, on success, worker failure and discarded
+      // output: view cleanup waits for output cleanup, the operation for both.
+      const early = await Promise.race([
+        enteredCleanup.promise.then(() => undefined),
+        enteredView.promise.then(() => undefined),
+        flight,
+      ]);
       expect(
         early?.error,
         "OWNED_PRUNE_REACHES_OUTPUT_CLEANUP_WITHOUT_EARLY_FAILURE",
       ).toBeUndefined();
       expect(early, "OWNED_PRUNE_REACHES_OUTPUT_CLEANUP").toBeUndefined();
-      expect(calls.at(-1), "OWNED_PRUNE_VIEW_CLEANUP_WAITS_FOR_OUTPUT_CLEANUP").toBe(
-        "output-cleanup",
+      // Everything the operation could still do without the held cleanup is a
+      // microtask, and one turn of the event loop runs them all.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls, "OWNED_PRUNE_VIEW_CLEANUP_WAITS_FOR_OUTPUT_CLEANUP").not.toContain(
+        "view-cleanup",
       );
+      expect(calls.at(-1), "OWNED_PRUNE_OUTPUT_CLEANUP_IS_HELD").toBe("output-cleanup");
+      expect(settled, "OWNED_PRUNE_WAITS_FOR_OUTPUT_CLEANUP").toBe(false);
+      releaseCleanup.resolve();
+      await Promise.race([enteredView.promise, flight]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls.at(-1), "OWNED_PRUNE_VIEW_CLEANUP_IS_HELD").toBe("view-cleanup");
+      expect(settled, "OWNED_PRUNE_WAITS_FOR_VIEW_CLEANUP").toBe(false);
     } finally {
       releaseCleanup.resolve();
+      releaseView.resolve();
       await flight;
     }
     return flight;
@@ -360,6 +383,10 @@ test("real original and variant boundary methods preserve owned operation order,
       unpublishedObserved = await execute(variant, false, false);
     expect(unpublishedObserved, "OWNED_PRUNE_DISCARD_PRESERVED").toEqual(unpublishedOriginal);
     expect(unpublishedObserved.calls).not.toContain("publish");
+    expect(
+      unpublishedObserved.calls.slice(-2),
+      "OWNED_PRUNE_DISCARD_ENDS_WITH_OUTPUT_THEN_VIEW_CLEANUP",
+    ).toEqual(["output-cleanup", "view-cleanup"]);
     expect(
       diagnostics.every(
         (record) => Object.keys(record as object).join() === "fixtureOwnedPruneBoundary",

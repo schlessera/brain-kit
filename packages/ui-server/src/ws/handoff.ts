@@ -46,6 +46,7 @@ import {
   SHARE_MAX_FILES,
   SHARE_MAX_TOTAL_BYTES,
   type ClientChatMessage,
+  type TurnFailure,
   type ClientHandoffPrepare,
   type SessionHistoryMessage,
   type SharedFileMeta,
@@ -61,6 +62,7 @@ import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../activity/google-spans.js";
 import type { WSContext } from "./clients.js";
 import type { ConnectionState } from "./dispatch.js";
 import type { WsHost } from "./host.js";
+import { privateStateAdmissionFailure } from "./bridge-capabilities/turn-error.js";
 import { handleChatMessage, resolveRunBilling } from "./run-session.js";
 import type { WorkerHostQualificationHandoff } from "@schlessera/brain-host-runtime/internal";
 import {
@@ -171,11 +173,13 @@ function refuse(
   ws: WSContext,
   msg: Pick<ClientChatMessage, "requestId">,
   message: string,
+  failure?: TurnFailure,
 ): void {
   host.sendMessage(ws, {
     type: "error",
     code: "HANDOFF_REJECTED",
     message,
+    ...(failure ? { failure } : {}),
     ...(msg.requestId ? { requestId: msg.requestId } : {}),
   });
 }
@@ -375,6 +379,11 @@ export async function startHandoff(
       ? await host.registry.getBackendForProfile(destination.id)
       : undefined;
     if (!destination || !backend) return refuse(host, ws, msg, "Choose an available profile.");
+    // Before any reference is read, as for a message with files (#4502); a handoff keeps its one code.
+    if (handoff.references.length || handoff.attachmentRefs?.length || retryOf !== undefined) {
+      const refused = await privateStateAdmissionFailure(host);
+      if (refused) return refuse(host, ws, msg, refused.message, refused.failure);
+    }
     const references = [...new Set(handoff.references)].slice(0, HANDOFF_MAX_REFERENCES);
     const checked = await checkHandoffReferences(host.brainPath, references);
     const blocked = checked.filter((reference) => reference.state !== "readable");

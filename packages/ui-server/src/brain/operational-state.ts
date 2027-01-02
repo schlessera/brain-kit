@@ -21,6 +21,7 @@ import {
   parseMountinfo,
   workerIdentityHelper,
   type MountRow,
+  type WorkerPrivateStateReason,
 } from "@schlessera/brain-host-runtime/internal";
 import type { GovernedUnavailableReason } from "@schlessera/brain-ui-sdk/protocol";
 import { journalDatabasePath } from "../db/journal-database.js";
@@ -68,15 +69,177 @@ export function canonical(path: string, links = 0): string {
 export const within = (root: string, path: string) =>
   isWithin(root, path, { trailingSeparator: "boundary" });
 
-/** An outside name does not move an inode out of the brain if another name or a bind mount remains there. */
+/**
+ * A walk always finishes its first 200,000 entries, as it did when that was
+ * its bound. Beyond them it goes on only while the whole check is within its
+ * time budget, so a larger stable tree verifies and no tree holds the caller
+ * without end. The walk is synchronous: the budget is what the check may
+ * block. Boot serves nothing yet and gets the longer one.
+ */
+const UNTIMED_ENTRIES = 200_000;
+export const ALIAS_CHECK_BUDGET_MS = 5_000;
+export const BOOT_ALIAS_CHECK_BUDGET_MS = 60_000;
+/** Complete attempts at one path; each starts from the filesystem as it then is. */
+const ATTEMPTS = 3;
+/** Rounds of re-reading changed directories before an attempt gives up on a settled view. */
+const SETTLE_ROUNDS = 8;
+
+/** Another attempt cannot fit where this one ran out. */
+class AliasBudgetExceeded extends Error {}
+
 type AliasScan = { scans: number; entries: number };
+type Identity = { dev: number | bigint; ino: number | bigint };
+const identity = (info: Identity) => `${info.dev}:${info.ino}`;
+const DIRECTORY = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+/** What a rename or removal between a listing and its use looks like. */
+const vanished = (error: unknown) =>
+  ["ENOENT", "ENOTDIR", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "");
+
+/**
+ * Entries of one directory tree, read so that finding nothing proves nothing
+ * was there. An entry renamed during the walk can miss every listing, so each
+ * directory keeps the identity and change stamps it had before it was listed.
+ * `settle` compares them all again and re-reads the directories that changed,
+ * until one round sees every directory unchanged: all listings then described
+ * the tree at once. A change within the filesystem clock's own resolution of
+ * that comparison is not seen.
+ */
+function stableTree(
+  root: string,
+  visit: (info: Identity & { nlink: number }, directory: boolean) => boolean,
+  within: { counts?: AliasScan; deadline: number },
+) {
+  type Stamp = Identity & { path: Buffer; depth: number; mtimeNs: bigint; ctimeNs: bigint };
+  const stamps = new Map<string, Stamp>();
+  let entries = 0;
+  const overBudget = () =>
+    new AliasBudgetExceeded(
+      `Operational state alias verification exceeds its time budget after ${entries} entries`,
+    );
+  const open = (path: Buffer, listed?: Identity): number | undefined => {
+    let fd: number;
+    try {
+      fd = openSync(path, DIRECTORY);
+    } catch (error) {
+      // Its parent changed with it and is read again.
+      if (listed && vanished(error)) return undefined;
+      throw error;
+    }
+    return fd;
+  };
+  /** Lists an opened directory; true once `visit` found what it looks for. */
+  function list(fd: number, path: Buffer, depth: number): boolean {
+    if (depth > 256)
+      throw new Error("Operational state alias verification exceeds the directory depth bound");
+    const before = fstatSync(fd, { bigint: true });
+    const key = path.toString("latin1");
+    const { dev, ino, mtimeNs, ctimeNs } = before;
+    stamps.set(key, { path, depth, dev, ino, mtimeNs, ctimeNs });
+    for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
+      if (within.counts) within.counts.entries++;
+      if (
+        ++entries > UNTIMED_ENTRIES &&
+        entries % 1024 === 0 &&
+        performance.now() > within.deadline
+      )
+        throw overBudget();
+      const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
+      let info;
+      try {
+        info = lstatSync(entry);
+      } catch (error) {
+        if (!vanished(error)) throw error;
+        // Gone since the listing. Whether it is gone or moved, this directory
+        // changed, and the next round reads it and its new place again.
+        stamps.get(key)!.ctimeNs = -1n;
+        continue;
+      }
+      const directory = info.isDirectory();
+      if (visit(info, directory)) return true;
+      if (!directory) continue;
+      const child = Buffer.concat([path, Buffer.from("/"), name]);
+      const known = stamps.get(child.toString("latin1"));
+      // Read already and compared by its own stamp; a different directory there is new.
+      if (known && identity(known) === identity(info)) continue;
+      const childFd = open(entry, info);
+      if (childFd === undefined || identity(fstatSync(childFd)) !== identity(info)) {
+        if (childFd !== undefined) closeSync(childFd);
+        stamps.get(key)!.ctimeNs = -1n;
+        continue;
+      }
+      try {
+        if (list(childFd, child, depth + 1)) return true;
+      } finally {
+        closeSync(childFd);
+      }
+    }
+    return false;
+  }
+  function read(path: Buffer, depth: number): boolean {
+    const fd = open(path)!;
+    try {
+      return list(fd, path, depth);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  /** Directories that are no longer as they were listed. */
+  function changed(): Stamp[] {
+    const stale: Stamp[] = [];
+    for (const [key, stamp] of stamps) {
+      let now;
+      try {
+        now = lstatSync(stamp.path, { bigint: true });
+      } catch (error) {
+        if (!vanished(error) || stamp.depth === 0) throw error;
+        stamps.delete(key);
+        // Its parent is stale too, unless this whole subtree went.
+        const parent = stamps.get(dirname(key));
+        if (parent) parent.ctimeNs = -1n;
+        stale.push(stamp);
+        continue;
+      }
+      if (
+        now.dev !== stamp.dev ||
+        now.ino !== stamp.ino ||
+        now.mtimeNs !== stamp.mtimeNs ||
+        now.ctimeNs !== stamp.ctimeNs
+      )
+        stale.push(stamp);
+    }
+    return stale;
+  }
+  return {
+    read: () => read(Buffer.from(root), 0),
+    /** True once found; false once a whole round changed nothing. Throws while the tree keeps changing. */
+    settle(): boolean {
+      for (let round = 0; round < SETTLE_ROUNDS; round++) {
+        const stale = changed();
+        if (!stale.length) return false;
+        if (entries > UNTIMED_ENTRIES && performance.now() > within.deadline) throw overBudget();
+        for (const { path, depth } of stale) {
+          try {
+            if (read(path, depth)) return true;
+          } catch (error) {
+            if (!vanished(error) || depth === 0) throw error;
+            stamps.delete(path.toString("latin1"));
+          }
+        }
+      }
+      throw new Error("Operational state alias directories kept changing while they were verified");
+    },
+    unchanged: () => changed().length === 0,
+  };
+}
+
+/** An outside name does not move an inode out of the brain if another name or a bind mount remains there. */
 function hasBrainAlias(
   brain: string,
   path: string,
   descendants: boolean,
-  counts?: AliasScan,
+  within: { counts?: AliasScan; deadline: number },
 ): boolean {
-  if (counts) counts.scans++;
+  if (within.counts) within.counts.scans++;
   let state = lstatSync(path, { throwIfNoEntry: false });
   const existing = Boolean(state);
   while (!state && path !== "/") {
@@ -86,85 +249,37 @@ function hasBrainAlias(
   if (!state || (!state.isFile() && !state.isDirectory())) return false;
   const mounted = mountPointsUnder(brain).length > 0;
   const identities = new Set<string>();
-  const identity = (info: { dev: number; ino: number }) => `${info.dev}:${info.ino}`;
   if (mounted || (state.isFile() && state.nlink > 1)) identities.add(identity(state));
-  const directory = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  let entries = 0;
-  function collect(fd: number, depth: number): void {
-    if (depth > 256)
-      throw new Error("Operational state alias verification exceeds the directory depth bound");
-    for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
-      if (counts) counts.entries++;
-      if (++entries > 200_000)
-        throw new Error("Operational state alias verification exceeds 200000 entries");
-      const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
-      const info = lstatSync(entry);
-      if (mounted || (!info.isDirectory() && info.nlink > 1)) identities.add(identity(info));
-      if (info.isDirectory()) {
-        const child = openSync(entry, directory);
-        try {
-          const held = fstatSync(child);
-          if (held.dev !== info.dev || held.ino !== info.ino)
-            throw new Error("Operational state alias directory changed before open");
-          collect(child, depth + 1);
-        } finally {
-          closeSync(child);
-        }
-      }
-    }
-  }
   // Only the named private storage is recursive. Its configured parent is
   // checked by identity without traversing unrelated host siblings.
-  if (descendants && existing && state.isDirectory()) {
-    const fd = openSync(path, directory);
-    try {
-      const held = fstatSync(fd);
-      if (held.dev !== state.dev || held.ino !== state.ino)
-        throw new Error("Operational state alias directory changed before open");
-      collect(fd, 0);
-    } finally {
-      closeSync(fd);
-    }
-  }
+  const store =
+    descendants && existing && state.isDirectory()
+      ? stableTree(
+          path,
+          (info, directory) => {
+            if (mounted || (!directory && info.nlink > 1)) identities.add(identity(info));
+            return false;
+          },
+          within,
+        )
+      : undefined;
+  store?.read();
+  store?.settle();
   if (!identities.size) return false;
-  entries = 0;
-  function walk(fd: number, depth: number): boolean {
-    if (depth > 256)
-      throw new Error("Operational state alias verification exceeds the directory depth bound");
-    for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
-      if (counts) counts.entries++;
-      if (++entries > 200_000)
-        throw new Error("Operational state alias verification exceeds 200000 entries");
-      const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
-      const info = lstatSync(entry);
-      if (identities.has(identity(info))) return true;
-      if (info.isDirectory()) {
-        const child = openSync(entry, directory);
-        try {
-          const opened = fstatSync(child);
-          if (opened.dev !== info.dev || opened.ino !== info.ino)
-            throw new Error("Operational state alias directory changed before open");
-          if (walk(child, depth + 1)) return true;
-        } finally {
-          closeSync(child);
-        }
-      }
-    }
-    return false;
-  }
-  let fd: number;
+  let root;
   try {
-    fd = openSync(brain, directory);
+    root = lstatSync(brain);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  try {
-    const root = fstatSync(fd);
-    return identities.has(identity(root)) || walk(fd, 0);
-  } finally {
-    closeSync(fd);
-  }
+  if (identities.has(identity(root))) return true;
+  const tree = stableTree(brain, (info) => identities.has(identity(info)), within);
+  if (tree.read() || tree.settle()) return true;
+  // Something moved into the private storage meanwhile was compared with nothing.
+  if (store && !store.unchanged())
+    throw new Error("Operational state changed while the brain was compared with it");
+  return false;
 }
 
 export interface OperationalStateLayout {
@@ -287,18 +402,42 @@ export function operationalStatePaths(
   return statePaths(input).map((entry) => ({ setting: entry.setting, path: statePath(entry) }));
 }
 
-/** Keep the configured directory masks and also cover resolved targets and private siblings. */
+/**
+ * Keep the configured directory masks and also cover resolved targets and
+ * private siblings. A path changing while it is resolved is tried again; a
+ * mask that cannot be derived refuses by name, never drops out of the list.
+ */
 export function operationalStateMasks(input: OperationalStateLayout): string[] {
   const masks = new Set<string>();
   for (const entry of statePaths(input)) {
-    const path = statePath(entry);
-    masks.add(canonical(dirname(path)));
-    masks.add(dirname(canonical(path)));
-    if (lstatSync(canonical(path), { throwIfNoEntry: false })?.isDirectory())
-      masks.add(canonical(path));
+    let found: string[];
+    try {
+      found = attempted(() => {
+        const path = statePath(entry),
+          resolved = canonical(path);
+        return [
+          canonical(dirname(path)),
+          dirname(resolved),
+          ...(lstatSync(resolved, { throwIfNoEntry: false })?.isDirectory() ? [resolved] : []),
+        ];
+      });
+    } catch (error) {
+      throw refusalError(unverified(error));
+    }
+    for (const mask of found) masks.add(mask);
   }
   return [...masks];
 }
+
+/** The unavailable reasons that refuse `strict` as well as `governed`: no turn starts, so no status offers a fallback (#4502). */
+const PRIVATE_STATE_REASONS: ReadonlySet<string> = new Set<WorkerPrivateStateReason>([
+  "private_state_unverified",
+  "private_state_exposed",
+  "private_state_in_brain",
+  "database_in_brain",
+]);
+export const isPrivateStateReason = (reason: unknown): reason is WorkerPrivateStateReason =>
+  typeof reason === "string" && PRIVATE_STATE_REASONS.has(reason);
 
 export interface OperationalStateRefusal {
   available: false;
@@ -794,7 +933,7 @@ export function evaluateStateBoundary(
 function checkOperationalPath(
   brain: string,
   entry: StatePath,
-  counts?: AliasScan,
+  scan: { counts?: AliasScan; deadline: number },
 ): OperationalStateRefusal | undefined {
   const { setting } = entry,
     path = statePath(entry);
@@ -804,9 +943,9 @@ function checkOperationalPath(
   const location =
     within(brain, resolved) || within(brain, canonical(dirname(path)))
       ? "resolves inside"
-      : hasBrainAlias(brain, resolved, true, counts) ||
-          hasBrainAlias(brain, canonical(dirname(path)), false, counts) ||
-          hasBrainAlias(brain, dirname(resolved), false, counts)
+      : hasBrainAlias(brain, resolved, true, scan) ||
+          hasBrainAlias(brain, canonical(dirname(path)), false, scan) ||
+          hasBrainAlias(brain, dirname(resolved), false, scan)
         ? "has an inode alias inside"
         : undefined;
   if (location) {
@@ -826,36 +965,52 @@ function unverified(cause: unknown): OperationalStateRefusal {
   );
 }
 
+/** Runs `check` again after a failure, within the bound every private-state check shares. */
+function attempted<T>(check: () => T): T {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return check();
+    } catch (error) {
+      if (attempt === ATTEMPTS || error instanceof AliasBudgetExceeded) throw error;
+    }
+  }
+}
+
 /** Retry each complete identity comparison, including destinations already visited. */
 export function operationalStateRefusal(
   input: OperationalStateLayout,
   counts?: AliasScan,
+  budgetMs: number = ALIAS_CHECK_BUDGET_MS,
 ): OperationalStateRefusal | undefined {
+  const scan = { counts, deadline: performance.now() + budgetMs };
   let brain: string;
   try {
-    brain = canonical(input.brainPath);
+    brain = attempted(() => canonical(input.brainPath));
   } catch (error) {
     return unverified(error);
   }
   let incomplete: OperationalStateRefusal | undefined;
   for (const entry of statePaths(input)) {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        const refusal = checkOperationalPath(brain, entry, counts);
-        if (refusal) return refusal;
-        break;
-      } catch (error) {
-        if (attempt === 2) incomplete ??= unverified(error);
-      }
+    try {
+      const refusal = attempted(() => checkOperationalPath(brain, entry, scan));
+      if (refusal) return refusal;
+    } catch (error) {
+      incomplete ??= unverified(error);
     }
   }
   return incomplete;
 }
 
 /** Refuse before opening state, reconciling manifests or evaluating any brain code. */
-export function assertOperationalStateOutsideBrain(input: OperationalStateLayout): void {
-  const refusal = operationalStateRefusal(input);
-  if (!refusal) return;
+export function assertOperationalStateOutsideBrain(
+  input: OperationalStateLayout,
+  budgetMs?: number,
+): void {
+  const refusal = operationalStateRefusal(input, undefined, budgetMs);
+  if (refusal) throw refusalError(refusal);
+}
+
+function refusalError(refusal: OperationalStateRefusal): Error {
   const error = new Error(
     refusal.detail,
     refusal.reason === "private_state_unverified" ? { cause: refusal.cause } : undefined,
@@ -865,7 +1020,29 @@ export function assertOperationalStateOutsideBrain(input: OperationalStateLayout
       ? "OperationalStateAliasVerificationUnavailable"
       : "OperationalStateInBrainError";
   // An embedder can show the same diagnostic even though a refused app has no HTTP listener.
-  throw Object.assign(error, { status: refusal });
+  return Object.assign(error, { status: refusal });
+}
+
+/**
+ * A running turn's host-side brain read follows the latest completed isolation
+ * check (#4496). Reads that verdict only; no check runs here. The refusal
+ * reaches the agent, so it names the reason and leaves the host's paths to status.
+ */
+export function assertIsolatedRead(
+  isolationRefusal: (() => OperationalStateRefusal | undefined) | undefined,
+): void {
+  const refusal = isolationRefusal?.();
+  if (!refusal) return;
+  throw Object.assign(
+    new Error(
+      `${refusal.reason}: ${
+        refusal.reason === "private_state_unverified"
+          ? "the latest isolation check could not verify that the host's private state is outside the brain"
+          : "the latest isolation check found the host's private state inside the brain"
+      }. Reads of the live brain are refused until a later check verifies it.`,
+    ),
+    { reason: refusal.reason },
+  );
 }
 
 /** Concrete host state used only by the server's existing worker identity probe. */

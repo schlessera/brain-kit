@@ -121,7 +121,7 @@ observe("boundary-prepare:start");
 await boundary.prepare();
 observe("boundary-prepare:done");
 // No worker, probe or boundary preparation above is the first maintenance operation.
-const modules = watchGitMaskTarget(brain, "absent", { uid: 21001, gid: 21001, mode: "2755" });
+const modules = watchGitMaskTarget(brain, "absent", { uid: 21001, gid: 21001, mode: "755" });
 let actual: Awaited<ReturnType<typeof boundary.run>> | undefined, failure: unknown;
 observe("boundary-run:start");
 try {

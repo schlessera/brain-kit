@@ -6,7 +6,10 @@
 import type { Database } from "bun:sqlite";
 import { existsSync } from "fs";
 
-import { assertOperationalStateOutsideBrain } from "../brain/operational-state.js";
+import {
+  assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
+} from "../brain/operational-state.js";
 import { openSharedUiDb } from "../db/client.js";
 
 /**
@@ -56,11 +59,10 @@ export function writeCronRecord(
   if (!dbPath || dbPath === ":memory:") return false;
   let db: Database | undefined;
   try {
-    assertOperationalStateOutsideBrain({
-      brainPath,
-      dbPath,
-      ...(privateStatePaths ? { privateStatePaths } : {}),
-    });
+    assertOperationalStateOutsideBrain(
+      { brainPath, dbPath, ...(privateStatePaths ? { privateStatePaths } : {}) },
+      BOOT_ALIAS_CHECK_BUDGET_MS,
+    );
     if (!hostQualified && !existsSync(dbPath)) return false;
     db = openSharedUiDb(dbPath);
     write(db);

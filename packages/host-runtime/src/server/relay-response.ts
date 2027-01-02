@@ -99,6 +99,8 @@ export function readRelayResponse(
     remaining(): number;
     maxBytes?: number;
     pendingRecording?: () => Iterable<Promise<void>>;
+    /** Each upstream read as it resolves, EOF included, before its bytes are charged or refused. */
+    upstreamRead?: () => void;
   },
 ) {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined,
@@ -123,6 +125,7 @@ export function readRelayResponse(
       if (headerFailure) throw new RelayResponseRefused(headerFailure);
       reader ??= response.body?.getReader();
       const next = reader ? await reader.read() : { done: true as const, value: undefined };
+      options.upstreamRead?.();
       for (const pending of options.pendingRecording?.() ?? []) await pending;
       const failure = next.done ? fence() : received(next.value.byteLength + 16);
       if (failure) throw new RelayResponseRefused(failure);

@@ -1,8 +1,12 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync } from "fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { basename, dirname, join } from "path";
 
 import * as nativeAppFixture from "./native-app-fixture.js";
+import { journalDatabasePath } from "../../src/db/journal-database";
 import { createTestApp, type TestApp, withHeaders } from "./test-app";
+import { closeDb, removeDbFile, useTestDb } from "./test-host";
 
 // Every key the helper overrides at boot, written out independently of the
 // helper's own list so a key it forgets to restore shows up here.
@@ -100,6 +104,7 @@ describe("test-app helper teardown", () => {
     try {
       expect(process.env.SOURCE_COMMIT).toBe("test-app-teardown");
       expect(existsSync(app.dbPath)).toBe(true);
+      expect(existsSync(journalDatabasePath(app.dbPath)), "THE_APP_HAS_A_JOURNAL").toBe(true);
     } finally {
       await app.teardown();
     }
@@ -108,6 +113,31 @@ describe("test-app helper teardown", () => {
     expect(existsSync(app.dbPath)).toBe(false);
     expect(existsSync(app.brainPath)).toBe(false);
     expect(existsSync(app.piAgentDir)).toBe(false);
+    const state = dirname(app.dbPath);
+    expect(
+      readdirSync(dirname(state)).filter((name) => name.startsWith(basename(state))),
+      "NOTHING_WITH_THE_FIXTURE_STEM_REMAINS",
+    ).toEqual([]);
+  });
+
+  test("removeDbFile leaves nothing of a file-backed UI database, its journal included (#4467)", () => {
+    const directory = mkdtempSync(join(tmpdir(), "brain-ui-test-db-"));
+    const path = join(directory, "ui.db");
+    try {
+      const family = ["", ".journal.db"].flatMap((name) =>
+        ["", "-shm", "-wal"].map((suffix) => `ui.db${name}${suffix}`),
+      );
+      useTestDb(path);
+      expect(readdirSync(directory).sort(), "THE_OPEN_DATABASE_HAS_BOTH_FAMILIES").toEqual(
+        family.sort(),
+      );
+      // An unclosed handle keeps every sidecar, as a crashed run would leave them.
+      removeDbFile(path);
+      expect(readdirSync(directory), "NO_FILE_OF_EITHER_FAMILY_REMAINS").toEqual([]);
+    } finally {
+      closeDb();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("apps torn down in boot order leave no closed app's native socket in the env (#5005)", async () => {

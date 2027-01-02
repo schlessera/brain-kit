@@ -41,7 +41,7 @@ test("an object's removal waits for its directory barrier, also when the object 
   });
   const remove = () => {
     const started = performance.now();
-    objects.remove(hash);
+    objects.removeAll([hash]);
     return performance.now() - started;
   };
   try {

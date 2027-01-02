@@ -78,7 +78,8 @@ export function createJournalObjects(
     hash: string,
     released: () => void | Promise<void>,
   ): { body: ReadableStream<Uint8Array>; bytes: number };
-  remove(hash: string): void;
+  /** Unlinks every named object, then makes all of it durable with one directory sync. */
+  removeAll(hashes: readonly string[]): void;
   close(): void;
 } {
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -447,16 +448,19 @@ export function createJournalObjects(
       });
       return { body, bytes };
     },
-    remove(hash) {
+    removeAll(hashes) {
       assertOpen();
-      if (!HASH.test(hash)) throw new Error("Invalid journal object identifier.");
-      try {
-        unlinkSync(path(hash));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      if (hashes.length === 0) return;
+      if (!hashes.every((hash) => HASH.test(hash)))
+        throw new Error("Invalid journal object identifier.");
+      for (const hash of hashes)
+        try {
+          unlinkSync(path(hash));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
       // Retry the barrier even if a prior unlink succeeded before a failed
-      // sync/SQL commit. The caller may delete the charge only after this.
+      // sync/SQL commit. The caller may delete the charges only after this.
       fsyncSync(directory);
     },
     close() {

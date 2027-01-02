@@ -31,7 +31,7 @@ export async function captureSharedGitMaintenance(
   const ref = `refs/heads/odysseus-shared-${phase}`,
     content = `Odysseus shared Git ${phase}.\n`;
   // Boundary preparation above creates nothing; the first run below does.
-  const modules = watchGitMaskTarget(brain, targetBefore, { uid: 21001, gid: 21001, mode: "2755" });
+  const modules = watchGitMaskTarget(brain, targetBefore, { uid: 21001, gid: 21001, mode: "755" });
   const result = await run(`
     const fs = require("node:fs"), root=process.env.BRAIN_ROOT;
     process.umask(0o002);

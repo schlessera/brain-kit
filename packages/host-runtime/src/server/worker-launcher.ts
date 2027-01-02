@@ -97,6 +97,7 @@ import {
   dataTreeMounts,
   resolveWorkerProtection,
   protectedWorkerMounts,
+  maskedDirectories,
   providerMaskMounts,
   verifyWorkerFolderMountsSteps,
 } from "./worker-protection.js";
@@ -1194,6 +1195,20 @@ export function workerCommand(
     scratch,
     input.stateBytes !== undefined ? WORKER_STATE : undefined,
   );
+  // Where this worker sees each directory its protection hides whole (#4504): the
+  // brain itself when governed, the writable alias when strict. No later mask
+  // may ask for a mount point inside one of those empty read-only trees.
+  const protectionMasks = maskedDirectories(input.sandbox?.protection),
+    strictProtection = input.sandbox?.profile === "strict";
+  const checkoutMaskRoots = strictProtection
+    ? protectionMasks
+        .filter((rel) => rel.startsWith("workspaces/"))
+        .map((rel) => join(WORKER_AREA_ROOT, rel))
+    : input.sandbox?.profile === "governed"
+      ? protectionMasks.map((rel) => join(brain, rel))
+      : [];
+  const insideCheckoutMask = (path: string) =>
+    checkoutMaskRoots.some((root) => isWithin(root, path));
   // A strict writer has a second alias for every staged writable area. Repeat
   // folder masks there too, including a mask that covers the whole area.
   const stagedProviderMaskRoots =
@@ -1214,7 +1229,9 @@ export function workerCommand(
               }),
           ),
         ].filter(
-          (path, _at, roots) => !roots.some((other) => other !== path && isWithin(other, path)),
+          (path, _at, roots) =>
+            !insideCheckoutMask(path) &&
+            !roots.some((other) => other !== path && isWithin(other, path)),
         )
       : [];
   // The separate identity's uid as a real probe of this brain verified it (#5565), or none. Each mask's
@@ -1353,7 +1370,12 @@ export function workerCommand(
         })
       : []),
     ...(input.sandbox?.providerMasks && !maintenance && !transport
-      ? providerMaskMounts(brain, input.startupView?.root ?? brain, input.sandbox.providerMasks)
+      ? providerMaskMounts(brain, input.startupView?.root ?? brain, {
+          ...input.sandbox.providerMasks,
+          folders: input.sandbox.providerMasks.folders.filter(
+            (rel) => !insideCheckoutMask(join(brain, rel)),
+          ),
+        })
       : []),
     ...stagedProviderMaskRoots.flatMap((path) => ["--tmpfs", path, "--remount-ro", path]),
     // The turn's data tree: brain tools read documents and the index there,
@@ -1389,6 +1411,7 @@ export function workerCommand(
           });
     const envMasks = maintenanceEnvMasks(input.startupView?.root ?? brain, brain, copies);
     const hidden = [
+      ...checkoutMaskRoots,
       ...stagedProviderMaskRoots,
       ...(input.sandbox?.providerMasks?.folders ?? []).map((rel) => join(brain, rel)),
       ...(dataTree?.masked ?? []).map((rel) => join(WORKER_DATA_ROOT, rel)),

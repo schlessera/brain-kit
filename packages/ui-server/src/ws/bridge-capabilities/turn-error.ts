@@ -3,7 +3,13 @@ import {
   BackendRequestError,
   FastOutputUnavailableError,
 } from "@schlessera/brain-ui-sdk/server";
-import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-runtime/internal";
+import type { TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  privateStateRefusalOf,
+  WorkerHostError,
+  WorkerPrivateStateError,
+} from "@schlessera/brain-host-runtime/internal";
+import { isPrivateStateReason } from "../../brain/operational-state.js";
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
 import { JournalCapacityError } from "../../brain/journal-objects.js";
 import { JournalStorageUnavailable } from "../../brain/journal-accounting.js";
@@ -57,6 +63,34 @@ export function chatHoldsGoogleData(
 }
 
 /**
+ * How every client-facing refusal for host private state reads (#4502): the reason is the failure class, and in
+ * upper case the code. Undefined for any other failure.
+ */
+function privateStateFailure(
+  err: unknown,
+): { code: string; message: string; failure: TurnFailure } | undefined {
+  const typed = privateStateRefusalOf(err);
+  const reason =
+    typed?.reason ?? (err instanceof Error && "reason" in err ? err.reason : undefined);
+  if (!isPrivateStateReason(reason)) return undefined;
+  const message = typed?.message ?? (err as Error).message;
+  return { code: reason.toUpperCase(), message, failure: { errorClass: reason, message } };
+}
+
+/** The failure an admission for this host would report now for its private state, before any file reference is read. */
+export async function privateStateAdmissionFailure(
+  host: Pick<WsHost, "admissionRefusal">,
+): Promise<ReturnType<typeof privateStateFailure>> {
+  const refusal = await host.admissionRefusal?.();
+  return (
+    refusal &&
+    privateStateFailure(
+      new WorkerPrivateStateError(refusal.reason, `${refusal.reason}: ${refusal.detail}`),
+    )
+  );
+}
+
+/**
  * Reports a turn's failure to its clients and the host log. With `withholdText` (a chat that holds Google data,
  * #5612 item 28), the log's "turn failed" record keeps the code and no message, whatever failed: #5537's rule applied
  * to the host log. The client is still told.
@@ -73,45 +107,13 @@ export function emitTurnError(
   // startTurn resolves for runtime failures (it emits its own error frame); it
   // only rejects for caller errors. Each rejection is reported server-side
   // too — the frame alone leaves no trace once the browser tab is gone.
-  const exposure = privateStateRefusalOf(err);
-  if (
-    exposure?.reason === "private_state_exposed" ||
-    (err instanceof Error && "reason" in err && err.reason === "private_state_exposed")
-  ) {
-    // A launch, or the admission probe, refused before its payload started (#4301): never a backend error.
-    const message = exposure?.message ?? (err as Error).message;
-    report("PRIVATE_STATE_EXPOSED", message);
+  const refusal = privateStateFailure(err);
+  if (refusal) {
+    // A launch, or the admission check, refused before its payload started (#4301): never a backend or journal error.
+    report(refusal.code, refusal.message);
     host.sendToTurnAudience(
       turn.principalId,
-      withTurnScope(
-        {
-          type: "error",
-          code: "PRIVATE_STATE_EXPOSED",
-          message,
-          failure: { errorClass: "private_state_exposed", message },
-          ...correlation,
-        },
-        turn,
-      ),
-    );
-  } else if (
-    (err instanceof Error && "reason" in err && err.reason === "private_state_unverified") ||
-    exposure?.reason === "private_state_unverified"
-  ) {
-    const message = exposure?.message ?? (err as Error).message;
-    report("PRIVATE_STATE_UNVERIFIED", message);
-    host.sendToTurnAudience(
-      turn.principalId,
-      withTurnScope(
-        {
-          type: "error",
-          code: "PRIVATE_STATE_UNVERIFIED",
-          message,
-          failure: { errorClass: "private_state_unverified", message },
-          ...correlation,
-        },
-        turn,
-      ),
+      withTurnScope({ type: "error", ...refusal, ...correlation }, turn),
     );
   } else if (err instanceof BudgetExceeded) {
     const budget = host.budgets?.saved(turn.turnId);

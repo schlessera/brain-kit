@@ -5,7 +5,7 @@
  * reconnects must be told what is still waiting, and every client must learn
  * when an entry is handed to the agent or dropped.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createActivityStore } from "../src/activity/store";
@@ -82,7 +82,7 @@ function setup({ activity = false } = {}) {
   function finishCurrent() {
     finishers.at(-1)!();
   }
-  return { host, prompts, finishers, connect, busy, finishCurrent };
+  return { host, store, prompts, finishers, connect, busy, finishCurrent };
 }
 
 const ids = (frame: any) => frame.followUps.map((f: any) => f.requestId);
@@ -647,4 +647,55 @@ describe("follow_up_withdraw", () => {
     ]);
     expect(watching.frames("follow_up_refused"), "only the asker is told").toEqual([]);
   });
+});
+
+describe("a turn whose lifecycle cannot be created (#4422)", () => {
+  /** Throws for the queue's and the lifecycle's own reads, and for no other caller. */
+  const breakClock = (clock: { now(): number }) => {
+    const real = clock.now.bind(clock);
+    return spyOn(clock, "now").mockImplementation(() => {
+      const caller = new Error().stack!.split("\n").slice(2, 4).join("\n");
+      if (/run-session\.ts|slot\.ts|turn-lifecycle\.ts/.test(caller)) throw new Error("no clock");
+      return real();
+    });
+  };
+  const broken = {
+    "Date.now throws": () => breakClock(Date),
+    "performance.now throws": () => breakClock(performance),
+    "the lifecycle itself throws": (store: { writeLifecycle: unknown }) =>
+      spyOn(store as { writeLifecycle(): void }, "writeLifecycle").mockImplementation(() => {
+        throw new Error("Charybdis took the store");
+      }),
+  };
+  for (const [name, breakIt] of Object.entries(broken))
+    test(`${name}: the first and the queued turn run, and every lease is given back once`, async () => {
+      const s = setup({ activity: true });
+      const client = await s.connect({ followUpQueue: true });
+      const leases = () =>
+        [...s.host.coordinator.authorizationRegistry.values()].reduce((sum, n) => sum + n, 0);
+      const before = leases();
+      const mock = breakIt(s.store);
+      try {
+        await s.busy(client);
+        const running = leases();
+        client.send({
+          type: "chat_message",
+          text: "Ask Aeolus about the winds",
+          sessionId: SESSION,
+          requestId: "req-winds",
+        });
+        await until(() => client.frames("session_queue").at(-1)?.followUps.length === 1);
+        expect(leases(), "THE_QUEUED_MESSAGE_HOLDS_ONE_LEASE").toBe(running + 1);
+        s.finishCurrent();
+        await until(() => s.finishers.length === 2);
+        s.finishCurrent();
+        await until(() => s.host.coordinator.bySession.size === 0);
+        await Promise.all(s.host.turnTasks);
+        expect(s.prompts, "BOTH_TURNS_RAN").toHaveLength(2);
+        expect(client.frames("error"), "NO_TURN_WAS_REFUSED").toEqual([]);
+        expect(leases(), "EVERY_LEASE_IS_GIVEN_BACK").toBe(before);
+      } finally {
+        mock.mockRestore();
+      }
+    });
 });

@@ -70,6 +70,11 @@ export interface ActivityRuntime {
   runtime: RuntimeStatus & {
     /** Retain the last launch refused for private state (#4301); the durable write is off the launch path. */
     recordPrivateStateExposure(exposure: PrivateStateExposure): void;
+    /** One completed isolation check: its refusal, or none when it verified (#4495). */
+    recordIsolationCheck(
+      refusal: { reason: string; detail: string } | undefined,
+      at?: number,
+    ): void;
   };
   /**
    * The agent-facing read seam (bridge.queryActivity): what the calling turn's
@@ -140,6 +145,48 @@ export function createActivityRuntime(
       ? (stored as AliasFailure)
       : undefined;
   const aliasWrites = new Set<Promise<void>>();
+  // The incomplete check still in force, or none since one completed. Not kept
+  // across a restart, so a failure that outlives one is recorded once more.
+  let unverified: string | undefined;
+  /** Retains an incomplete alias check when it starts, not at every check that repeats it (#4495). */
+  function recordIsolationCheck(
+    refusal: { reason: string; detail: string } | undefined,
+    at = Date.now(),
+  ): void {
+    if (refusal?.reason !== "private_state_unverified") {
+      unverified = undefined;
+      return;
+    }
+    // A descriptor number differs between two checks that failed alike.
+    const cause = refusal.detail.replace(/\/fd\/\d+/g, "/fd");
+    if (unverified === cause) return;
+    unverified = cause;
+    const notice: AliasFailure = {
+      at,
+      errorClass: "OperationalStateAliasVerificationUnavailable",
+      callSite: "operationalStateRefusal",
+      scope: "governed",
+      detail: refusal.detail,
+    };
+    aliasFailure = notice;
+    const pending = Promise.resolve()
+      .then(() => settingsWrites.setSetting("operationalState.lastFailure", notice))
+      .catch((error) => {
+        // A failed diagnostic write never hides the turn admission refusal.
+        // Permit the next check to retry the durable write.
+        if (aliasFailure === notice) unverified = undefined;
+        try {
+          log.emit({
+            severityText: "WARN",
+            body: `private-state alias failure could not be retained: ${String(error)}`,
+          });
+        } catch {
+          /* diagnostic only */
+        }
+      });
+    aliasWrites.add(pending);
+    void pending.finally(() => aliasWrites.delete(pending));
+  }
   const storedExposure = getSetting<Partial<PrivateStateExposure> | null>(
     db,
     "privateState.lastExposure",
@@ -313,38 +360,10 @@ export function createActivityRuntime(
       ...runtime,
       recordGoverned(status) {
         runtime.recordGoverned(status);
-        if (
-          status.available ||
-          status.reason !== "private_state_unverified" ||
-          aliasFailure?.detail === status.detail
-        )
-          return;
-        const notice: AliasFailure = {
-          at: Date.now(),
-          errorClass: "OperationalStateAliasVerificationUnavailable",
-          callSite: "operationalStateRefusal",
-          scope: "governed",
-          detail: status.detail,
-        };
-        aliasFailure = notice;
-        const pending = Promise.resolve()
-          .then(() => settingsWrites.setSetting("operationalState.lastFailure", notice))
-          .catch((error) => {
-            // A failed diagnostic write never hides the turn admission refusal.
-            // Permit the next status check to retry the durable write.
-            if (aliasFailure === notice) aliasFailure = undefined;
-            try {
-              log.emit({
-                severityText: "WARN",
-                body: `private-state alias failure could not be retained: ${String(error)}`,
-              });
-            } catch {
-              /* diagnostic only */
-            }
-          });
-        aliasWrites.add(pending);
-        void pending.finally(() => aliasWrites.delete(pending));
+        if (status.available) recordIsolationCheck(undefined);
+        else if (status.reason === "private_state_unverified") recordIsolationCheck(status);
       },
+      recordIsolationCheck,
       recordPrivateStateExposure(exposure) {
         lastExposure = exposure;
         // Off the launch path: a failed write never changes the launch's result (#4301).

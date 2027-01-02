@@ -8,6 +8,7 @@ import {
   JOURNAL_CODE_TABLES,
   JOURNAL_CODE_GUARDS,
   JOURNAL_CHANGE_PATH_INDEX,
+  JOURNAL_CODE_PACK_INDEX,
   JOURNAL_CONFLICT_TABLES,
   JOURNAL_CONFLICT_GUARDS,
   JOURNAL_MIGRATIONS_TABLE,
@@ -25,8 +26,8 @@ export const JOURNAL_CAP_BYTES = 10 * 1024 ** 3;
 
 export class JournalStorageUnavailable extends Error {
   readonly reason = "journal_storage_unavailable";
-  constructor(message: string) {
-    super(`The change journal cannot safely retain this observation: ${message}`);
+  constructor(message: string, options?: ErrorOptions) {
+    super(`The change journal cannot safely retain this observation: ${message}`, options);
   }
 }
 
@@ -79,8 +80,11 @@ export function createJournalAccounting(
   /** Admitted, retryable schema upgrade; false leaves integrity-checked collection usable. */
   ensureObjectRefIndex(): boolean;
   ensureScrubQuarantine(): boolean;
-  ensureCodeReceiptTables(): boolean;
+  /** Throws the refusal, so its caller can tell a full journal from an unsafe one. */
+  ensureCodeReceiptTables(): void;
   ensureChangePathIndex(): boolean;
+  /** True while no checkout receipt table exists: there is nothing to index. */
+  ensureCodePackIndex(): boolean;
   ensureConflictTables(): boolean;
   openRead(hash: string, assertOwner?: () => void): string;
   releaseRead(id: string): void;
@@ -377,10 +381,50 @@ export function createJournalAccounting(
       return false;
     }
   }
-  /** Like the reference index, optional scrub DDL is quota-admitted, not a
-   * boot migration. Eight pages cover the table, primary-key index, schema and
-   * pointer maps; reserve their FULL WAL too, then verify before commit.
+  /**
+   * Installs a group of tables and guards that no boot migration may create,
+   * because an upgrade could not pay for their pages (#4449). `minimum` pages
+   * cover the b-trees, pointer maps and a 4096-byte page's schema; the DDL
+   * text takes more of them on smaller pages. Their FULL commit's WAL is
+   * reserved too, and the actual extent is checked before commit. Growth past
+   * the allowance is no capacity refusal: reclaiming history cannot help it.
    */
+  function admitSchema(
+    label: string,
+    minimum: number,
+    ready: () => boolean,
+    tables: readonly { name: string; sql: string }[],
+    guards: readonly { name: string; sql: string }[],
+  ): void {
+    if (ready()) return;
+    const ddl = [...tables, ...guards].reduce((sum, entry) => sum + entry.sql.length, 0);
+    const pages = Math.max(minimum, minimum / 2 + Math.ceil((2 * ddl) / (pageSize - 128)));
+    const missing = (type: string, name: string) =>
+      !db
+        .query(`SELECT 1 FROM ${JOURNAL_SCHEMA}.sqlite_schema WHERE type=? AND name=?`)
+        .get(type, name);
+    write(() => {
+      if (ready()) return; // Another process may have installed it before this lock.
+      const before = measure(),
+        projected = measure(pages),
+        debt = wal();
+      if (projected.bytes + debt > cap) {
+        if (debt > 0) throw new WalDebt();
+        throw new JournalCapacityError(
+          `${label}: its ${pages} pages do not fit within the journal's storage cap.`,
+        );
+      }
+      for (const table of tables) if (missing("table", table.name)) db.exec(table.sql);
+      for (const guard of guards)
+        if (missing("trigger", guard.name))
+          db.exec(guard.sql.replace("CREATE TRIGGER ", `CREATE TRIGGER ${JOURNAL_SCHEMA}.`));
+      installEscapeGuard(db);
+      if (measure().pages > before.pages + pages)
+        throw new JournalStorageUnavailable(
+          `${label}: it grew past its ${pages} admitted pages of ${pageSize} bytes`,
+        );
+    });
+  }
   const scrubSchemaReady = () =>
     scrubSchemaExists() &&
     (
@@ -391,30 +435,14 @@ export function createJournalAccounting(
         .get(JSON.stringify(JOURNAL_SCRUB_GUARDS.map((guard) => guard.name))) as { n: number }
     ).n === JOURNAL_SCRUB_GUARDS.length;
   function ensureScrubQuarantine(): boolean {
-    if (scrubSchemaReady()) return true;
     try {
-      write(() => {
-        if (scrubSchemaReady()) return;
-        const pages = 8,
-          before = measure(),
-          projected = measure(pages),
-          debt = wal();
-        if (projected.bytes + debt > cap) {
-          if (debt > 0) throw new WalDebt();
-          throw new JournalCapacityError();
-        }
-        if (!scrubSchemaExists()) db.exec(JOURNAL_SCRUB_QUARANTINE.sql);
-        for (const guard of JOURNAL_SCRUB_GUARDS)
-          if (
-            !db
-              .query("SELECT 1 FROM journal.sqlite_schema WHERE type='trigger' AND name=?")
-              .get(guard.name)
-          )
-            db.exec(guard.sql.replace("CREATE TRIGGER ", "CREATE TRIGGER journal."));
-        installEscapeGuard(db);
-        if (measure().pages > before.pages + pages)
-          throw new JournalCapacityError("The scrub schema exceeded its admitted page allowance.");
-      });
+      admitSchema(
+        "quarantine_schema_not_admitted",
+        8,
+        scrubSchemaReady,
+        [JOURNAL_SCRUB_QUARANTINE],
+        JOURNAL_SCRUB_GUARDS,
+      );
       scrubSchemaPresent = true;
       return true;
     } catch (error) {
@@ -423,10 +451,6 @@ export function createJournalAccounting(
       return false;
     }
   }
-  /** Like scrub DDL, receipt tables cannot consume an upgrade's unadmitted
-   * pages. Sixteen pages cover the three tables, primary keys and schema;
-   * reserve their FULL WAL and measure the actual extent before commit.
-   */
   const codeSchemaReady = () =>
     codeReceiptTablesExist(db) &&
     (
@@ -436,45 +460,17 @@ export function createJournalAccounting(
         )
         .get(JSON.stringify(JOURNAL_CODE_GUARDS.map((guard) => guard.name))) as { n: number }
     ).n === JOURNAL_CODE_GUARDS.length;
-  function ensureCodeReceiptTables(): boolean {
-    if (codeSchemaReady()) return true;
-    try {
-      write(() => {
-        if (codeSchemaReady()) return;
-        const pages = 16,
-          before = measure(),
-          projected = measure(pages),
-          debt = wal();
-        if (projected.bytes + debt > cap) {
-          if (debt > 0) throw new WalDebt();
-          throw new JournalCapacityError();
-        }
-        for (const table of JOURNAL_CODE_TABLES)
-          if (
-            !db
-              .query("SELECT 1 FROM journal.sqlite_schema WHERE type='table' AND name=?")
-              .get(table.name)
-          )
-            db.exec(table.sql.replace("CREATE TABLE ", "CREATE TABLE journal."));
-        for (const guard of JOURNAL_CODE_GUARDS)
-          if (
-            !db
-              .query("SELECT 1 FROM journal.sqlite_schema WHERE type='trigger' AND name=?")
-              .get(guard.name)
-          )
-            db.exec(guard.sql.replace("CREATE TRIGGER ", "CREATE TRIGGER journal."));
-        installEscapeGuard(db);
-        if (measure().pages > before.pages + pages)
-          throw new JournalCapacityError(
-            "The checkout receipt schema exceeded its admitted page allowance.",
-          );
-      });
-      return true;
-    } catch (error) {
-      if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
-        throw error;
-      return false;
-    }
+  function ensureCodeReceiptTables(): void {
+    admitSchema(
+      "checkout_receipt_schema_not_admitted",
+      16,
+      codeSchemaReady,
+      JOURNAL_CODE_TABLES.map(({ name, sql }) => ({
+        name,
+        sql: sql.replace("CREATE TABLE ", `CREATE TABLE ${JOURNAL_SCHEMA}.`),
+      })),
+      JOURNAL_CODE_GUARDS,
+    );
   }
   // While the server starts, truncate and return the pages released before
   // the last stop to the file system, as one admitted FULL write. A pinned
@@ -533,6 +529,12 @@ export function createJournalAccounting(
       ensureIndex(
         JOURNAL_CHANGE_PATH_INDEX,
         "SELECT coalesce(sum(length(CAST(turn_id AS BLOB))+length(CAST(path AS BLOB))+48),0) AS bytes FROM turn_journal_changes",
+      ),
+    ensureCodePackIndex: () =>
+      !codeReceiptTablesExist(db) ||
+      ensureIndex(
+        JOURNAL_CODE_PACK_INDEX,
+        "SELECT coalesce(sum(length(CAST(pack_hash AS BLOB))+32),0) AS bytes FROM turn_journal_code_receipts",
       ),
     openRead(hash, assertOwner) {
       const id = crypto.randomUUID();

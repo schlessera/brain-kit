@@ -288,12 +288,8 @@ export function thrownTurnFailure(err: unknown): {
 } {
   // A launch refused for host private state before its payload started (#4301).
   const privateState = privateStateRefusalOf(err);
-  // The walk's other reasons keep the mapping admission gives them (#4497).
-  if (
-    privateState &&
-    (privateState.reason === "private_state_exposed" ||
-      privateState.reason === "private_state_unverified")
-  )
+  // Every reason reads as admission reports it (#4497, #4502).
+  if (privateState)
     return {
       refusal: {
         code: privateState.reason.toUpperCase(),

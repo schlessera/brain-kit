@@ -56,13 +56,24 @@ function share(url: string, extras: Record<string, string> = {}) {
   return fixture.fetch("/api/share", { method: "POST", body, headers: { cookie } });
 }
 
+/**
+ * Every run but the journal's own scrub, which boot and the idle timer start
+ * on their own. A run has its rollup only once it ends, so its root span counts too.
+ */
+const runs = () =>
+  [
+    "SELECT * FROM activity_run_rollups WHERE true",
+    "SELECT run_id FROM activity_spans WHERE parent_span_id IS NULL",
+  ].map((query) =>
+    fixture.app.db
+      .query(`${query} AND NOT (origin='cron' AND job_name IS 'journal-scrub') ORDER BY run_id`)
+      .all(),
+  );
+
 test("mounted share replay creates one untrusted thread, triage item and staging area", async () => {
   // The app is shared by every test in this file, so count only what this share adds.
   const before = createInboxStore(fixture.app.db).snapshot();
-  // Boot maintenance owns its own activity; intake must add no agent run.
-  const runsBefore = fixture.app.db
-    .query("SELECT * FROM activity_run_rollups WHERE origin != 'cron' ORDER BY run_id")
-    .all();
+  const runsBefore = runs();
   const added = (snapshot: typeof before) => ({
     threads: snapshot.threads.filter(
       (thread) => !before.threads.some((prior) => prior.id === thread.id),
@@ -99,11 +110,7 @@ test("mounted share replay creates one untrusted thread, triage item and staging
       (name) => !name.startsWith(".") && !dirsBefore.includes(name),
     ),
   ).toEqual([firstBody.id]);
-  expect(
-    fixture.app.db
-      .query("SELECT * FROM activity_run_rollups WHERE origin != 'cron' ORDER BY run_id")
-      .all(),
-  ).toEqual(runsBefore);
+  expect(runs(), "A_SHARE_STARTS_NO_RUN").toEqual(runsBefore);
   expect(startedTurns).toBe(0);
 });
 

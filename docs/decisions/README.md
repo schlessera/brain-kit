@@ -13,6 +13,7 @@ somebody already learn the hard way?*
 
 | Record | What it decides |
 | --- | --- |
+| [git-mask-target-creation.md](git-mask-target-creation.md) | Who creates the empty `.git/hooks`, `info` and `modules` a worker's Git mounts need, and why a review that publishes nothing may leave them behind (#4470). |
 | [worker-handover.md](worker-handover.md) | Why service worker activation waits for every app tab to be idle (#2569). |
 | [share-recovery.md](share-recovery.md) | Why abandoned share reviews use queued locks, account announcements and a visible safety scan (#2573). |
 | [apify-actor-approval.md](apify-actor-approval.md) | Actor-scoped approve once/always/deny, credential-extraction scanning, shared Apify/turn spending and module availability; supersedes qualified-build admission. |

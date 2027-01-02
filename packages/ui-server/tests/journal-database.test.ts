@@ -394,6 +394,8 @@ test("the operational backup carries the journal file, from the app or the recov
     );
     expect(ledger.ensureObjectRefIndex(), "BACKUP_SOURCE_HAS_ADMITTED_INDEX").toBe(true);
     expect(ledger.ensureChangePathIndex(), "BACKUP_SOURCE_HAS_ADMITTED_PATH_INDEX").toBe(true);
+    ledger.ensureCodeReceiptTables();
+    expect(ledger.ensureCodePackIndex(), "BACKUP_SOURCE_HAS_ADMITTED_PACK_INDEX").toBe(true);
     const at = Date.now();
     const snapshot = await exportInboxSnapshot(db, source, at);
     // The recovery command opens the UI file directly and read-only.
@@ -417,6 +419,12 @@ test("the operational backup carries the journal file, from the app or the recov
           .query("SELECT 1 FROM sqlite_schema WHERE name='turn_journal_changes_path_sequence'")
           .get(),
         "BACKUP_OMITS_DERIVED_PATH_INDEX",
+      ).toBeNull();
+      expect(
+        image
+          .query("SELECT 1 FROM sqlite_schema WHERE name='turn_journal_code_receipts_pack'")
+          .get(),
+        "BACKUP_OMITS_DERIVED_PACK_INDEX",
       ).toBeNull();
     } finally {
       image.close();
@@ -475,11 +483,13 @@ test("the derived journal index name cannot hide an incompatible backup schema",
     "CREATE INDEX journal.turn_journal_object_refs_hash ON turn_journal_object_refs(turn_id)",
     "CREATE INDEX journal.turn_journal_changes_path_sequence ON turn_journal_changes(turn_id,sequence)",
     "CREATE TRIGGER journal.turn_journal_changes_path_sequence BEFORE INSERT ON turn_journal_changes BEGIN SELECT RAISE(ABORT, 'unexpected trigger'); END",
+    "CREATE INDEX journal.turn_journal_code_receipts_pack ON turn_journal_code_receipts(checkout)",
     "CREATE TRIGGER journal.turn_journal_object_refs_hash BEFORE INSERT ON turn_journal_object_refs BEGIN SELECT RAISE(ABORT, 'unexpected trigger'); END",
   ]) {
     const f = fixture("backup-schema"),
       db = createUiDb(f.path);
     try {
+      createJournalAccounting(db, f.path).ensureCodeReceiptTables();
       db.exec(sql);
       let error: unknown;
       try {

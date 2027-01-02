@@ -152,6 +152,49 @@ test("restart recovers admission-only records, historical runs stay unknown, lat
   }
 });
 
+test("restart closes an interrupted turn at its last hold when nothing was observed after it", () => {
+  const db = createUiDb(":memory:"),
+    store = createActivityStore(db);
+  try {
+    let now = 1000;
+    const at = {
+      requested: { requestedAt: 1130, stoppedAt: null, resumedAt: null },
+      stopped: { requestedAt: 1110, stoppedAt: 1130, resumedAt: null },
+      resumed: { requestedAt: 1110, stoppedAt: 1120, resumedAt: 1130 },
+    };
+    for (const [turnId, times] of Object.entries(at)) {
+      now = 1000;
+      const lifecycle = createTurnLifecycle(
+        store,
+        turnId,
+        null,
+        now,
+        () => {},
+        () => now,
+      );
+      lifecycle.hold({
+        holdId: "loom",
+        cause: "tool",
+        causeTurnId: turnId,
+        ...times,
+        changedPaths: null,
+        otherTurnsStopped: 0,
+        inferenceInFlight: false,
+      });
+      now = 1010;
+      lifecycle.mark("governedStartedAt");
+      lifecycle.flush();
+    }
+    expect(store.sweepOwnOrphans()).toBe(3);
+    expect(
+      Object.keys(at).map((turnId) => [turnId, store.lifecycle(turnId)!.endedAt]),
+      "THE_LAST_HOLD_MARK_CLOSES_THE_TURN",
+    ).toEqual(Object.keys(at).map((turnId) => [turnId, 1130]));
+  } finally {
+    db.close();
+  }
+});
+
 test("restart preserves missing hold evidence and a measured empty hold list", () => {
   const db = createUiDb(":memory:"),
     store = createActivityStore(db);

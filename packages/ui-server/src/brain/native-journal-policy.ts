@@ -48,13 +48,21 @@ export async function freezeNativeJournalPolicy(
   entries: Iterable<Entry>,
   read: (path: string, maximum: number, deferPrivate: boolean) => Promise<Buffer>,
   covered: readonly string[] = [],
-  options: { workspaces?: boolean; ordinaryWorkspaces?: boolean; signal?: AbortSignal } = {},
+  options: {
+    workspaces?: boolean;
+    ordinaryWorkspaces?: boolean;
+    /** The caller restricts each checkout in `refusedCheckouts` instead of refusing them all. */
+    isolateCheckouts?: boolean;
+    signal?: AbortSignal;
+  } = {},
 ) {
   const receiptCoverage = new Set<string>();
   const excluded = (path: string) =>
     (options.workspaces === false && isWithin("workspaces", path)) ||
     (receiptCoverage.size > 0 && [...receiptCoverage].some((root) => isWithin(root, path)));
   const rules = new Map<string, Map<string, Ignore>>();
+  /** Checkouts whose own rules could not be taken, with why. Nothing beneath one is ignored. */
+  const refusedCheckouts = new Map<string, string>();
   const admitted = new Set(covered);
   // Metadata is already indexed. Only ignore files are read here; no baseline
   // content, object hashes or per-turn content manifest is produced.
@@ -85,8 +93,13 @@ export async function freezeNativeJournalPolicy(
     const location = locationOf(entry.path);
     if (!location || location.refs) continue;
     if (location.local.split("/").at(-1) !== ".gitignore") continue;
-    if (entry.kind !== "file" || entry.bytes > IGNORE_LIMIT)
-      throw new Error("Native journal ignore rules require a bounded regular file.");
+    if (entry.kind !== "file" || entry.bytes > IGNORE_LIMIT) {
+      const cause = "Native journal ignore rules require a bounded regular file.";
+      // The brain's own rules decide every path's coverage; a checkout's only its own.
+      if (!options.isolateCheckouts || !location.scope) throw new Error(cause);
+      refusedCheckouts.set(location.scope, `${cause} (${entry.path})`);
+      continue;
+    }
     batch.push({
       path: entry.path,
       scope: location.scope,
@@ -99,7 +112,7 @@ export async function freezeNativeJournalPolicy(
   function ignored(path: string): boolean {
     const location = locationOf(path);
     if (!location) return true;
-    if (location.refs || admitted.has(path)) return false;
+    if (location.refs || admitted.has(path) || refusedCheckouts.has(location.scope)) return false;
     const group = rules.get(location.scope);
     if (!group) return false;
     const active: Rule[] = [];
@@ -130,6 +143,7 @@ export async function freezeNativeJournalPolicy(
   return {
     ignored,
     excluded,
+    refusedCheckouts: refusedCheckouts as ReadonlyMap<string, string>,
     excludeCheckout(path: string) {
       receiptCoverage.add(path);
     },

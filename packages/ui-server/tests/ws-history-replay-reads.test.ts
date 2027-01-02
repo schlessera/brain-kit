@@ -340,14 +340,32 @@ test("the replayed journal of every kind of turn is what the per-turn reads retu
   // A code receipt: its paths count as changed and kept files.
   f.turn("code", 6);
   f.change("code", 1, "notes/loom.md");
-  expect(f.ledger.ensureCodeReceiptTables()).toBe(true);
+  f.ledger.ensureCodeReceiptTables();
   const pack = await f.objects.putBytes(Buffer.from("Penelope's loom"), ["code"]);
   f.ledger.write(() =>
     f.db
       .query(
         "INSERT INTO turn_journal_code_receipts (turn_id,checkout,receipt,pack_hash) VALUES ('code','workspaces/loom',?,?)",
       )
-      .run(JSON.stringify({ state: "complete", paths: ["src/warp.ts", "src/weft.ts"] }), pack),
+      .run(
+        JSON.stringify({
+          checkout: "workspaces/loom",
+          state: "complete",
+          head_before: { commit: "a".repeat(40), ref: null },
+          head_after: { commit: "a".repeat(40), ref: null },
+          tree_before: "a".repeat(40),
+          tree_after: "b".repeat(40),
+          paths: ["src/warp.ts", "src/weft.ts"].map((path) => ({
+            path,
+            kind: "modified",
+            untracked: false,
+          })),
+          bytes: 2,
+          untracked: 0,
+          ignore_changed: false,
+        }),
+        pack,
+      ),
   );
   // A malformed receipt reads as none, as the per-turn read does.
   f.db

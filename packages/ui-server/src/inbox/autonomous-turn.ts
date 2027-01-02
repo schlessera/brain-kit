@@ -57,7 +57,8 @@ import {
 } from "../brain/turn-data-tree.js";
 import { privateIndexBuildFolders } from "../brain/private-index-cache.js";
 import { readsIndex, type IndexBatch } from "../brain/index-batch.js";
-import { createHostBoundary } from "../brain/host-boundary.js";
+import { createHostBoundary, type HostBoundary } from "../brain/host-boundary.js";
+import { assertIsolatedRead } from "../brain/operational-state.js";
 import { applicationToolName, inboxOperationAllowed } from "./envelope.js";
 import type { GovernanceEventInput } from "../governance/events.js";
 import { createGovernanceWrites } from "../governance/event-writes.js";
@@ -145,6 +146,8 @@ export interface AutonomousTurnDeps extends TurnRecorderDeps {
   /** Owned host manager; restricted workers still require immutable native inputs. */
   nativeManager?: Parameters<typeof prepareNativeWorkerStartupView>[1];
   applicationPlanner?: ApplicationPlanner;
+  /** @internal The boundary's latest completed isolation verdict, read before each live brain read (#4496). */
+  isolationRefusal?: HostBoundary["isolationRefusal"];
   /** The host's deferred index updates after applications (#2835); absent, the turn's route keeps its own. */
   indexBatch?: IndexBatch;
   /** Authoritative brain; standalone callers default to their working directory. */
@@ -679,6 +682,7 @@ async function executeAutonomousTurn(
     };
     bridge.readBrainBase = async (path) => {
       if (!current()) throw new Error("This turn no longer has current principal authority.");
+      assertIsolatedRead(deps.isolationRefusal);
       return readBrainApplicationBase(
         root,
         path,

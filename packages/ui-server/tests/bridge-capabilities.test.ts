@@ -57,6 +57,8 @@ import { createApplication } from "../src/ws/bridge-capabilities/application.js"
 import { createScratch } from "../src/ws/bridge-capabilities/scratch.js";
 import { createAttachmentRead } from "../src/ws/bridge-capabilities/attachments.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { createTestApp } from "./helpers/test-app.js";
+import { expectReadsFollowTheVerdict } from "./helpers/isolation-verdicts.js";
 import { cronDefinition } from "./helpers/schedule-fixture.js";
 import { SCHEDULE_TOOL_CALLERS } from "./helpers/schedule-tool-callers.js";
 
@@ -852,6 +854,41 @@ test("application: base reads stop with the turn's authority", async () => {
     );
   } finally {
     f.cleanup();
+  }
+});
+
+test("application: a running turn's base reads follow the latest isolation verdict", async () => {
+  const brain = mkdtempSync(join(tmpdir(), "bridge-isolation-"));
+  try {
+    await expectReadsFollowTheVerdict(brain, async (isolationRefusal, body) => {
+      const f = fixture({ host: { isolationRefusal } });
+      try {
+        writeFileSync(join(f.root, "raft.md"), "---\ntype: note\ntitle: Raft\n---\nIt holds.\n");
+        const { slice } = createApplication(
+          f.ctx,
+          () => ({}) as BackendBridge,
+          f.root,
+          { lock: createKeyedLock(), available: ["write"], autoAllowed: ["write"] },
+          {},
+        );
+        await body(() => slice.readBrainBase!("raft.md"));
+      } finally {
+        f.cleanup();
+      }
+    });
+  } finally {
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
+
+test("a hosted app gives its turns the boundary's isolation verdict", async () => {
+  const t = await createTestApp();
+  try {
+    const { isolationRefusal } = t.app.wsHost;
+    expect(isolationRefusal, "HOSTED_READS_ARE_WIRED_TO_THE_VERDICT").toBeFunction();
+    expect(isolationRefusal!(), "A_BOOTED_HOST_IS_VERIFIED").toBeUndefined();
+  } finally {
+    await t.teardown();
   }
 });
 

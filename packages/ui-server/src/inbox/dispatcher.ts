@@ -65,6 +65,7 @@ export interface InboxDispatcherDeps extends Pick<
   | "onWrite"
   | "log"
   | "applicationPlanner"
+  | "isolationRefusal"
   | "indexBatch"
   | "identitySentinelDirectory"
   | "governanceWrites"
@@ -425,6 +426,7 @@ export function createInboxDispatcher(db: Database, deps: InboxDispatcherDeps) {
           onWrite: deps.onWrite,
           log: deps.log,
           applicationPlanner: deps.applicationPlanner,
+          isolationRefusal: deps.isolationRefusal,
           indexBatch: deps.indexBatch,
           checkpoint: (escalation) => {
             const current = store.getItem(item.id)!;

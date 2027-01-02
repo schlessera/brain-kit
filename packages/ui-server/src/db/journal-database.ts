@@ -261,6 +261,12 @@ export const JOURNAL_CODE_GUARDS = JOURNAL_CODE_TABLES.flatMap((table) =>
   })),
 );
 
+/** Object deletes check this reference; without it each one scans every receipt. */
+export const JOURNAL_CODE_PACK_INDEX = {
+  name: "turn_journal_code_receipts_pack",
+  sql: "CREATE INDEX turn_journal_code_receipts_pack ON turn_journal_code_receipts(pack_hash)",
+} as const;
+
 /** Do not cache absence: another connection can admit the tables at runtime. */
 export function codeReceiptTablesExist(db: Database): boolean {
   return Boolean(

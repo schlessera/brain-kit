@@ -60,6 +60,7 @@ import { turnLogAttributes, type TurnLogContext } from "./limits.js";
 import type { Labeller } from "../labels/labeller.js";
 import { createPillLabels, type PillLabels } from "../labels/pill-labels.js";
 import type { ApplicationPlanner } from "../brain/application.js";
+import type { HostBoundary } from "../brain/host-boundary.js";
 import type { LivePersonaService } from "../voice/personas.js";
 
 /** The activity record and its live stream, when the host records activity. */
@@ -217,6 +218,10 @@ export interface WsHostOptions {
   brainPath?: string;
   /** @internal Where the application route evaluates the brain's own code (#1648). */
   applicationPlanner?: ApplicationPlanner;
+  /** @internal The boundary's latest completed isolation verdict, read before each live brain read (#4496). */
+  isolationRefusal?: HostBoundary["isolationRefusal"];
+  /** @internal The private-state refusal an admission would give, asked before a message's files are read (#4502). */
+  admissionRefusal?: HostBoundary["admissionRefusal"];
   /** @internal The host's deferred index updates after applications, shared by every reader (#2835). */
   indexBatch?: import("../brain/index-batch.js").IndexBatch;
   askUserFormLimits?: Partial<AskUserFormLimits>;
@@ -405,6 +410,10 @@ export class WsHost {
   readonly brainPath?: string;
   /** @internal Host wiring (#1648). */
   readonly applicationPlanner?: ApplicationPlanner;
+  /** @internal Host wiring (#4496). */
+  readonly isolationRefusal?: HostBoundary["isolationRefusal"];
+  /** @internal Host wiring (#4502). */
+  readonly admissionRefusal?: HostBoundary["admissionRefusal"];
   /** @internal Host wiring (#2835). */
   readonly indexBatch?: import("../brain/index-batch.js").IndexBatch;
   /** @internal Hosted worker admission/reconciliation. */
@@ -567,6 +576,8 @@ export class WsHost {
     this.brainPath = options.brainPath;
     this.identitySentinelDirectory = options.identitySentinelDirectory;
     this.applicationPlanner = options.applicationPlanner;
+    this.isolationRefusal = options.isolationRefusal;
+    this.admissionRefusal = options.admissionRefusal;
     this.indexBatch = options.indexBatch;
     this.governedTurns = options.governedTurns;
     this.extractionJudge = options.extractionJudge;

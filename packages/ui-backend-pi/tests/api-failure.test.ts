@@ -477,13 +477,16 @@ describe("a stream the relay ends itself", () => {
         inference: () => {
           const controller = new AbortController();
           let outcome: string | undefined,
-            firstChunk = false,
+            streaming = false,
+            chunks = 0,
             spent = false;
           return {
             admit: async () => true,
             prepare: () => ({ ok: true }),
             charge: (count: number) => {
-              if (ends !== "stop" || !firstChunk || count === 0) return { ok: true };
+              if (ends !== "stop" || !streaming || count === 0) return { ok: true };
+              // The answer's first chunk is within the allowance, the next is not.
+              if (chunks++ === 0) return { ok: true };
               spent = true;
               outcome ??= "denied";
               return { ok: false, reason: "budget" };
@@ -501,7 +504,7 @@ describe("a stream the relay ends itself", () => {
               outcome ??= value;
             },
             mark(name: string) {
-              if (name === "firstChunkMs") firstChunk = true;
+              if (name === "firstChunkMs") streaming = true;
             },
             observeUsage() {},
           } as never;

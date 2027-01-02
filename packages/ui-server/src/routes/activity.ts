@@ -147,10 +147,11 @@ export function createActivityRoutes(deps: {
         : scoped
           ? scoped.lifecycles[0]
           : (store.lifecycle(runId) ?? undefined);
-    const lifecycleSeq = !lifecycleShown
+    // A sequence with no lifecycle beside it would describe nothing.
+    const lifecycleSeq = !lifecycle
       ? undefined
       : (lifecycleSnapshot?.highWaterSeq ??
-        (lifecycle ? scoped?.highWaterSeq[lifecycle.lifecycleId] : undefined) ??
+        scoped?.highWaterSeq[lifecycle.lifecycleId] ??
         legacySeq);
     if (snapshot) {
       // Tool payload events (up to 16 KB each) dominate a run's byte

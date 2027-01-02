@@ -6,11 +6,12 @@
  * module mutation.
  */
 import { Database } from "bun:sqlite";
-import { existsSync, unlinkSync } from "fs";
+import { rmSync } from "fs";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, DeploymentCapability } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry, type BackendRegistry } from "../../src/agent/backend";
 import { createUiDb } from "../../src/db/client";
+import { journalDatabasePath } from "../../src/db/journal-database";
 import { seedTestUiDb } from "./seed-ui-db.js";
 import { WsHost, type ActivityRuntime, type ToolPermissions } from "../../src/ws/host";
 import { createSessionCatalog } from "../../src/ws/session-catalog";
@@ -48,11 +49,10 @@ export function closeDb(): void {
   dbPath = null;
 }
 
+/** Remove a file-backed UI database, the journal database beside it and both files' sidecars. */
 export function removeDbFile(path: string): void {
-  for (const suffix of ["", "-shm", "-wal"]) {
-    const file = path + suffix;
-    if (existsSync(file)) unlinkSync(file);
-  }
+  for (const database of [journalDatabasePath(path), path])
+    for (const suffix of ["", "-shm", "-wal"]) rmSync(database + suffix, { force: true });
 }
 
 /** Install one fake backend as the complete registry (rebuilds the host). */

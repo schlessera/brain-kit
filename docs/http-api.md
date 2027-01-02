@@ -567,8 +567,8 @@ and strict turns run on their own turn egress proxy, which needs managed native
 storage ([contract](integration-contract/http.md#governed-profile-status-additive-0420-1649)).
 `workerHost.governed` (#1648) says whether the `governed` profile can run and
 where the server evaluates the brain's own code: `{ available, hostExecution }`,
-with `reason` (`server_cwd_in_brain`, `database_in_brain`, `private_state_in_brain` or
-`worker_host_unavailable`) and `detail` when unavailable. `hostExecution` is
+with `reason` (`server_cwd_in_brain`, `database_in_brain`, `private_state_in_brain`,
+`private_state_unverified`, `private_state_exposed` or `worker_host_unavailable`) and `detail` when unavailable. `hostExecution` is
 `"worker"` while the brain's config, the `brain` CLI and git run only in
 maintenance workers, and `"host"` where no governed turn can have changed the
 brain. Boot records it and every check re-records it
@@ -3162,7 +3162,12 @@ The authenticated status response also includes `journalCleanup` (#3815):
 current retained-checkpoint counts and bytes, plus `lastFailure`, a durable
 historical cause even when cleanup failed before the first turn. The historical
 record survives successful cleanup; current retained charges are reported
-separately. It is never part of public `/health`.
+separately. It is never part of public `/health`. A record of an ended process
+whose recovery the journal's storage refused is recorded there once
+(`kind: "journal_recovery_deferred"`) and counted in the `metrics` gauge
+`journal.recovery.deferred`, one series per `step`. Idle maintenance retries the
+record, so the gauge falls to 0 without a restart, and a later `lastFailure`
+does not change it.
 
 ## Human trust Settings publication
 

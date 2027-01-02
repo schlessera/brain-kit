@@ -236,32 +236,90 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
     else: print(json.dumps(receipt))
 `;
 
-/** Bounded directory classification only; inspection turns never invoke it. */
+/**
+ * Bounded directory classification only; inspection turns never invoke it.
+ * Git's own answer separates a repository from a plain directory. A probe that
+ * could not give that answer (a signal, a deadline, an I/O error) names the
+ * candidate as uncertain with its cause; it is never read as "not a repository".
+ */
 export const CODE_CHECKOUT_LIST_PROGRAM = String.raw`
-import json, os, stat, subprocess, sys
-root = sys.argv[1]
-result = []
-env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+import errno, json, os, stat, subprocess, sys, time
+root, brain = sys.argv[1], sys.argv[2]
+git_program = "/usr/bin/git"
+# One stuck candidate costs one probe. Together the probes stay well inside the
+# worker's own deadline, so the rest are named instead of losing the inventory.
+probe_seconds, all_probes_seconds = 2, 20
+found, uncertain = [], []
+env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null"}
+absent = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP}
+# Git 2.56 renamed "not a git repository: " for a gitfile that leads nowhere.
+plain = ("fatal: not a gitdir ", "fatal: not a git repository: ", "fatal: gitfile does not point to a valid repository: ", "fatal: invalid gitfile format: ", "fatal: no path in gitfile: ", "fatal: too large to be a .git file: ")
+class Uncertain(Exception): pass
+def within(path, parent): return path == parent or path.startswith(parent + "/")
+def marker(git):
+    """Where this .git leads, reading exactly the bytes Git's answer depends on."""
+    target = os.path.realpath(git)
+    try: info = os.stat(git)
+    except OSError as error:
+        if error.errno in absent: return target
+        raise
+    if stat.S_ISREG(info.st_mode):
+        with open(git, "rb") as file: data = file.read(8192)
+        if data.startswith(b"gitdir: "):
+            path = os.fsdecode(data[8:].rstrip(b"\r\n"))
+            target = os.path.realpath(os.path.join(os.path.dirname(git), path))
+    # Git reports metadata it may not read as an ordinary missing repository.
+    try: os.close(os.open(os.path.join(target, "HEAD"), os.O_RDONLY | os.O_NONBLOCK))
+    except OSError as error:
+        if error.errno not in absent: raise
+    for name in ("objects", "refs"):
+        path = os.path.join(target, name)
+        try: directory = stat.S_ISDIR(os.stat(path).st_mode)
+        except OSError as error:
+            if error.errno not in absent: raise
+            continue
+        if directory and not os.access(path, os.X_OK): raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    return target
+def repository(git, deadline):
+    try: mode = os.lstat(git).st_mode
+    except OSError as error:
+        if error.errno in absent: return False
+        raise
+    if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode) or stat.S_ISLNK(mode)): return False
+    # Only workspaces/ is mounted here, and capture accepts no linked object
+    # store. A submodule's .git/modules therefore gets a recorded restriction
+    # rather than a wider view of the brain. Metadata outside the brain is
+    # beyond the turn's reach too and leaves the directory a plain one.
+    target = marker(git)
+    if not within(target, root) and (within(target, os.path.dirname(root)) or within(target, brain)):
+        raise Uncertain("Git metadata outside workspaces/ is unsupported")
+    allowed = min(probe_seconds, deadline - time.monotonic())
+    if allowed <= 0: raise Uncertain("Git probe did not run within the discovery deadline")
+    try:
+        # Resolve this exact .git, never discover a parent repository.
+        # Git validates HEAD, common objects/refs and gitfile targets.
+        probe = subprocess.run([git_program, "rev-parse", "--resolve-git-dir", git], env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=allowed)
+    except subprocess.TimeoutExpired: raise Uncertain("Git probe exceeded its deadline")
+    except (FileNotFoundError, PermissionError) as error: raise RuntimeError("Git executable is unavailable: " + str(error))
+    if probe.returncode == 0: return True
+    if probe.returncode < 0: raise Uncertain("Git probe was stopped by signal " + str(-probe.returncode))
+    message = probe.stderr.decode("utf8", "replace")
+    if probe.returncode == 128 and message.startswith(plain): return False
+    raise Uncertain("Git probe failed with exit " + str(probe.returncode) + ": " + message.strip()[:300])
 try:
     with os.scandir(root) as entries:
+        deadline = time.monotonic() + all_probes_seconds
         for entry in entries:
-            if len(result) >= 1024: raise RuntimeError("Too many writable checkouts")
+            if len(found) + len(uncertain) >= 1024: raise RuntimeError("Too many writable checkouts")
+            path = "workspaces/" + entry.name
             try:
-                if not entry.is_dir(follow_symlinks=False): continue
-                git = os.path.join(entry.path, ".git")
-                mode = os.lstat(git).st_mode
-                if not (stat.S_ISDIR(mode) or stat.S_ISREG(mode) or stat.S_ISLNK(mode)): continue
-                # Resolve this exact .git, never discover a parent repository.
-                # Git validates HEAD, common objects/refs and gitfile targets.
-                found = subprocess.run(["/usr/bin/git", "rev-parse", "--resolve-git-dir", git], env=env,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                if found.returncode == 0: result.append("workspaces/" + entry.name)
-            except OSError:
-                # An unreadable or malformed marker leaves this directory in
-                # ordinary file observation; it cannot abort peer discovery.
-                continue
+                if entry.is_dir(follow_symlinks=False) and repository(os.path.join(entry.path, ".git"), deadline): found.append(path)
+            except Uncertain as error: uncertain.append({"path": path, "cause": str(error)})
+            # An unreadable candidate cannot abort peer discovery.
+            except OSError as error: uncertain.append({"path": path, "cause": "Git probe could not read the checkout: " + (error.strerror or str(error))})
 except FileNotFoundError: pass
-print(json.dumps(sorted(result)))
+print(json.dumps({"checkouts": sorted(found), "uncertain": sorted(uncertain, key=lambda item: item["path"])}))
 `;
 
 /** Preview uses only the owned pack; the source repository need not exist. */

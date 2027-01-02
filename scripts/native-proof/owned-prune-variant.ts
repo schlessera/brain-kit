@@ -114,13 +114,16 @@ ${refreshPins}
     "output:done",
   );
   mark(
-    `                const git = await prepareMaintenanceGit(
-                  launch,
-                  outputs,
-                  execution.signal,
-                  options.log,
-                  options.unreadableSubtrees,
-                );`,
+    `                const git =
+                  execution.gitAdapter === false
+                    ? undefined
+                    : await prepareMaintenanceGit(
+                        launch,
+                        outputs,
+                        execution.signal,
+                        options.log,
+                        options.unreadableSubtrees,
+                      );`,
     "git:start",
     "git:done",
   );

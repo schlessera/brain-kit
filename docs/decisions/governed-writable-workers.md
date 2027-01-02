@@ -1655,7 +1655,7 @@ The wait is the observation's hold. `held` takes it synchronously, before it
 queues the capture
 (`function held<T>`, `packages/ui-server/src/brain/turn-journal.ts`),
 and the scope monitor's hold freezes every active turn's productive workers
-until the capture completes (`[...turn.workers].map((worker) => freeze(worker))`,
+until the capture completes (`[...turn.workers].map((worker) => freeze(turnId, worker))`,
 `packages/ui-server/src/brain/turn-scope.ts`). Pi's agent loop runs in
 its worker, so a frozen worker cannot send its next provider request until the
 resume. On the native fixture the gap between a result and the next request
@@ -2858,6 +2858,11 @@ manager reader authority or helper protocol (`prepareMaintenanceGitInput`,
 `packages/host-runtime/src/server/maintenance-worker.ts`). Required lower Git
 metadata must still support the actual consumer operations; safe.directory is
 an exact host-selected-root check, not permission to write an unmapped inode.
+
+> **2026-12-29 — Creation of the mask targets superseded** by
+> [git-mask-target-creation.md](git-mask-target-creation.md): the server also
+> creates them, live, before a maintenance checkpoint and at governed admission.
+
 For the three fixed Git mask targets, originally absent directories are created
 only by the owned first-party installer and registered against the retained
 checkpoint and stage. Each command revalidates their identity and emptiness;

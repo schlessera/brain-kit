@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,14 +23,116 @@ import { createTestApp } from "./helpers/test-app.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import * as sdk from "@schlessera/brain-host-runtime/internal";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
+import { createActivityStore } from "../src/activity/store.js";
+import { runJob } from "../src/cron/run-job.js";
+import { createUiDb } from "../src/db/client.js";
 import { runMirrorSync } from "../src/brain/sync-mirror.js";
+
+// The fixtures are not Btrfs subvolumes. A test of the managed-root check itself restores this.
+let managed: ReturnType<typeof spyOn<typeof startup, "isManagedBrainRoot">>;
+beforeEach(() => {
+  managed = spyOn(startup, "isManagedBrainRoot").mockReturnValue(true);
+});
+afterEach(() => managed.mockRestore());
+
+/** Directory metadata with a config: the checkout that gets the Git adapter. */
+function adapterRepository(brain: string): void {
+  mkdirSync(join(brain, ".git"), { recursive: true });
+  writeFileSync(join(brain, ".git/config"), "[core]\n\tbare = false\n");
+}
+const PREPARED = ["config", "hooks", "info", "modules"];
+
+for (const operation of ["run", "launch", "sync-run"] as const)
+  test(`maintenance ${operation} on a path that is not the managed brain creates no Git target`, async () => {
+    managed.mockRestore();
+    const root = mkdtempSync(join(tmpdir(), "odysseus-unmanaged-git-targets-")),
+      // Never the managed shape, on any filesystem: the last segment is not "brain".
+      brain = join(root, "stale-ithaca");
+    adapterRepository(brain);
+    try {
+      const boundary = createHostBoundary({
+        brainPath: brain,
+        dbPath: join(root, "ui.db"),
+        nativeManager: {} as never,
+        workerHost: () => ({ ok: true }),
+      });
+      const command = {
+        argv: [process.execPath, "--version"],
+        env: {},
+        credentials: false,
+        gate: "none" as const,
+        purpose: "Odysseus unmanaged path",
+      };
+      const failure = await (
+        operation === "launch"
+          ? boundary.launch(command)
+          : boundary.run({ ...command, sync: operation === "sync-run" })
+      ).then(
+        () => undefined,
+        (error: Error) => error,
+      );
+      expect(failure?.message, "UNMANAGED_PATH_IS_REFUSED").toContain(
+        "require the configured native Btrfs managed brain",
+      );
+      expect(readdirSync(join(brain, ".git")), "UNMANAGED_PATH_GETS_NO_GIT_TARGET").toEqual([
+        "config",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+test("targets created under umask 0077 stay searchable by the worker identity", () => {
+  const brain = mkdtempSync(join(tmpdir(), "odysseus-umask-git-targets-")),
+    metadata = join(brain, ".git"),
+    names = ["hooks", "info", "modules"];
+  expect(Bun.spawnSync(["git", "init", "-q", "--template=", brain]).exitCode).toBe(0);
+  const before = process.umask(0o077);
+  try {
+    prepareMaintenanceGitTargets(brain);
+  } finally {
+    process.umask(before);
+  }
+  try {
+    const modes = names.map((name) => (lstatSync(join(metadata, name)).mode & 0o7777).toString(8));
+    // The worker runs as another UID, which this test cannot. Give this UID
+    // exactly what "other" got, then collect as the worker does.
+    for (const name of names) {
+      const target = join(metadata, name);
+      chmodSync(target, (lstatSync(target).mode & 0o7) << 6);
+    }
+    const info = lstatSync(brain);
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--config=/dev/null",
+        "--no-env-file",
+        join(import.meta.dir, "../src/brain/maintenance-git-source.ts"),
+        Bun.which("git")!,
+        String(1024 ** 2),
+        `${info.dev}:${info.ino}`,
+      ],
+      { cwd: brain, env: { PATH: "/usr/bin:/bin", HOME: brain }, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(
+      [child.exitCode, child.stderr.toString()],
+      "SOURCE_COLLECTION_READS_THE_NEW_TARGETS",
+    ).toEqual([0, ""]);
+    expect(modes, "NEW_GIT_TARGET_MODE_IGNORES_THE_UMASK").toEqual(["755", "755", "755"]);
+  } finally {
+    for (const name of names)
+      if (existsSync(join(metadata, name))) chmodSync(join(metadata, name), 0o700);
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
 
 for (const operation of ["run", "launch", "sync-run", "sync-launch"] as const)
   test(`maintenance ${operation} prepares missing fixed Git targets before checkpoint acquisition without a boot probe`, async () => {
     const root = mkdtempSync(join(tmpdir(), "odysseus-git-targets-")),
       brain = join(root, "brain"),
       stage = join(root, "stage");
-    mkdirSync(join(brain, ".git/hooks"), { recursive: true });
+    adapterRepository(brain);
+    mkdirSync(join(brain, ".git/hooks"));
     mkdirSync(join(brain, ".git/info"));
     mkdirSync(stage);
     const original = lstatSync(join(brain, ".git/hooks"));
@@ -108,14 +211,12 @@ for (const operation of ["run", "launch", "sync-run", "sync-launch"] as const)
             ? boundary.run({ ...command, sync: true })
             : boundary[operation](command),
         ).rejects.toBe(captured);
-      expect(targets, "MAINTENANCE_CHECKPOINT_INCLUDES_FIXED_GIT_TARGETS").toEqual([
-        ["hooks", "info", "modules"],
-      ]);
+      expect(targets, "MAINTENANCE_CHECKPOINT_INCLUDES_FIXED_GIT_TARGETS").toEqual([PREPARED]);
       expect(
         results,
         "MAINTENANCE_CHECKPOINT_HAS_FIXED_GIT_TARGETS_FOR_NONWRITABLE_PARENT",
       ).toEqual([0]);
-      expect(readdirSync(join(brain, ".git")).sort()).toEqual(["hooks", "info", "modules"]);
+      expect(readdirSync(join(brain, ".git")).sort()).toEqual(PREPARED);
       const retained = lstatSync(join(brain, ".git/hooks"));
       expect(
         [
@@ -145,7 +246,7 @@ for (const operation of ["run", "launch", "sync-run", "sync-launch"] as const)
 test("sync prepares targets again immediately before its local adapter checkpoint", async () => {
   const root = mkdtempSync(join(tmpdir(), "odysseus-sync-git-targets-")),
     brain = join(root, "brain");
-  mkdirSync(join(brain, ".git"), { recursive: true });
+  adapterRepository(brain);
   const captured = new Error("local sync checkpoint"),
     targets: boolean[] = [];
   const acquire = spyOn(startup, "prepareNativeWorkerStartupView").mockImplementation(
@@ -191,7 +292,7 @@ for (const alias of [".git", ".git/modules"] as const)
       foreign = join(root, "foreign");
     mkdirSync(brain);
     mkdirSync(foreign);
-    if (alias !== ".git") mkdirSync(join(brain, ".git"));
+    if (alias !== ".git") adapterRepository(brain);
     symlinkSync(foreign, join(brain, alias));
     const captured = new Error("unexpected checkpoint"),
       acquire = spyOn(startup, "prepareNativeWorkerStartupView").mockRejectedValue(captured);
@@ -212,39 +313,39 @@ for (const alias of [".git", ".git/modules"] as const)
       expect(acquire, "LINKED_GIT_TARGET_PARENT_REFUSED_BEFORE_CHECKPOINT").not.toHaveBeenCalled();
       expect(readdirSync(foreign), "LINKED_GIT_TARGET_PARENT_NEVER_WRITTEN").toEqual([]);
       unlinkSync(join(brain, alias));
-      if (alias === ".git") mkdirSync(join(brain, ".git"));
+      if (alias === ".git") adapterRepository(brain);
       await expect(boundary.run(command)).rejects.toBe(captured);
       expect(acquire, "REPAIRED_GIT_TARGET_RETRIES_WITHOUT_RESTART").toHaveBeenCalledTimes(1);
-      expect(readdirSync(join(brain, ".git")).sort()).toEqual(["hooks", "info", "modules"]);
+      expect(readdirSync(join(brain, ".git")).sort()).toEqual(PREPARED);
     } finally {
       acquire.mockRestore();
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-test("a linked Git target permits app boot and health while refusing and recording one maintenance operation", async () => {
+test("a Git target that breaks after boot leaves the host healthy while the operation that needs it reports the refusal", async () => {
   const observability = createRecordingObservability();
   const probe = spyOn(sdk.workerHostBoundary, "probe").mockReturnValue({ ok: true });
   const maintenance = spyOn(hostExecution, "maintenanceProbe").mockImplementation(() =>
     Promise.resolve<sdk.WorkerHostProbe>({ ok: true }),
   );
-  let app: Awaited<ReturnType<typeof createTestApp>> | undefined, failure: unknown;
+  let app: Awaited<ReturnType<typeof createTestApp>> | undefined;
   try {
-    try {
-      app = await createTestApp({
-        appOptions: { observability },
-        prepare(brain) {
-          mkdirSync(join(brain, ".git"));
-          mkdirSync(join(brain, "foreign"));
-          symlinkSync("../foreign", join(brain, ".git/modules"));
-        },
-      });
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure, "GIT_TARGET_FAILURE_DOES_NOT_REFUSE_APP_BOOT").toBeUndefined();
-    if (!app) throw Error("Missing app fixture");
-    expect((await app.fetch("/api/health")).status, "BOOT_PAST_GIT_TARGET_FAILURE").toBe(200);
+    app = await createTestApp({
+      appOptions: { observability },
+      prepare(brain) {
+        adapterRepository(brain);
+        mkdirSync(join(brain, "foreign"));
+      },
+    });
+    const reasons = () =>
+      observability.logs.records().map((row) => `${row.body} ${row.attributes?.reason ?? ""}`);
+    expect(
+      reasons().filter((row) => row.includes("mask target")),
+      "BOOT_SAW_NO_TARGET_FAULT",
+    ).toEqual([]);
+    rmSync(join(app.brainPath, ".git/modules"), { recursive: true, force: true });
+    symlinkSync("../foreign", join(app.brainPath, ".git/modules"));
     const operation = await app.fetch("/api/brain/index", {
       method: "POST",
       headers: {
@@ -255,14 +356,9 @@ test("a linked Git target permits app boot and health while refusing and recordi
       body: "{}",
     });
     expect(operation.status, "GIT_TARGET_REFUSES_ONLY_MAINTENANCE_OPERATION").toBe(500);
-    expect(await operation.json()).toEqual({ error: "Invalid maintenance Git mask target" });
-    expect(
-      observability.logs
-        .records()
-        .filter((row) => String(row.body).includes("version probe failed"))
-        .map((row) => row.attributes?.reason),
-      "GIT_REFUSAL_RECORDED_BY_EXISTING_BOOT_DIAGNOSTIC",
-    ).toContain("Invalid maintenance Git mask target");
+    expect(await operation.json(), "THE_REQUEST_NAMES_ITS_OWN_REFUSAL").toEqual({
+      error: "Invalid maintenance Git mask target .git/modules",
+    });
     expect((await app.fetch("/api/health")).status, "GIT_REFUSAL_LEAVES_HOST_HEALTHY").toBe(200);
     expect(readdirSync(join(app.brainPath, "foreign"))).toEqual([]);
   } finally {
@@ -288,12 +384,19 @@ test("maintenance target preparation leaves absent Git metadata and unrelated pa
 test("maintenance target preparation preserves existing private target modes", () => {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-private-git-targets-")),
     hooks = join(brain, ".git/hooks");
-  mkdirSync(hooks, { recursive: true });
+  adapterRepository(brain);
+  mkdirSync(hooks);
   chmodSync(hooks, 0);
+  const facts = () => {
+    const { ino, mode, mtimeNs, ctimeNs } = lstatSync(hooks, { bigint: true });
+    return { ino, mode, mtimeNs, ctimeNs };
+  };
+  const before = facts();
   try {
     prepareMaintenanceGitTargets(brain);
+    expect(facts(), "EXISTING_GIT_TARGET_KEEPS_INODE_AND_TIMESTAMPS").toEqual(before);
     expect(lstatSync(hooks).mode & 0o7777, "EXISTING_PRIVATE_GIT_TARGET_NEVER_WIDENED").toBe(0);
-    expect(readdirSync(join(brain, ".git")).sort()).toEqual(["hooks", "info", "modules"]);
+    expect(readdirSync(join(brain, ".git")).sort()).toEqual(PREPARED);
   } finally {
     chmodSync(hooks, 0o700);
     rmSync(brain, { recursive: true, force: true });
@@ -302,14 +405,14 @@ test("maintenance target preparation preserves existing private target modes", (
 
 test("maintenance target preparation leaves foreign-owned metadata to its worker installer", () => {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-worker-git-targets-"));
-  mkdirSync(join(brain, ".git"));
+  adapterRepository(brain);
   const identity = spyOn(process, "getuid").mockReturnValue(lstatSync(join(brain, ".git")).uid + 1);
   try {
     prepareMaintenanceGitTargets(brain);
     expect(
       readdirSync(join(brain, ".git")),
       "FOREIGN_GIT_METADATA_IS_NOT_PREPARED_AS_SERVER",
-    ).toEqual([]);
+    ).toEqual(["config"]);
   } finally {
     identity.mockRestore();
     rmSync(brain, { recursive: true, force: true });
@@ -318,21 +421,124 @@ test("maintenance target preparation leaves foreign-owned metadata to its worker
 
 test("maintenance target preparation refuses mounted metadata without writing through it", () => {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-mounted-git-targets-"));
-  mkdirSync(join(brain, ".git"));
+  adapterRepository(brain);
   const mounts = spyOn(sandbox, "mountPointsUnder").mockReturnValue([join(brain, ".git")]);
   try {
     expect(() => prepareMaintenanceGitTargets(brain)).toThrow(
       "Maintenance Git targets contain a mount point",
     );
-    expect(readdirSync(join(brain, ".git")), "MOUNTED_GIT_METADATA_NEVER_WRITTEN").toEqual([]);
+    expect(readdirSync(join(brain, ".git")), "MOUNTED_GIT_METADATA_NEVER_WRITTEN").toEqual([
+      "config",
+    ]);
     mounts.mockRestore();
     prepareMaintenanceGitTargets(brain);
     expect(
       readdirSync(join(brain, ".git")).sort(),
       "UNMOUNTED_GIT_METADATA_RECOVERS_WITHOUT_A_LATCH",
-    ).toEqual(["hooks", "info", "modules"]);
+    ).toEqual(PREPARED);
   } finally {
     mounts.mockRestore();
     rmSync(brain, { recursive: true, force: true });
+  }
+});
+
+for (const configured of [false, true])
+  test(`an unwritable .git ${configured ? "with a config refuses the operation and names the target" : "without a config reaches the checkpoint and gains no target"}`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-unwritable-git-")),
+      brain = join(root, "brain"),
+      metadata = join(brain, ".git");
+    if (configured) adapterRepository(brain);
+    else mkdirSync(metadata, { recursive: true });
+    const captured = new Error("checkpoint reached"),
+      acquire = spyOn(startup, "prepareNativeWorkerStartupView").mockRejectedValue(captured);
+    chmodSync(metadata, 0o555);
+    try {
+      const boundary = createHostBoundary({
+        brainPath: brain,
+        nativeManager: {} as never,
+        workerHost: () => ({ ok: true }),
+      });
+      for (const method of ["run", "launch"] as const) {
+        const failure = await boundary[method]({
+          argv: [process.execPath, "--version"],
+          env: {},
+          credentials: false,
+          gate: "none",
+          purpose: "Odysseus unwritable metadata",
+        }).then(
+          () => undefined,
+          (error: Error) => error.message,
+        );
+        expect(failure, `ADAPTER_USE_DECIDES_THE_REFUSAL (${method})`).toBe(
+          configured
+            ? "Cannot create maintenance Git mask target .git/hooks (EACCES)"
+            : captured.message,
+        );
+      }
+      expect(acquire, "ONLY_THE_REFUSED_OPERATION_STOPS_EARLY").toHaveBeenCalledTimes(
+        configured ? 0 : 2,
+      );
+      expect(readdirSync(metadata)).toEqual(configured ? ["config"] : []);
+    } finally {
+      acquire.mockRestore();
+      chmodSync(metadata, 0o755);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+test("a cron job refused for its Git target reports the reason in its own run", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-cron-git-target-")),
+    brain = join(root, "brain"),
+    dbPath = join(root, "ui.db");
+  adapterRepository(brain);
+  mkdirSync(join(root, "foreign"));
+  symlinkSync(join(root, "foreign"), join(brain, ".git/modules"));
+  let errors = "";
+  try {
+    const code = await runJob(
+      {
+        jobName: "tides",
+        command: [process.execPath, "--version"],
+        dbPath,
+        childEnv: { PATH: process.env.PATH },
+        exec: {},
+        brainPath: brain,
+        boundary: createHostBoundary({
+          brainPath: brain,
+          dbPath,
+          nativeManager: {} as never,
+          workerHost: () => ({ ok: true }),
+        }),
+        stdout: { write() {} },
+        stderr: {
+          write(text) {
+            errors += text;
+          },
+        },
+      },
+      { sinkPath: join(root, "sink.jsonl") },
+    );
+    expect(code, errors).not.toBe(0);
+    expect(errors, "CRON_STDERR_NAMES_THE_TARGET").toContain(
+      "Invalid maintenance Git mask target .git/modules",
+    );
+    const db = createUiDb(dbPath);
+    try {
+      const ended = createActivityStore(db)
+        .changesSince(0)
+        .flatMap((change) =>
+          change.kind === "span" && change.span.name === "cron tides" && change.span.outcome
+            ? [change.span]
+            : [],
+        );
+      expect(ended.at(-1)?.outcome, "CRON_RUN_ENDS_IN_ERROR").toBe("error");
+      expect(JSON.stringify(ended), "CRON_ACTIVITY_NAMES_THE_TARGET").toContain(
+        "Invalid maintenance Git mask target .git/modules",
+      );
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

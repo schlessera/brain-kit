@@ -2,6 +2,7 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
   closeSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -27,6 +28,7 @@ import {
   at,
   openDirectory,
   mountPointsUnder,
+  realBrainDirectory,
   scanForOutsideLinks,
   WORKER_MOUNT_SCAN_LIMIT,
   type WorkerProtection,
@@ -51,7 +53,63 @@ const DIRECTORIES = new Set([
   "node_modules",
   ...HOST_READ_ONLY_AREAS,
 ]);
+
+/**
+ * Create one missing protected directory, narrowed by the server's umask as
+ * usual. The empty Git targets are the exception: maintenance reads them as the
+ * worker identity, which cannot open a 0700 one. The others can hold private
+ * content, so the operator's umask stands. An existing directory is never changed.
+ */
+function createDirectory(path: string | Buffer, rel: string): void {
+  mkdirSync(path, { mode: 0o755 });
+  if (rel !== ".git" && !rel.startsWith(".git/")) return;
+  const created = openDirectory(path);
+  try {
+    const { uid, mode } = fstatSync(created);
+    // Most umasks leave it readable already: nothing to widen, so nothing to own.
+    if ((mode & 0o755) === 0o755) return;
+    if (uid !== process.getuid?.()) throw new Error(`${rel} changed while it was created`);
+    fchmodSync(created, 0o755);
+  } finally {
+    closeSync(created);
+  }
+}
+
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code ?? String(error);
+
+/** Why a checkout with a failed capture is masked (#4504). Fixed text: the worker note renders it. */
+export const FAILED_CHECKOUT_REASON =
+  "changes to this checkout, or to one it shares hard-linked files with, could not be captured; not writable this turn";
+
+/**
+ * The masks over checkouts whose changes could not be captured (#4504). Each
+ * must be a real directory at its own path; anything else throws. Nothing
+ * beyond those paths is inspected, so a strict turn, which mounts its brain
+ * read-only, is not held to the governed checks it already fell back from.
+ */
+export function failedCheckoutMasks(
+  brain: string,
+  failed: readonly string[],
+): ProtectedWorkerPath[] {
+  return failed.map((rel) => {
+    if (
+      !rel ||
+      rel.startsWith("/") ||
+      rel.split("/").some((part) => ["", ".", ".."].includes(part))
+    )
+      throw new Error("invalid checkout path");
+    const directory = realBrainDirectory(brain, rel, false);
+    if (directory === null) throw new Error(`${rel} is missing`);
+    if (typeof directory === "object") throw new Error(directory.refused);
+    return { rel, mode: "mask_directory", reason: FAILED_CHECKOUT_REASON };
+  });
+}
+
+/** The directories a protection hides whole. Bubblewrap cannot mount anything inside one. */
+export const maskedDirectories = (protection: WorkerProtection | undefined): string[] =>
+  (protection?.paths ?? [])
+    .filter((path) => path.mode === "mask_directory")
+    .map((path) => path.rel);
 
 /** Only this concrete resolver can mint folder mounts; public layout facts are not authority. */
 const qualifiedFolders = new WeakMap<
@@ -117,6 +175,8 @@ export function resolveWorkerProtection(
   options: {
     paths?: readonly string[];
     appeared?: readonly string[];
+    /** Checkouts whose changes could not be captured: masked whole, and named as such. */
+    failedCheckouts?: readonly string[];
     folderPaths?: readonly string[];
     /** Do not create protected ancestors inside an inspection mount. */
     readOnlyRoots?: readonly string[];
@@ -126,7 +186,8 @@ export function resolveWorkerProtection(
 ): { protection: WorkerProtection; reason?: string } {
   const paths: ProtectedWorkerPath[] = [];
   const ancestors = new Set<string>();
-  const appeared = new Set(options.appeared ?? []);
+  const failedCheckouts = new Set(options.failedCheckouts ?? []);
+  const appeared = new Set([...(options.appeared ?? []), ...failedCheckouts]);
   let root: number | undefined;
   try {
     root = openDirectory(brain);
@@ -179,7 +240,7 @@ export function resolveWorkerProtection(
               });
               continue protectedName;
             }
-            mkdirSync(path, { mode: 0o755 });
+            createDirectory(path, segments.slice(0, i + 1).join("/"));
           }
           const next = openDirectory(path);
           if (ownsFd) closeSync(fd);
@@ -190,7 +251,7 @@ export function resolveWorkerProtection(
         const path = at(fd, segments.at(-1)!);
         let info = lstatSync(path, { throwIfNoEntry: false });
         if (!info && DIRECTORIES.has(rel) && options.prepare !== false) {
-          mkdirSync(path, { mode: 0o755 });
+          createDirectory(path, rel);
           info = lstatSync(path);
         }
         let mode: ProtectedWorkerPath["mode"] = "absent";
@@ -215,15 +276,17 @@ export function resolveWorkerProtection(
         paths.push({
           rel,
           mode,
-          reason: appeared.has(rel)
-            ? "appeared during an active turn; awaiting quarantine"
-            : (PROTECTED_TIER_A as readonly string[]).includes(rel) || isEnvName(rel)
-              ? "governance, secrets or startup code (tier A)"
-              : (PROTECTED_TIER_B as readonly string[]).includes(rel)
-                ? "runtime permissions or configuration (tier B)"
-                : (HOST_READ_ONLY_AREAS as readonly string[]).includes(rel)
-                  ? "chat attachment originals, kept by the host"
-                  : "added by governance policy",
+          reason: failedCheckouts.has(rel)
+            ? FAILED_CHECKOUT_REASON
+            : appeared.has(rel)
+              ? "appeared during an active turn; awaiting quarantine"
+              : (PROTECTED_TIER_A as readonly string[]).includes(rel) || isEnvName(rel)
+                ? "governance, secrets or startup code (tier A)"
+                : (PROTECTED_TIER_B as readonly string[]).includes(rel)
+                  ? "runtime permissions or configuration (tier B)"
+                  : (HOST_READ_ONLY_AREAS as readonly string[]).includes(rel)
+                    ? "chat attachment originals, kept by the host"
+                    : "added by governance policy",
         });
       } finally {
         if (ownsFd) closeSync(fd);
@@ -344,7 +407,10 @@ export function protectedWorkerMounts(
     join(brain, rel),
     join(brain, rel),
   ]);
+  const masked = maskedDirectories(protection);
   for (const { rel, mode } of protection.paths) {
+    // An outer mask already hides it, and its empty tree has no mount point for it.
+    if (masked.some((outer) => isWithin(outer, rel, { includeRoot: false }))) continue;
     const path = join(brain, rel);
     if (mode === "read_only") argv.push("--ro-bind", path, path);
     else if (mode === "mask_directory") argv.push("--tmpfs", path, "--remount-ro", path);
@@ -741,6 +807,7 @@ export function* verifyWorkerFolderMountsSteps(
         handle === undefined ? `/proc/${pid}/root${brain}` : `/proc/self/fd/${handle}`,
         qualified,
         masks,
+        maskedDirectories(protection),
       );
     } finally {
       try {
@@ -762,6 +829,7 @@ function verifyMountedFolders(
   view: string,
   qualified: NonNullable<ReturnType<typeof qualifiedFolders.get>>,
   masks?: WorkerProviderMasks,
+  masked: readonly string[] = [],
 ): void {
   const root = statSync(view, { bigint: true });
   if (
@@ -775,6 +843,17 @@ function verifyMountedFolders(
   // while any folder is masked, for `.brain-cache`.
   const privateIndex = masks?.index ? statSync(masks.index, { bigint: true }) : undefined;
   for (const pin of qualified.pins) {
+    // One at or inside a directory the protection hides shows that mask instead.
+    const outer = masked.find((directory) => isWithin(directory, pin.rel));
+    if (outer !== undefined) {
+      const path = join(view, outer);
+      if (
+        String(statSync(path, { bigint: true }).dev) === qualified.device ||
+        readdirSync(path).length
+      )
+        throw new Error(`protected directory mask is not in place: ${outer}`);
+      continue;
+    }
     // A retained root inside a masked folder is hidden by that mask.
     if (masks?.folders.some((folder) => isWithin(folder, pin.rel, { includeRoot: false })))
       continue;

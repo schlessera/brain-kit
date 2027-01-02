@@ -645,7 +645,7 @@ test("another account's deletion of a pending follow-up is answered as for an un
       "PENELOPE's move",
     ),
     "PENELOPE_MOVE_ANSWERED_AS_UNKNOWN",
-  ).toEqual([{ ...refused(SESSION)[0]!, action: "move", moveId: "mv-1" }]);
+  ).toEqual([{ ...refused(SESSION)[0]!, action: "move" as const, moveId: "mv-1" }]);
   await ship.flush();
   await home.flush();
   expect([ship.frames.length, home.frames.length], "OWNERS_SEE_NOTHING_OF_IT").toEqual(

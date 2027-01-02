@@ -79,6 +79,7 @@ import {
   type WorkerPrivateStateEvent,
 } from "@schlessera/brain-host-runtime/internal";
 import { createCodeChangeHistory } from "./brain/code-change-history.js";
+import { withRestrictedCheckouts } from "./brain/checkout-restrictions.js";
 import { createTurnJournal } from "./brain/turn-journal.js";
 import { createJournalRoutes } from "./routes/journal.js";
 import { createTurnReverts } from "./brain/turn-revert.js";
@@ -363,6 +364,8 @@ import {
 } from "./brain/reference-worktrees.js";
 import {
   assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
+  isPrivateStateReason,
   operationalStateMasks,
   privateStateLayout,
 } from "./brain/operational-state.js";
@@ -694,11 +697,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
   const piAgentDir = piAgentDirOverride();
   try {
-    assertOperationalStateOutsideBrain({
-      brainPath: config.brainPath,
-      dbPath: config.dbPath,
-      privateStatePaths,
-    });
+    assertOperationalStateOutsideBrain(
+      { brainPath: config.brainPath, dbPath: config.dbPath, privateStatePaths },
+      BOOT_ALIAS_CHECK_BUDGET_MS,
+    );
   } catch (error) {
     googleMasks.close();
     secretsMasks.close();
@@ -887,6 +889,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let onPrivateStateEvent: (event: WorkerPrivateStateEvent, at?: number) => void = (event) => {
       bootPrivateStateEvents.push({ event, at: Date.now() });
     };
+    // Every isolation check, admissions included, likewise (#4495).
+    type IsolationCheck = Parameters<
+      ReturnType<typeof createActivityRuntime>["runtime"]["recordIsolationCheck"]
+    >;
+    const bootIsolationChecks: IsolationCheck[] = [];
+    let onIsolationCheck: (...check: IsolationCheck) => void = (refusal) => {
+      bootIsolationChecks.push([refusal, Date.now()]);
+    };
     // Bound once Activity exists, like the events above: a boot launch's walk
     // is kept and recorded then, so its skipped subtrees are not lost (#5700).
     let bootUnreadable: { skipped: readonly UnreadableSubtree[]; at: Date } | undefined;
@@ -916,6 +926,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: brainLog,
       workerHost: latestOrdinary,
       privateStateEvents: (event) => onPrivateStateEvent(event),
+      isolationChecks: (refusal) => onIsolationCheck(refusal),
       unreadableSubtrees: (skipped) => onUnreadableSubtrees(skipped),
     });
     disposal.own("host-execution", () => hostExecution.release());
@@ -962,9 +973,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ...(gate ? { gate } : {}),
         ...(signal ? { signal } : {}),
       });
-    if ((await probeVersion())?.deferred)
+    const versionDeferred = (await probeVersion())?.deferred;
+    if (versionDeferred)
       boundary.deferPreflight?.(
         async (gate, signal) => (await probeVersion(gate, signal))?.deferred,
+        versionDeferred,
       );
     // The CLI now keeps its index in .brain-index/. Delete the root-level copy
     // an earlier release left (it holds document bodies a provider-restricted
@@ -1350,6 +1363,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       });
     };
     for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
+    onIsolationCheck = activity.runtime.recordIsolationCheck;
+    for (const check of bootIsolationChecks.splice(0)) onIsolationCheck(...check);
     onUnreadableSubtrees = (skipped) => activity.runtime.recordUnreadableSubtrees(skipped);
     if (bootUnreadable)
       activity.runtime.recordUnreadableSubtrees(bootUnreadable.skipped, bootUnreadable.at);
@@ -1541,6 +1556,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       writer,
       idleObservationMs: 60_000,
       log: brainLog,
+      meter: observability.meter("journal"),
       ...(referencePoolConfigured
         ? {
             referencePool: nativeManager,
@@ -2234,6 +2250,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },
       applicationPlanner,
+      isolationRefusal: boundary.isolationRefusal,
+      admissionRefusal: boundary.admissionRefusal,
       indexBatch,
       drafts,
       attachmentLimits: {
@@ -2367,6 +2385,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           preflight: (signal) => boundary.awaitPreflight?.(signal) ?? Promise.resolve(),
         },
         applicationPlanner: host.applicationPlanner,
+        isolationRefusal: host.isolationRefusal,
         indexBatch,
         select: () => dispatchFixture.select(registry),
         budget: inboxBudget,
@@ -2677,20 +2696,33 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             !live || !governed
               ? governed
               : live.refusal
-                ? (({ profile: _profile, profileFallback: _fallback, ...rest }) => ({
+                ? (({
+                    profile: _profile,
+                    profileFallback: _fallback,
+                    configurationView: _view,
+                    ...rest
+                  }) => ({
                     ...rest,
                     available: false as const,
                     ...live.refusal!,
                     stateBoundary: live.stateBoundary,
                   }))(governed as typeof governed & { profileFallback?: string })
-                : governed.available === false && governed.reason === "private_state_exposed"
+                : governed.available === false && isPrivateStateReason(governed.reason)
                   ? { ...boundary.status(), stateBoundary: live.stateBoundary }
                   : { ...governed, stateBoundary: live.stateBoundary };
           const skipped = unqualifiedLaunches();
           const snapshot = {
             ...recorded,
             ...(current && recorded.workerHost
-              ? { workerHost: { ...recorded.workerHost, governed: current } }
+              ? {
+                  workerHost: {
+                    ...recorded.workerHost,
+                    governed: withRestrictedCheckouts(
+                      current,
+                      journal.runningRestrictedCheckouts(),
+                    ),
+                  },
+                }
               : {}),
             ...(skipped.count ? { unqualifiedLaunches: skipped } : {}),
             compute: computeHost.status(),
