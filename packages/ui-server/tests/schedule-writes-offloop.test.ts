@@ -7,7 +7,7 @@ import type { AppEnv } from "../src/app-env.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createInboxStore } from "../src/inbox/store.js";
 import { createScheduleRoutes } from "../src/routes/schedules.js";
-import { createScheduleService, ScheduleError } from "../src/schedules/service.js";
+import { ScheduleError } from "../src/schedules/service.js";
 import { cronDefinition, POLICY, scheduleFixture } from "./helpers/schedule-fixture.js";
 import { watchWriteSites } from "./helpers/write-sites.js";
 import * as probe from "./fixtures/write-worker-probe.js";
@@ -27,16 +27,7 @@ const TABLES = [
 async function fixture() {
   const f = scheduleFixture(),
     writer = openSqliteWriter(f.db);
-  const service = createScheduleService(
-    f.db,
-    {
-      brainRoot: f.root,
-      now: () => f.clock.now,
-      executionPolicy: () => POLICY,
-      gitIgnored: () => false,
-    },
-    writer,
-  );
+  const service = f.service({}, { writer });
   await service.ready; // rootInfo's boot-only write is deliberately outside the guard.
   const propose = async (key = "ithaca") =>
     (await service.propose(f.owner, { key, definition: cronDefinition() })).proposal;
@@ -60,9 +51,12 @@ async function fixture() {
     propose,
     approved,
     created,
+    /** One more service this fixture owns, with its own options. */
+    another: f.service,
     async close() {
+      await f.closeServices();
       await writer.close();
-      f.close();
+      await f.close();
     },
   };
 }
@@ -193,11 +187,8 @@ test("schedule publication observes Git between the pending receipt and activati
   try {
     const input = await f.approved();
     const observed: string[] = [];
-    const service = createScheduleService(
-      f.db,
+    const service = f.another(
       {
-        brainRoot: f.root,
-        now: () => f.clock.now,
         executionPolicy: () => POLICY,
         gitIgnored: () => {
           const row = f.db
@@ -207,7 +198,7 @@ test("schedule publication observes Git between the pending receipt and activati
           return false;
         },
       },
-      f.writer,
+      { writer: f.writer },
     );
     await service.ready;
     const sites = await watchWriteSites(f.db, f.writer, TABLES);
@@ -250,18 +241,15 @@ test("schedule worker refusals keep their class, code and status through the HTT
     const sites = await watchWriteSites(f.db, f.writer, TABLES);
     const slow = held.call("slow", "Calypso", 150);
     // The policy callback runs before submission; expiry is checked inside the worker transaction.
-    const service = createScheduleService(
-      f.db,
+    const service = f.another(
       {
-        brainRoot: f.root,
-        now: () => f.clock.now,
         executionPolicy: () => {
           f.clock.now += 16 * 60_000;
           return POLICY;
         },
         gitIgnored: () => false,
       },
-      f.writer,
+      { writer: f.writer },
     );
     await service.ready;
     const app = new Hono<AppEnv>().use("*", async (c, next) => {
@@ -290,11 +278,8 @@ test("a schedule cancelled during publication retires the late file after its ac
   try {
     const input = await f.approved();
     let cancelled = false;
-    const service = createScheduleService(
-      f.db,
+    const service = f.another(
       {
-        brainRoot: f.root,
-        now: () => f.clock.now,
         executionPolicy: () => POLICY,
         gitIgnored: async () => {
           const row = f.db
@@ -307,7 +292,7 @@ test("a schedule cancelled during publication retires the late file after its ac
           return false;
         },
       },
-      f.writer,
+      { writer: f.writer },
     );
     await service.ready;
     const sites = await watchWriteSites(f.db, f.writer, TABLES);
