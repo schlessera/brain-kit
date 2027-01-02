@@ -371,22 +371,27 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
    * How long a job has been failing: its root runs of the same origin since
    * its last success, up to this one, as far back as activity detail is
    * retained. A compute job named like a cron job is neither's streak.
+   *
+   * Here and in the other lookups by job, the `+` keeps SQLite from finding a
+   * root by its origin, which reads every other job's runs in the same time;
+   * the job's own index does (#6973). Runs that started together are taken in
+   * the order they were recorded, whichever index finds them.
    */
   function spanStreak(span: SpanRow & { jobName: string }): JobStreak {
     const rows = jobSpanRow.all(
       db
         .query(
           `SELECT outcome, outcome_reason, started_at FROM activity_spans
-         WHERE job_name = ? AND origin = ? AND parent_span_id IS NULL AND outcome IS NOT NULL
+         WHERE job_name = ? AND +origin = ? AND parent_span_id IS NULL AND outcome IS NOT NULL
            AND started_at <= ?
            AND started_at > COALESCE((SELECT MAX(at) FROM (
              SELECT started_at AS at FROM activity_spans
-               WHERE job_name = ? AND origin = ? AND parent_span_id IS NULL AND outcome = 'success'
+               WHERE job_name = ? AND +origin = ? AND parent_span_id IS NULL AND outcome = 'success'
                  AND started_at <= ?
              UNION ALL
              SELECT started_at FROM activity_run_rollups
                WHERE job_name = ? AND origin = ? AND outcome = 'success' AND started_at <= ?)), -1)
-         ORDER BY started_at`,
+         ORDER BY started_at, rowid`,
         )
         .all(
           span.jobName,
@@ -505,7 +510,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
         .get(jobName, at) ||
       db
         .query(
-          `SELECT 1 FROM activity_spans WHERE job_name = ? AND origin = 'cron'
+          `SELECT 1 FROM activity_spans WHERE job_name = ? AND +origin = 'cron'
                AND parent_span_id IS NULL AND outcome = 'success' AND started_at > ? LIMIT 1`,
         )
         .get(jobName, at) ||
@@ -764,7 +769,8 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   /**
    * The job's scheduled run whose `cron_runs` row started at `at`, before the
    * run in progress: its span opens a moment later, and its rollup outlives a
-   * pruned span.
+   * pruned span. Of runs that started together, one with its span comes first,
+   * then the one recorded first.
    */
   function countedRun(
     jobName: string,
@@ -775,14 +781,15 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
       db
         .query(
           `SELECT run_id, span_id, outcome FROM (
-           SELECT run_id, span_id, outcome, started_at FROM activity_spans
-             WHERE job_name = ? AND origin = 'cron' AND parent_span_id IS NULL
+           SELECT run_id, span_id, outcome, started_at, 0 AS pruned, rowid AS recorded
+             FROM activity_spans
+             WHERE job_name = ? AND +origin = 'cron' AND parent_span_id IS NULL
                AND started_at >= ? AND started_at < ? AND run_id != ?
            UNION ALL
-           SELECT run_id, NULL, outcome, started_at FROM activity_run_rollups
+           SELECT run_id, NULL, outcome, started_at, 1, rowid FROM activity_run_rollups
              WHERE job_name = ? AND origin = 'cron'
                AND started_at >= ? AND started_at < ? AND run_id != ?)
-         ORDER BY started_at LIMIT 1`,
+         ORDER BY started_at, pruned, recorded LIMIT 1`,
         )
         .get(
           jobName,
@@ -1433,7 +1440,8 @@ export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
  * For a job's item, the start of the job's latest run already recorded when
  * the owner dismissed it: the dismissal covers that run and every one before.
  * For a missed job's item (#5714), its latest missed due time when dismissed:
- * the dismissal covers that due time and every one before.
+ * the dismissal covers that due time and every one before. The `+` has the
+ * job's own index find its latest run (#6973), as in `spanStreak`.
  */
 const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL
   WHEN substr(tag, 1, ${MISSED_TAG.length}) = '${MISSED_TAG}' THEN last_failed_at ELSE (
@@ -1443,7 +1451,7 @@ const ACKNOWLEDGED_THROUGH = `CASE WHEN first_failed_at IS NULL THEN NULL
     UNION ALL
     SELECT MAX(started_at) FROM activity_spans
       WHERE job_name = substr(notification_intents.tag, ${"failure:".length + 1})
-        AND origin = 'cron' AND parent_span_id IS NULL)) END`;
+        AND +origin = 'cron' AND parent_span_id IS NULL)) END`;
 
 /** How long a job has been failing, as far as `cron_runs` or retained activity shows. */
 interface JobStreak {
