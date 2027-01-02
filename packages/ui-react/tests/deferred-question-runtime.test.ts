@@ -484,6 +484,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     submissionId?: string;
     state?: string;
     status?: string;
+    outcome?: string;
     startIndex?: number;
     roles?: string[];
     unchanged?: boolean;
@@ -567,7 +568,9 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
             ? { state: frame.state }
             : type === "status"
               ? { status: frame.status }
-              : {};
+              : type === "result"
+                ? { outcome: frame.outcome }
+                : {};
       const scope = { type, sessionId, requestId, turnId };
       down.push({ ...scope, startIndex, roles, incremental, unchanged, ...receipt });
       const seen = down.at(-1)!;
@@ -597,7 +600,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
   };
 }
 
-/** One Retry of `failed` was sent, the host took it, and its new turn has one reply in view. */
+/** One Retry of `failed` was sent and accepted, and its new turn succeeded with one answer in view. */
 async function expectOneRetry(
   page: Page,
   { up, down }: Pick<Awaited<ReturnType<typeof newContext>>, "up" | "down">,
@@ -621,13 +624,28 @@ async function expectOneRetry(
   expect(started?.sessionId, "RETRY_SESSION").toBe(sessionId);
   expect(started!.turnId).toBeTruthy();
   expect(started!.turnId, "RETRY_NEW_TURN").not.toBe(failed);
+  // The answer can be in view before its turn ends.
+  const ofTurn = (type: string) =>
+    down.filter((f) => f.type === type && f.turnId === started!.turnId);
+  await until(
+    () => ofTurn("status").some((f) => f.status === "idle"),
+    "the retried turn to be idle",
+    30_000,
+  );
+  expect(
+    ofTurn("result").map((f) => [f.sessionId, f.outcome]),
+    "RETRY_SUCCEEDED",
+  ).toEqual([[sessionId, "success"]]);
   const replies = await page.evaluate<{ turn: string | null; failed: boolean }[]>(
     "window.__answers.activeReplies()",
   );
+  // How many rows hold the turn is not checked here: only that none failed.
+  const failures = replies.filter((row) => row.turn === started!.turnId).map((row) => row.failed);
+  expect([...new Set(failures)], "RETRY_REPLY").toEqual([false]);
   expect(
-    replies.filter((row) => row.turn === started!.turnId).map((row) => row.failed),
-    "RETRY_REPLY",
-  ).toEqual([false]);
+    await page.evaluate(() => document.body.innerText.split("The oars are stowed.").length - 1),
+    "ONE_ANSWER",
+  ).toBe(1);
 }
 
 async function openPage(context: BrowserContext, theme: "dark" | "light"): Promise<Page> {
