@@ -1,3 +1,4 @@
+import { SaxesParser } from "saxes";
 import { parseImportedTrack, summarizeTrack } from "@schlessera/brain-geo";
 import {
   TRACK_MAX_FILE_BYTES,
@@ -29,6 +30,13 @@ interface Detection {
 }
 
 const SIGNATURE_BYTES = 1_024;
+/** An SVG's root element comes within this much of its start, after any prolog and comments. */
+const SVG_ROOT_CHARS = 65_536;
+export const SVG_MEDIA = "image/svg+xml";
+const BMP_MEDIA = "image/bmp";
+/** The most pixels a BMP may state: a browser decodes it whole, at four bytes a pixel. */
+const BMP_MAX_PIXELS = 40_000_000;
+const BMP_MAX_EDGE = 16_384;
 const DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 const TRACK_MEDIA = {
   gpx: "application/gpx+xml",
@@ -72,6 +80,54 @@ function signatureOf(head: Uint8Array): { kind: AttachmentKind; mediaType: strin
   return null;
 }
 
+/** A view of a BMP, or null when its headers are not one's: "BM" alone also starts ordinary text. */
+function bmpHeader(bytes: Uint8Array): DataView | null {
+  if (bytes.length < 26 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) return null;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const size = view.getUint32(14, true);
+  // The reserved words are zero, and the pixels start after the headers.
+  return [12, 40, 52, 56, 64, 108, 124].includes(size) &&
+    view.getUint32(6, true) === 0 &&
+    view.getUint32(10, true) >= 14 + size
+    ? view
+    : null;
+}
+
+/**
+ * Whether a browser can be handed this BMP: a size within bounds, and every
+ * row it states present in the file. Run-length and embedded-JPEG bitmaps
+ * state no row length to check, so they get no frame.
+ */
+function bmpFramed(view: DataView): boolean {
+  const old = view.getUint32(14, true) === 12;
+  if (!old && view.byteLength < 54) return false;
+  const width = old ? view.getUint16(18, true) : view.getInt32(18, true);
+  const height = Math.abs(old ? view.getUint16(20, true) : view.getInt32(22, true));
+  const depth = view.getUint16(old ? 24 : 28, true);
+  const compression = old ? 0 : view.getUint32(30, true);
+  // 0 is uncompressed; 3 and 6 are uncompressed with stated colour masks.
+  if (![0, 3, 6].includes(compression) || ![1, 4, 8, 16, 24, 32].includes(depth)) return false;
+  if (width < 1 || height < 1 || width > BMP_MAX_EDGE || height > BMP_MAX_EDGE) return false;
+  if (width * height > BMP_MAX_PIXELS) return false;
+  const row = Math.ceil((width * depth) / 32) * 4;
+  return view.getUint32(10, true) + row * height <= view.byteLength;
+}
+
+/** Whether the first element of an XML document is an SVG's root. It says nothing about the rest. */
+function hasSvgRoot(text: string): boolean {
+  if (!text.trimStart().startsWith("<")) return false;
+  const parser = new SaxesParser({ xmlns: true });
+  let root: boolean | undefined;
+  parser.on("error", () => {});
+  parser.on("opentag", (tag) => {
+    root ??= tag.local === "svg" && tag.uri === "http://www.w3.org/2000/svg";
+  });
+  // By piece, so nothing after the root is parsed for long.
+  for (let at = 0; at < SVG_ROOT_CHARS && at < text.length && root === undefined; at += 1_024)
+    parser.write(text.slice(at, at + 1_024));
+  return root === true;
+}
+
 /** Strict UTF-8 with no NUL and at most 1% C0 controls other than tab, CR and LF. */
 export function decodeText(bytes: Uint8Array): string | null {
   let text: string;
@@ -112,8 +168,12 @@ export function detectKind(
           : "none";
     return { kind: signature.kind, reader, mediaType: signature.mediaType };
   }
+  const bmp = bmpHeader(bytes);
+  if (bmp)
+    return { kind: "image", reader: bmpFramed(bmp) ? "image" : "none", mediaType: BMP_MEDIA };
   const text = decodeText(bytes);
   if (text === null) return { kind: "binary", reader: "none", mediaType: null };
+  if (hasSvgRoot(text)) return { kind: "image", reader: "image", mediaType: SVG_MEDIA };
   const hintedTrack =
     TRACK_HINT_NAME.test(hints.name) ||
     TRACK_HINT_MEDIA.has(hints.mediaType as (typeof TRACK_MEDIA)[keyof typeof TRACK_MEDIA]);

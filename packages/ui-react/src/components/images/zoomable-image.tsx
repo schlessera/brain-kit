@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 import { IconButton } from "@schlessera/brain-ui-kit";
 import { Expand } from "../icons.js";
 import { imageFilenameFromSrc } from "../../lib/image-source.js";
@@ -8,6 +8,21 @@ import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 const LazyImageViewer = eagerLazyChunk(() =>
   import("./image-viewer.js").then((m) => ({ default: m.ImageViewer })),
 );
+
+/** The full-screen viewer, loaded when it is first opened. Mounted while it shows. */
+export function ImageViewerDialog(props: ComponentProps<typeof LazyImageViewer>) {
+  return (
+    <LazyChunkBoundary
+      label="image-viewer"
+      variant="dialog"
+      title="Image viewer"
+      message="Couldn’t load the image viewer. Retry when back online."
+      onDismiss={props.onClose}
+    >
+      <LazyImageViewer {...props} />
+    </LazyChunkBoundary>
+  );
+}
 
 /**
  * An image that opens into the full-screen zoom viewer when tapped — the same
@@ -86,22 +101,14 @@ export function ZoomableImage({
         </span>
       )}
       {zoomed && (
-        <LazyChunkBoundary
-          label="image-viewer"
-          variant="dialog"
-          title="Image viewer"
-          message="Couldn’t load the image viewer. Retry when back online."
-          onDismiss={() => setZoomed(false)}
-        >
-          <LazyImageViewer
-            src={src}
-            alt={alt}
-            filename={filename}
-            mime={mime}
-            bytes={bytes}
-            onClose={() => setZoomed(false)}
-          />
-        </LazyChunkBoundary>
+        <ImageViewerDialog
+          src={src}
+          alt={alt}
+          filename={filename}
+          mime={mime}
+          bytes={bytes}
+          onClose={() => setZoomed(false)}
+        />
       )}
     </span>
   );

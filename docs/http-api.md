@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 257 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 258 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -96,6 +96,7 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
+| GET | `/api/attachments/:fileId/preview` | S | Draw one SVG original as a PNG | SVG and BMP previews (#3986); preserve the original's account rule and digest check, and that no script, entity or outside reference of the SVG is used. |
 | POST | `/api/drafts/:draftId/photo-set` | S | Create the draft's photo set, or answer the one it has | Photo sets (#6581); preserve one set per draft and that a set without a photo changes no draft. |
 | GET | `/api/attachments/:setId/photos` | S | List a photo set's stored photos, contact sheets and deleted numbers | Photo sets (#6581); preserve the account rule of the set's attachment. |
 | GET | `/api/attachments/:setId/photos/:number` | S | Read back one photo after checking its digest | Photo sets (#6581); preserve the account rule, digest checking and the download headers. |
@@ -290,7 +291,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 257 declared endpoints are mounted regardless of backend, renderer or
+All 258 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -1404,8 +1405,15 @@ The host reserves pool room, streams the bytes to a partial directory while
 counting and hashing them, detects the kind from the stored bytes and
 publishes the file read-only at `.brain-ui/attachments/<fileId>/<name>` by one
 atomic rename. Detection is by signature first (`%PDF-`; JPEG, PNG, GIF,
-WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR), then strict UTF-8 text, then the shared
-track parser for text up to 20 MiB. Anything else is `binary`. A ZIP whose
+WebP; HEIC/HEIF; ZIP, gzip, 7z, RAR; BMP), then strict UTF-8 text, then an SVG
+root element, then the shared
+track parser for text up to 20 MiB. Anything else is `binary`. A BMP (since
+0.47.0, #3986) is `kind: "image"`, with `reader: "image"` when it is
+uncompressed, at most 16,384 pixels on a side and 40,000,000 in all, and has
+every row it states; any other BMP has `reader: "none"`. A UTF-8 text whose
+first element is `svg` in the SVG namespace is `kind: "image"`, `reader:
+"image"`, `mediaType: "image/svg+xml"` (since 0.47.0, #3986; `text` before);
+that says nothing about whether it can be drawn. A ZIP whose
 central directory names both `[Content_Types].xml` and `word/document.xml` is
 a Word document (`kind: "document"`, `reader: "docx"`, since 0.46.0, #5702);
 detection reads at most 4,096 directory entries and 1 MiB of directory, never
@@ -1461,7 +1469,13 @@ and not yet confirmed. The client mints `snapshotId`; the host stamps
 `createdAt` at creation. `GET` returns them as `snapshots`, oldest first, and
 omits the field when there are none.
 
-`PUT` takes the whole list as `snapshots` (each item without `createdAt`);
+On `GET` and in a conflict's current draft, a snapshot with file ids also
+has `files` (additive, 0.47.0, #3987). It lists up to 10 `AttachmentFile`
+records, as on the draft itself, in `fileIds` order. Match by `fileId`.
+An unavailable file keeps its id but has no record, so `files: []` means
+all are unavailable. Older hosts omit the field.
+
+`PUT` takes the whole list as `snapshots` (each item without `createdAt` or `files`);
 absent keeps it. Under the save's `If-Match` and `Idempotency-Key`:
 
 - **Create.** A `snapshotId` the draft does not hold creates a `held` or
@@ -1523,9 +1537,78 @@ pruned. The track `GET /api/tracks` resolves from an original, and the
 [file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
-preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
+preview: `kind: "image"` with `reader: "image"`. An image without a reader, such
+as HEIC, and every SVG are downloads, an SVG because it can carry script. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
 file; `409 ATTACHMENT_CHANGED` when the bytes no longer match, with none of
 them served.
+
+### `GET /api/attachments/:fileId/preview`
+
+Additive, 0.47.0, #3986. `200` with an SVG original drawn as an `image/png` on
+white, its longest edge 512 to 1,568 pixels. It reads where `GET
+/api/attachments/:fileId` reads, with the same digest check and headers, and
+also for the uploader before the first save binds the upload. Each request
+draws it anew and stores nothing.
+
+A child process draws it under the bounds of the attachment reader (30 seconds,
+20 seconds of CPU, 1 GiB, two at a time) and is killed when the client leaves.
+It accepts up to 5,000,000 bytes, 50,000 elements and 256 levels, and gives at
+most 8,000,000 bytes of PNG. Scripts and handlers do nothing. Text is set in
+the bundled IBM Plex Sans.
+
+`422 ATTACHMENT_NO_PREVIEW` is final for these bytes, with the reason in
+`message`: malformed XML, an internal DTD subset, a reference to anything
+outside the document, text the bundled font has no letter for, HTML content, an
+embedded picture that would be missing from the drawing, a style or an attribute
+the renderer does not apply, an animation, nothing to draw, a limit reached, or
+an original that is not an SVG.
+
+- A reference is a link, a CSS `url()`, `image-set()` or `@import` in a style
+  sheet, a style or an attribute, or an `<?xml-stylesheet?>`. It may name a
+  fragment of the document. A link of an `image` may hold a picture itself, and
+  `@font-face` a font, which is not used. A fragment named with CSS escapes gets
+  no preview either.
+- An embedded picture is drawn when it is a whole PNG, JPEG or GIF of the type
+  it is called. A WebP, a broken file and a picture with nothing visible in it
+  are not.
+- HTML in a `switch` is let through when the renderer draws something visible in
+  its place, and the preview then shows that.
+- A style is drawn when the renderer applies it as a browser does. Refused are,
+  among others, `var()`, `calc()` and `env()`; `oklch()`, `lab()`, `color()`,
+  `color-mix()`, `light-dark()` and `rebeccapurple`; `@supports`, `@layer`,
+  `@container` and an `@media` that can hold on a light screen; a selector such
+  as `:is()`, `:not()`, `:nth-child()` or `[a^=b]`; `!important`, a nested rule
+  and `rem` or viewport units; the `font` shorthand, a CSS transform other than
+  `scale()` and `matrix()`, and CSS shapes, masks and sizes; and any property or
+  value the host does not know. The list is an allowlist, in
+  `packages/ui-server/src/attachments/svg-fidelity.ts`.
+- What counts is where a style lands: by an attribute, by a rule, from a parent
+  or through a `use` (`cascade`,
+  `packages/ui-server/src/attachments/svg-cascade.ts`). Refused are
+  `currentColor` that an element with another `color` inherits; a marker on a
+  basic shape or a closed line, and a middle one on an arc; a pattern on text; a
+  rule that depends on where an element stands, when a `use` copies the element;
+  and a clip, mask or filter on a `use` of an `svg` or a `symbol`.
+- Of the filter primitives, tiles, noise, light, displacement, convolution and
+  pictures are refused, and so are `operator="lighter"`, a region smaller than
+  the box it filters, and a shadow or another filter with a direction on what is turned, slanted or
+  mirrored.
+- A blank style attribute such as `fill=""` is the same as none. A blank
+  measure, a size or a `viewBox` of zero, a negative stroke, and a number, a
+  list of points or a transform in a wrong form are refused.
+- Working out where styles land stops after 2,000,000 steps, which refuses the
+  drawing as too large.
+- Known small differences: text can look slightly bolder or lighter, and the
+  edges of small pattern tiles sharper. Where a filter's region ends, the edge
+  can be sharper or softer, if the region is given in the drawing's own units,
+  if the stroke is wider than a tenth of its shape, or if the element is turned.
+  A drawing that says no size is shown whole instead of in a browser's 300 by
+  150 window.
+- What changes nothing in a still picture on a light screen is let through: dark
+  and print rules, `:hover`, `cursor`, and which font is chosen. Bold and italic
+  text is set in the bundled upright face.
+
+`503` means the drawing could not start; try again.
 
 <a id="photo-sets-additive-0470-6581"></a>
 
@@ -1643,7 +1726,9 @@ An upload no save or message ever bound is removed an hour after upload; a
 photo set is bound by its first photo. An original that was referenced is
 removed seven days after its last reference went; rebinding cancels that.
 Deleting a chat releases the references of its messages, drafts and snapshots
-(since 0.47.0, #6581). A sweep runs at boot and every ten minutes. It marks
+(since 0.47.0, #6581). At boot this is done once for each chat deleted by an
+earlier version (#6616). A sweep runs at boot and every ten minutes. It also
+removes a deleted photo's file that could not be removed at once (#6619). It marks
 eligible files in one transaction and only then unlinks them, so a rebind that
 loses the race is refused rather than binding a deleted file. At boot,
 reservations and partial uploads of an earlier process are discarded, a record
@@ -1787,6 +1872,8 @@ an original that no other chat or draft references is removed
 [seven days later](#lifetime). `status` is `removed` only when every selected
 store confirmed removal; `pending`, `partial` and `unknown` say cleanup is not confirmed, and
 repeating the same `operationId` retries it. A host restart also resumes it.
+Why a cleanup failed is kept for the host's owner as the governance event
+`chat_cleanup_failed` (additive, 0.47.0, #6616), never in the receipt.
 The operation stays the initiating login's: another login of the same account
 that sends its `operationId` gets 404 `unavailable` and retries nothing.
 The handler re-checks the principal after its asynchronous steps and answers a
@@ -2524,6 +2611,7 @@ read by any authenticated principal.
 | `google_call` | 1 | `callId` (optional), `tool`, `operation`, `view`, `outcome`, `corrects` (optional), `code`, `reason`, `approvals` (optional), `effect` (optional), `target` (optional), `decision` (optional), `admission` (optional), `decisionEventId` (optional), `standingFailures` (optional), `confirmations` (optional), `omitted` (optional), `cause` (optional) | Additively since #4213, optional `confirmations` records Google's confirmations of the call's writes (#4211 scope 6), metadata only, at most 51 (26 before #6003: two per message of a trash's undo's 25, and one asked again): `tool` (the MCP write tool), `choices` (the machine choices Google offered, at most 16; none for an unreadable request), `answeredBy` (`card` once the host sent `ALLOW_ONCE` for the call's own approved, unedited card; `undo`, additively since #4217, once it sent `ALLOW_ONCE` for the owner's undo's own request; either, since #5599, also for one chosen and never sent, with `withheld: true`; `none` otherwise), `choice` (`ALLOW_ONCE` or null) and `reason` (null, or why no answer went: `card_less`, `declined`, `edited`, `allow_once_not_offered`, the live re-check's refusal reason, the failure that kept an allowed answer from being sent such as `cancelled` or the credential's reason, or the transport's own `confirmation_unreadable` and `confirmation_repeated`); additively since #5599, an `ALLOW_ONCE` chosen and never sent (refused as it was about to leave, or failed before it) follows [the rule for an answer that never left](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207): optional `withheld: true`, the `answeredBy` that chose it (`card` or `undo`), `choice` null and that reason, where a line recorded before has `none`. Google's message, question and choice labels are never kept. An unreadable Calendar write confirmation can add `validation` (#6339), a fixed [validation category](integration-contract/mcp.md#calendar-changes-additive-0460-4226). Older records have no category. Additively since #4212, bounded fixed-message standing-store diagnostics report a card fallback or an unkept standing choice; sensitive detail remains in host logs. Additively since #4211, optional correlation and decision metadata links a call to its decision receipt; absent legacy fields remain unknown. A Gmail write's line carries that metadata as its decision receipt records it (#5604): `effect`, `decision`, `admission`, `decisionEventId` and `target`, which is the draft's id for a prepared draft update or send, null for a prepared draft create or reply, and the operation otherwise (`gmail.modify`, `gmail.trash`, or a draft save refused before its preparation). That draft id is the only Google id the event carries; its read diagnostics (`approvals`, `confirmations`, `omitted`) carry none. Additively since #4207: one host Google call and how it ended, recorded after it answered, for every call the host decides: a model's `brain_google_gmail_*` call (`actor` `interactive` or `voice`) or the owner's [Gmail message body](#gmail-message-body-internal-0460-4207) read (`tool` `gmail_message_body`, `actor` `user`, no turn). Additively since #4217, the owner's [Gmail undo](#gmail-undo-internal-4217) records one per request (`tool` `gmail_undo`, `actor` `user`, no turn): `operation` is the undone write's, `effect` `reversible` (a direct Undo request for Calendar is refused with `effect` `irreversible`, #4226), `callId` the undo's own, `target` the undone write's `callId`, and `confirmations` keeps any confirmation Google asked for the undo's write: `answeredBy` `undo` (additively since #4217) once the host sent `ALLOW_ONCE` for the undo's own request, otherwise `none` with `reason` `not_undo_request` (not the request in flight with its own tool and arguments, or one already confirmed), `allow_once_not_offered`, or the live re-check's refusal reason at the decision; one chosen and never sent is `undo` with `withheld: true` since #5599, under the same rule. Its `approvals` keep the reads Google asked about during the undo: `answeredBy` `undo` (additively since #4217) for a precondition read of the undo's own target, or, since #5599, a draft update's undo's read-back of its own draft, answered `ALLOW_ONCE` once each and recorded as sent only once that answer was sent; a declined one `none` with `reason` `not_undo_target`, `undo_reads_closed` (asked while none of the undo's reads is approvable), `allow_once_not_offered` or the live re-check's refusal reason at the decision. An `ALLOW_ONCE` chosen and never sent (refused as it was about to leave, or failed before it, such as `cancelled` or the credential's reason) follows [the rule for an answer that never left](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207): `undo` with `withheld: true` since #5599, `none` with that reason in a line recorded before. `operation` is the catalog operation (`gmail.search`, `gmail.thread.get`, …), or null when the call's input did not parse; `view` is the view a returned result carried (`structured` or `content`), null for a refusal; `outcome` is `returned` or `refused`, with the refusal's `code` and `reason`. Additively since #5573, `callId` is the call's own opaque id (`[A-Za-z0-9_-]`, 1–128 characters), carried by every line of that call and by no other call's; lines recorded before #5573 have none, and a Gmail write's line carries the id its decision receipt names (#4211). `outcome` is also `withheld` since #5573: a returned result withheld after its line was recorded, because the turn's model recipient changed while the line was written, records that line's correction: a second line with the same `callId`, `outcome` `withheld`, `view` null, and the withholding's `code` and `reason`. Additively since #5604, optional `corrects` `approvals` marks a line that corrects the same call's earlier line after an answer chosen for one of its reads was withheld once that line was written (an unawaited pre-read of a write, refused `admission_closed`): it repeats that line's `callId`, `tool`, `operation`, `view`, `outcome`, `code` and `reason`, with the call's `approvals` as they ended; each line keeps its `approvals` as they stood when it was written. A call the [disconnect](integration-contract/http.md#google-disconnect) fence takes while one of its lines is being written records no further line. A Gmail write (#5756) or Calendar write, including a compensating change (#4226), cancelled after possible dispatch records one line, `outcome` `refused` with `outcome_unknown`/`cancelled`, unless the disconnect's purge already began, and an owner's Gmail undo the fence takes records none. Additively since #5573, optional `cause` says why a refusal's `reason` holds where the reason alone does not: `credential_unclassified` on a `training_recipient_unknown` refusal whose turn's relay credential has no billing class (a login and a key together, or no credential the host recognises); the model-facing result carries the reason only. Additively since #5547, a model request refused because its chat holds Google results its recipient may not receive records a line though no Google call was made: `tool` `google_retained_history`, `operation` and `view` null, `outcome` `refused`, the training refusal's `code` and `reason`, and `cause` `retained_google_data`. Optional `approvals` contains metadata-only read answers: `tool`, `answeredBy` (`card`, `grant`, `search`, `thread`, `write`, `undo`, `none`; `thread`, additively since #6038, is a thread read's page read its call's own listing answered; `write`, additively since #5517, is a read a Gmail write answered for itself: a repeat in its re-preparation, or its draft's read-back; `undo`, additively since #4217, is a precondition read of an owner's undo's own target, approved by the Undo click), `choice` (sent value or null), host-owned `reason` (or null) and, additively since #5576, optional `withheld: true` for an allowing answer that was chosen but never left, under [one rule](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207) for a turn's answers and, since #5599, an owner's undo's. Additively since #5604 item 67, a `card` answer withheld once its card was told carries optional `toolUseId`, the card's own host id (1–200 characters, never a Google id), from which `session_resume` replays the card's withheld mark ([wire](integration-contract/wire.md#tool-resolution-receipts-additive-957)); every line of a call, its corrections included, is filed under the chat the call started in, the one its card was shown in, even when the turn's chat changes while the card waits (#5604 item 75). Since #5612 a turn's allowing answer is recorded as it is sent: its request's last check, after the wait for its token, checks again that the turn is current and its owner's, its policy and chat are unchanged, a grant is unexpired and (#5612 item 45) the Google connection the answer was decided under is still the home's, and an answer that no longer holds is withheld with `reason` `stale_authority`. Since #5612 a model request refused at its dispatch is answered only after this line is recorded or its failure reported, waiting at most 30 seconds and no longer than the request or its relay; a line still unsettled then leaves the request refused, nothing having been sent. A model request refused at its admission (#5612 item 46), the model lent to pi's web search's included (#5612 item 53), waits for its line the same way, at most 30 seconds and no longer than the request or its turn, its owner's warning before it unbounded. Write availability refusals (`transport_incompatible/writes_unavailable`: a host without Google write state, or without a factory for the operation) record no event. Optional `omitted` records unreadable hits withheld from a successful search while labels are hidden: `{ count, causes: [{ code, reason }] }`, with 1–25 causes and an equal count; each code uses the existing lowercase/underscore format (1–64 characters), and each nullable reason is at most 64 characters. It is absent without hidden labels or omitted reads, carries no target ids, and stays outside model-facing results and provider history. It records no mail content, is never safety evidence (the safety projection reads only `taint` records), and a failure to record it changes no answer. |
 | `google_mark_unreadable` | 1 | `read`, `sessionId`, `errorClass`, `message` | Additively since #5537 and #5553: a read of a chat's Google data mark (#5124) failed, so the reader restricted that chat as one holding Google data and kept the cause here. `read` is `activity_turn` (a turn's Activity recorder, which then keeps no model text for the turn; the event carries the turn and its `actor`) or `chat_deletion` (a Google disconnect's deletion of the chat, at its commit, which is then refused as `unavailable`; `actor` `user`, no turn). Additively since #5612, once per chat and `read` while that pair is among the 4,096 most recent the host process recorded (a pair pushed out by newer ones records again at its next failure): `model_request` (a model request's check of the [Google results the chat holds](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207), which refuses the request `training_record_unavailable`; the turn and its `actor`), `live_history` (a live conversation's read of the chat's marks, which withholds the chat's Google text; `actor` `voice`, no turn) or `live_confirmation` (a live conversation's read of its voice provider's confirmation for the accounts the marks name, which withholds the same text; `actor` `voice`, no turn), and additively since #5612 item 27 `extraction_judge` (the extraction judge's read of the marks of the chats a turn's history carries, which sends the judge nothing; the turn and its `actor`), and additively since #5612 item 52 `host_log` (a host log record's read of the chat's mark outside a turn's recorder, on a session resume or on a follow-up the backend refused once its turn ended, which then keeps no failure text; a follow-up's turn and `actor` `interactive`, a resume's with no turn). `sessionId` names the chat, `errorClass` is the error's class and code (at most 64 characters) and `message` its message, cut to 500 characters; the event's `at` is when the read failed. It holds nothing Google returned, and a failure to record it changes neither restriction. |
 | `google_availability` | 1 | `state`, `reason`, `previous` | Additively since #5612 item 60: the host's Google availability changed into, between or out of a refusal by the Google home's check, a `home_*` reason other than `home_unset` (no home is configured, so no check ran; a host that does not use Google records nothing) (`GET /api/status`'s [Google availability](integration-contract/http.md#google-status)). `state` (`available` or `unavailable`) and `reason` are what it changed to, `reason` `null` when available and otherwise the reason `/api/status` reports, a home reason or, where the refusal ended while Google stays unavailable for another reason, that one (for example `token_missing`); `previous` is the home reason it left, or `null` when it entered one. One event per change: the host compares each change with the last one this brain recorded, so a restart that finds the home as it was records nothing, and one that finds it fixed records the refusal's end. `actor` `server`, no session or turn, so it is kept for the unbound retention, except that the newest one stays past it as that comparison's baseline (#5612 item 67); the event's `at` is when the change was seen. The host-log WARN for the change stays, and a failure to record the event is a host-log WARN of its own, once per change. Since #5612 item 67 a change that could not be recorded stays queued in the host's memory and is tried again, in the order the changes were seen and before any later one, at the next change or after a growing wait of at most five minutes; a restart drops what is still queued, which the host log holds. Since #5612 item 72 a retry whose dedupe key already holds another change, or the same change with another `at`, is refused as a conflict and recorded under a fresh key; a retry of the same change stays one row. Since #5612 item 74 a last recorded change that cannot be read is read again at each later change and after a growing wait, never taken as none: until it is, a change into a refusal is recorded with `previous` `null` (which may repeat a begin recorded before the start) and any other change waits for the read, with one host-log WARN when the last change becomes unreadable and one when it is known again. Since #5612 item 80 at most 32 changes stay queued, the one that cannot be recorded included: past that, those between it and the newest are collapsed into one change from it to the newest (`previous` its home reason, or nothing at all where the newest leaves Google as it does), with one WARN, and a stop that drops queued changes logs a WARN naming them. |
+| `chat_cleanup_failed` | 1 | `lifecycleId`, `store`, `errorClass`, `message` | Additively since 0.47.0 (#6616): the host could not finish cleaning up a [deleted chat](#explicit-chat-deletion-additive-3230). The chat stays deleted, and what is left is found again at the next start. `lifecycleId` names the deletion and `store` what was being cleaned (`dialogue`, `tasks`, `projections` or `drafts`); each is `null` when the failure came before it was known. `errorClass` is the error's class and code (at most 64 characters) and `message` its message, with credentials redacted, cut to 512 bytes. `actor` is `server`, with no session and no turn. The same failure of the same cleanup is kept once, however often the host starts. It holds no chat text, and a failure to record it changes nothing about the cleanup. |
 | `provider_unavailable` | 1 | `provider`, `capability`, `command`, `degradedTo` | A worker command needed a provider whose key the host withheld from the worker. Recorded from the token the CLI prints ([CLI contract](integration-contract/cli.md#withheld-provider-keys-additive-0440-1666)), one event per distinct token in a tool result and at most 20 per turn. `capability` is `embeddings`, `completions`, `reranking` or `image`; `command` is the shell command, or the tool's name for any other tool; `degradedTo` names the fallback used (`keyword_search`, `keyword_index`, `lifecycle_order`) or is `null`. The token is text in tool output, so the event is a diagnostic, not proof. |
 | `resource_limit` | 1 | `limits`, `fatal` | A worker hit a resource limit. Each limit is `{ limit, source, value, events }`: `limit` is `processes`, `memory`, `pids`, `file_size`, `data`, `cpu` or `open_files`; `source` is `rlimit` or `cgroup`; `value` is the configured limit; `events` counts the hits the source reported, or is `null`. `fatal` says whether the worker died of it. |
 | `compute_abandon` | 1 | `jobId`, `principalId`, `reason`, `lostRecord` (optional) | The authenticated owner's decision to accept an uncertain job, or with `lostRecord: true` a job whose record is permanently lost. The host records it outside the turn before acting. Activity reports the actual cleanup outcome. |

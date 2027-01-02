@@ -12,9 +12,13 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
  */
 const pattern = /\/api\/attachments\/[^/]+\/photos\/\d+$/;
 
+/** Why a photo does not load although the host has it: no answer, or this status. */
+type PhotoFault = "offline" | number;
+
 interface PhotoHost {
   asked: number[];
   missing: Set<number>;
+  failing: Record<number, PhotoFault>;
   route: Parameters<BrowserCommandContext["page"]["route"]>[1];
 }
 const hosts = new WeakMap<object, PhotoHost>();
@@ -25,8 +29,14 @@ const picture = (number: number): string =>
     `width="${900 + number}"`,
   );
 
-/** Serves every photo except the `missing` ones, or stops with `null`. A second call changes which are missing. */
-export const photoHost: BrowserCommand<[number[] | null], void> = async (ctx, missing) => {
+/**
+ * Serves every photo except the `missing` ones and those that are `failing`, or
+ * stops with `null`. A second call changes which these are.
+ */
+export const photoHost: BrowserCommand<
+  [number[] | null, Record<number, PhotoFault>?],
+  void
+> = async (ctx, missing, failing = {}) => {
   const page = ctx.page;
   const running = hosts.get(page);
   if (missing === null) {
@@ -36,14 +46,19 @@ export const photoHost: BrowserCommand<[number[] | null], void> = async (ctx, mi
   }
   if (running) {
     running.missing = new Set(missing);
+    running.failing = failing;
     return;
   }
   const host: PhotoHost = {
     asked: [],
     missing: new Set(missing),
+    failing,
     route: async (route) => {
       const number = Number(new URL(route.request().url()).pathname.split("/").at(-1));
       if (number > 0) host.asked.push(number);
+      const fault = host.failing[number];
+      if (fault === "offline") return route.abort("connectionfailed");
+      if (fault) return route.fulfill({ status: fault, json: { error: "Not Found" } });
       await route.fulfill(
         host.missing.has(number)
           ? { status: 404, json: { error: "PHOTO_NOT_FOUND" } }
@@ -78,7 +93,7 @@ export const photoRequests: BrowserCommand<[], number[]> = async (ctx) => [
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    photoHost(missing: number[] | null): Promise<void>;
+    photoHost(missing: number[] | null, failing?: Record<number, PhotoFault>): Promise<void>;
     photoRequests(): Promise<number[]>;
   }
 }

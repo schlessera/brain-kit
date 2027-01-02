@@ -23,7 +23,8 @@ import { loadReports, type LoadFailure, type LoadReport } from "./load-failures.
  * A frame is page state, never draft content: drafts, snapshots and saves
  * name only the original. It is derived from the picked bytes when the host
  * stores them, or, after a reload, from the original read back
- * (`GET /api/attachments/:fileId`). Its preview URL is this registry's and is
+ * (`GET /api/attachments/:fileId`). An SVG's is made from the picture the host
+ * draws of it (`GET /api/attachments/:fileId/preview`). Its preview URL is this registry's and is
  * revoked once no draft, snapshot or send of the root names the original.
  *
  * A finished photo set (#6584) has several frames: its photos when it has up to
@@ -41,6 +42,16 @@ type ImageFrame =
   | { state: "none"; reason: string }
   /** The original could not be read back. Asked again on the next `ensureFrame`. */
   | { state: "failed" };
+
+/**
+ * An SVG is drawn by the host, in a process it bounds (#3986): a page can neither stop a slow drawing nor bound its
+ * memory. A host before this stores an SVG as text, which has no frame.
+ */
+export const isSvg = (file: Pick<AttachmentFile, "mediaType">) =>
+  file.mediaType === "image/svg+xml";
+
+/** The host's answer that no picture can be made of this original: final, unlike a failed read. */
+class NoPreview extends Error {}
 
 type SetFrame = { attachment: ChatImageAttachment; bytes: number };
 
@@ -168,6 +179,8 @@ export function ensureFrame(
         `${root.apiBase()}/attachments/${encodeURIComponent(file.fileId)}${path}`,
       );
       failure = response.ok ? { kind: "unreadable" } : { kind: "status", status: response.status };
+      if (response.status === 422 && path === "/preview")
+        throw new NoPreview("The host can't draw this image.");
       if (!response.ok) throw Error(`status ${response.status}`);
       const value = await read(response);
       failure = FRAME_NOT_MADE;
@@ -177,7 +190,9 @@ export function ensureFrame(
       if (file.photoSet) {
         next = { state: "set", frames: await setFrames(file, source as SetSource, load) };
       } else {
-        const blob = (source as Blob) ?? (await load("", (response) => response.blob()));
+        const blob = isSvg(file)
+          ? await load("/preview", (response) => response.blob())
+          : ((source as Blob) ?? (await load("", (response) => response.blob())));
         failure = FRAME_NOT_MADE;
         const result = await fileToAttachment(pickedFile(file, blob));
         next =
@@ -190,8 +205,9 @@ export function ensureFrame(
                 bytes: result.bytes,
               };
       }
-    } catch {
-      next = { state: "failed" };
+    } catch (error) {
+      next =
+        error instanceof NoPreview ? { state: "none", reason: error.message } : { state: "failed" };
     }
     // Disposed, swept or replaced meanwhile: this result is no one's.
     if (reg.frames.get(key) !== pending) {
@@ -329,7 +345,11 @@ export function framesFor(
   legacy: readonly Pick<PendingAttachment, "bytes">[] = [],
 ): {
   attachments: ChatImageAttachment[];
-  previews: { previewUrl: string; mediaType: ChatImageAttachment["mediaType"] }[];
+  previews: {
+    previewUrl: string;
+    mediaType: ChatImageAttachment["mediaType"];
+    fileId?: string;
+  }[];
 } | null {
   const attachments: ChatImageAttachment[] = [];
   for (const inline of chooseFrames(files, (file) => frameOf(root, file), legacy).values()) {
@@ -341,6 +361,7 @@ export function framesFor(
     previews: attachments.filter(isPicture).map((a) => ({
       previewUrl: `data:${a.mediaType};base64,${a.data}`,
       mediaType: a.mediaType,
+      ...(a.fileId ? { fileId: a.fileId } : {}),
     })),
   };
 }

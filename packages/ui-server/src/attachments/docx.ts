@@ -7,7 +7,8 @@
  * document format, not archive expansion.
  *
  * The text keeps headings (`#` by `Heading1`–`Heading6`), list items (`- `)
- * and table rows (`|`-separated cells). Tracked insertions stay as plain text
+ * and table rows (`|`-separated cells; a nested table's row is `[a; b]` inside
+ * its cell). Tracked insertions stay as plain text
  * and deletions are dropped, counted on one closing line; comments come last.
  * Text boxes, headers, footers, footnotes, endnotes and link targets live in
  * other parts or are skipped, and the `mc:Fallback` copy of alternate content
@@ -362,7 +363,13 @@ class PartText {
       }
       case "tr": {
         const table = this.tables.at(-1);
-        if (table?.row?.length) table.rows.push(`| ${table.row.join(" | ")} |`);
+        if (table?.row?.length)
+          table.rows.push(
+            // A row of a nested table is text of the cell around it, so it has no `|` of its own (#6492).
+            this.tables.length > 1
+              ? `[${table.row.join("; ")}]`
+              : `| ${table.row.map(cellText).join(" | ")} |`,
+          );
         if (table) table.row = null;
         break;
       }
@@ -388,6 +395,13 @@ class PartText {
     else this.lines.push(line);
   }
 }
+
+/** A `|` in a cell, and any backslashes right before it, escaped: only an unescaped one ends a cell. */
+const cellText = (text: string): string =>
+  // A whole run of backslashes is one match, so a long one is read once.
+  text.replace(/\\+\|?|\|/g, (run) =>
+    run.endsWith("|") ? `${run.slice(0, -1).repeat(2)}\\|` : run,
+  );
 
 /** A strict decoder for an XML part: UTF-16 when it opens with that byte-order mark, UTF-8 otherwise. */
 function decoderFor(head: Uint8Array): TextDecoder {

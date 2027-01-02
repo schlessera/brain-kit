@@ -23,7 +23,13 @@ import { disposeFrames, ensureFrame } from "./image-frames.js";
  * its queue survives the draft id rotating under it; the new-chat view by
  * its draft's first id.
  */
-type Entry = { queue: AttachmentQueue; listeners: Set<() => void>; sessionId?: string | null };
+type Entry = {
+  queue: AttachmentQueue;
+  listeners: Set<() => void>;
+  sessionId?: string | null;
+  /** Stops following the drafts. */
+  unfollow: () => void;
+};
 type Registry = {
   entries: Map<string, Entry>;
   leaving: ((event: BeforeUnloadEvent) => void) | null;
@@ -85,33 +91,35 @@ export function filesFor(root: BrainUiServices, key: string, sessionId: string |
   let entry = reg.entries.get(key);
   if (!entry) {
     const listeners = new Set<() => void>();
-    const created: Entry = {
-      queue: createAttachmentQueue({
-        request: root.request,
-        apiBase: apiBaseFor(root.config),
-        resolveDraft: (draftId) => root.stores.drafts.getState().resolveId(draftId),
-        stored: (item, file) => storedInto(root, sessionId, item, file),
-        // A held snapshot's upload that was not stored returns that message (rev 5 §2).
-        settled: (item) => {
-          if (!item.snapshotId) return false;
-          const drafts = root.stores.drafts.getState();
-          drafts.snapshotUploadFailed(drafts.resolveId(item.draftId), item.snapshotId, item.id, {
-            kind: item.state === "refused" ? "refused" : "failed",
-            file: item.name,
-            reason: item.detail ?? item.status ?? "upload failed",
-          });
-          return true;
-        },
-        changed: () => {
-          for (const l of listeners) l();
-          guardLeaving(reg);
-          for (const w of reg.watchers) w();
-        },
-      }),
+    const queue = createAttachmentQueue({
+      request: root.request,
+      apiBase: apiBaseFor(root.config),
+      resolveDraft: (draftId) => root.stores.drafts.getState().resolveId(draftId),
+      mayBeConsumed: (draftId) => root.stores.drafts.getState().mayBeConsumed(draftId),
+      stored: (item, file) => storedInto(root, sessionId, item, file),
+      // A held snapshot's upload that was not stored returns that message (rev 5 §2).
+      settled: (item) => {
+        if (!item.snapshotId) return false;
+        const drafts = root.stores.drafts.getState();
+        drafts.snapshotUploadFailed(drafts.resolveId(item.draftId), item.snapshotId, item.id, {
+          kind: item.state === "refused" ? "refused" : "failed",
+          file: item.name,
+          reason: item.detail ?? item.status ?? "upload failed",
+        });
+        return true;
+      },
+      changed: () => {
+        for (const l of listeners) l();
+        guardLeaving(reg);
+        for (const w of reg.watchers) w();
+      },
+    });
+    entry = {
+      queue,
       listeners,
       sessionId,
+      unfollow: root.stores.drafts.subscribe(() => queue.recheck()),
     };
-    entry = created;
     reg.entries.set(key, entry);
   }
   return entry;
@@ -158,7 +166,10 @@ export function disposeFiles(root: BrainUiServices): void {
   disposeFrames(root);
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entry of reg.entries.values()) entry.queue.dispose();
+  for (const entry of reg.entries.values()) {
+    entry.unfollow();
+    entry.queue.dispose();
+  }
   reg.entries.clear();
   guardLeaving(reg);
 }
