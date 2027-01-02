@@ -1,15 +1,16 @@
 /**
  * The extractor child (#3154, docs/plans/chat-attachments.md §7.3), for PDF
- * and, since #5702, Word documents (`./docx.ts`). One
+ * and, since #5702, Word documents (`./docx.ts`), and for drawing an SVG
+ * (#3986, `rasterizeSvg` in `packages/ui-server/src/attachments/svg-raster.ts`). One
  * short-lived process per read: the parent passes the verified original on
  * stdin and the bounded request as its one argument, and this writes one JSON
- * line to stdout. It reads no file, takes no environment beyond `PATH`, and
+ * line to stdout. It reads no file but the bundled fonts an SVG's text is set in, takes no environment beyond `PATH`, and
  * runs pdf.js with no worker fetch and no font loading; the installed 6.3.289
  * build has no eval path at all, so the design's `isEvalSupported` option no
  * longer exists. Nothing of the document is executed or fetched. The parent owns the time, CPU and
  * memory bounds and kills this process when one is hit.
  */
-import { ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { ATTACHMENT_MAX_FILE_BYTES, DOWNSCALE_MAX_EDGE } from "@schlessera/brain-ui-sdk/protocol";
 import { extractDocx } from "./docx.js";
 import {
   cutUtf8,
@@ -17,6 +18,8 @@ import {
   type ExtractRequest,
   type ExtractResponse,
   type PdfExtractRequest,
+  type SvgExtractResponse,
+  SVG_PREVIEW_MAX_BYTES,
 } from "./extract-protocol.js";
 
 async function readStdin(): Promise<Uint8Array> {
@@ -38,8 +41,27 @@ function pageText(items: Array<{ str?: string; hasEOL?: boolean }>): string {
   return text.trimEnd();
 }
 
-export async function extract(data: Uint8Array, request: ExtractRequest): Promise<ExtractResponse> {
+export async function extract(
+  data: Uint8Array,
+  request: ExtractRequest,
+): Promise<ExtractResponse | SvgExtractResponse> {
+  if (request.format === "svg") return drawSvg(data);
   return request.format === "docx" ? extractDocx(data, request) : extractPdf(data, request);
+}
+
+async function drawSvg(data: Uint8Array): Promise<SvgExtractResponse> {
+  const { rasterizeSvg } = await import("./svg-raster.js");
+  let svg: string;
+  try {
+    svg = new TextDecoder("utf-8", { fatal: true }).decode(data);
+  } catch {
+    return { outcome: "not_drawn", reason: "malformed" };
+  }
+  const drawn = await rasterizeSvg(svg, DOWNSCALE_MAX_EDGE);
+  if ("refused" in drawn) return { outcome: "not_drawn", reason: drawn.refused };
+  if (drawn.png.byteLength > SVG_PREVIEW_MAX_BYTES)
+    return { outcome: "not_drawn", reason: "too_large" };
+  return { outcome: "image", png: Buffer.from(drawn.png).toString("base64") };
 }
 
 async function extractPdf(data: Uint8Array, request: PdfExtractRequest): Promise<ExtractResponse> {
@@ -107,7 +129,7 @@ async function extractPdf(data: Uint8Array, request: PdfExtractRequest): Promise
 }
 
 if (import.meta.main) {
-  let response: ExtractResponse;
+  let response: ExtractResponse | SvgExtractResponse;
   try {
     const request = JSON.parse(process.argv[2] ?? "") as ExtractRequest;
     response = await extract(await readStdin(), request);

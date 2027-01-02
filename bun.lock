@@ -530,6 +530,7 @@
       "dependencies": {
         "@opentelemetry/api": "^1.9.1",
         "@opentelemetry/api-logs": "0.221.0",
+        "@resvg/resvg-js": "2.6.2",
         "@schlessera/brain-apify": "workspace:*",
         "@schlessera/brain-common": "workspace:*",
         "@schlessera/brain-geo": "workspace:*",
@@ -538,6 +539,7 @@
         "@schlessera/brain-ui-sdk": "workspace:*",
         "@simplewebauthn/server": "^13.3.2",
         "fflate": "^0.8.2",
+        "fontkit": "2.0.4",
         "hono": "^4",
         "ignore": "^7.0.5",
         "pdfjs-dist": "^6.3.289",
@@ -548,6 +550,7 @@
       },
       "devDependencies": {
         "@types/bun": "^1.4.2",
+        "@types/fontkit": "^2.0.9",
         "@types/web-push": "^3.6.4",
         "typescript": "^6.0.3",
       },

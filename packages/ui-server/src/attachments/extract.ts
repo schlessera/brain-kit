@@ -1,5 +1,5 @@
 /**
- * The PDF extractor's parent half (#3154, docs/plans/chat-attachments.md
+ * The extractor's parent half (#3154, docs/plans/chat-attachments.md
  * §7.3): one short-lived child per read, at most `concurrency` at once per
  * host, each bounded by wall clock, CPU and per-process memory, and killed
  * when its turn is cancelled. The verified original crosses on stdin, so the
@@ -9,7 +9,13 @@ import { readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { AttachmentReadFailure } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { subprocessEnv } from "../config/env.js";
-import type { ExtractRequest, ExtractResponse } from "./extract-protocol.js";
+import {
+  SVG_PREVIEW_MAX_BYTES,
+  type ExtractRequest,
+  type ExtractResponse,
+  type SvgExtractResponse,
+  type TextExtractRequest,
+} from "./extract-protocol.js";
 
 interface ExtractorBounds {
   /** Wall clock per call; the parent kills the child at it. */
@@ -32,13 +38,16 @@ export const EXTRACTOR_BOUNDS: Readonly<ExtractorBounds> = Object.freeze({
 
 /** The child's answer stays small: 64 KiB of text plus its JSON frame. */
 const MAX_STDOUT_BYTES = 1_048_576;
+/** A drawn SVG crosses as base64, a third larger, in its JSON frame. */
+const MAX_IMAGE_STDOUT_BYTES = Math.ceil(SVG_PREVIEW_MAX_BYTES / 3) * 4 + 1_024;
 /** The sibling child module: `.ts` from source, `.js` from the build. */
 const WORKER = fileURLToPath(
   new URL(`./extract-worker${import.meta.url.endsWith(".ts") ? ".ts" : ".js"}`, import.meta.url),
 );
 
-type ExtractResult =
-  | ExtractResponse
+type ExtractResult = ExtractResponse | NoAnswer;
+export type SvgResult = SvgExtractResponse | NoAnswer;
+type NoAnswer =
   | { outcome: "failed"; reason: AttachmentReadFailure }
   | { outcome: "unavailable" }
   | { outcome: "cancelled" };
@@ -102,7 +111,13 @@ function semaphore(size: number) {
 }
 
 export interface Extractor {
-  extract(bytes: Uint8Array, request: ExtractRequest, signal: AbortSignal): Promise<ExtractResult>;
+  extract(
+    bytes: Uint8Array,
+    request: TextExtractRequest,
+    signal: AbortSignal,
+  ): Promise<ExtractResult>;
+  /** An SVG as a PNG, under the same bounds. */
+  draw(bytes: Uint8Array, signal: AbortSignal): Promise<SvgResult>;
   /** Whether per-process CPU and memory limits apply; the wall clock always does. */
   readonly limited: boolean;
 }
@@ -126,11 +141,13 @@ export function createExtractor(
   // Nothing of the server's environment but PATH: no credentials, no brain paths.
   const env = { PATH: subprocessEnv("brainCli").PATH ?? "/usr/bin:/bin" };
 
-  async function run(
+  async function run<Answer>(
     bytes: Uint8Array,
     request: ExtractRequest,
     signal: AbortSignal,
-  ): Promise<ExtractResult> {
+  ): Promise<Answer | NoAnswer> {
+    // Cancelled between taking its slot and here: the listener below would never hear it.
+    if (signal.aborted) return { outcome: "cancelled" };
     let child: ReturnType<typeof Bun.spawn>;
     try {
       child = Bun.spawn([...limits, process.execPath, worker, JSON.stringify(request)], {
@@ -168,7 +185,10 @@ export function createExtractor(
       } catch {
         /* the child died; its exit says why */
       }
-      const out = await readBounded(child.stdout as ReadableStream<Uint8Array>, MAX_STDOUT_BYTES);
+      const out = await readBounded(
+        child.stdout as ReadableStream<Uint8Array>,
+        request.format === "svg" ? MAX_IMAGE_STDOUT_BYTES : MAX_STDOUT_BYTES,
+      );
       const code = await child.exited;
       if (cancelled) return { outcome: "cancelled" };
       if (timedOut) return { outcome: "failed", reason: "timeout" };
@@ -181,7 +201,7 @@ export function createExtractor(
         return { outcome: "failed", reason: "resource_limit" };
       if (code !== 0 || out === null) return { outcome: "failed", reason: "crash" };
       try {
-        return JSON.parse(new TextDecoder().decode(out)) as ExtractResponse;
+        return JSON.parse(new TextDecoder().decode(out)) as Answer;
       } catch {
         return { outcome: "failed", reason: "crash" };
       }
@@ -191,16 +211,23 @@ export function createExtractor(
     }
   }
 
+  async function queued<Answer>(
+    bytes: Uint8Array,
+    request: ExtractRequest,
+    signal: AbortSignal,
+  ): Promise<Answer | NoAnswer> {
+    if (!(await slots.acquire(signal))) return { outcome: "cancelled" };
+    try {
+      return await run<Answer>(bytes, request, signal);
+    } finally {
+      slots.release();
+    }
+  }
+
   return {
     limited: prlimit !== null,
-    async extract(bytes, request, signal) {
-      if (!(await slots.acquire(signal))) return { outcome: "cancelled" };
-      try {
-        return await run(bytes, request, signal);
-      } finally {
-        slots.release();
-      }
-    },
+    extract: (bytes, request, signal) => queued<ExtractResponse>(bytes, request, signal),
+    draw: (bytes, signal) => queued<SvgExtractResponse>(bytes, { format: "svg" }, signal),
   };
 }
 

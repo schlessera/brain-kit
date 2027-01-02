@@ -253,7 +253,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         try {
           await unlinkInSet(await attachmentRoot(brainRoot), setId, photoName(number));
         } catch (error) {
-          // The record says deleted: the next boot removes the file.
+          // The record says deleted: the next sweep or boot removes the file.
           deps.log?.emit({
             severityText: "WARN",
             body: "a deleted photo's file could not be removed",

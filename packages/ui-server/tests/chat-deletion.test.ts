@@ -6,14 +6,14 @@
  * removal is proven against the installed runtimes in the backend packages.
  * Synthetic Odysseus fixtures only: no provider, network or real transcript.
  */
-import { interactiveCapabilities } from "./helpers/fake-backend.js";
+import { interactiveCapabilities, makeFakeBackend } from "./helpers/fake-backend.js";
 import {
   createTestUiDb as createUiDb,
   openTestSqliteWriter as openSqliteWriter,
 } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -28,7 +28,12 @@ import type {
   SessionHistoryRemovalOutcome,
   SessionHistoryRemovalRequest,
 } from "@schlessera/brain-ui-sdk/server";
+import { until } from "../../../tests/helpers/until";
 import type { AppEnv } from "../src/app-env.js";
+import { createStaticBackendRegistry } from "../src/agent/backend.js";
+import { createApp } from "../src/app.js";
+import { queryGovernanceEvents } from "../src/governance/events.js";
+import { createRecordingObservability } from "../src/observability/index.js";
 
 import {
   createPrincipal,
@@ -46,7 +51,10 @@ import { createChatDeletion, type ChatDeletionDeps } from "../src/ws/chat-deleti
 import { PROJECTION_TABLES } from "../src/ws/chat-store-cleanup.js";
 import { createChatDeletionRoutes } from "../src/routes/chat-deletions.js";
 import { createSessionRoutes } from "../src/routes/sessions.js";
+import { storeOriginal } from "./helpers/attachment-fixture.js";
 import { readLiveHistory } from "./helpers/live-history.js";
+import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
+import { testServerConfig } from "./helpers/test-config.js";
 import type { BackendRegistry } from "../src/agent/backend.js";
 import type { WsHost } from "../src/ws/host.js";
 
@@ -568,6 +576,151 @@ test("a failed store stays partial or unknown, and restart reconciliation comple
     expect(calls.length).toBe(1);
   } finally {
     await (reopened ?? f.host).close();
+  }
+});
+
+test("a chat deleted before attachments were cleaned up is finished once at the next start (#6616)", async () => {
+  const f = await fixture();
+  let reopened: ReturnType<typeof open> | undefined;
+  try {
+    const { db } = f.host;
+    await seedChat(f.host, f.owner, "ogygia", "calypso", MARKER);
+    const store = createDraftStore(db);
+    const chart = (draft: string, name: string) =>
+      storeOriginal(f.root, store, f.owner, draft, name, name).fileId;
+    const files = {
+      voyage: chart("chart-draft", "voyage.txt"),
+      ogygia: chart("chart-draft", "ogygia.txt"),
+      shared: chart("chart-draft", "shared.txt"),
+    };
+    const { deletion } = deletionFor(f.host.catalog, backend([]));
+    for (const id of ["voyage", "ogygia"])
+      await deletion.delete({
+        ...voyage(f.owner, `delete-${id}`),
+        target: { sessionId: id },
+      });
+    // What an earlier version's deletion left while it recorded every store as removed.
+    const refer = db.prepare(
+      "INSERT INTO attachment_refs(file_id,owner,owner_id,created_at) VALUES(?,'message',?,1)",
+    );
+    for (const id of ["voyage", "ogygia"] as const) {
+      refer.run(files[id], id);
+      refer.run(files.shared, id);
+      db.prepare("UPDATE session_drafts SET outgoing_snapshots=? WHERE draft_id=?").run(
+        JSON.stringify([{ snapshotId: `${id}-out`, text: MARKER, state: "held" }]),
+        `${id}-draft`,
+      );
+    }
+    refer.run(files.shared, "aeaea");
+    db.exec("UPDATE attachment_files SET ever_referenced=1");
+    const clocks = () =>
+      Object.fromEntries(
+        (
+          reopened!.db
+            .query("SELECT file_id AS id, unreferenced_since AS at FROM attachment_files")
+            .all() as {
+            id: string;
+            at: number | null;
+          }[]
+        ).map(({ id, at }) => [id, at]),
+      );
+    // One of the two chats can't be cleaned at this start.
+    db.exec(
+      "CREATE TRIGGER hold_ogygia BEFORE DELETE ON attachment_refs WHEN OLD.owner_id='ogygia' BEGIN SELECT RAISE(ABORT,'Calypso holds the chart'); END",
+    );
+    await f.host.close();
+    reopened = open(f.path);
+    const failed: { error: unknown; lifecycleId?: string; store?: string }[] = [];
+    const next = deletionFor(reopened.catalog, backend([]), {
+      failed: (cause) => failed.push(cause),
+    }).deletion;
+    await next.reconcile();
+    const before = clocks();
+    expect(before[files.voyage], "OLD_FILE_CLOCK_STARTS").toBeNumber();
+    expect(before[files.ogygia], "ONE_FAILED_CHAT_STAYS_AS_IT_WAS").toBeNull();
+    expect(
+      failed.map(({ error, ...rest }) => [rest, String(error)]),
+      "FAILURE_CAUSE_IS_REPORTED",
+    ).toEqual([
+      [
+        { lifecycleId: "ogygia", store: "drafts" },
+        expect.stringContaining("Calypso holds the chart"),
+      ],
+    ]);
+    reopened.db.exec("DROP TRIGGER hold_ogygia");
+    await next.reconcile();
+    expect(holding(reopened.db, MARKER), "OLD_UNSENT_TEXT_GONE").toEqual([]);
+    const after = clocks();
+    expect(after[files.ogygia]).toBeNumber();
+    expect(after[files.shared], "LIVE_CHAT_KEEPS_FILE").toBeNull();
+    const rows = storeRows(reopened.db);
+    await next.reconcile();
+    expect([clocks(), storeRows(reopened.db)], "SECOND_START_CHANGES_NOTHING").toEqual([
+      after,
+      rows,
+    ]);
+    expect(failed.length).toBe(1);
+  } finally {
+    await (reopened ?? f.host).close();
+  }
+});
+
+test("the host keeps why an old chat's cleanup failed where its owner reads it, once over two starts (#6616)", async () => {
+  const f = await fixture();
+  const { db } = f.host;
+  await deletionFor(f.host.catalog, backend([])).deletion.delete(voyage(f.owner));
+  db.exec("UPDATE session_drafts SET text='left behind' WHERE draft_id='voyage-draft'");
+  db.exec(
+    "CREATE TRIGGER hold_voyage BEFORE UPDATE ON session_drafts WHEN OLD.draft_id='voyage-draft' BEGIN SELECT RAISE(ABORT,'Calypso holds the draft'); END",
+  );
+  await f.host.close();
+  const brain = join(f.root, "brain");
+  mkdirSync(brain);
+  const native = createNativeAppFixture(brain);
+  try {
+    for (const start of ["first", "second"]) {
+      const observability = createRecordingObservability();
+      const app = await createApp({
+        config: { ...testServerConfig({ brain, db: f.path }), nativeBrain: native.nativeBrain },
+        registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })]),
+        observability,
+      });
+      try {
+        await until(
+          () =>
+            observability.logs.records().some((line) => line.body.startsWith("a deleted chat's")),
+          `the ${start} start's failure`,
+        );
+      } finally {
+        // Waits for the writes already queued.
+        await app.close();
+      }
+      const after = open(f.path);
+      try {
+        expect(
+          queryGovernanceEvents(after.db, { kinds: ["chat_cleanup_failed"], limit: 9 }).map(
+            ({ actor, sessionId, turnId, payload }) => ({ actor, sessionId, turnId, payload }),
+          ),
+          "FAILURE_CAUSE_OUTLIVES_THE_LOG",
+        ).toEqual([
+          {
+            actor: "server",
+            sessionId: null,
+            turnId: null,
+            payload: {
+              lifecycleId: "voyage",
+              store: "drafts",
+              errorClass: expect.stringMatching(/^SQLiteError/),
+              message: "Calypso holds the draft",
+            },
+          },
+        ]);
+      } finally {
+        await after.close();
+      }
+    }
+  } finally {
+    await native.close();
   }
 });
 

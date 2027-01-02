@@ -1074,13 +1074,15 @@ export interface DraftSnapshot {
   requestId: string;
   text: string;
   fileIds: string[];
+  /** Stored originals in fileIds order (#3987, #6626). An omitted id is unavailable. Older hosts omit the whole field. */
+  files?: AttachmentFile[];
   state: DraftSnapshotState;
   /** Host milliseconds since epoch of the save that created it. */
   createdAt: number;
 }
 
-/** A snapshot as a save names it: the host stamps `createdAt`. */
-export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
+/** A save names only ids. The host supplies the creation time and file records. */
+export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
 
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
@@ -4439,7 +4441,8 @@ export type AttachmentErrorCode =
   | "ATTACHMENT_CAPACITY"
   | "ATTACHMENT_INVALID"
   | "ATTACHMENT_KEY_REUSED"
-  | "ATTACHMENT_NOT_FOUND";
+  | "ATTACHMENT_NOT_FOUND"
+  | "ATTACHMENT_NO_PREVIEW";
 
 /** A composer-file route's failure body. Nothing was stored. */
 export type AttachmentErrorResponse =
@@ -4452,7 +4455,9 @@ export type AttachmentErrorResponse =
   | { error: "ATTACHMENT_CAPACITY"; message: string; limit: number; bound: "pool" | "drafts" }
   | { error: "ATTACHMENT_INVALID"; message: string }
   | { error: "ATTACHMENT_KEY_REUSED"; message: string }
-  | { error: "ATTACHMENT_NOT_FOUND"; message: string };
+  | { error: "ATTACHMENT_NOT_FOUND"; message: string }
+  /** No picture can be made of this original; asking again answers the same (#3986). */
+  | { error: "ATTACHMENT_NO_PREVIEW"; message: string };
 
 export interface SharedFileMeta {
   /** Bounded, visible incoming display name; separate from the sanitized stored name. */

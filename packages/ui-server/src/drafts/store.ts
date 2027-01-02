@@ -125,10 +125,13 @@ interface ReserveAttachmentInput {
   bytes: number;
   /** This server process; reservations of another instance are discarded at boot. */
   instanceId: string;
+  /** The upload's key: a repeat of a stored one reserves nothing. */
+  idempotencyKey?: string;
 }
 
 interface CommitAttachmentInput {
-  reservationId: string;
+  /** Null for a repeat, which reserved nothing. */
+  reservationId: string | null;
   idempotencyKey: string;
   /** sha256(draftId, nameHint, mediaHint, bytes), computed by the route. */
   fingerprint: string;
@@ -262,12 +265,15 @@ export interface DraftStore extends PhotoSetStore {
   photoSetsUnchanged(message: PhotoSetMessage): boolean;
 
   // --- Composer originals (#3153) ---
-  /** Reserve pool room for one upload before its bytes are streamed. */
+  /**
+   * Reserve pool room for one upload before its bytes are streamed. A repeat of a stored upload reserves nothing, so
+   * a full draft or pool can't refuse it (#6614); its commit still checks that the bytes are the same.
+   */
   reserveAttachment(
     principalId: string,
     draftId: string,
     input: ReserveAttachmentInput,
-  ): { reservationId: string };
+  ): { reservationId: string | null };
   /** Record a published original against its reservation, or replay the key's earlier file. */
   commitAttachment(
     principalId: string,
@@ -485,6 +491,15 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       });
   }
 
+  /** What this draft's upload under `key` was, and the file it stored. */
+  function uploadReceipt(draftId: string, key: string) {
+    return db
+      .query(
+        "SELECT fingerprint, file_id FROM attachment_receipts WHERE draft_id = ? AND idempotency_key = ?",
+      )
+      .get(draftId, key) as { fingerprint: string; file_id: string } | null;
+  }
+
   function readDraft(draftId: string): DraftRow | null {
     return selectDraft.get(draftId) as DraftRow | null;
   }
@@ -559,19 +574,26 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
           state: shown.state as DraftOutgoing["state"],
         }
       : null;
-    const files = readAttachments(db, fileIds);
-    return {
-      // Only files the revision still binds and that exist: a saved claim is never invented.
-      ...(fileIds.length
+    // Resolve each original once for this read, even when two snapshots name it.
+    // Only the ids are durable. A missing original keeps its place in fileIds.
+    const files = readAttachments(db, [...new Set([...fileIds, ...snapshotFiles(snapshots)])]);
+    const records = (ids: string[]) =>
+      ids.length
         ? {
-            files: fileIds.flatMap((id) => {
+            files: ids.flatMap((id) => {
               const f = files.get(id);
-              return f && f.state === "stored" ? [toAttachmentFile(f)] : [];
+              return f?.state === "stored" && f.draft_id === row.draft_id
+                ? [toAttachmentFile(f)]
+                : [];
             }),
           }
-        : {}),
+        : {};
+    return {
+      ...records(fileIds),
       ...(outgoing ? { outgoing } : {}),
-      ...(snapshots.length ? { snapshots } : {}),
+      ...(snapshots.length
+        ? { snapshots: snapshots.map((s) => ({ ...s, ...records(s.fileIds) })) }
+        : {}),
       draftId: row.draft_id,
       sessionId: row.session_id,
       revision: row.revision,
@@ -1427,11 +1449,14 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
 
     reserveAttachment(principalId, draftId, input) {
       return db
-        .transaction((): { reservationId: string } => {
+        .transaction((): { reservationId: string | null } => {
           const at = now();
           authorize(principalId);
           const row = readDraft(draftId);
           if (row?.deleted_at != null) throw deleted(row);
+          const receipt = input.idempotencyKey && uploadReceipt(draftId, input.idempotencyKey);
+          if (receipt && readAttachment(db, receipt.file_id)?.state === "stored")
+            return { reservationId: null };
           const envelope = draftEnvelope(db, draftId, at);
           if (envelope.count >= maxFiles) {
             throw new DraftError(413, {
@@ -1458,18 +1483,18 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
         .transaction((): CommitAttachmentResult => {
           const at = now();
           authorize(principalId);
-          const reservation = db
-            .query("SELECT bytes FROM attachment_reservations WHERE reservation_id = ?")
-            .get(input.reservationId) as { bytes: number } | null;
+          // A repeat has none. If the file it repeats went meanwhile, every limit is checked below as for a new one.
+          const reservation =
+            input.reservationId === null
+              ? { bytes: 0 }
+              : (db
+                  .query("SELECT bytes FROM attachment_reservations WHERE reservation_id = ?")
+                  .get(input.reservationId) as { bytes: number } | null);
           const release = () =>
             db
               .query("DELETE FROM attachment_reservations WHERE reservation_id = ?")
               .run(input.reservationId);
-          const receiptRow = db
-            .query(
-              "SELECT fingerprint, file_id FROM attachment_receipts WHERE draft_id = ? AND idempotency_key = ?",
-            )
-            .get(draftId, input.idempotencyKey) as { fingerprint: string; file_id: string } | null;
+          const receiptRow = uploadReceipt(draftId, input.idempotencyKey);
           if (receiptRow) {
             if (receiptRow.fingerprint !== input.fingerprint) {
               release();

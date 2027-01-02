@@ -234,10 +234,34 @@ function scrub(db: Database, lifecycleId: string, store: HostChatStore, at: numb
 }
 
 /**
+ * Chats deleted before their deletion released attachments and cleared unsent
+ * messages (#6581), oldest first. Their drafts store is confirmed `removed`,
+ * which is final, and still holds both. What is left decides, not a marker: a
+ * chat that is clean is not listed again, and one that failed is (#6616).
+ */
+export function chatsWithDraftLeftovers(db: Database): string[] {
+  return (
+    db
+      .query(
+        `SELECT DISTINCT c.id FROM chat_lifecycles c
+        JOIN chat_retirement_stores s ON s.lifecycle_id=c.id AND s.store='drafts' AND s.outcome='removed'
+        JOIN chat_retired_identities i ON i.lifecycle_id=c.id AND i.kind='session'
+        WHERE EXISTS (SELECT 1 FROM attachment_refs r WHERE r.owner='message' AND r.owner_id=i.id)
+          OR EXISTS (SELECT 1 FROM session_drafts d WHERE d.session_id=i.id AND (
+            d.text!='' OR d.file_ids!='[]' OR d.outgoing_snapshots!='[]'
+            OR EXISTS (SELECT 1 FROM attachment_refs r WHERE r.owner IN ('draft','outgoing') AND r.owner_id=d.draft_id)))
+        ORDER BY c.retired_at,c.id`,
+      )
+      .all() as { id: string }[]
+  ).map((row) => row.id);
+}
+
+/**
  * Remove one host store's copies of a retired chat and record the outcome
  * under its intent: `removed` only when the read-back finds nothing selected.
  * Idempotent, and the retry for an interrupted or partial cleanup. A store
- * that was not selected at retirement is refused.
+ * that was not selected at retirement is refused. A removal that fails is
+ * recorded as `partial` and throws its cause.
  */
 export function cleanChatStore(
   db: Database,
@@ -253,8 +277,9 @@ export function cleanChatStore(
   let remaining: number;
   try {
     remaining = db.transaction(() => scrub(db, lifecycleId, store, at)).immediate();
-  } catch {
-    return recordChatCleanup(db, lifecycleId, store, "partial", at);
+  } catch (error) {
+    recordChatCleanup(db, lifecycleId, store, "partial", at);
+    throw error;
   }
   return recordChatCleanup(db, lifecycleId, store, remaining === 0 ? "removed" : "partial", at);
 }

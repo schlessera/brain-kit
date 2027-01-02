@@ -9,7 +9,7 @@ import type {
 export class DraftError extends Error {
   readonly bodyJson: string;
   constructor(
-    readonly status: 400 | 404 | 409 | 410 | 413 | 428 | 507,
+    readonly status: 400 | 404 | 409 | 410 | 413 | 422 | 428 | 507,
     readonly body: DraftErrorResponse | AttachmentErrorResponse | PhotoSetErrorResponse,
   ) {
     super(body.message);
