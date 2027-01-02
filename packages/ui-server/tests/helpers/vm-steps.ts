@@ -3,8 +3,8 @@
  * SEARCH can still walk every entry behind its index.
  *
  * Bun's driver reports no statement counters, so a copy of the database is
- * opened read-only with the platform's own SQLite and each statement read back
- * with `sqlite3_stmt_status(SQLITE_STMTSTATUS_VM_STEP)`.
+ * opened with the platform's own SQLite, read-only unless the statements write,
+ * and each statement read back with `sqlite3_stmt_status(SQLITE_STMTSTATUS_VM_STEP)`.
  */
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import type { Database } from "bun:sqlite";
@@ -13,14 +13,23 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** The SQLite VM instructions each statement takes over a copy of `db`, and the rows it returns. */
+/**
+ * The SQLite VM instructions each statement takes over a copy of `db`, and the
+ * rows it returns. With `writes`, the copy is opened for writing and each
+ * statement is rolled back, so all of them meet the database as given.
+ */
 export function vmSteps(
   db: Database,
   statements: ReadonlyArray<{ sql: string; params: readonly unknown[] }>,
+  { writes = false }: { writes?: boolean } = {},
 ): Array<{ steps: number; rows: number }> {
   const sqlite = dlopen(process.platform === "darwin" ? "libsqlite3.dylib" : "libsqlite3.so.0", {
     sqlite3_open_v2: {
       args: [FFIType.cstring, FFIType.ptr, FFIType.i32, FFIType.ptr],
+      returns: FFIType.i32,
+    },
+    sqlite3_exec: {
+      args: [FFIType.ptr, FFIType.cstring, FFIType.ptr, FFIType.ptr, FFIType.ptr],
       returns: FFIType.i32,
     },
     sqlite3_prepare_v2: {
@@ -48,11 +57,20 @@ export function vmSteps(
     image[18] = image[19] = 1;
     writeFileSync(file, image);
     expect(
-      sqlite.sqlite3_open_v2(text(file), ptr(handle), 1 /* SQLITE_OPEN_READONLY */, null),
+      sqlite.sqlite3_open_v2(
+        text(file),
+        ptr(handle),
+        writes ? 2 /* SQLITE_OPEN_READWRITE */ : 1 /* SQLITE_OPEN_READONLY */,
+        null,
+      ),
     ).toBe(0);
     const connection = Number(handle[0]) as never;
+    const transaction = (sql: "BEGIN" | "ROLLBACK") => {
+      if (writes) expect(sqlite.sqlite3_exec(connection, text(sql), null, null, null), sql).toBe(0);
+    };
     try {
       return statements.map(({ sql, params }) => {
+        transaction("BEGIN");
         expect(sqlite.sqlite3_prepare_v2(connection, text(sql), -1, ptr(statement), null)).toBe(0);
         const compiled = Number(statement[0]) as never;
         // Kept until the statement is finalized: SQLite reads the bytes in place.
@@ -83,6 +101,7 @@ export function vmSteps(
         } finally {
           sqlite.sqlite3_finalize(compiled);
           bound.length = 0;
+          transaction("ROLLBACK");
         }
       });
     } finally {

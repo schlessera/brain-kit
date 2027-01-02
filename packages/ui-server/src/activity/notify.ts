@@ -1417,7 +1417,9 @@ export const LEGACY_RUN_START = `COALESCE(
 
 /**
  * A pre-item failure intent's run was a scheduled run, by its rollup or its
- * retained root span; each looked up by the intent's run, never by a scan.
+ * retained root span; each looked up by the intent's run. The `+` keeps SQLite
+ * from looking the root up by its origin instead, which reads every scheduled
+ * run Activity retains, for each intent and on every tick (#6970).
  * @internal Exported for its query-plan test.
  */
 export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
@@ -1425,7 +1427,7 @@ export const LEGACY_CRON_RUN = `(EXISTS (SELECT 1 FROM activity_run_rollups
       AND activity_run_rollups.origin = 'cron')
   OR EXISTS (SELECT 1 FROM activity_spans
     WHERE activity_spans.run_id = notification_intents.run_id
-      AND activity_spans.parent_span_id IS NULL AND activity_spans.origin = 'cron'))`;
+      AND activity_spans.parent_span_id IS NULL AND +activity_spans.origin = 'cron'))`;
 
 /**
  * For a job's item, the start of the job's latest run already recorded when
