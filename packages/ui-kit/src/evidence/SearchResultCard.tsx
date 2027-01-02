@@ -261,7 +261,14 @@ export function SearchResultCard(p: SearchResultCardProps) {
           )}
         </Ghosted>
       </span>
-      <GhostBand loading={loading} arriving={arriving} snapshot={ghostSnapshot} />
+      <GhostBand
+        loading={loading}
+        arriving={arriving}
+        onSnapshot={(layout) => {
+          ghostSnapshot.current = layout;
+        }}
+        readSnapshot={() => ghostSnapshot.current}
+      />
     </>
   );
 

@@ -726,13 +726,7 @@ describe("Card native buttons (#2762)", () => {
           >
             Role checkbox
           </span>
-          <span
-            role="radio"
-            aria-checked="false"
-            tabIndex={0}
-            data-role-radio=""
-            onClick={onRadio}
-          >
+          <span role="radio" aria-checked="false" tabIndex={0} data-role-radio="" onClick={onRadio}>
             Role radio
           </span>
           <span role="tab" aria-selected="false" tabIndex={0} data-role-tab="" onClick={onTab}>

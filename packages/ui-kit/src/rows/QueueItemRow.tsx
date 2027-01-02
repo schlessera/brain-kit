@@ -268,7 +268,14 @@ export function QueueItemRow(p: QueueItemRowProps) {
           </span>
         </span>
       ) : null}
-      <GhostBand loading={loading} arriving={arriving} snapshot={ghostSnapshot} />
+      <GhostBand
+        loading={loading}
+        arriving={arriving}
+        onSnapshot={(layout) => {
+          ghostSnapshot.current = layout;
+        }}
+        readSnapshot={() => ghostSnapshot.current}
+      />
     </>
   );
 

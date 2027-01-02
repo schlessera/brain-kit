@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 const RESOURCE_RE =
   /^(BUTTON|INPUT|SELECT|TEXTAREA|A|IMG|IMAGE|VIDEO|AUDIO|IFRAME|OBJECT|EMBED|SCRIPT|STYLE|LINK)$/i;
@@ -13,24 +13,26 @@ const STRIP_ATTR_RE =
  * resource elements become empty boxes, so copies have no actions or requests.
  * The snapshots stay put through the 600ms handoff and disappear with the band.
  * Callers whose root swaps element type on `loading -> ready` (for example a
- * `div` loading shell becoming a native `<button>`) pass a stable `snapshot`
- * ref so the remounted arriving band restores the committed loading layout.
+ * `div` loading shell becoming a native `<button>`) keep the committed layout
+ * in their own ref and wire `onSnapshot` / `readSnapshot` so the remounted
+ * arriving band restores it without mutating props.
  */
 export function GhostBand(p: {
   loading: boolean;
   arriving?: boolean;
   animate?: boolean;
-  snapshot?: RefObject<HTMLElement | null>;
+  onSnapshot?: (layout: HTMLElement | null) => void;
+  readSnapshot?: () => HTMLElement | null;
 }) {
   const track = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!p.loading && !p.arriving) {
-      if (p.snapshot) p.snapshot.current = null;
+      p.onSnapshot?.(null);
       return;
     }
     if (!track.current) return;
     if (!p.loading) {
-      const saved = p.snapshot?.current;
+      const saved = p.readSnapshot?.();
       if (!saved) return;
       const targets = track.current.querySelectorAll(".bk-ghost-copy");
       if (targets.length === 0 || targets[0]!.childNodes.length > 0) return;
@@ -87,7 +89,7 @@ export function GhostBand(p: {
     layout.style.border = "none";
     layout.style.width = "100%";
     layout.style.margin = "0";
-    if (p.snapshot) p.snapshot.current = layout.cloneNode(true) as HTMLElement;
+    p.onSnapshot?.(layout.cloneNode(true) as HTMLElement);
     const targets = track.current.querySelectorAll(".bk-ghost-copy");
     for (let i = 0; i < targets.length; i++) {
       targets[i]!.replaceChildren(i === targets.length - 1 ? layout : layout.cloneNode(true));
