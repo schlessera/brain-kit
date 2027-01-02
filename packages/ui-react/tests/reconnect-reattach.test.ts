@@ -4798,11 +4798,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
   const asRows = (texts: readonly string[]) => [PROMPT.content, ...texts];
 
   /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled.
-   * `seen` are the steps saved when it opened. `call` is where it draws a call, if at all. */
+   * `seen` are the steps saved when it opened. `call` is where it draws a call, if at all.
+   * `end` has what else the turn's last frame says, and `ask` a question it asks before. */
   function cancelledTurn(
     texts: readonly string[],
     seen: readonly SessionHistoryMessage[] = [],
     call?: "above" | "below",
+    { end = {}, ask }: { end?: { outcome?: "success"; outcomeDetail?: string }; ask?: Kind } = {},
   ) {
     globalThis.WebSocket = Socket as unknown as typeof WebSocket;
     const root = createBrainUiRoot({
@@ -4844,8 +4846,14 @@ describe("a page opened during a turn whose reply is saved late", () => {
     draws("above");
     for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
     draws("below");
+    if (ask) {
+      const use = { ...TURN, toolUseId: "sail", toolName: TOOL[ask] };
+      socket.deliver({ type: "tool_use_start", ...use });
+      socket.deliver({ type: "tool_use_complete", ...use, input: INPUT[ask] });
+      socket.deliver(requestFrame(ask, "sail", TURN.turnId));
+    }
     const asked = resumes();
-    socket.deliver({ type: "status", ...TURN, status: "cancelled" });
+    if (!end.outcome) socket.deliver({ type: "status", ...TURN, status: "cancelled" });
     socket.deliver({
       type: "result",
       ...TURN,
@@ -4853,6 +4861,7 @@ describe("a page opened during a turn whose reply is saved late", () => {
       isError: false,
       durationMs: 1,
       numTurns: 1,
+      ...end,
     });
     expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
     const contents = () => buffer(root).messages.map((m) => m.content);
@@ -4861,7 +4870,7 @@ describe("a page opened during a turn whose reply is saved late", () => {
     expect(contents(), "the page drew the reply").toEqual(asRows(drawn));
     const calls = () =>
       buffer(root).messages.flatMap((m) => m.toolCalls.map((t) => [t.id, t.output]));
-    if (call) expect(calls().at(-1), "and its call").toEqual([CALL.id, "Two oars."]);
+    if (call) expect(calls().at(ask ? -2 : -1), "and its call").toEqual([CALL.id, "Two oars."]);
     return { root, announce, history, loaded, contents, calls };
   }
 
@@ -4919,7 +4928,6 @@ describe("a page opened during a turn whose reply is saved late", () => {
   for (const [name, chunks, expected] of [
     ["the whole reply", [[PROMPT, reply(HALL + BEACH, OWN)]], [HALL + BEACH]],
     ["a longer reply", [[PROMPT, reply(HALL + BEACH + SHIP, OWN)]], [HALL + BEACH + SHIP]],
-    ["other words", [[PROMPT, reply("No oars were counted.", OWN)]], ["No oars were counted."]],
     ["another turn's reply", [[PROMPT, reply(HALL, { turnId: "other-turn" })]], [HALL]],
     ["each step as a row", [[PROMPT, reply(HALL), reply(BEACH, OWN)]], [HALL, BEACH]],
     ["each step in a chunk", [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]], [HALL, BEACH]],
@@ -5046,4 +5054,131 @@ describe("a page opened during a turn whose reply is saved late", () => {
     expect(page.contents()).toEqual(asRows([HALL]));
     expect(page.calls()).toEqual([]);
   });
+
+  // Nothing tells an ending the host never saved from words the host has replaced. So a
+  // cancelled turn shows the host's reply whole, and below it what the page drew (#1717).
+  const OTHER = "No oars were counted.";
+  const GROWN = `${HALL} Some are old.`;
+  const LAUNCH = { role: "user", content: "Launch the ship", toolCalls: [] };
+  for (const [name, seen, drawn, chunks, expected] of [
+    ["only the start", [], [BEACH], [[PROMPT, reply(HALL, OWN)]], [HALL, BEACH]],
+    ["other words", [], [HALL, BEACH], [[PROMPT, reply(OTHER, OWN)]], [OTHER, HALL + BEACH]],
+    [
+      "words that repeat in part",
+      [],
+      [HALL, BEACH],
+      [[PROMPT, reply(GROWN, OWN)]],
+      [GROWN, HALL + BEACH],
+    ],
+    [
+      "only two steps above it",
+      [],
+      [SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH, SHIP],
+    ],
+    [
+      "only two steps above it, in two chunks",
+      [],
+      [SHIP],
+      [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
+      [HALL, BEACH, SHIP],
+    ],
+    [
+      "other words for the opening step too",
+      [reply(HALL)],
+      [BEACH],
+      [[PROMPT, reply(OTHER, OWN)]],
+      [OTHER, HALL, BEACH],
+    ],
+    [
+      "a longer opening step",
+      [reply(HALL)],
+      [BEACH],
+      [[PROMPT, reply(GROWN, OWN)]],
+      [GROWN, BEACH],
+    ],
+    [
+      "other words, and a later turn in the next chunk",
+      [],
+      [HALL, BEACH],
+      [[PROMPT, reply(OTHER, OWN)], [LAUNCH, reply("Launched.", { turnId: "launch-turn" })]],
+      [OTHER, HALL + BEACH, LAUNCH.content, "Launched."],
+    ],
+  ] as const)
+    test(`shows the host's copy and the drawn end of a cancelled reply when it has ${name}`, () => {
+      const page = cancelledTurn(drawn, seen);
+      page.announce();
+      for (const [at, messages] of chunks.entries()) page.history(messages, at ? true : undefined);
+      expect(page.contents(), "history alone takes neither").toEqual(asRows(expected));
+      page.loaded();
+      expect(page.contents(), "nor does the status that ends the read").toEqual(asRows(expected));
+      const rows = buffer(page.root).messages;
+      expect(new Set(rows.map((m) => m.id)).size, "each row is its own").toBe(rows.length);
+      expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
+      expect(rows.some((m) => m.isStreaming)).toBe(false);
+    });
+
+  // The host's other words replace what was drawn wherever that is not proven.
+  for (const [name, more, end] of [
+    ["a turn that was not cancelled", OWN, { outcome: "success" }],
+    ["another turn", { turnId: "other-turn" }, {}],
+    ["no turn", {}, {}],
+  ] as const)
+    test(`takes the host's other words for ${name}`, () => {
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end });
+      page.announce();
+      page.history([PROMPT, reply(OTHER, more)]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([OTHER]));
+    });
+
+  test("only the read that the turn's end asked for shows both copies", () => {
+    const page = cancelledTurn([HALL, BEACH]);
+    for (const expected of [[OTHER, HALL + BEACH], [OTHER]]) {
+      page.announce();
+      page.history([PROMPT, reply(OTHER, OWN)]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows(expected));
+    }
+  });
+
+  for (const held of [false, true])
+    test(`shows a call and a question once, where the host has ${held ? "both" : "neither"}`, () => {
+      const page = cancelledTurn([BEACH], [], "below", { ask: "ask_user" });
+      const ask = { id: "sail", name: TOOL.ask_user, input: INPUT.ask_user };
+      page.announce();
+      page.history([PROMPT, reply(OTHER, { ...OWN, toolCalls: held ? [SAVED_CALL, ask] : [] })]);
+      const both = [CALL.id, ask.id];
+      const expected = held ? [[], both, []] : [[], [], both];
+      for (const settle of [() => {}, page.loaded]) {
+        settle();
+        expect(page.contents()).toEqual(asRows([OTHER, BEACH]));
+        const rows = buffer(page.root).messages;
+        expect(rows.map((m) => m.toolCalls.map((t) => t.id))).toEqual(expected);
+        expect(rows.flatMap((m) => m.parts.filter((p) => p.kind === "tool"))).toHaveLength(2);
+        expect(
+          rows.map((m) => (m.askUserExchanges ?? []).map((e) => e.requestId)),
+          "the card stands with its call",
+        ).toEqual(expected.map((ids) => ids.filter((id) => id === ask.id)));
+      }
+    });
+
+  for (const [name, more, expected] of [
+    [
+      "the host's account of the stop on the host's copy",
+      { runtimeNotice: { cause: "aborted", message: "Stopped." } },
+      [undefined, "aborted", undefined],
+    ],
+    ["the page's account where the host has none", {}, [undefined, undefined, "timeout"]],
+  ] as const)
+    test(`shows once ${name}`, () => {
+      const end = { outcomeDetail: "host_timeout" };
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end });
+      page.announce();
+      page.history([PROMPT, reply(OTHER, { ...OWN, ...more })]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([OTHER, HALL + BEACH]));
+      expect(buffer(page.root).messages.map((m) => m.runtimeNotice?.cause)).toEqual([...expected]);
+    });
 });
