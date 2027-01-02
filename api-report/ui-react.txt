@@ -113,6 +113,7 @@ signatures (every public export and the types it is made of)
         submittedAt: number;
         settledAt?: number;
         reason?: ClosedReason;
+        answerLength?: number;
         full?: "count" | "bytes";
         editable?: boolean;
         mirror?: boolean;
@@ -296,6 +297,8 @@ signatures (every public export and the types it is made of)
         journalLive?: boolean;
         turnId?: string;
         turnShell?: true;
+        openReplyId?: string;
+        heldEmpty?: true;
         statsAnswer?: StatsSection[];
         localExchange?: LocalExchangeState;
         failure?: TurnFailure;
@@ -505,7 +508,7 @@ signatures (every public export and the types it is made of)
         versions: string[];
     }
   DeliveryState (packages/ui-react/src/lib/answer-delivery/types.ts)
-    export type DeliveryState = "saving" | "queued" | "awaiting" | "answered" | "closed" | "expired" | "cancelled" | "update" | "full" | "notSaved" | "signedOut";
+    export type DeliveryState = "saving" | "queued" | "awaiting" | "answered" | "closed" | "expired" | "cancelled" | "update" | "tooLong" | "invalid" | "full" | "notSaved" | "signedOut";
   Fetched (packages/ui-react/src/lib/stats/compose-stats.ts)
     export type Fetched<T> = {
         ok: true;

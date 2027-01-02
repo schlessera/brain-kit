@@ -1,3 +1,4 @@
+import { isCutNotice } from "../../lib/cut-notice.js";
 import { matchAskExchanges } from "../../lib/ask-exchanges.js";
 import type { ApprovalHandler } from "./google-read-approval.js";
 import { ConversationTaskContext } from "../voice/conversation-outputs.js";
@@ -384,7 +385,14 @@ function UserAttachments({ message }: { message: ChatMessage }) {
 
 type PartGroup =
   | { kind: "thinking"; text: string; isLast: boolean }
-  | { kind: "text"; text: string; isLast: boolean; isLastText: boolean; textIndex: number }
+  | {
+      kind: "text";
+      text: string;
+      isLast: boolean;
+      isLastText: boolean;
+      textIndex: number;
+      blockIndex: number;
+    }
   | { kind: "tools"; toolCalls: ToolCall[]; keys: string[]; isLast: boolean }
   | { kind: "askUser"; exchange: AskUserExchange; isLast: boolean }
   | { kind: "block"; payload: ShowBlockPayload; isLast: boolean };
@@ -407,6 +415,8 @@ function groupParts(
   const { byPart, unmatched } = matchAskExchanges(parts, toolCalls, askUserExchanges);
   let partIndex = -1;
   let textSeen = 0;
+  // The host's blocks count the reply's own texts.
+  let notices = 0;
   let textOffset = 0;
   const textOffsets: number[] = [];
   for (const part of parts) {
@@ -440,13 +450,17 @@ function groupParts(
       if (part.kind === "text") {
         textOffsets.push(textOffset);
         textOffset += part.text.length;
+        const isNotice = isCutNotice(part);
         groups.push({
           kind: "text",
           text: part.text,
           isLast: false,
           isLastText: false,
-          textIndex: textSeen++,
+          textIndex: textSeen,
+          blockIndex: isNotice ? -1 : textSeen - notices,
         });
+        textSeen++;
+        if (isNotice) notices++;
       } else {
         groups.push({ kind: "thinking", text: part.text, isLast: false });
       }
@@ -469,9 +483,9 @@ function groupParts(
 }
 
 /** The classified blocks anchored to the n-th text part, or nothing. */
-function blocksFor(message: ChatMessage, textIndex: number, source = message.blocks) {
+function blocksFor(message: ChatMessage, blockIndex: number, source = message.blocks) {
   if (!source || source.length === 0) return undefined;
-  const own = source.filter((b) => b.partIndex === textIndex);
+  const own = source.filter((b) => b.partIndex === blockIndex);
   return own.length ? own : undefined;
 }
 
@@ -623,7 +637,7 @@ function AssistantContent({
                 <div className="chat-message-body">
                   <MarkdownContentView
                     content={group.text}
-                    blocks={blocksFor(message, group.textIndex, arrival?.blocks)}
+                    blocks={blocksFor(message, group.blockIndex, arrival?.blocks)}
                     range={range}
                     streaming={message.isStreaming && group.isLast}
                     BlockCard={BlockCard}
@@ -636,7 +650,7 @@ function AssistantContent({
               <div key={i} className="chat-message-body">
                 <MarkdownContentView
                   content={group.text}
-                  blocks={blocksFor(message, group.textIndex, arrival?.blocks)}
+                  blocks={blocksFor(message, group.blockIndex, arrival?.blocks)}
                   range={range}
                   streaming={message.isStreaming && group.isLast}
                   BlockCard={BlockCard}

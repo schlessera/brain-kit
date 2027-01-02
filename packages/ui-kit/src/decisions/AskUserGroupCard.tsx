@@ -85,6 +85,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
   const count = p.questions.filter((q) => Boolean(q.answer?.trim())).length;
   const complete = count === p.questions.length;
   const wasComplete = useRef(complete);
+  const submitted = useRef<string | null>(null);
 
   function announce(text: string) {
     // Repeating the validation action still announces once, even when its
@@ -98,6 +99,14 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
     }
     wasComplete.current = complete;
   }, [complete, pending, p.questions.length]);
+
+  // The binding can reject a complete group and leave it editable.
+  // Wait for its answer record, and stay quiet on a history-only mount.
+  useEffect(() => {
+    if (answered && submitted.current === p.id)
+      announce(`All ${p.questions.length} answered. Submitted.`);
+    if (!pending) submitted.current = null;
+  }, [answered, pending, p.id, p.questions.length]);
 
   function focusSection(index: number) {
     const group = root.current?.querySelector<HTMLElement>(`[data-question-index="${index}"]`);
@@ -132,7 +141,7 @@ export function AskUserGroupCard(p: AskUserGroupCardProps) {
     const annotations = Object.fromEntries(
       p.questions.filter((q) => q.annotation).map((q) => [q.question, q.annotation!]),
     );
-    announce(`All ${p.questions.length} answered. Submitted.`);
+    submitted.current = p.id;
     p.onSubmit?.(answers, Object.keys(annotations).length ? annotations : undefined);
   }
 

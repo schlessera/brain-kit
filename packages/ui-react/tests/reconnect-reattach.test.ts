@@ -2074,8 +2074,9 @@ describe("a reconnect while the turn in view runs", () => {
 
   test("thinking after a newly replayed tool stays after that tool", () => {
     const { root, socket } = running();
-    root.stores.chat.getState().appendText("s1", " More drawn text.");
     const next = reconnect(root, socket);
+    // The turn called the tool and thought while the page was away.
+    root.stores.chat.getState().appendText("s1", " More drawn text.");
     next.deliver({
       type: "session_history",
       sessionId: "s1",
@@ -2098,9 +2099,10 @@ describe("a reconnect while the turn in view runs", () => {
       buffer(root).messages.at(-1)!.parts,
       "thinking stays after its newly replayed tool",
     ).toEqual([
-      { kind: "text", text: `${SIRENS} More drawn text.` },
+      { kind: "text", text: SIRENS },
       { kind: "tool", toolIndex: 0 },
       { kind: "thinking", text: "The wax held." },
+      { kind: "text", text: " More drawn text." },
     ]);
   });
   test("longer thinking from the host shows even when the page has more text", () => {
@@ -3009,6 +3011,138 @@ function askVoyage(kind: Kind, deferred: boolean) {
 const questions = (root: BrainUiRoot) =>
   buffer(root).messages.flatMap((m) => m.askUserExchanges ?? []);
 
+describe("a pending question before its tool is saved (#6786)", () => {
+  const prior = { ...voyage[1]!, turnId: "earlier" };
+  const prompts = [voyage[0]!, prior, voyage[2]!];
+  const replay = (messages: SessionHistoryMessage[] = prompts) => ({
+    type: "session_history",
+    sessionId: "s1",
+    messages,
+  });
+  const running = { type: "status", sessionId: "s1", status: "tool_executing", turnId: "crossing" };
+
+  for (const kind of KINDS) {
+    test(`${kind} stays with its prompt through repeated replay, then moves to its tool with the same draft`, () => {
+      const { socket, root } = pagedSession(false);
+      const { rows, request } = askVoyage(kind, false);
+      socket.deliver(replay());
+      socket.deliver(running);
+      socket.deliver(request);
+      socket.deliver(request);
+      const live = buffer(root).askUser!;
+      expect(live).toMatchObject({ requestId: "sail", turnId: "crossing" });
+      expect(questions(root), "FULL_ASK_DRAWN").toEqual([live]);
+      expect(buffer(root).messages[1]!.askUserExchanges, "EARLIER_TURN_UNTOUCHED").toBeUndefined();
+      expect(buffer(root).messages.at(-1)).toMatchObject({ turnShell: true, turnId: "crossing" });
+
+      // The connect snapshot announces status first, a resume last.
+      socket.deliver(replay());
+      socket.deliver(request);
+      socket.deliver(running);
+      expect(questions(root), "KEEP_CONFIRMED_QUESTION").toEqual([live]);
+      expect(buffer(root).askUser).toBe(live);
+      socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+      socket.deliver(request);
+      socket.deliver(running);
+      expect(questions(root)).toHaveLength(1);
+      expect(buffer(root).messages).toHaveLength(prompts.length + 2);
+      expect(buffer(root).messages[prompts.length]!.askUserExchanges?.[0], "KEEP_DRAFT_OWNER").toBe(
+        live,
+      );
+      expect(buffer(root).askUser).toBe(live);
+    });
+
+    test(`${kind} ignores a direct request from an ended turn or another session`, () => {
+      const { socket, root } = pagedSession(false);
+      socket.deliver(replay());
+      socket.deliver({ ...running, status: "idle" });
+      socket.deliver(requestFrame(kind, "sail", "crossing"));
+      socket.deliver(requestFrame(kind, "sail", "fresh", "s2"));
+      expect(buffer(root).askUser).toBeNull();
+      expect(questions(root)).toHaveLength(0);
+      // The host can explicitly confirm a deferred request after the turn.
+      socket.deliver({ ...requestFrame(kind, "sail", "crossing"), awaiting: true });
+      expect(questions(root)).toHaveLength(1);
+      expect(buffer(root).askUser?.awaiting).toBe(true);
+    });
+  }
+
+  test("a replay keeps the approval beside the question and leaves earlier turn outcomes alone", () => {
+    const { socket, root } = pagedSession(false);
+    const { request } = askVoyage("ask_user", false);
+    socket.deliver(
+      replay([
+        voyage[0]!,
+        { ...prior, failure: { errorClass: "server_error", message: "No wind." } },
+        voyage[2]!,
+        {
+          ...voyage[3]!,
+          turnId: "stopped",
+          runtimeNotice: { cause: "aborted", message: "Stopped." },
+        },
+        voyage[4]!,
+      ]),
+    );
+    socket.deliver(request);
+    socket.deliver({
+      type: "tool_approval_request",
+      sessionId: "s1",
+      turnId: "crossing",
+      toolUseId: "wax-1",
+      toolName: "Write",
+      input: { file_path: "wax.md" },
+    });
+    socket.deliver(request);
+    const messages = buffer(root).messages;
+    expect(messages[1]!.failure?.message).toBe("No wind.");
+    expect(messages[3]!.runtimeNotice?.cause).toBe("aborted");
+    expect(messages.at(-1)!.toolCalls).toMatchObject([{ id: "wax-1", status: "pending_approval" }]);
+    expect(messages.at(-1)!.askUserExchanges).toEqual([buffer(root).askUser!]);
+  });
+
+  test("the previous socket's awaiting confirmation is not renewed by a tool without a result", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage("ask_user", false);
+    socket.deliver(replay());
+    socket.deliver({ ...request, awaiting: true });
+    expect(questions(root)[0]?.awaiting).toBe(true);
+    const next = reconnect(root, socket, true);
+    next.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]?.turnId).toBe("crossing");
+    expect(questions(root)[0]?.awaiting, "NO_STALE_AWAITING").toBeFalsy();
+    expect(buffer(root).askUser).toBeNull();
+  });
+
+  test("a saved deferral on the tool replaces a direct question on the prompt", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows } = askVoyage("ask_user", true);
+    socket.deliver(replay());
+    socket.deliver(requestFrame("ask_user", "sail", "crossing"));
+    socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]).toMatchObject({
+      turnId: "crossing",
+      deferred: true,
+      terminal: true,
+    });
+    expect(buffer(root).askUser).toBeNull();
+  });
+
+  test("a cancelled question stays cancelled when the tool is published without a result", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage("ask_user", false);
+    socket.deliver(replay());
+    socket.deliver(request);
+    root.stores.chat.getState().cancelAskUser("s1", "sail");
+    socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    socket.deliver(request);
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]?.cancelled).toBe(true);
+    expect(buffer(root).askUser).toBeNull();
+  });
+});
+
 describe("one ask across a history page boundary", () => {
   for (const kind of KINDS) {
     for (const deferred of [false, true]) {
@@ -3130,6 +3264,24 @@ describe("one ask across a history page boundary", () => {
       rows[i] = { role: "user", content: `Hold the ship ${i}`, toolCalls: [] };
   };
 
+  for (const kind of KINDS) {
+    for (const mode of ["prepend", "replace"] as const) {
+      test(`#6832 ${mode} finds an unnamed deferred ${kind} before later prompts`, () => {
+        const { rows, request } = askVoyage(kind, true);
+        rows[151] = voyage[151]!;
+        unanswered(rows);
+        const opened = openTail(rows);
+        opened.socket.deliver(request);
+        const live = questions(opened.root)[0]!;
+        expect(live.awaiting).toBe(true);
+        opened.socket.deliver(olderReply(opened, mode, rows));
+        const start = buffer(opened.root).historyPage?.startIndex ?? 0;
+        expect(questions(opened.root), "ONE_UNNAMED_DEFERRED_ASK").toEqual([live]);
+        expect(buffer(opened.root).messages[150 - start]!.askUserExchanges?.[0]).toBe(live);
+      });
+    }
+  }
+
   test("the running turn's failure opens its own reply, not the shell of a paged question", () => {
     const { rows, request } = askVoyage("ask_user", true);
     unanswered(rows);
@@ -3239,6 +3391,21 @@ describe("one ask across a history page boundary", () => {
   }
 
   for (const mode of ["prepend", "replace"] as const) {
+    test(`${mode} keeps a saved deferral when the last request was direct`, () => {
+      const { rows } = askVoyage("ask_user", true);
+      const opened = openTail();
+      const { socket, root } = opened;
+      socket.deliver(requestFrame("ask_user", "sail", "crossing"));
+      socket.deliver(olderReply(opened, mode, rows));
+      expect(questions(root)).toHaveLength(1);
+      expect(questions(root)[0], "NO_DIRECT_AFTER_DEFERRAL").toMatchObject({
+        turnId: "crossing",
+        deferred: true,
+        terminal: true,
+      });
+      expect(buffer(root).askUser).toBe(questions(root)[0]);
+    });
+
     test(`${mode} preserves a receipt and a closed question while the page is in flight`, () => {
       const { rows, request } = askVoyage("ask_user", true);
       const opened = openTail();
@@ -3670,6 +3837,38 @@ test("a stale range replacement during a turn preserves the pending card's live 
   expect(buffer(root).messages).toHaveLength(301);
   expect(buffer(root).messages[216]?.content).toBe("Sail to Ithaca");
   expect(buffer(root).messages.at(-1)?.toolCalls).toEqual(live.toolCalls);
+  expect(buffer(root).isStreaming).toBe(true);
+});
+
+test("#6832 an older page keeps the saved steps of a running reply and what is not saved", () => {
+  const { root, socket, page, earlier } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Set sail");
+  chat.startAssistantMessage("s1");
+  chat.appendText("s1", "Hull. Row. ");
+  earlier();
+  const said = (role: "user" | "assistant", content: string) => ({ role, content, toolCalls: [] });
+  const saved = [
+    ...voyage,
+    said("user", "Set sail"),
+    said("assistant", "Oars. "),
+    said("assistant", "Wax. "),
+  ];
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    totalMessages: saved.length,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: saved,
+  });
+  expect(
+    buffer(root)
+      .messages.slice(300)
+      .map((m) => m.content),
+    "OLDER_PAGE_STEPS",
+  ).toEqual(["Set sail", "Oars. ", "Wax. Hull. Row. "]);
   expect(buffer(root).isStreaming).toBe(true);
 });
 

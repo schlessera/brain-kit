@@ -1,4 +1,5 @@
 import { isAskExchangeTool } from "./tool-names.js";
+import { isCutNotice } from "./cut-notice.js";
 import { matchAskExchanges } from "./ask-exchanges.js";
 import { recognitionIdentity, isRestoredConversationOutput } from "../voice/conversation-client.js";
 import { rewriteTexts } from "./promoted-links.js";
@@ -301,6 +302,7 @@ export function createTranscriptTimeline(
     sessionId: string | null,
     links?: Record<string, string>,
     afterHostSequence?: number,
+    before?: string,
   ) => {
     const own = runs.get(key) ?? [];
     const old = textBefore.get(key) ?? "";
@@ -348,7 +350,7 @@ export function createTranscriptTimeline(
           end: length,
         };
         own.push(segment);
-        position(segment.key, undefined, afterHostSequence);
+        position(segment.key, before, afterHostSequence);
         latest.set(sessionId, segment.key);
       }
       runs.set(key, own);
@@ -537,10 +539,31 @@ export function createTranscriptTimeline(
       let previousTurn: number | undefined;
       const messages = buffer?.messages ?? [];
       const keys = messages.map((message) => messageKey(message.id));
+      // A row that kept its key but now stands below later arrivals takes a new
+      // slot there, with the runs of its answer (#6950).
+      const moved = new Map<string, number | undefined>();
+      let reached = -1;
+      for (const key of keys) {
+        const at = positions.get(key);
+        if (!at) continue;
+        if (at.arrival < reached) {
+          moved.set(key, at.afterHostSequence);
+          positions.delete(key);
+        } else reached = at.arrival;
+      }
       const successors: Array<string | undefined> = [];
       let successor: string | undefined;
       for (let index = messages.length - 1; index >= 0; index--) {
         successors[index] = successor;
+        const key = keys[index]!;
+        if (moved.has(key)) {
+          position(key, successor, moved.get(key));
+          for (const run of runs.get(JSON.stringify(["answer", messages[index]!.id])) ?? []) {
+            const after = positions.get(run.key)?.afterHostSequence;
+            positions.delete(run.key);
+            position(run.key, successor, after);
+          }
+        }
         if (positions.has(keys[index]!)) successor = keys[index];
       }
       messages.forEach((message, index) => {
@@ -611,6 +634,8 @@ export function createTranscriptTimeline(
             sessionId,
             message.linkRewrite?.links,
             observedThrough,
+            // Only history adds text to an ended reply: it is no later arrival.
+            message.isStreaming ? undefined : successors[index],
           )) {
             // Until exact ranges replace them, restored words stay with
             // their native turn even if an older page is missing.
@@ -1387,7 +1412,7 @@ function projectTranscriptMessage(
     const offsets: number[] = [];
     let offset = 0;
     for (const part of parts) {
-      offsets.push(offset);
+      if (!isCutNotice(part)) offsets.push(offset);
       offset += part.text.length;
     }
     // Keep full source syntax and original block coordinates. Rendering selects
