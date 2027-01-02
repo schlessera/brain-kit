@@ -415,8 +415,12 @@ test("the counted failure is the first to start, by its span before its rollup, 
     cronRow(db, "raft", FAILED, "running");
     failed(db, "raft", "cron-raft-2", { at: FAILED + 5 });
     notifier(db).tick(NOW);
-    const items = db.query("SELECT run_id, span_id FROM notification_intents").values();
-    expect(items, `COUNTED_RUN ${name}`).toEqual([opens]);
+    const items = db
+      .query<{ run_id: string; span_id: string | null }, []>(
+        "SELECT run_id, span_id FROM notification_intents",
+      )
+      .all();
+    expect(items, `COUNTED_RUN ${name}`).toEqual([{ run_id: opens[0], span_id: opens[1] }]);
   }
 });
 
