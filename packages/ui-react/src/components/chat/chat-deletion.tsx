@@ -94,7 +94,7 @@ export function useSessionDeletion(
   const backends = useRootStore("provider", (s) => s.backends);
   const rows = useRootStore("sessions", (s) => (visible ? s.sessions : NO_ROWS));
   const [surface, setSurface] = useState<Surface | null>(null);
-  const first = useRef<HTMLDivElement>(null);
+  const first = useRef<HTMLButtonElement>(null);
   const destination = useRef<HTMLElement[]>([]);
   const lifetime = useRef({ version: 0 });
   const focusStatus = useRef(false);

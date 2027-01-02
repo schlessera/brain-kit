@@ -628,7 +628,7 @@ test("36 – leaving Sessions cancels stale timer focus and announcements", asyn
   s.draw(false);
   await frame();
   s.draw();
-  const next = find('[data-new-conversation] [role="button"]')!;
+  const next = find("[data-new-conversation] [data-bk-button]")!;
   next.focus();
   await vi.advanceTimersByTimeAsync(10000);
   await frame();
@@ -1712,7 +1712,7 @@ for (const status of [200, 503]) {
 }
 
 const END_GRANT = "End this chat's grant for searching your mail";
-const endButton = () => find(`[role="button"][aria-label="${END_GRANT}"]`);
+const endButton = () => find(`[data-bk-button][aria-label="${END_GRANT}"]`);
 for (const how of ["refused 503", "lost", "answered ended"] as const)
   for (const during of ["an unconfirmed deletion", "a change of login"] as const)
     test(`an End ${how} during ${during}, with the chat still there, leaves no grant stuck`, async (ctx) => {

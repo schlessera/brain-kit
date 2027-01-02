@@ -97,7 +97,7 @@ function describe(
 function Action({ op }: { op: DeletionOperation }) {
   const { deletions } = useBrainUiRoot().stores;
   const done = op.receipt?.status === "removed";
-  const button = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!done) return;
     const node = button.current;
