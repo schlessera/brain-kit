@@ -1054,13 +1054,13 @@ function keepDrawnMessages(
       if (split && i >= start && i < tail) return received;
       const old =
         split && i === tail
-          ? afterPublishedSteps(drawn!, steps, next[tail]!, sameReply, !!prompt && samePlace)
+          ? joinSaved(drawn!, steps, next[tail]!, sameReply, !!prompt && samePlace)
           : !isCut &&
               i === tail &&
               i === start &&
               (missesText(drawn!, received) ||
                 missesCalls(drawn!, received, !!prompt && samePrompt, !!prompt && samePlace))
-            ? joinSaved(drawn!, received)
+            ? joinSaved(drawn!, [], received, true)
             : previous.messages[i];
       if (!old || old.role !== received.role) return received;
       // A request shell stands for the entire reply. Its cards can belong
@@ -1631,11 +1631,18 @@ function afterPublishedSteps(
   };
 }
 
-/** The live reply with the saved step it goes on from. Before it says anything of
- * its own, the row is the host's: its words can be another turn's. */
-function joinSaved(live: ChatMessage, saved: ChatMessage): ChatMessage {
-  const joined = afterPublishedSteps(live, [], saved, true);
-  return isEmptyReply(live) ? { ...joined, fromHistory: saved.fromHistory } : joined;
+/** The live reply with the last of the saved steps it goes on from. Before it says
+ * anything of its own, the row is the host's: its words can be another turn's. */
+function joinSaved(
+  live: ChatMessage,
+  steps: ChatMessage[],
+  last: ChatMessage,
+  sameReply: boolean,
+  samePlace = false,
+): ChatMessage {
+  const joined = afterPublishedSteps(live, steps, last, sameReply, samePlace);
+  if (!isEmptyReply(live) || isEmptyReply(joined)) return joined;
+  return { ...joined, fromHistory: last.fromHistory };
 }
 
 /** History carries counts, never the local image bytes. Keep the host's
@@ -1754,7 +1761,7 @@ function reconcilePage(
   ) {
     const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
     const remaining = steps.length
-      ? afterPublishedSteps(live, steps, last, sameTurn || samePrompt)
+      ? joinSaved(live, steps, last, sameTurn || samePrompt)
       : live;
     const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
     if (match.isStreaming) {

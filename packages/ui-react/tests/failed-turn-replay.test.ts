@@ -4667,6 +4667,32 @@ describe("a failed message when the next one waits for an approval", () => {
     expect(questions(page).map((e) => [e.turnId, e.awaiting])).toEqual([["zero", true]]);
   });
 
+  // The status can fail to come: the host gives the read up, or the connection is lost.
+  const broken = { type: "error", code: "SESSION_LOAD_ERROR", message: "Fog", sessionId: VOYAGE };
+  for (const [how, more] of Object.entries({
+    "the host gives up": [broken],
+    "the host gives up, and a turn runs": [broken, thinking("two")],
+    "the connection is lost": [],
+  }))
+    test(`draws a question once when no status follows it (${how})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", { partial: "The oars" });
+      const all = [...shown(LOG), ...lost(ASK, "The oars")];
+      const asked = () => questions(page).map((e) => [e.requestId, e.turnId, e.awaiting]);
+      const { next, frames } = await inChunks(page, [LOG]);
+      next.deliver(...frames, question("t2"), queue, ...more);
+      if (more.length) {
+        expect(asked()).toEqual([["harbour", "t2", true]]);
+        expect(words(page)).toEqual(all);
+      }
+      for (let n = 0; n < 2; n++) {
+        await returns(page, LOG, [question("t2"), queue]);
+        expect(asked(), `return ${n + 1}`).toEqual([["harbour", "t2", true]]);
+        expect(words(page), `return ${n + 1}`).toEqual(all);
+        expectOnce(page, `return ${n + 1}`);
+      }
+    });
+
   // The page draws the running turn's approval apart from what the turn says next.
   const ROWING = {
     ...row("assistant", ""),
@@ -4734,6 +4760,49 @@ describe("a failed message when the next one waits for an approval", () => {
       }
     });
 
+  // The answered question stands for its turn, whose end the page missed.
+  const chosen = JSON.stringify({ answers: { "Which harbour first?": "Ithaca" } });
+  const landing: SessionHistoryMessage[] = [
+    ...LOG,
+    row("user", TIDE),
+    {
+      ...row("assistant", "Ithaca it is.", "two"),
+      parts: [
+        { kind: "tool", toolIndex: 0 },
+        { kind: "text", text: "Ithaca it is." },
+      ],
+      toolCalls: [
+        { id: "harbour", name: ASK_TOOL, input: { questions: QUESTIONS }, output: chosen },
+      ] as never,
+    },
+    row("user", OARS),
+  ];
+  for (const [n, parts] of splits(landing).entries())
+    test(`stays above an answered question and the next turn's words (first frame: ${n || "all"})`, async () => {
+      const page = await sending(false);
+      page.turn(ASK, "first", {});
+      page.send(TIDE, "second");
+      const { awaiting: _later, ...open } = question("two");
+      await returns(page, landing.slice(0, LOG.length + 1), [open]);
+      Socket.last.deliver(gave("two", "harbour", chosen));
+      const { next, frames } = await inChunks(page, parts);
+      page.says("three", "Row");
+      next.deliver(...frames, thinking("three"));
+      const top = [...shown(LOG), ...lost(ASK), said(TIDE), said("Ithaca it is."), said(OARS)];
+      const answers = () => questions(page).map((e) => [e.requestId, e.answers]);
+      const answered = [["harbour", { "Which harbour first?": "Ithaca" }]];
+      expect(words(page)).toEqual([...top, said("Row")]);
+      expect(answers()).toEqual(answered);
+      page.says("three", " on.");
+      succeeds("three");
+      for (let again = 0; again < 3; again++) {
+        respond(await page.reconnect(), [...landing, row("assistant", "Row on.", "three")]);
+        expect(words(page), `replay ${again + 1}`).toEqual([...top, said("Row on.")]);
+        expect(answers(), `replay ${again + 1}`).toEqual(answered);
+        expectOnce(page, `replay ${again + 1}`);
+      }
+    });
+
   // A failed turn is out of the transcript while a replay runs, and the draft waits for its card.
   const before = [...LOG, ...landed];
   for (const [n, parts] of splits(before).entries())
@@ -4760,6 +4829,8 @@ describe("a failed message when the next one waits for an approval", () => {
 
   // The host leaves calls out of a long answer, and says how many.
   const OARSMEN = Array.from({ length: 80 }, (_, n) => `oar-${n}`);
+  /** Together more than the host sends of one row. */
+  const LONG_OUTPUT = "oar ".repeat(2000);
   const stowed: SessionHistoryMessage[] = [
     row("user", LAND, "zero"),
     {
@@ -4772,7 +4843,7 @@ describe("a failed message when the next one waits for an approval", () => {
         id,
         name: "Bash",
         input: { command: id },
-        output: "ok",
+        output: LONG_OUTPUT,
       })) as never,
     },
   ];
@@ -4785,7 +4856,10 @@ describe("a failed message when the next one waits for an approval", () => {
             page.send(LAND, "zero");
             page.starts("zero", "zero");
             for (const id of OARSMEN)
-              Socket.last.deliver(...runs("zero", id, "Bash", { command: id }), gave("zero", id));
+              Socket.last.deliver(
+                ...runs("zero", id, "Bash", { command: id }),
+                gave("zero", id, LONG_OUTPUT),
+              );
             page.says("zero", "All stowed.");
             succeeds("zero");
           }
@@ -4810,6 +4884,7 @@ describe("a failed message when the next one waits for an approval", () => {
           check([], "before the replays");
           for (const parts of [[host], [host.slice(0, 5), host.slice(5)], [LOG, stowed]]) {
             const { next, frames } = await inChunks(page, parts);
+            expect(JSON.stringify(frames)).toContain("…[16 tool calls elided]");
             next.deliver(...frames, idle);
             check([], `in ${parts.length} frames`);
           }

@@ -867,10 +867,12 @@ export function withoutUnsaved(
 /**
  * Whether the host's answer has all of the failed row at `i` by itself, though a
  * replay put a part of that answer above the row. That part has the row's turn,
- * or the host gives that turn to the whole answer.
+ * or the host gives that turn to the whole answer. A row that only holds the
+ * failed turn's cards is no part of it.
  */
 const repeatsAll = (pair: Turn | undefined, rows: ChatMessage[], i: number) => {
-  const [above, row] = [rows[i - 1], rows[i]!];
+  const row = rows[i]!;
+  const above = rows.slice(0, i).findLast((one) => !onlyCards(one));
   return (
     !!above &&
     !!turnOf(row) &&

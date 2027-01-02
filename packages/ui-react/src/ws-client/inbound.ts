@@ -377,6 +377,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       return;
     }
     if (deps.services.safety.frame(msg)) return;
+    // No status has to follow a replay that the host gives up, and `prefilter` ends its error.
+    if (msg.type === "error") releaseQuestions(msg);
     if (!prefilter(msg)) return;
     noteRunningTurn(msg);
     if (!holdQuestion(msg)) {
