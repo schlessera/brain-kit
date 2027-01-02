@@ -1,5 +1,39 @@
 /** Managed worktree database effects; pool and lifetime checks stay with the caller (#2999). */
 import type { Database } from "bun:sqlite";
+import { codeReceiptTablesExist } from "../db/journal-database.js";
+
+/** A removed worktree's record is kept this long after it was released or expired. */
+export const REFERENCE_WORKTREE_RECORD_MS = 30 * 24 * 60 * 60 * 1000;
+/** Records one reconciliation deletes at most, so a turn's end stays short. */
+const FORGET_BATCH = 100;
+
+/**
+ * Terminal worktrees whose every durable reference is settled since before the
+ * first parameter (docs/decisions/worktree-record-retention.md). An expired row
+ * stores no time of expiry; its removal, which finishes later, stands in. A
+ * receipt that cannot be read counts as unsettled.
+ */
+const settledWorktrees = (db: Database) => `FROM reference_worktrees AS w
+  WHERE w.state IN ('released', 'expired') AND w.holder IS NULL AND w.baseline IS NULL
+    AND EXISTS (SELECT 1 FROM reference_worktree_cleanups c WHERE c.worktree_id = w.id AND c.state = 'reclaimed'
+      AND CASE w.state WHEN 'released' THEN w.released_at ELSE c.finished_at END <= ?1)
+    AND NOT EXISTS (SELECT 1 FROM reference_worktree_checkpoints k WHERE k.worktree_id = w.id)
+    AND NOT EXISTS (SELECT 1 FROM reference_worktree_findings f WHERE f.worktree_id = w.id AND f.state <> 'resolved')
+${
+  codeReceiptTablesExist(db)
+    ? `    AND NOT EXISTS (SELECT 1 FROM turn_journal_code_receipts r WHERE r.checkout = 'reference-worktree://' || w.id || '/'
+      AND CASE WHEN json_valid(r.receipt) THEN json_extract(r.receipt, '$.state') = 'recording' ELSE 1 END)
+    AND NOT EXISTS (SELECT 1 FROM turn_journal_code_reverts r WHERE r.checkout = 'reference-worktree://' || w.id || '/'
+      AND r.state = 'applying')`
+    : ""
+}`;
+
+export const settledWorktreeIds = (db: Database, before: number): string[] =>
+  (
+    db.query(`SELECT w.id ${settledWorktrees(db)} LIMIT ${FORGET_BATCH}`).all(before) as {
+      id: string;
+    }[]
+  ).map((row) => row.id);
 
 export function worktreeWrites(db: Database) {
   return {
@@ -61,6 +95,15 @@ export function worktreeWrites(db: Database) {
       db.query(
         "UPDATE reference_worktree_cleanups SET state = 'reclaimed' WHERE worktree_id = ? AND state = 'deleted'",
       ).run(id);
+    },
+    /** Delete a settled worktree's record and its cleanup receipt; every condition is read again here. */
+    forgetSettled(id: string, before: number) {
+      db.transaction(() => {
+        const settled = db.query(`SELECT 1 ${settledWorktrees(db)} AND w.id = ?2`).get(before, id);
+        if (!settled) return;
+        db.query("DELETE FROM reference_worktrees WHERE id = ?").run(id);
+        db.query("DELETE FROM reference_worktree_cleanups WHERE worktree_id = ?").run(id);
+      }).immediate();
     },
     recoverHolder(id: string, holder: string | null) {
       db.query("UPDATE reference_worktrees SET holder = NULL WHERE id = ? AND holder = ?").run(

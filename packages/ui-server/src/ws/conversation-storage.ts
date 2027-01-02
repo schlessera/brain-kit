@@ -46,9 +46,10 @@ export function saveConversationEpoch(db: Database, state: StoredConversationEpo
       state.agentProviderId ?? null,
       Date.now(),
     );
-    db.exec(`DELETE FROM conversation_epochs WHERE id IN (SELECT id FROM conversation_epochs ORDER BY updated_at DESC LIMIT -1 OFFSET 64)
-      AND id NOT IN (SELECT conversation_id FROM conversation_tasks WHERE receipt IS NOT NULL AND
-        (json_extract(receipt,'$.state') IN ('queued','running') OR json_extract(receipt,'$.delivery')='pending'))`);
+    // Asked per conversation past the newest 64, so its own tasks are the only ones read (#6884).
+    db.query(`DELETE FROM conversation_epochs WHERE id IN (SELECT id FROM conversation_epochs ORDER BY updated_at DESC LIMIT -1 OFFSET 64)
+      AND NOT EXISTS (SELECT 1 FROM conversation_tasks t WHERE t.conversation_id = conversation_epochs.id AND t.receipt IS NOT NULL AND
+        (json_extract(t.receipt,'$.state') IN ('queued','running') OR json_extract(t.receipt,'$.delivery')='pending'))`).run();
     const count = db.query("SELECT COUNT(*) AS n FROM conversation_epochs").get() as { n: number };
     if (count.n > 64)
       throw new Error("Durable conversation retention is full; reconcile existing work first");

@@ -1261,6 +1261,7 @@ test("a principal revoked during the read gets 401, never the receipt", async ()
 
 const GOOGLE_TABLES = [
   "google_calendar_handles",
+  "google_inverse_keys",
   "google_inverses",
   "google_send_locks",
   "google_session_allowances",
@@ -1293,7 +1294,7 @@ function seedGoogle(db: Database, sessionId: string, marker: string) {
       "gmail.modify",
       1,
       state,
-      JSON.stringify({ marker }),
+      JSON.stringify({ marker, eventId: marker }),
       JSON.stringify({ marker }),
       Buffer.from(marker),
       1,
@@ -1318,7 +1319,7 @@ function seedGoogle(db: Database, sessionId: string, marker: string) {
   ).run(sessionId, "handle", "odysseus", "brain", "resolved-ithaca", marker, marker, now);
 }
 
-test("google chat deletion removes all four tables and snapshot markers while retaining audit and control chat", async () => {
+test("google chat deletion removes all five tables and snapshot markers while retaining audit and control chat", async () => {
   const f = await fixture();
   try {
     const { db, catalog } = f.host;
