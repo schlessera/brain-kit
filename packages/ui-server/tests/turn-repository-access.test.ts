@@ -25,7 +25,7 @@ import { WsHost } from "../src/ws/host.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 
-const MIGRATION = "140_turn_repository_access.journal.sql";
+const MIGRATION = "150_turn_repository_access.journal.sql";
 const facts = ({ codeChangesAllowed, workspacesWritable }: Partial<TurnJournalSummary>) => ({
   codeChangesAllowed,
   workspacesWritable,
