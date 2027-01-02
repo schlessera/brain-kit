@@ -498,6 +498,8 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     failedTurnId?: string;
     inHello?: boolean;
   }> = [];
+  // A status check and an answer both elicit an ask_answer_receipt.
+  const deliveries: { type: string; submissionId?: string }[] = [];
   let accept: ((frame: (typeof down)[number]) => boolean) | undefined;
   let holdFrom: typeof accept;
   const held: Array<() => void> = [];
@@ -535,7 +537,10 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     route.onMessage((message) => {
       let type: string | undefined;
       try {
-        const carried = carriedFrames<(typeof up)[number]>(message);
+        const carried = carriedFrames<(typeof up)[number] & { submissionId?: string }>(message);
+        for (const f of carried)
+          if (f.type === "ask_answer_status" || f.type === "ask_user_response")
+            deliveries.push({ type: f.type, submissionId: f.submissionId });
         type = carried[0]!.type;
         up.push(
           ...carried.map(({ type, sessionId, requestId, turnId, failedTurnId }, index) => ({
@@ -558,6 +563,8 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       const frame = JSON.parse(String(message));
       const { type, sessionId, requestId, turnId, startIndex, messages, incremental, unchanged } =
         frame;
+      if (type === "ask_answer_receipt")
+        deliveries.push({ type, submissionId: frame.submissionId });
       const question = questions.get(sessionId);
       if (type === "ask_user_request" && turnId && question?.turnId !== turnId)
         questions.set(sessionId, { requestId, turnId, idle: Promise.withResolvers<void>() });
@@ -587,6 +594,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     context,
     up,
     down,
+    deliveries,
     activeQuestion,
     waitForQuestionTurn,
     explicitResumes,
@@ -1045,10 +1053,14 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           expect(await option.count(), "REUSED_ID_EDITABLE").toBe(1);
           if (!received && i === 0) {
             const { sessionId, turnId } = await wire.activeQuestion(page);
-            wire.filter(
-              (f) =>
-                f.type !== "ask_answer_receipt" || f.sessionId !== sessionId || f.turnId !== turnId,
-            );
+            // The first answer stays unconfirmed. A status check for that submission
+            // can name the newer turn once it reuses the question ID.
+            let lost: string | undefined;
+            wire.filter((f) => {
+              if (f.type !== "ask_answer_receipt") return true;
+              if (f.sessionId === sessionId && f.turnId === turnId) lost ??= f.submissionId;
+              return !lost || f.submissionId !== lost;
+            });
           }
           if (i === 1 && !received) {
             const composer = page.locator("textarea.bk-composer");
@@ -1069,7 +1081,31 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           "toolu_harbour_again",
         ]);
         expect(new Set(answers.map((f) => f.turnId)).size).toBe(2);
-        expect(down.filter((f) => f.type === "ask_answer_receipt")).toHaveLength(2);
+        expect(settlements.get("toolu_harbour_again")).toHaveLength(start + 2);
+        // The host acknowledges each answer once. A lost receipt can trigger status checks
+        // while turn two runs. Each check can explain one later receipt, never two.
+        const pending = new Map<string, number>();
+        for (const { type, submissionId } of wire.deliveries) {
+          if (!submissionId) throw new Error("Missing answer submission ID");
+          if (type === "ask_answer_status") expect(pending.has(submissionId)).toBe(true);
+          const left = pending.get(submissionId) ?? 0;
+          if (type === "ask_answer_receipt") expect(left, "UNASKED_RECEIPT").toBeGreaterThan(0);
+          pending.set(submissionId, left + (type === "ask_answer_receipt" ? -1 : 1));
+        }
+        const sent = wire.deliveries.filter((f) => f.type === "ask_user_response");
+        expect(new Set(sent.map((f) => f.submissionId)).size).toBe(2);
+        const receipts = down.filter((f) => f.type === "ask_answer_receipt");
+        for (const [i, answer] of answers.entries()) {
+          expect(
+            receipts.find((f) => f.submissionId === sent[i]!.submissionId),
+            "ANSWER_ACCEPTED",
+          ).toMatchObject({
+            sessionId: answer.sessionId,
+            requestId: answer.requestId,
+            turnId: answer.turnId,
+            state: "accepted",
+          });
+        }
       } finally {
         await context.close();
       }
