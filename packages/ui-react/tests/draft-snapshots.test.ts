@@ -2370,7 +2370,10 @@ describe("sending a restored message with its previews", () => {
     await until(() => one(page)!.why !== undefined, "stopped");
     expect(one(page), "HELD_MISSING_RECORD").toMatchObject({
       paused: true,
-      files: [{ fileId: crew, missing: true }, { fileId: SET_ID, file: set }],
+      files: [
+        { fileId: crew, missing: true },
+        { fileId: SET_ID, file: set },
+      ],
       why: { reason: expect.stringContaining("no longer stored") },
     });
     await settle();
