@@ -57,6 +57,8 @@ export interface MakeBridgeOptions {
    */
   onSessionNamed?: ((sessionId: string) => void) | undefined;
   onTerminalFailure?: ((sessionId: string, failure: TurnFailure) => void) | undefined;
+  /** The time zone the device reported with this turn's message (#916); a schedule without a zone uses it. */
+  clientTimeZone?: string | undefined;
   /** Called before this turn's own result frame goes out. */
   onTurnResult?: ((sessionId: string) => void) | undefined;
   /** The pill label the request already has, read when the session is named (#1004). */

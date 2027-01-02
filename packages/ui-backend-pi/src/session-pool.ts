@@ -64,7 +64,7 @@ export function createSessionPool(runtime: SessionRuntime, log?: BackendLogFn): 
       ...(req.configuredCapabilities && !req.autonomous
         ? { configuredCapabilities: req.configuredCapabilities }
         : {}),
-      // An autonomous roster never lists compute (#3108), Apify (#3162), attachment reads (#3154), the web tools (#3685), GitHub (#3797) or Gmail (#4207).
+      // An autonomous roster never lists compute (#3108), Apify (#3162), attachment reads (#3154), the web tools (#3685), GitHub (#3797), Gmail (#4207) or schedules (#916).
       caps: req.autonomous
         ? {
             ...capsOf(req.bridge),
@@ -76,6 +76,7 @@ export function createSessionPool(runtime: SessionRuntime, log?: BackendLogFn): 
             web: false,
             github: false,
             google: false,
+            schedules: false,
           }
         : { ...INTERACTIVE_SESSION_CAPS },
       currentSurface: req.autonomous
@@ -112,6 +113,7 @@ export function createSessionPool(runtime: SessionRuntime, log?: BackendLogFn): 
             web: available("web_search"),
             github: available("brain_github_issue_read"),
             google: available("brain_google_gmail_search"),
+            schedules: available("list_scheduled_tasks"),
           },
       ...(req.turnBudgetMs ? { turnBudgetMs: req.turnBudgetMs } : {}),
     };

@@ -11,6 +11,7 @@ import {
   HOST_BRIDGE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
   REQUEST_SECRET_TOOL_NAME,
+  SCHEDULE_TOOL_CONTRACTS,
   visibleToolName,
   WEB_TOOL_CONTRACTS,
 } from "../src/tool-contracts/index";
@@ -26,6 +27,7 @@ describe("bridge tool names", () => {
         ...APIFY_TOOL_CONTRACTS.map((contract) => contract.name),
         ...GITHUB_TOOL_CONTRACTS.map((contract) => contract.name),
         ...GOOGLE_TOOL_CONTRACTS.map((contract) => contract.name),
+        ...SCHEDULE_TOOL_CONTRACTS.map((contract) => contract.name),
         ...WEB_TOOL_CONTRACTS.map((contract) => contract.name),
         ...Object.values(BRAIN_APPLICATION_TOOLS),
         "brain_read_base",
