@@ -21,6 +21,7 @@ import { openPiWorkerSession } from "../src/worker-session.js";
 import { getPiHistory } from "../src/history.js";
 import { savePiSession } from "../src/session-storage.js";
 import {
+  parseServerMessage,
   PI_PIPE_MAX_BYTES,
   PI_WORKER_STATE,
   sendPipe,
@@ -1682,6 +1683,9 @@ test.each([true, false])(
       expect(echoedPrompts[0], "AS_ITS_WORKER_REALLY_IS").not.toContain(
         unconfined ? mounted : asked,
       );
+      // The worker reads its init through a schema that refuses a field it does not know (#2518).
+      expect(parseServerMessage(receivedInit), "ITS_WORKER_READS_THE_INIT").toBe(receivedInit);
+      expect("unconfined" in receivedInit, "ONLY_A_LOCAL_INIT_SAYS_SO").toBe(unconfined);
       // Handed over apart from the system prompt, which only an autonomous turn's worker adds it to.
       const { sandboxNote: _note, ...fixed } = receivedInit;
       expect(JSON.stringify(fixed), "SYSTEM_PROMPT_HAS_NO_TURN_FACT").not.toContain(

@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { LogRecord, Logger } from "@opentelemetry/api-logs";
 import { ATTACHMENT_UNBOUND_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createApp } from "../src/app";
@@ -32,6 +33,7 @@ import { journalDatabasePath } from "../src/db/journal-database";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
 import { createInboxAction } from "../src/inbox/actions";
+import { createInboxCleanup } from "../src/inbox/cleanup";
 import { createInboxIntake } from "../src/inbox/intake";
 import { createInboxStore } from "../src/inbox/store";
 import { createLocalOwnership } from "../src/local/ownership";
@@ -320,6 +322,101 @@ test("an arrival is removed by the state that staged it, never by a copy", async
   );
   expect(readdirSync(join(inbox, abandoned)), "NOTE_KEPT").toEqual(["agent-note.md"]);
 }, 60_000);
+
+test("a damaged record keeps its arrival; the others go if this state made them (#1369)", async () => {
+  const { brain, db } = directory(),
+    { db: records, own } = open(db);
+  const logged: string[] = [];
+  const log = {
+    emit: (record: LogRecord) =>
+      void logged.push(String(record.attributes?.error ?? record.attributes?.["staging.id"])),
+  } as unknown as Logger;
+  const principal = createPrincipal(records, {
+    authMethod: "password",
+    label: "Odysseus phone",
+    ttlSeconds: 3600,
+  });
+  const stage = async (text: string, maker?: typeof own) => {
+    const id = crypto.randomUUID();
+    const files = [new File([text], "list.txt")];
+    const none = undefined;
+    await stageShareAt(brain, { text, files }, id, none, "cli", none, none, none, maker);
+    return id;
+  };
+  const staged = () => readdirSync(join(brain, ".brain-ui/inbox")).sort();
+
+  // Receipts: one whole, one for an arrival somebody else made, one unreadable.
+  const oars = await stage("oars", own),
+    strange = await stage("amphora"),
+    rope = await stage("rope", own);
+  records.exec("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF");
+  for (const id of [Buffer.from(rope), strange, oars])
+    records.run(
+      "INSERT INTO inbox_intake_receipts (staging_id, source, principal_id, dedup_key, content_hash, created_at, reconcile_after, state) VALUES (?, 'cli', ?, ?, 'hash', 1, 1, 'preparing')",
+      [id, principal.id, String(id)],
+    );
+  const intake = createInboxIntake(records, brain, log, own);
+  await intake.reconcile();
+  await intake.close();
+  expect(staged(), "RECEIPTS").toEqual([strange, rope].sort());
+  expect(logged.splice(0).sort(), "BOTH_REASONS_LOGGED").toEqual(
+    [
+      strange,
+      'The intake receipt row\'s column "staging_id" must be text, but it is a blob.',
+    ].sort(),
+  );
+
+  // Cleanup items: the same three cases.
+  const sails = await stage("sails", own);
+  const store = createInboxStore(records);
+  for (const id of [rope, strange, sails]) {
+    store.ingest({
+      threadId: id,
+      itemId: `work-${id}`,
+      dedupKey: `work-${id}`,
+      stagingId: id,
+      source: "share",
+      stakes: 1,
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    });
+    // Its work is over, so only the clean-up is left.
+    records.run(
+      "UPDATE inbox_items SET status = 'done', data_json = json_set(data_json, '$.status', 'done') WHERE thread_id = ?",
+      [id],
+    );
+    store.commit([
+      {
+        kind: "item",
+        item: {
+          id: `cleanup-${id}`,
+          dedupKey: `cleanup-${id}`,
+          threadId: id,
+          queue: "queue",
+          type: "cleanup_pending",
+          status: "ready",
+          attempts: 0,
+          maxAttempts: 3,
+          version: 1,
+          createdAt: 1,
+          updatedAt: 1,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          payload: { stagingId: id },
+        },
+      },
+    ]);
+  }
+  records.run("UPDATE inbox_items SET dedup_key = ? WHERE id = ?", [
+    Buffer.from("k"),
+    `cleanup-${rope}`,
+  ]);
+  const cleanup = createInboxCleanup(records, brain, { log, own });
+  expect(await cleanup.sweep(), "ONE_CLEANED").toBe(1);
+  await cleanup.close();
+  expect(staged(), "ITEMS").toEqual([strange, rope].sort());
+  expect(logged, "DAMAGED_ITEM_LOGGED").toEqual([
+    'The inbox item row\'s column "dedup_key" must be text, but it is a blob.',
+  ]);
+});
 
 test("a local boot undoes no media effect that the records name", async () => {
   const { brain, db } = directory(),

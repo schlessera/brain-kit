@@ -410,3 +410,32 @@ test("a redirected archive root refuses before any removal", async () => {
   expect(readdirSync(elsewhere)).toEqual(["kept.txt"]);
   expect(readFileSync(join(live, `${TARGET}.jsonl`), "utf8")).toContain(MARKER);
 });
+
+test("a data-only backend reports what it cannot read, and never asks for a chat kept elsewhere (#1370, #3136)", async () => {
+  writeFileSync(join(live, `${TARGET}.jsonl`), transcript(TARGET, CONTROL));
+  const logged: string[] = [],
+    asked: string[] = [];
+  const backend = createClaudeBackend({
+    brainPath: brain,
+    dataOnly: true,
+    log: (_level, message) => void logged.push(message),
+    getSessionMessagesFn: (async (...args: Parameters<typeof getSessionMessages>) => {
+      asked.push(args[0]);
+      const damaged = {
+        type: "user",
+        uuid: "u",
+        session_id: args[0],
+        message: { body: MARKER },
+      };
+      return [damaged, ...(await getSessionMessages(...args))];
+    }) as typeof getSessionMessages,
+  });
+  const replayed = JSON.stringify(await backend.getHistory(TARGET));
+  expect(replayed).toContain(CONTROL);
+  expect(replayed).not.toContain(MARKER);
+  expect(logged, "DAMAGE_IS_LOGGED").toEqual([
+    'chat history left out transcript content it cannot read: malformed "user" entry (1)',
+  ]);
+  await expect(backend.getHistory(OTHER), "ONLY_ITS_OWN_DIRECTORY").rejects.toThrow("not found");
+  expect(asked).toEqual([TARGET]);
+});
