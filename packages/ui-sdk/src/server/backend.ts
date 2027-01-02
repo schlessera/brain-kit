@@ -636,6 +636,16 @@ export interface BackendBridge {
     call: import("../tool-contracts/github.js").GithubToolCall,
   ): Promise<import("../tool-contracts/github.js").GithubToolResult>;
   /**
+   * One schedule tool (#916). The host takes the creator and the device's time
+   * zone from the turn, asks the operator on its own card before it stores or
+   * cancels anything, and answers from the one schedule store the CLI and the
+   * HTTP routes use; the call carries the tool's parsed input only. Refusals
+   * resolve as `{ ok: false, error }`.
+   */
+  schedules?(
+    call: import("../tool-contracts/schedule.js").ScheduleToolCall,
+  ): Promise<import("../tool-contracts/schedule.js").ScheduleToolResult>;
+  /**
    * One host Gmail tool (#4207). The host binds principal, session, turn,
    * posture and the turn's frozen policy, holds the Google credential and
    * records the session's taint before a content result returns; the call
@@ -1015,7 +1025,10 @@ import { FIRST_PARTY_FAILURE_CLASSES } from "../failure-classes.js";
 // A leaf module, so the session prompt store reads the list without loading this one.
 import type { DeploymentCapability } from "./deployment-capabilities.js";
 export type { DeploymentCapability } from "./deployment-capabilities.js";
-export { DEPLOYMENT_CAPABILITIES } from "./deployment-capabilities.js";
+export {
+  DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
+} from "./deployment-capabilities.js";
 
 /** @experimental Part of the `AgentBackend` seam. */
 export interface StartTurnRequest {
@@ -1172,7 +1185,8 @@ export interface StartTurnRequest {
    * opened with and a capability configured later reaches new sessions only.
    * Never supplied by a client or model, and never a grant: a configured
    * capability still refuses at call time when its provider cannot serve.
-   * Omitted, every capability counts as configured (the roster before #6503).
+   * Omitted, the four in `UNNAMED_DEPLOYMENT_CAPABILITIES` count as configured
+   * (the roster before #6503).
    */
   configuredCapabilities?: readonly DeploymentCapability[];
   /**

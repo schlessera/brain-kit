@@ -43,8 +43,22 @@ export function parseQueuedAnswer(raw: unknown): QueuedAnswer | null {
   )
     return null;
   const item = raw as QueuedAnswer;
-  // The frame it would become must pass the same boundary the host applies.
-  const frame = answerFrame({ ...item, turnId: item.turnId ?? "pending" });
-  const schema = ANSWER_FRAME_SCHEMAS[frame.type];
-  return schema ? (schema.safeParse(frame).success ? item : null) : null;
+  return validAnswerFrame(item) ? item : null;
+}
+
+/** Check the same wire schema before admission and on restore. The client
+ * mints a submission ID only after validation and may learn the turn later. */
+export function validAnswerFrame(
+  item: Pick<QueuedAnswer, "requestId" | "sessionId" | "payload"> & {
+    submissionId?: string;
+    turnId?: string | null;
+  },
+): boolean {
+  if (!item.payload || !KINDS.has(item.payload.kind)) return false;
+  const frame = answerFrame({
+    ...item,
+    submissionId: item.submissionId ?? "pending",
+    turnId: item.turnId ?? "pending",
+  });
+  return ANSWER_FRAME_SCHEMAS[frame.type]?.safeParse(frame).success ?? false;
 }

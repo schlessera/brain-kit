@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { parseDefinitionFile } from "../src/schedules/definition.js";
-import { createScheduleService, ScheduleError } from "../src/schedules/service.js";
+import { ScheduleError } from "../src/schedules/service.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import {
   atDefinition,
@@ -27,8 +27,8 @@ import {
 } from "./helpers/schedule-fixture.js";
 
 let fixture: ScheduleFixture | undefined;
-afterEach(() => {
-  fixture?.close();
+afterEach(async () => {
+  await fixture?.close();
   fixture = undefined;
 });
 
@@ -1007,21 +1007,13 @@ test("a root boot could not record is created through the writer once the connec
     // Boot never recorded a root (its brain root was missing then), and the app now serves.
     fixture.db.exec("PRAGMA query_only = ON");
     const f = fixture;
-    const service = createScheduleService(
-      f.db,
-      {
-        brainRoot: f.root,
-        now: () => f.clock.now,
-        executionPolicy: () => POLICY,
-        gitIgnored: () => false,
-      },
-      writer,
-    );
+    const service = f.service({}, { writer });
     expect(await code(service.list(f.owner, {})), "SCHEDULE_ROOT_CREATED_THROUGH_WRITER").toBe(
       "ok",
     );
     expect(f.db.query("SELECT count(*) AS n FROM schedule_root").get()).toEqual({ n: 1 });
   } finally {
+    await fixture.closeServices();
     fixture.db.exec("PRAGMA query_only = OFF");
     await writer.close();
   }

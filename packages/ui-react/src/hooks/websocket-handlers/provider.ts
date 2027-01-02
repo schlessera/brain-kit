@@ -7,6 +7,10 @@ export const providerFrameHandlers = {
     context.ensureActivitySubscription(msg.sessionId);
     if (msg.requestId && context.frameTurnId)
       context.stores.chat.getState().noteAsked(msg.sessionId, msg.requestId, context.frameTurnId);
+    // The reply to this page's own prompt is that turn's before it sends
+    // anything, so it still is if the page misses what comes next (#6832).
+    if (msg.requestId && context.frameTurnId)
+      context.state.stampTurn(context.key, context.frameTurnId, msg.requestId);
     // Record backend ownership for renderer scoping — for ANY session, since
     // background sessions keep their own transcript buffers. Older servers
     // omit backendId; derive it from the pinned profile when still possible

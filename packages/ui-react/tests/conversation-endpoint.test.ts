@@ -5,6 +5,7 @@ import {
   type ConversationCapabilities,
   type ConversationProfile,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { createMemoryAnswerStorage } from "../src/lib/answer-delivery/storage.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { createConversationClient } from "../src/voice/conversation-client.js";
 
@@ -143,23 +144,48 @@ const turns = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
 
+/** The host's end of a wired root's connection. */
+class FakeSocket {
+  static last: FakeSocket;
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose = null;
+  onerror = null;
+  constructor() {
+    FakeSocket.last = this;
+  }
+  send(_raw: string) {}
+  close() {
+    this.readyState = 3;
+  }
+}
+
 /** A live conversation on the real capture path, its microphone on. */
-async function liveConversation(caps: ConversationCapabilities = CAPS) {
+async function liveConversation(
+  caps: ConversationCapabilities = CAPS,
+  wired?: BrainUiRoot,
+  answer: (sessionId: string | null, text: string) => boolean = () => false,
+) {
   const audio = fakeAudio();
   const clock = controlledClock();
-  const root = createBrainUiRoot({ storage: null });
-  roots.push(root);
+  const root = wired ?? createBrainUiRoot({ storage: null });
+  if (!wired) roots.push(root);
   root.stores.connection.getState().setWsStatus("connected");
   const sent: ClientMessage[] = [];
-  const client = createConversationClient(
-    root,
-    (message) => {
-      sent.push(message);
-      return true;
-    },
-    () => false,
-  );
-  restores.push(() => client.dispose());
+  const own = () =>
+    createConversationClient(
+      root,
+      (message) => {
+        sent.push(message);
+        return true;
+      },
+      answer,
+    );
+  // A wired root's own client is the one its connection answers questions with.
+  const client = wired ? wired.connection.conversation : own();
+  if (wired) replaceOn(FakeSocket.last, "send", (raw: string) => sent.push(JSON.parse(raw)));
+  else restores.push(() => client.dispose());
   client.frame({
     type: "server_hello",
     protocolRev: 5,
@@ -316,4 +342,121 @@ describe("live conversation playback (#5264)", () => {
     expect(client.state.getState().connection, "and says speech was lost").toBe("Speech lost");
     expect(client.state.getState().micOn).toBe(false);
   });
+});
+
+// A spoken answer leaves the draft before the queue admits it, as a typed one
+// does (#1051). Its refusal is held here on the real connection's own queue.
+describe("a refused spoken answer (#1051)", () => {
+  const CHAT = "odysseus-ogygia";
+  const SPOKEN = "Pylos first";
+  async function answering(sessionId: string | null) {
+    const memory = createMemoryAnswerStorage();
+    const gate = Promise.withResolvers<void>();
+    replaceGlobal("WebSocket", FakeSocket);
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+      answerStorage: {
+        ...memory,
+        put: async () => {
+          await gate.promise;
+          throw new Error("No room in the hold");
+        },
+      },
+    });
+    roots.push(root);
+    root.connection.connect();
+    const socket = FakeSocket.last;
+    socket.readyState = 1;
+    socket.onopen?.();
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "server_hello",
+        protocolRev: 5,
+        principalKey: "odysseus",
+        capabilities: { askReceipts: true, liveConversation: true, conversationPause: true },
+        conversationProfile: PROFILE,
+      }),
+    });
+    await turns();
+    const chat = root.stores.chat.getState();
+    chat.setActiveSession(sessionId);
+    chat.startAssistantMessage(sessionId);
+    chat.setAskUserRequest(
+      sessionId,
+      "harbour",
+      [
+        {
+          question: "Which harbour first?",
+          header: "Harbour",
+          multiSelect: false,
+          options: [{ label: "Ithaca", description: "Home" }],
+        },
+      ],
+      "turn-1",
+    );
+    const { audio, clock, client, final } = await liveConversation(CAPS, root);
+    audio.speak();
+    clock.advance(SILENCE_MS);
+    final(SPOKEN);
+    client.commit(client.state.getState().token);
+    await turns();
+    const drafts = () => root.stores.drafts.getState();
+    expect(root.stores.chat.getState().deliveries.harbour?.state, "ADMISSION_HELD").toBe("saving");
+    return {
+      root,
+      drafts,
+      texts: () => Object.values(drafts().drafts).map((d) => d.text),
+      refuse: async () => {
+        gate.resolve();
+        await turns();
+        await turns();
+      },
+    };
+  }
+
+  test("returns below what was typed in its chat meanwhile", async () => {
+    const h = await answering(CHAT);
+    h.drafts().edit(h.drafts().idFor(CHAT), CHAT, { text: "Ask Nestor about the ships " });
+    await h.refuse();
+    expect(h.texts(), "SPOKEN_ANSWER_KEPT").toEqual([`Ask Nestor about the ships \n\n${SPOKEN}`]);
+  });
+
+  test("New chat keeps it out of the new draft", async () => {
+    const h = await answering(null);
+    const origin = h.drafts().idFor(null);
+    h.drafts().newChat();
+    h.drafts().edit(h.drafts().idFor(null), null, { text: "Telemachus sails at dawn" });
+    await h.refuse();
+    expect(h.drafts().drafts[h.drafts().idFor(null)]?.text, "NEW_CHAT_UNTOUCHED").toBe(
+      "Telemachus sails at dawn",
+    );
+    expect(h.drafts().drafts[origin]?.text, "ORIGIN_DRAFT_KEEPS_THE_ANSWER").toBe(SPOKEN);
+  });
+
+  test("reaches no draft once its sign-in ended", async () => {
+    const h = await answering(CHAT);
+    await h.root.authLock.expire("Signed out");
+    h.root.authLock.dropContext();
+    await h.refuse();
+    expect(h.texts(), "NO_TEXT_ACROSS_SIGN_INS").toEqual([]);
+  });
+});
+
+test("speech over several utterances never becomes an answer over the host's limit (#1051)", async () => {
+  // An answer holds 20,000 characters. Speech is held to a commit's 8,000
+  // across every utterance, and past that is not submitted, even cut short.
+  const answers: string[] = [];
+  const { audio, clock, client, sent, final } = await liveConversation(CAPS, undefined, (_, text) =>
+    Boolean(answers.push(text)),
+  );
+  for (let i = 0; i < 11; i++) {
+    audio.speak();
+    clock.advance(SILENCE_MS);
+    final("x".repeat(1_999));
+    expect(client.state.getState().text.length, "HELD_WITHIN_A_COMMIT").toBeLessThan(8_000);
+  }
+  expect(client.commit(client.state.getState().token), "NOT_SUBMITTED").toBe(false);
+  expect(answers).toEqual([]);
+  expect(sent.filter((m) => m.type === "conversation_commit")).toEqual([]);
 });

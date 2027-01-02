@@ -220,6 +220,16 @@ const unreceipted = (context: DispatchContext) =>
     )
     .map(({ text, requestId }) => ({ text, below: sentBelow(context.stores, requestId) }));
 
+/** The history before a request that is sent again. One whose turn ended, and that only
+ * `awaits` its answer, does not say what runs. */
+const settleBeforeRequest = (context: DispatchContext, awaits = false) =>
+  context.state.finishHistoryReplay(
+    context.key,
+    "requests",
+    context.runningTurn ?? (awaits ? undefined : context.frameTurnId),
+    unreceipted(context),
+  );
+
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
     const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
@@ -242,18 +252,14 @@ export const chatFrameHandlers = {
   text_delta: (msg, context) => {
     // Opening the bubble stays immediate — the first token should show a
     // message starting, and every later delta needs isStreaming to be true.
-    if (!context.buffer()?.isStreaming) {
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
-    }
+    context.state.openTurnReply(context.key, context.frameTurnId);
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
-    context.enqueueDelta(context.key, "text", msg.text);
+    context.enqueueDelta(context.key, "text", msg.text, context.frameTurnId);
   },
   thinking_delta: (msg, context) => {
-    if (!context.buffer()?.isStreaming) {
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
-    }
+    context.state.openTurnReply(context.key, context.frameTurnId);
     if (context.frameTurnId) context.state.stampTurn(context.key, context.frameTurnId);
-    context.enqueueDelta(context.key, "thinking", msg.text);
+    context.enqueueDelta(context.key, "thinking", msg.text, context.frameTurnId);
   },
   tool_use_start: (msg, context) => {
     // A tool call INSIDE a subagent nests under its Agent entry, rendered
@@ -262,52 +268,32 @@ export const chatFrameHandlers = {
     if (msg.parentToolUseId) return;
     // As a delta does. A page that reconnects can get a turn's tool before the history that shows
     // its answer: an earlier turn's finished answer is not the one that uses it (#6269).
-    const chat = context.buffer();
-    if (
-      chat &&
-      !chat.isStreaming &&
-      context.frameTurnId &&
-      unownedReplyIndex(chat.messages, context.frameTurnId) === -1
-    )
-      context.state.startAssistantMessage(context.key, context.frameTurnId);
-    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
+    context.state.openTurnReply(context.key, context.frameTurnId, msg.toolUseId);
+    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName, context.frameTurnId);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
       context.state.stampToolTurn(context.key, msg.toolUseId, context.frameTurnId);
   },
   tool_input_delta: (msg, context) => {
-    context.state.appendToolInput(context.key, msg.partialJson);
+    context.state.appendToolInput(context.key, msg.partialJson, context.frameTurnId);
   },
   tool_use_complete: (msg, context) => {
     // Subagent tool calls render nested (activity stream), and the flat
     // store's name-based fallback match must never see them.
     if (msg.parentToolUseId) return;
-    context.state.completeToolCall(context.key, msg.toolUseId, msg.toolName, msg.input);
+    context.state.completeToolCall(
+      context.key,
+      msg.toolUseId,
+      msg.toolName,
+      msg.input,
+      context.frameTurnId,
+    );
   },
   tool_approval_request: (msg, context) => {
     // The host resends pending approvals after all history chunks (#1259).
     // Finish that replay before restoring its card, so the later running
     // status cannot replace it with history that has no tool entry yet.
-    const buf = context.buffer();
-    const closed = Boolean(
-      buf?.messages.some((message) =>
-        message.toolCalls.some(
-          (tool) => tool.id === msg.toolUseId && tool.readOnly && tool.readOnly !== "unlisted",
-        ),
-      ) ||
-      buf?.networkApprovals?.some(
-        (item) => item.toolUseId === msg.toolUseId && item.readOnly && item.readOnly !== "unlisted",
-      ),
-    );
-    // Keep the store's rejection of answered/ended/revoked cards intact.
-    // As the status does: once closed, the later status has no replay to correct.
-    if (!closed)
-      context.state.finishHistoryReplay(
-        context.key,
-        true,
-        context.frameTurnId,
-        unreceipted(context),
-      );
+    settleBeforeRequest(context);
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
@@ -323,6 +309,7 @@ export const chatFrameHandlers = {
         ...(msg.revision ? { revision: msg.revision } : {}),
         ...(msg.origin ? { origin: msg.origin } : {}),
         ...(msg.network ? { network: msg.network } : {}),
+        ...(context.runningTurn ? { runningTurn: context.runningTurn } : {}),
       },
     );
   },
@@ -342,30 +329,40 @@ export const chatFrameHandlers = {
       msg.isError,
       msg.policyChange,
       msg.hostStop,
+      context.frameTurnId,
     );
     // A subagent's step that caused a session-grant card: the grant list reads again (#5215).
     context.state.noteGoogleGrantCallResult(context.key, msg.toolUseId);
     // A question whose grace window passed: its card awaits the answer (#5691).
     if (!msg.isError && isAskDeferredOutput(msg.output))
-      context.state.deferAskExchange(context.key, msg.toolUseId);
+      context.state.deferAskExchange(context.key, msg.toolUseId, false, context.frameTurnId);
     // Once the agent receives the ask_user tool result, the exchange is
     // complete — drop any leftover ask_user UI state.
-    const chat = context.buffer();
+    const ask = context.buffer()?.askUser;
     if (
-      chat?.askUser?.answers ||
-      chat?.askUser?.order ||
-      chat?.askUser?.formAnswers ||
-      chat?.askUser?.cancelled
+      ask?.requestId === msg.toolUseId &&
+      (!context.frameTurnId || !ask.turnId || ask.turnId === context.frameTurnId) &&
+      (ask.answers || ask.order || ask.formAnswers || ask.cancelled)
     ) {
       context.state.clearAskUser(context.key);
     }
   },
   // The request frame's turn is the binding the answer must carry (#910).
   ask_user_request: (msg, context) => {
-    context.state.setAskUserRequest(context.key, msg.requestId, msg.questions, context.frameTurnId);
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    settleBeforeRequest(context, msg.awaiting);
+    context.state.setAskUserRequest(
+      context.key,
+      msg.requestId,
+      msg.questions,
+      context.frameTurnId,
+      msg.awaiting,
+      context.runningTurn,
+    );
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_list_request: (msg, context) => {
+    settleBeforeRequest(context, msg.awaiting);
     const { prompt, scale, items, allowSkip, notes } = msg;
     context.state.setAskUserListRequest(
       context.key,
@@ -378,27 +375,38 @@ export const chatFrameHandlers = {
         notes,
       },
       context.frameTurnId,
+      msg.awaiting,
+      context.runningTurn,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_rank_request: (msg, context) => {
+    settleBeforeRequest(context, msg.awaiting);
     const { prompt, items, cutoff } = msg;
     context.state.setAskUserRankRequest(
       context.key,
       msg.requestId,
       { prompt, items, ...(cutoff !== undefined ? { cutoff } : {}) },
       context.frameTurnId,
+      msg.awaiting,
+      context.runningTurn,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_form_request: (msg, context) => {
+    settleBeforeRequest(context, msg.awaiting);
     context.state.setAskUserFormRequest(
       context.key,
       msg.requestId,
       formSpecFromInput({ prompt: msg.prompt, nodes: msg.nodes }),
       context.frameTurnId,
+      msg.awaiting,
+      context.runningTurn,
     );
-    if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
+    if (msg.awaiting)
+      context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   result: (msg, context) => {
     if (context.key !== null && msg.stateRoom && stateRoomEligible(msg.failure))
@@ -459,6 +467,7 @@ export const chatFrameHandlers = {
             true,
             undefined,
             hostStop,
+            context.frameTurnId,
           );
       }
     }
@@ -476,7 +485,13 @@ export const chatFrameHandlers = {
         msg.failure !== undefined,
       );
     }
-    if (failed) context.state.setRetryHandle(context.key, msg.retryOfTurnId, msg.retrySentAt);
+    if (failed)
+      context.state.setRetryHandle(
+        context.key,
+        msg.retryOfTurnId,
+        msg.retrySentAt,
+        context.frameTurnId,
+      );
     context.resyncIfNeeded(msg.sessionId);
   },
   // Receipts are connection-wide: they never reach a session's demux.
@@ -638,13 +653,16 @@ export const chatFrameHandlers = {
       );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
+    if (!ended && msg.status !== "queued" && context.frameTurnId)
+      context.state.joinRunningReply(context.key, context.frameTurnId);
     // A model call the runtime is retrying: the turn is alive, and says why
     // it is waiting (#575). Any other progress means the retry is behind it.
     if (msg.status === "thinking" || msg.status === "tool_executing") {
-      context.state.setRetry(context.key, msg.retry ?? null);
+      context.state.setRetry(context.key, msg.retry ?? null, context.frameTurnId);
     }
     // Only finish streaming if this buffer actually started it
     if (ended && !unheard && context.buffer()?.isStreaming) {
+      context.state.joinRunningReply(context.key, context.frameTurnId);
       context.state.finishAssistantMessage(context.key);
     }
     // A session that finished while we were offline never delivers its

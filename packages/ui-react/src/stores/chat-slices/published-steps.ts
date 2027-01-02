@@ -1,7 +1,7 @@
 import type { ChatMessage, MessagePart } from "../chat-state.js";
 
 /** The text as it is drawn, block by block. */
-export function drawnText(message: ChatMessage): string {
+export function drawnText(message: Pick<ChatMessage, "content" | "parts">): string {
   return (
     message.parts
       .filter((part) => part.kind === "text")
@@ -16,13 +16,10 @@ const bare = (rows: ChatMessage[]) => rows.map(drawnText).join("").replace(/\s+/
 /** What a drawn row has lost to the steps of its answer that the host keeps above it. */
 export type PublishedSteps = Pick<ChatMessage, "parts" | "toolCalls" | "askUserExchanges">;
 
-/** Some backends publish an answer in steps, with the turn ID only on
- * the last one. Remove the already published steps from the single live
- * row before merging its still-growing tail. */
-export const afterPublishedSteps = (live: ChatMessage, steps: ChatMessage[]): ChatMessage =>
-  splitSteps(live, steps).row;
-
-/** `skipText` is how much of the row's text the steps hold, when they do not start it word for word. */
+/**
+ * The row without the `steps` that the host keeps above it, and what it lost to them.
+ * `skipText` is how much of the row's text the steps hold, when they do not start it word for word.
+ */
 function splitSteps(
   live: ChatMessage,
   steps: ChatMessage[],

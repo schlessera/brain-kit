@@ -5,7 +5,6 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  afterPublishedSteps,
   splitAnswer,
   takeBack,
   withPublishedSteps,
@@ -48,12 +47,12 @@ describe("an answer split at the steps the host keeps above it", () => {
   test("has only what is below the steps, and is whole again with what they hold", () => {
     const live = whole();
     const split = splitAnswer(live, [], [step()], it("Row."))!;
-    expect(split.row).toMatchObject({
-      id: live.id,
+    expect(split.row).toEqual({
+      ...live,
       content: "Row.",
       thinking: "Tide.",
-      toolCalls: [{ id: "oars" }],
-      askUserExchanges: [{ requestId: "oars" }],
+      toolCalls: [tool("oars")],
+      askUserExchanges: [exchange("oars")],
       parts: [
         { kind: "thinking", text: "Tide." },
         { kind: "tool", toolIndex: 0 },
@@ -61,7 +60,6 @@ describe("an answer split at the steps the host keeps above it", () => {
       ],
     });
     expect(withPublishedSteps(split.row, split.published)).toEqual(live);
-    expect(split.row).toEqual(afterPublishedSteps(live, [step()]));
   });
 
   test("is whole again with what it said since", () => {

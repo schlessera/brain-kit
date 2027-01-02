@@ -251,10 +251,13 @@ function storedAlone(prompt: ChatMessage, answer: ChatMessage[], saved: Turn[]):
 /** Whether one of the two texts goes on where the other ends. */
 const startsAlike = (a: string, b: string) => a.startsWith(b) || b.startsWith(a);
 
+/** The host's count of the calls it left out of a long answer. The page can know more of them. */
+const CUT_NOTICE = /\n…\[\d+ tool calls elided\](?:\n…\[\d+ questions among them\])?/g;
+
 /** Without white space: the host separates an answer's steps its own way. */
 const answerText = (rows: ChatMessage[]) =>
   rows
-    .map((row) => shown(row.content).head)
+    .map((row) => shown(row.content.replace(CUT_NOTICE, "")).head)
     .join("")
     .replace(/\s+/g, "");
 
@@ -1018,6 +1021,8 @@ export function replaced(chat: SessionChat): ChatMessage[] {
  * does not say yet what the history lacks.
  */
 export function beforeReplay(chat: SessionChat): ChatMessage[] {
+  // Once its history is settled, they are back in their places.
+  if (!chat.replay || chat.replay.requests) return chat.messages;
   const before = replaced(chat);
   if (!before.some(failedHere)) return chat.messages;
   const known = new Set(before.map((row) => row.id));
