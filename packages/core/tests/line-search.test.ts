@@ -264,54 +264,28 @@ describe("grep mode", () => {
     const db = openDatabase(join(root, ".brain-index", "brain.db"));
     const send = Worker.prototype.postMessage;
     const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "postMessage")!;
-    let intercepted = false;
-    let pendingRelease: (() => void) | undefined;
-    let onWorkerReady!: (release: () => void) => void;
-    const readyToSwap = new Promise<() => void>((resolve) => {
-      onWorkerReady = resolve;
-    });
-    function hold(
-      worker: Worker,
-      args: [message: unknown, options?: StructuredSerializeOptions | Transferable[]],
-    ): () => void {
-      return () => {
-        Reflect.apply(send, worker, args);
-      };
-    }
+    let swapped = false;
     const postMessage = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
       this: Worker,
       ...args: [message: unknown, options?: StructuredSerializeOptions | Transferable[]]
     ) {
       const message = args[0] as { files?: string[] } | undefined;
-      if (!intercepted && Array.isArray(message?.files) && message.files.includes(canonical)) {
-        intercepted = true;
-        onWorkerReady(hold(this, args));
-        return;
+      if (!swapped && Array.isArray(message?.files) && message.files.includes(canonical)) {
+        swapped = true;
+        rmSync(path);
+        symlinkSync(join(root, "workspaces/ithaca/notes/suitors.md"), path);
       }
-      Reflect.apply(send, this, args);
+      return Reflect.apply(send, this, args);
     });
-    let run: ReturnType<typeof lineSearch> | undefined;
     try {
-      // The paths are checked before the regex worker starts; hold its dispatch so the swap lands
-      // before it reads.
-      run = lineSearch(
+      // The paths are checked before the regex worker starts; swap right before its message lands
+      // so the link is always in place before the worker reads.
+      const found = await lineSearch(
         db,
         { query: MARKER, mode: "grep", regex: true, limit: 50 },
         { root, regexTimeoutMs: 5_000 },
       );
-      const outcome = await Promise.race([
-        readyToSwap.then((release) => ({ release })),
-        run.then(() => ({ release: undefined })),
-      ]);
-      if (!outcome.release) {
-        throw new Error("regex worker did not wait for dispatch with the indexed note path");
-      }
-      pendingRelease = outcome.release;
-      rmSync(path);
-      symlinkSync(join(root, "workspaces/ithaca/notes/suitors.md"), path);
-      pendingRelease = undefined;
-      outcome.release();
-      const found = await run;
+      expect(swapped).toBe(true);
       expect(found).toEqual({
         mode: "grep",
         matches: [],
@@ -322,22 +296,9 @@ describe("grep mode", () => {
     } finally {
       postMessage.mockRestore();
       Object.defineProperty(Worker.prototype, "postMessage", descriptor);
-      try {
-        if (pendingRelease) {
-          const release = pendingRelease;
-          pendingRelease = undefined;
-          release();
-          await run?.catch(() => {
-            // Drain the started scan worker before restoring the fixture.
-          });
-        }
-      } catch {
-        // Still close the database and restore the fixture file if worker teardown fails.
-      } finally {
-        db.close();
-        rmSync(path, { force: true });
-        writeFileSync(path, before);
-      }
+      db.close();
+      rmSync(path, { force: true });
+      writeFileSync(path, before);
     }
   });
 
