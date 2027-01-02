@@ -393,19 +393,19 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
             sessionId,
             signal: controller.signal,
             turnId: `odysseus-${turnIndex}`,
-            // #6511: the deployment configures GitHub alone when the session opens, all four
-            // capabilities before turn 1 and none before turn 2; the session keeps GitHub alone.
+            // #6511: the deployment configures GitHub and schedules (#916) when the session opens, all five
+            // capabilities before turn 1 and none before turn 2; the session keeps those two.
             ...(scenario === "configured"
               ? {
                   configuredCapabilities: [
-                    ["github"] as const,
-                    ["compute", "apify", "github", "google"] as const,
+                    ["github", "schedules"] as const,
+                    ["compute", "apify", "github", "google", "schedules"] as const,
                     [] as const,
                   ][turnIndex],
                 }
-              : // #6511: a session retained before the set keeps all four on a host that configures none.
+              : // #6511: a session retained before the set keeps the original four on a host that configures schedules alone.
                 scenario === "retained" || scenario === "retained_read"
-                ? { configuredCapabilities: [] }
+                ? { configuredCapabilities: ["schedules"] as const }
                 : {}),
             workerSandbox: {
               ...sandbox,

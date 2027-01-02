@@ -1,6 +1,10 @@
 /** Host-owned append snapshots and exact user-message ownership. Never mounted into a worker. */
 import type { CalendarRoster } from "../tool-contracts/google.js";
-import { DEPLOYMENT_CAPABILITIES, type DeploymentCapability } from "./deployment-capabilities.js";
+import {
+  DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
+  type DeploymentCapability,
+} from "./deployment-capabilities.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -266,12 +270,13 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     },
     // Like the Calendar roster, kept beside the first append (#6503): which
     // per-deployment capabilities' tools and briefs the session carries. One
-    // retained before the choice existed carries every one, as it did then.
+    // retained before the choice existed carries the four of that time, and
+    // never one added since.
     capabilities(): readonly DeploymentCapability[] {
       const kept = read().capabilities;
       return Array.isArray(kept)
         ? DEPLOYMENT_CAPABILITIES.filter((capability) => kept.includes(capability))
-        : DEPLOYMENT_CAPABILITIES;
+        : UNNAMED_DEPLOYMENT_CAPABILITIES;
     },
     retainAppend(
       candidate: string,

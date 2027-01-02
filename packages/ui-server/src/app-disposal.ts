@@ -25,6 +25,8 @@ const APP_DISPOSAL_ORDER = [
   "host",
   "dialogue",
   "turn-tasks",
+  // Requests and turns have ended; its last file read and write settle before the gate and the database close (#2479).
+  "schedules",
   // Users of turns and of the policy writer, once turns have ended.
   "web-tools",
   "sync-policy-reviews",

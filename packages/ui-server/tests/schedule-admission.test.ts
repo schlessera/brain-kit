@@ -23,7 +23,7 @@ let fixture: ScheduleFixture | undefined;
 const closers: Array<() => unknown> = [];
 afterEach(async () => {
   for (const close of closers.splice(0).reverse()) await close();
-  fixture?.close();
+  await fixture?.close();
   fixture = undefined;
 });
 

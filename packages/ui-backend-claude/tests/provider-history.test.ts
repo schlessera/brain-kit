@@ -183,11 +183,11 @@ test("Claude lists all nine Google tools throughout sessions opened with the cur
       );
     }
 });
-// #6503: the session opened while the deployment configured GitHub alone. All
-// four capabilities configured before turn 1 and none before turn 2 change
+// #6503: the session opened while the deployment configured GitHub and schedules
+// (#916). All five capabilities configured before turn 1 and none before turn 2 change
 // nothing it sends: its tools, the roster the backend assembled, its append and
 // system, and every earlier message stay byte-identical, and it carries
-// GitHub's tools and brief and no other capability's.
+// those two's tools and briefs and no other capability's.
 const CONFIGURED = "configured";
 test("a Claude session keeps the capabilities it opened with when the configuration changes", () => {
   const capture = captures[CONFIGURED]!;
@@ -207,10 +207,19 @@ test("a Claude session keeps the capabilities it opened with when the configurat
   const bridge = (prefix: string) =>
     names.filter((name) => name.startsWith(`mcp__brain-ui__${prefix}`));
   expect(bridge("brain_github_"), "CAPABILITIES_KEPT_GITHUB").toHaveLength(4);
+  expect(
+    names.filter((name) => name.includes("schedule")).sort(),
+    "CAPABILITIES_KEPT_SCHEDULES",
+  ).toEqual([
+    "mcp__brain-ui__cancel_scheduled_task",
+    "mcp__brain-ui__list_scheduled_tasks",
+    "mcp__brain-ui__schedule_task",
+  ]);
   for (const prefix of ["brain_compute_", "brain_apify_", "brain_google_"])
     expect(bridge(prefix), `CAPABILITIES_NOT_CONFIGURED ${prefix}`).toEqual([]);
   const text = JSON.stringify(system(main(capture)[0]!));
   expect(text, "CAPABILITIES_GITHUB_BRIEF").toContain("GitHub goes through the host tools.");
+  expect(text, "CAPABILITIES_SCHEDULE_BRIEF").toContain("`mcp__brain-ui__schedule_task`");
   expect(text, "CAPABILITIES_NO_GMAIL_BRIEF").not.toContain("Gmail goes through the host tools.");
   expect(text, "CAPABILITIES_NO_COMPUTE_BRIEF").not.toContain("brain_compute_run");
 });
