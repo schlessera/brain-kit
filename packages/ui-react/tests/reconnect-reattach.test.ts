@@ -16,6 +16,7 @@ import { resolveObjectURL } from "node:buffer";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import { ASK_DEFERRED_PAYLOAD, askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
+  type ClientMessage,
   type SessionHistoryMessage,
   PROTOCOL_REV,
   PROTOCOL_REV_CLIENT_ECHO,
@@ -4663,5 +4664,1036 @@ describe("a message sent before the turn before it has closed", () => {
     next.deliver(LOADED);
     expect(rows(root)).toEqual(WHOLE.slice(0, 2));
     expect(buffer(root).isStreaming).toBe(false);
+  });
+});
+
+/**
+ * A page that opens during a turn reads history that stops before the turn's
+ * reply, so the turn's end reads it again (#577). A backend can save the reply
+ * later than that. The reply was drawn whole, and only this page shows it.
+ */
+describe("a page opened during a turn whose reply is saved late", () => {
+  const TURN = { sessionId: "s1", turnId: "oar-turn" };
+  const PROMPT = { role: "user", content: "Count the oars", toolCalls: [] };
+  const TEXT = "Completed the count.";
+  const CALL = { id: "oars-1", name: "Bash", input: { command: "count --oars" } };
+
+  for (const approved of [true, false])
+    for (const [saved, lagging] of [
+      ["only its message", [PROMPT]],
+      ["nothing of it", []],
+    ] as const)
+      test(`keeps the ${approved ? "approved" : "denied"} call and its reply when the host has ${saved}`, () => {
+        globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+        const root = createBrainUiRoot({
+          storage: null,
+          config: { backendUrl: "https://ithaca-harbour.example" },
+        });
+        roots.push(root);
+        root.connection.connect();
+        const socket = Socket.instances.at(-1)!;
+        socket.open();
+        socket.deliver(ECHO_HOST_HELLO);
+        root.stores.chat.getState().setActiveSession("s1");
+        const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
+        const read = (messages: readonly unknown[]) => {
+          socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+          socket.deliver({ type: "session_history", sessionId: "s1", messages });
+        };
+        const loaded = {
+          type: "status",
+          sessionId: "s1",
+          status: "idle",
+          detail: "Session loaded",
+        };
+        const rows = () =>
+          buffer(root).messages.map(({ id, role, content, toolCalls }) => ({
+            id,
+            role,
+            content,
+            tools: toolCalls.map((t) => [t.id, t.status, t.output]),
+          }));
+        const call = () =>
+          buffer(root)
+            .messages.flatMap((m) => m.toolCalls)
+            .find((t) => t.id === CALL.id)!;
+
+        // The cold read joins the turn while its approval waits.
+        read(lagging);
+        socket.deliver({
+          type: "tool_approval_request",
+          ...TURN,
+          toolUseId: CALL.id,
+          toolName: CALL.name,
+          input: CALL.input,
+          kind: "command",
+        });
+        socket.deliver({
+          type: "status",
+          ...TURN,
+          status: "thinking",
+          detail: "Session in progress",
+        });
+        expect(call().status, "the restored request waits").toBe("pending_approval");
+        const send = (message: ClientMessage) => root.connection.send(message);
+        expect(replyToToolApproval(root, "s1", send, call(), approved)).toBe(true);
+        const output = approved ? "Twenty oars." : "Denied by user";
+        socket.deliver({
+          type: "tool_result",
+          ...TURN,
+          toolUseId: CALL.id,
+          output,
+          isError: !approved,
+        });
+        socket.deliver({ type: "text_delta", ...TURN, text: TEXT });
+        const asked = resumes();
+        socket.deliver({
+          type: "result",
+          ...TURN,
+          outcome: "success",
+          isError: false,
+          durationMs: 1,
+          numTurns: 1,
+        });
+        expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+        const drawn = rows();
+        expect(drawn.at(-1)!.content).toBe(TEXT);
+        expect(call().output).toBe(output);
+
+        // The host answers before the backend has saved the reply.
+        read(lagging);
+        expect(rows(), "history alone does not take the reply").toEqual(drawn);
+        socket.deliver(loaded);
+        expect(rows(), "nor does the status that ends the read").toEqual(drawn);
+        expect(buffer(root).isStreaming, "the reply stays ended").toBe(false);
+        expect(resumes() - asked, "and nothing asks again").toBe(1);
+
+        // Once saved, the host's copy takes its place.
+        read([
+          PROMPT,
+          {
+            role: "assistant",
+            content: TEXT,
+            toolCalls: [{ ...CALL, output, isError: !approved }],
+          },
+        ]);
+        socket.deliver(loaded);
+        expect(rows().map((m) => [m.role, m.content])).toEqual([
+          ["user", PROMPT.content],
+          ["assistant", TEXT],
+        ]);
+        expect(rows().flatMap((m) => m.tools.map(([id]) => id))).toEqual([CALL.id]);
+      });
+
+  const HALL = "Twenty oars lie in the hall.";
+  const BEACH = " Two more lie on the beach.";
+  const SHIP = " The last one is aboard.";
+  const reply = (content: string, more: Partial<SessionHistoryMessage> = {}) => ({
+    role: "assistant" as const,
+    content,
+    toolCalls: [],
+    ...more,
+  });
+  const OWN = { turnId: TURN.turnId };
+  const asRows = (texts: readonly string[]) => [PROMPT.content, ...texts];
+
+  /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled.
+   * `seen` are the steps saved when it opened. `call` is where it draws a call, if at all.
+   * `end` has what else the turn's last frame says, and `ask` a question it asks before.
+   * With `drop` the page reconnects below the first text. */
+  function cancelledTurn(
+    texts: readonly string[],
+    seen: readonly SessionHistoryMessage[] = [],
+    call?: "above" | "below",
+    {
+      end = {},
+      ask,
+      drop = false,
+    }: {
+      end?: { outcome?: "success"; outcomeDetail?: string };
+      ask?: Kind;
+      drop?: boolean;
+    } = {},
+  ) {
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+    });
+    roots.push(root);
+    root.connection.connect();
+    let socket = Socket.instances.at(-1)!;
+    socket.open();
+    socket.deliver(ECHO_HOST_HELLO);
+    root.stores.chat.getState().setActiveSession("s1");
+    const history = (messages: readonly unknown[], append?: true) =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages,
+        ...(append ? { append } : {}),
+      });
+    const announce = () => socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+    const loaded = () =>
+      socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
+    const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
+    const joins = () => {
+      announce();
+      history([PROMPT, ...seen]);
+      socket.deliver({
+        type: "status",
+        ...TURN,
+        status: "thinking",
+        detail: "Session in progress",
+      });
+    };
+    joins();
+    const draws = (at: typeof call) => {
+      if (!at || at !== call) return;
+      const use = { ...TURN, toolUseId: CALL.id, toolName: CALL.name };
+      socket.deliver({ type: "tool_use_start", ...use });
+      socket.deliver({ type: "tool_use_complete", ...use, input: CALL.input });
+      socket.deliver({ type: "tool_result", ...use, output: "Two oars.", isError: false });
+    };
+    draws("above");
+    for (const [at, text] of texts.entries()) {
+      if (drop && at === 1) {
+        socket = reconnect(root, socket, true);
+        joins();
+      }
+      socket.deliver({ type: "text_delta", ...TURN, text });
+    }
+    draws("below");
+    if (ask) {
+      const use = { ...TURN, toolUseId: "sail", toolName: TOOL[ask] };
+      socket.deliver({ type: "tool_use_start", ...use });
+      socket.deliver({ type: "tool_use_complete", ...use, input: INPUT[ask] });
+      socket.deliver(requestFrame(ask, "sail", TURN.turnId));
+    }
+    const asked = resumes();
+    if (!end.outcome) socket.deliver({ type: "status", ...TURN, status: "cancelled" });
+    socket.deliver({
+      type: "result",
+      ...TURN,
+      outcome: "cancelled",
+      isError: false,
+      durationMs: 1,
+      numTurns: 1,
+      ...end,
+    });
+    expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+    const contents = () => buffer(root).messages.map((m) => m.content);
+    // A call that comes first is drawn on the saved step, and text in a row of its own.
+    const drawn = [...seen.map((m) => m.content), ...(texts.length ? [texts.join("")] : [])];
+    expect(contents(), "the page drew the reply").toEqual(asRows(drawn));
+    const calls = () =>
+      buffer(root).messages.flatMap((m) => m.toolCalls.map((t) => [t.id, t.output]));
+    if (call) expect(calls().at(ask ? -2 : -1), "and its call").toEqual([CALL.id, "Two oars."]);
+    const drops = () => void (socket = reconnect(root, socket, true));
+    const asks = () =>
+      socket.deliver({ ...requestFrame("ask_user", "mast", "mast-turn"), awaiting: true });
+    return { root, announce, history, loaded, contents, calls, drops, asks };
+  }
+
+  // A cancelled worker can stop before its backend has the last step (Claude keeps
+  // an unfinished step nowhere, Pi is stopped after a second), and reports no failure.
+  for (const [name, drawn, chunks, expected] of [
+    ["its first step, named", [HALL, BEACH], [[PROMPT, reply(HALL, OWN)]], [HALL + BEACH]],
+    ["its first step, unnamed", [HALL, BEACH], [[PROMPT, reply(HALL)]], [HALL + BEACH]],
+    [
+      "its first step, whose start the page missed",
+      ["in the hall.", BEACH],
+      [[PROMPT, reply(HALL, OWN)]],
+      [HALL + BEACH],
+    ],
+    [
+      "two of its three steps",
+      [HALL, BEACH, SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+    [
+      "two of its three steps, the second of which the page saw in part",
+      ["on the beach.", SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+    [
+      "two of its three steps, in two chunks",
+      [HALL, BEACH, SHIP],
+      [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+  ] as const)
+    test(`keeps the end of a cancelled reply when the host has only ${name}`, () => {
+      const { root, announce, history, loaded, contents } = cancelledTurn(drawn);
+      announce();
+      for (const [at, messages] of chunks.entries()) history(messages, at ? true : undefined);
+      expect(contents(), "history alone does not take the end").toEqual(asRows(expected));
+      loaded();
+      expect(contents(), "nor does the status that ends the read").toEqual(asRows(expected));
+      expect(buffer(root).isStreaming, "the reply stays ended").toBe(false);
+      expect(buffer(root).messages.some((m) => m.isStreaming)).toBe(false);
+    });
+
+  test("keeps the host's own account of how that turn stopped", () => {
+    const { root, announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+    announce();
+    history([
+      PROMPT,
+      reply(HALL, { ...OWN, runtimeNotice: { cause: "aborted", message: "Stopped." } }),
+    ]);
+    loaded();
+    expect(contents()).toEqual(asRows([HALL + BEACH]));
+    expect(buffer(root).messages.at(-1)).toMatchObject({
+      turnId: TURN.turnId,
+      runtimeNotice: { cause: "aborted" },
+    });
+  });
+
+  // The host's reply takes the place of the drawn one wherever it is not just its start.
+  for (const [name, chunks, expected] of [
+    ["the whole reply", [[PROMPT, reply(HALL + BEACH, OWN)]], [HALL + BEACH]],
+    ["a longer reply", [[PROMPT, reply(HALL + BEACH + SHIP, OWN)]], [HALL + BEACH + SHIP]],
+    ["another turn's reply", [[PROMPT, reply(HALL, { turnId: "other-turn" })]], [HALL]],
+    ["each step as a row", [[PROMPT, reply(HALL), reply(BEACH, OWN)]], [HALL, BEACH]],
+    ["each step in a chunk", [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]], [HALL, BEACH]],
+    ["each step as an unnamed row", [[PROMPT, reply(HALL), reply(BEACH)]], [HALL, BEACH]],
+    ["each unnamed step in a chunk", [[PROMPT, reply(HALL)], [reply(BEACH)]], [HALL, BEACH]],
+  ] as const)
+    test(`takes the host's copy of a cancelled reply when it has ${name}`, () => {
+      const { announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+      announce();
+      for (const [at, messages] of chunks.entries()) history(messages, at ? true : undefined);
+      loaded();
+      expect(contents()).toEqual(asRows(expected));
+    });
+
+  test("only the read that the turn's end asked for keeps the end of a reply", () => {
+    const { announce, history, loaded, contents } = cancelledTurn([HALL, BEACH]);
+    const read = (text: string) => {
+      announce();
+      history([PROMPT, reply(text, OWN)]);
+      loaded();
+    };
+    read(HALL + BEACH);
+    expect(contents()).toEqual(asRows([HALL + BEACH]));
+    read(HALL);
+    expect(contents(), "a later read is the host's word").toEqual(asRows([HALL]));
+  });
+
+  const HALL_CALL = {
+    id: "hall-1",
+    name: "Bash",
+    input: { command: "count --hall" },
+    output: "Twenty oars.",
+    isError: false,
+  };
+  const SAVED_CALL = { ...CALL, output: "Two oars.", isError: false };
+  const IN_HALL = [HALL_CALL.id, HALL_CALL.output];
+  const ON_BEACH = [CALL.id, SAVED_CALL.output];
+
+  // The page opened below a saved step, so the reply it draws goes on from that step.
+  for (const [name, call, texts] of [
+    ["text", undefined, [BEACH]],
+    ["call and text", "above", [BEACH]],
+    ["text and call", "below", [BEACH]],
+    ["call", "above", []],
+  ] as const)
+    for (const held of [false, true])
+      test(`keeps an opening step${held ? " with a call" : ""} and the unsaved ${name} below it`, () => {
+        const step = reply(HALL, held ? { toolCalls: [HALL_CALL] } : {});
+        const page = cancelledTurn(texts, [step], call);
+        page.announce();
+        page.history([PROMPT, { ...step, ...OWN }]);
+        const expected = asRows([HALL + texts.join("")]);
+        const calls = [...(held ? [IN_HALL] : []), ...(call ? [ON_BEACH] : [])];
+        expect(page.contents(), "history alone takes neither").toEqual(expected);
+        expect(page.calls()).toEqual(calls);
+        page.loaded();
+        expect(page.contents(), "nor does the status that ends the read").toEqual(expected);
+        expect(page.calls()).toEqual(calls);
+        expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
+      });
+
+  for (const [name, chunks] of [
+    ["one chunk", [[PROMPT, reply(HALL), reply(BEACH, OWN)]]],
+    ["two chunks", [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]]],
+  ] as const)
+    test(`keeps two opening steps and the unsaved text below them, in ${name}`, () => {
+      const page = cancelledTurn([SHIP], [reply(HALL), reply(BEACH)]);
+      page.announce();
+      for (const [at, messages] of chunks.entries()) page.history(messages, at ? true : undefined);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([HALL, BEACH + SHIP]));
+    });
+
+  test("keeps the unsaved text when the saved step grew below what the page opened with", () => {
+    const page = cancelledTurn(["on the beach.", SHIP], [reply(HALL)]);
+    page.announce();
+    page.history([PROMPT, reply(HALL + BEACH, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL + BEACH + SHIP]));
+  });
+
+  for (const call of [undefined, "above", "below"] as const) {
+    const last = { ...OWN, toolCalls: call ? [SAVED_CALL] : [] };
+    for (const [name, chunks, expected] of [
+      ["one row", [[PROMPT, reply(HALL + BEACH, last)]], [HALL + BEACH]],
+      ["a longer row", [[PROMPT, reply(HALL + BEACH + SHIP, last)]], [HALL + BEACH + SHIP]],
+      ["two rows", [[PROMPT, reply(HALL), reply(BEACH, last)]], [HALL, BEACH]],
+      ["two rows in two chunks", [[PROMPT, reply(HALL)], [reply(BEACH, last)]], [HALL, BEACH]],
+    ] as const)
+      test(`draws text${call ? ` and a call ${call} it` : ""} once when saved as ${name}`, () => {
+        const page = cancelledTurn([BEACH], [reply(HALL)], call);
+        page.announce();
+        for (const [at, messages] of chunks.entries())
+          page.history(messages, at ? true : undefined);
+        page.loaded();
+        expect(page.contents()).toEqual(asRows(expected));
+        expect(page.calls()).toEqual(call ? [ON_BEACH] : []);
+      });
+  }
+
+  test("does not join the reply to a step that the host names as another turn's", () => {
+    const page = cancelledTurn([BEACH], [reply(HALL)]);
+    page.announce();
+    page.history([PROMPT, reply(HALL, { turnId: "other-turn" })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, BEACH]));
+    expect(buffer(page.root).messages[1]!.turnId).toBe("other-turn");
+  });
+
+  test("draws a call once when the host has saved it in a row of its own", () => {
+    const page = cancelledTurn([], [reply(HALL)], "above");
+    page.announce();
+    page.history([PROMPT, reply(HALL), reply("", { ...OWN, toolCalls: [SAVED_CALL] })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, ""]));
+    expect(page.calls()).toEqual([ON_BEACH]);
+  });
+
+  test("does not keep a call on a step that the host names as another turn's", () => {
+    const page = cancelledTurn([], [reply(HALL)], "above");
+    page.announce();
+    page.history([PROMPT, reply(HALL, { turnId: "other-turn" })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL]));
+    expect(page.calls()).toEqual([]);
+  });
+
+  // Nothing tells an ending the host never saved from words the host has replaced. So a
+  // cancelled turn shows the host's reply whole, and below it what the page drew (#1717).
+  const OTHER = "No oars were counted.";
+  const GROWN = `${HALL} Some are old.`;
+  const DRY = " All are dry.";
+  const LAUNCH = { role: "user", content: "Launch the ship", toolCalls: [] };
+  for (const [name, seen, drawn, chunks, expected] of [
+    ["only the start", [], [BEACH], [[PROMPT, reply(HALL, OWN)]], [HALL, BEACH]],
+    ["other words", [], [HALL, BEACH], [[PROMPT, reply(OTHER, OWN)]], [OTHER, HALL + BEACH]],
+    [
+      "words that repeat in part",
+      [],
+      [HALL, BEACH],
+      [[PROMPT, reply(GROWN, OWN)]],
+      [GROWN, HALL + BEACH],
+    ],
+    [
+      "only two steps above it",
+      [],
+      [SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH, SHIP],
+    ],
+    [
+      "only two steps above it, in two chunks",
+      [],
+      [SHIP],
+      [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
+      [HALL, BEACH, SHIP],
+    ],
+    [
+      "two more steps below the opening step",
+      [reply(HALL)],
+      [DRY],
+      [[PROMPT, reply(HALL), reply(BEACH), reply(SHIP, OWN)]],
+      [HALL, BEACH, SHIP, DRY],
+    ],
+    [
+      "other words for the opening step too",
+      [reply(HALL)],
+      [BEACH],
+      [[PROMPT, reply(OTHER, OWN)]],
+      [OTHER, HALL, BEACH],
+    ],
+    [
+      "a longer opening step",
+      [reply(HALL)],
+      [BEACH],
+      [[PROMPT, reply(GROWN, OWN)]],
+      [GROWN, BEACH],
+    ],
+    [
+      "other words, and a later turn in the next chunk",
+      [],
+      [HALL, BEACH],
+      [
+        [PROMPT, reply(OTHER, OWN)],
+        [LAUNCH, reply("Launched.", { turnId: "launch-turn" })],
+      ],
+      [OTHER, HALL + BEACH, LAUNCH.content, "Launched."],
+    ],
+  ] as const)
+    test(`shows the host's copy and the drawn end of a cancelled reply when it has ${name}`, () => {
+      const page = cancelledTurn(drawn, seen);
+      page.announce();
+      for (const [at, messages] of chunks.entries()) page.history(messages, at ? true : undefined);
+      expect(page.contents(), "history alone takes neither").toEqual(asRows(expected));
+      page.loaded();
+      expect(page.contents(), "nor does the status that ends the read").toEqual(asRows(expected));
+      const rows = buffer(page.root).messages;
+      expect(new Set(rows.map((m) => m.id)).size, "each row is its own").toBe(rows.length);
+      expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
+      expect(rows.some((m) => m.isStreaming)).toBe(false);
+    });
+
+  test("keeps an unsaved call with its text below two saved steps", () => {
+    const page = cancelledTurn([SHIP], [], "below");
+    page.announce();
+    page.history([PROMPT, reply(HALL), reply(BEACH, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, BEACH, SHIP]));
+    expect(buffer(page.root).messages.map((m) => m.toolCalls.map((t) => t.id))).toEqual([
+      [],
+      [],
+      [],
+      [CALL.id],
+    ]);
+  });
+
+  // The host's other words replace what was drawn wherever that is not proven.
+  for (const [name, more, end] of [
+    ["a turn that was not cancelled", OWN, { outcome: "success" }],
+    ["another turn", { turnId: "other-turn" }, {}],
+    ["no turn", {}, {}],
+  ] as const)
+    test(`takes the host's other words for ${name}`, () => {
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end });
+      page.announce();
+      page.history([PROMPT, reply(OTHER, more)]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([OTHER]));
+    });
+
+  test("only the read that the turn's end asked for shows both copies", () => {
+    const page = cancelledTurn([HALL, BEACH]);
+    for (const expected of [[OTHER, HALL + BEACH], [OTHER]]) {
+      page.announce();
+      page.history([PROMPT, reply(OTHER, OWN)]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows(expected));
+    }
+  });
+
+  for (const held of [false, true])
+    test(`shows a call and a question once, where the host has ${held ? "both" : "neither"}`, () => {
+      const page = cancelledTurn([BEACH], [], "below", { ask: "ask_user" });
+      const ask = { id: "sail", name: TOOL.ask_user, input: INPUT.ask_user };
+      page.announce();
+      page.history([PROMPT, reply(OTHER, { ...OWN, toolCalls: held ? [SAVED_CALL, ask] : [] })]);
+      const both = [CALL.id, ask.id];
+      const expected = held ? [[], both, []] : [[], [], both];
+      for (const settle of [() => {}, page.loaded]) {
+        settle();
+        expect(page.contents()).toEqual(asRows([OTHER, BEACH]));
+        const rows = buffer(page.root).messages;
+        expect(rows.map((m) => m.toolCalls.map((t) => t.id))).toEqual(expected);
+        expect(rows.flatMap((m) => m.parts.filter((p) => p.kind === "tool"))).toHaveLength(2);
+        expect(
+          rows.map((m) => (m.askUserExchanges ?? []).map((e) => e.requestId)),
+          "the card stands with its call",
+        ).toEqual(expected.map((ids) => ids.filter((id) => id === ask.id)));
+      }
+    });
+
+  for (const [name, more, expected] of [
+    [
+      "the host's account of the stop on the host's copy",
+      { runtimeNotice: { cause: "aborted", message: "Stopped." } },
+      [undefined, "aborted", undefined],
+    ],
+    ["the page's account where the host has none", {}, [undefined, undefined, "timeout"]],
+  ] as const)
+    test(`shows once ${name}`, () => {
+      const end = { outcomeDetail: "host_timeout" };
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end });
+      page.announce();
+      page.history([PROMPT, reply(OTHER, { ...OWN, ...more })]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([OTHER, HALL + BEACH]));
+      expect(buffer(page.root).messages.map((m) => m.runtimeNotice?.cause)).toEqual([...expected]);
+    });
+
+  // A page that lost its socket during the turn has asked for the read already.
+  for (const [name, saved, end, expected] of [
+    ["nothing", [], {}, [HALL + BEACH]],
+    ["only the start", [reply(HALL, OWN)], {}, [HALL + BEACH]],
+    ["other words", [reply(OTHER, OWN)], {}, [OTHER, HALL + BEACH]],
+    ["other words and no cancellation", [reply(OTHER, OWN)], { outcome: "success" }, [OTHER]],
+  ] as const)
+    test(`reads a turn that it reconnected to, for which the host has ${name}`, () => {
+      const page = cancelledTurn([HALL, BEACH], [], undefined, { end, drop: true });
+      page.announce();
+      page.history([PROMPT, ...saved]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows(expected));
+    });
+
+  // The page opened before the host had the turn's message, right below an earlier answer.
+  for (const [name, drawn, prompt, saved, expected] of [
+    ["the whole reply", [BEACH], LAUNCH, BEACH, [BEACH]],
+    ["the whole reply to the same words", [BEACH], PROMPT, BEACH, [BEACH]],
+    ["only its start", [HALL, BEACH], LAUNCH, HALL, [HALL + BEACH]],
+    ["other words", [BEACH], LAUNCH, HALL, [HALL, BEACH]],
+  ] as const)
+    for (const split of [false, true])
+      test(`leaves an earlier answer in its place when the host has ${name}${split ? " in a later chunk" : ""}`, () => {
+        const page = cancelledTurn(drawn, [reply(OTHER)]);
+        const earlier = [PROMPT, reply(OTHER)];
+        const later = [prompt, reply(saved, OWN)];
+        page.announce();
+        page.history(split ? earlier : [...earlier, ...later]);
+        if (split) page.history(later, true);
+        const rows = asRows([OTHER, prompt.content, ...expected]);
+        expect(page.contents(), "history alone").toEqual(rows);
+        page.loaded();
+        expect(page.contents(), "and the status that ends the read").toEqual(rows);
+        const ids = buffer(page.root).messages.map((m) => m.id);
+        expect(new Set(ids).size, "each row is its own").toBe(ids.length);
+      });
+
+  // A long row comes without some of its calls, or without the end of its text.
+  const CUT_CALLS = "\n…[3 tool calls elided]";
+  const CUT_TEXT = " Three ships wait.\n…[900 chars elided]";
+  for (const [name, call, saved] of [
+    ["calls", undefined, HALL + CUT_CALLS],
+    ["calls, and the page drew one", "below", HALL + CUT_CALLS],
+    ["text that starts alike", undefined, CUT_TEXT],
+  ] as const)
+    test(`keeps the host's text when its copy of a cancelled reply lacks ${name}`, () => {
+      const page = cancelledTurn([BEACH], [], call);
+      const cut = saved !== CUT_TEXT;
+      const row = cut
+        ? {
+            toolCalls: [HALL_CALL],
+            parts: [
+              { kind: "tool" as const, toolIndex: 0 },
+              { kind: "text" as const, text: HALL },
+              { kind: "text" as const, text: CUT_CALLS },
+            ],
+          }
+        : {};
+      page.announce();
+      page.history([PROMPT, reply(saved, { ...OWN, ...row })]);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([saved, BEACH]));
+      expect(page.calls()).toEqual([...(cut ? [IN_HALL] : []), ...(call ? [ON_BEACH] : [])]);
+    });
+
+  test("goes on from the host's text when its copy of a cancelled reply lacks the end", () => {
+    const page = cancelledTurn([HALL, BEACH]);
+    page.announce();
+    page.history([PROMPT, reply(`${HALL}\n…[${BEACH.length} chars elided]`, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL + BEACH]));
+  });
+
+  // The socket closes after history and before the status that ends the read.
+  for (const [name, drawn, cut, whole, expected, asks] of [
+    [
+      "its start",
+      [HALL, BEACH],
+      [PROMPT, reply(HALL, OWN)],
+      [PROMPT, reply(HALL, OWN)],
+      [HALL + BEACH],
+      false,
+    ],
+    [
+      "its start and an older question",
+      [HALL, BEACH],
+      [PROMPT, reply(HALL, OWN)],
+      [PROMPT, reply(HALL, OWN)],
+      [HALL + BEACH],
+      true,
+    ],
+    [
+      "the first chunk of its steps",
+      [SHIP],
+      [PROMPT, reply(HALL)],
+      [PROMPT, reply(HALL), reply(BEACH, OWN)],
+      [HALL, BEACH, SHIP],
+      false,
+    ],
+    [
+      "other words",
+      [HALL, BEACH],
+      [PROMPT, reply(OTHER, OWN)],
+      [PROMPT, reply(OTHER, OWN)],
+      [OTHER, HALL + BEACH],
+      false,
+    ],
+  ] as const)
+    test(`keeps the end of a cancelled reply when the socket closes below ${name}`, () => {
+      const page = cancelledTurn(drawn);
+      page.announce();
+      page.history(cut);
+      if (asks) page.asks();
+      page.drops();
+      page.announce();
+      page.history(whole);
+      if (asks) page.asks();
+      page.loaded();
+      // The question stands in a row without text.
+      expect(page.contents().filter(Boolean)).toEqual(asRows(expected));
+    });
+
+  const previous = [
+    { ...PROMPT, content: "Where are we bound?" },
+    reply("Ithaca.", { turnId: "harbour-turn" }),
+  ];
+
+  /** A page whose turn is cancelled while the host still reads history for it. `way` is why
+   * it reads: it lost its socket in the turn, it opens the chat, or it asks for it again.
+   * `failed`: an earlier message of the page failed before the host had it. */
+  function cancelledInRead(
+    way: "reconnects" | "opens the chat" | "reads the chat again",
+    texts: readonly string[],
+    {
+      begun,
+      outcome = "cancelled",
+      failed = false,
+    }: { begun?: readonly unknown[]; outcome?: string; failed?: boolean } = {},
+  ) {
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+    });
+    roots.push(root);
+    root.connection.connect();
+    let socket = Socket.instances.at(-1)!;
+    socket.open();
+    socket.deliver(ECHO_HOST_HELLO);
+    root.stores.chat.getState().setActiveSession("s1");
+    const announce = () => socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+    const history = (messages: readonly unknown[], append?: true) =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages,
+        ...(append ? { append } : {}),
+      });
+    const loaded = () =>
+      socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
+    const draws = () => {
+      for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
+    };
+    /** The reader sends a message, and its reply opens. */
+    const sends = (text: string) => {
+      root.stores.chat.getState().addUserMessage("s1", text);
+      root.stores.chat.getState().startAssistantMessage("s1");
+    };
+    const fails = (more = {}) =>
+      socket.deliver({ type: "error", sessionId: "s1", message: "No crew", ...more });
+    announce();
+    if (failed) {
+      history(previous);
+      loaded();
+      sends(LAUNCH.content);
+      fails({ code: "WORKER_HOST_UNAVAILABLE", turnId: "launch-turn" });
+      sends(PROMPT.content);
+    } else if (way !== "opens the chat") history([PROMPT]);
+    if (way === "reconnects") {
+      socket.deliver({
+        type: "status",
+        ...TURN,
+        status: "thinking",
+        detail: "Session in progress",
+      });
+      draws();
+      socket = reconnect(root, socket, true);
+      announce();
+    } else {
+      if (way === "reads the chat again") {
+        loaded();
+        root.connection.send({ type: "session_resume", sessionId: "s1" });
+        announce();
+      }
+      draws();
+    }
+    if (begun) history(begun);
+    const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
+    const asked = resumes();
+    const ends = (turn = TURN) => {
+      if (outcome === "cancelled") socket.deliver({ type: "status", ...turn, status: "cancelled" });
+      socket.deliver({
+        type: "result",
+        ...turn,
+        outcome,
+        isError: false,
+        durationMs: 1,
+        numTurns: 1,
+      });
+    };
+    ends();
+    expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+    /** The next message, whose turn says `text` and is cancelled too. */
+    const cancelsNext = (message: string, text: string, turnId: string) => {
+      const turn = { ...TURN, turnId };
+      sends(message);
+      socket.deliver({ type: "text_delta", ...turn, text });
+      ends(turn);
+      expect(resumes() - asked, "and so does the next one's").toBe(2);
+    };
+    const unread = () => fails({ code: "SESSION_LOAD_ERROR" });
+    const contents = () => buffer(root).messages.map((m) => m.content);
+    const asks = () =>
+      socket.deliver({ ...requestFrame("ask_user", "mast", "mast-turn"), awaiting: true });
+    const drops = () => void (socket = reconnect(root, socket, true));
+    const follow = (cancel: boolean) => {
+      const turn = { ...TURN, turnId: "launch-turn" };
+      const started = {
+        id: "fu-launch",
+        requestId: "request-launch",
+        text: LAUNCH.content,
+        queuedAt: 1,
+        turnId: turn.turnId,
+      };
+      socket.deliver({ type: "session_queue", sessionId: "s1", followUps: [], started });
+      socket.deliver({ type: "session_info", ...turn, isNew: false, requestId: started.requestId });
+      socket.deliver({ type: "text_delta", ...turn, text: SHIP });
+      if (cancel) ends(turn);
+    };
+    return { root, announce, history, loaded, contents, asks, unread, cancelsNext, drops, follow };
+  }
+
+  // The host answers the read it had begun, and then the one that the turn's end asked for.
+  for (const way of ["reconnects", "opens the chat", "reads the chat again"] as const)
+    for (const [name, drawn, first, last, expected] of [
+      ["nothing", [HALL, BEACH], [], [], [HALL + BEACH]],
+      ["only its start", [HALL, BEACH], [reply(HALL, OWN)], [reply(HALL, OWN)], [HALL + BEACH]],
+      [
+        "only the start that the page missed",
+        [BEACH],
+        [reply(HALL, OWN)],
+        [reply(HALL, OWN)],
+        [HALL, BEACH],
+      ],
+      [
+        "only the start that the page missed, unnamed at first",
+        [BEACH],
+        [reply(HALL)],
+        [reply(HALL, OWN)],
+        [HALL, BEACH],
+      ],
+      [
+        "other words",
+        [HALL, BEACH],
+        [reply(OTHER, OWN)],
+        [reply(OTHER, OWN)],
+        [OTHER, HALL + BEACH],
+      ],
+      ["the whole reply in the end", [HALL, BEACH], [], [reply(HALL + BEACH, OWN)], [HALL + BEACH]],
+    ] as const)
+      test(`a page that ${way} as its turn is cancelled keeps the reply when the host has ${name}`, () => {
+        const page = cancelledInRead(way, drawn);
+        page.history([PROMPT, ...first]);
+        page.loaded();
+        page.announce();
+        page.history([PROMPT, ...last]);
+        page.loaded();
+        expect(page.contents()).toEqual(asRows(expected));
+        const rows = buffer(page.root).messages;
+        expect(new Set(rows.map((m) => m.id)).size, "each row is its own").toBe(rows.length);
+        expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
+        page.announce();
+        page.history([PROMPT, reply(OTHER, OWN)]);
+        page.loaded();
+        expect(page.contents(), "a later read is the host's word").toEqual(asRows([OTHER]));
+      });
+
+  test("keeps the end of a reply cancelled between the history of a read and its status", () => {
+    const page = cancelledInRead("reconnects", [HALL, BEACH], { begun: [PROMPT, reply(HALL)] });
+    page.loaded();
+    page.announce();
+    page.history([PROMPT, reply(HALL, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL + BEACH]));
+  });
+
+  test("keeps the end of a reply cancelled in a read when an older question is open", () => {
+    const page = cancelledInRead("reconnects", [HALL, BEACH]);
+    for (const again of [false, true]) {
+      if (again) page.announce();
+      page.history([PROMPT, reply(HALL, OWN)]);
+      page.asks();
+      page.loaded();
+    }
+    expect(page.contents().filter(Boolean)).toEqual(asRows([HALL + BEACH]));
+  });
+
+  test("keeps the end of a reply cancelled in a read that has a question and does not name it", () => {
+    const page = cancelledInRead("reconnects", [BEACH]);
+    for (const [again, start] of [reply(HALL), reply(HALL, OWN)].entries()) {
+      if (again) page.announce();
+      page.history([PROMPT, start]);
+      page.asks();
+      page.loaded();
+    }
+    expect(page.contents().filter(Boolean)).toEqual(asRows([HALL, BEACH]));
+    expect(questions(page.root), "the question is drawn once").toHaveLength(1);
+  });
+
+  for (const answered of [true, false])
+    test(`keeps an earlier failed message in a cancelled turn's two reads when the last ${answered ? "ends" : "fails"}`, () => {
+      const page = cancelledInRead("reconnects", [HALL, BEACH], { failed: true });
+      const shown = () => buffer(page.root).messages.map((m) => [m.content, m.failure?.message]);
+      const expected = [
+        ...previous.map((m) => [m.content, undefined]),
+        [LAUNCH.content, undefined],
+        ["", "No crew"],
+        [PROMPT.content, undefined],
+        [HALL + BEACH, undefined],
+      ];
+      expect(shown(), "before the reads").toEqual(expected);
+      page.history([...previous, PROMPT, reply(HALL, OWN)]);
+      page.loaded();
+      expect(shown(), "between the reads").toEqual(expected);
+      page.announce();
+      if (answered) {
+        page.history([...previous, PROMPT, reply(HALL, OWN)]);
+        page.loaded();
+      } else page.unread();
+      expect(shown(), "after the reads").toEqual(expected);
+    });
+
+  for (const lagging of [true, false])
+    for (const [name, last, expected] of [
+      ["the second whole", SHIP, [HALL, BEACH, LAUNCH.content, SHIP]],
+      ["other words for the second", OTHER, [HALL, BEACH, LAUNCH.content, OTHER, SHIP]],
+    ] as const)
+      test(`keeps the ends of two turns cancelled in one read when the host has ${name} and its earlier reads ${lagging ? "lack it" : "fail"}`, () => {
+        const page = cancelledInRead("reconnects", [BEACH]);
+        page.cancelsNext(LAUNCH.content, SHIP, "launch-turn");
+        for (const saved of [[], [reply(HALL, OWN)]]) {
+          if (lagging) {
+            page.history([PROMPT, ...saved]);
+            page.loaded();
+          } else page.unread();
+          page.announce();
+        }
+        page.history([PROMPT, reply(HALL, OWN), LAUNCH, reply(last, { turnId: "launch-turn" })]);
+        page.loaded();
+        expect(page.contents()).toEqual(asRows(expected));
+      });
+
+  const earlier = previous.map((m) => m.content);
+
+  for (const split of [false, true])
+    for (const [name, first, last, expected] of [
+      ["only its start", [reply(HALL, OWN)], [reply(HALL, OWN)], [HALL + BEACH]],
+      ["only its start, unnamed at first", [reply(HALL)], [reply(HALL, OWN)], [HALL + BEACH]],
+      ["nothing of it", [], [], [HALL + BEACH]],
+      ["other words", [reply(OTHER, OWN)], [reply(OTHER, OWN)], [OTHER, HALL + BEACH]],
+    ] as const)
+      test(`a page that opens a chat with an earlier exchange keeps its cancelled reply when the host has ${name}${split ? ", in two chunks" : ""}`, () => {
+        const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+        for (const [again, saved] of [first, last].entries()) {
+          if (again) page.announce();
+          const rows = [...previous, PROMPT, ...saved];
+          page.history(split ? rows.slice(0, 1) : rows);
+          if (split) page.history(rows.slice(1), true);
+          page.loaded();
+          expect(page.contents(), again ? "after the reads" : "between the reads").toEqual([
+            ...earlier,
+            ...asRows(expected),
+          ]);
+        }
+        const ids = buffer(page.root).messages.map((m) => m.id);
+        expect(new Set(ids).size, "each row is its own").toBe(ids.length);
+      });
+
+  for (const asks of [false, true])
+    test(`keeps the earlier exchange when the socket closes between two reads${asks ? " below a question" : ""}`, () => {
+      const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+      page.history([...previous, PROMPT, reply(HALL, OWN)]);
+      if (asks) page.asks();
+      page.loaded();
+      page.drops();
+      // The question stands in a row without text.
+      const shown = () => page.contents().filter(Boolean);
+      expect(shown(), "on the next socket").toEqual([...earlier, ...asRows([HALL + BEACH])]);
+      page.announce();
+      page.unread();
+      expect(shown(), "when its read fails").toEqual([...earlier, ...asRows([HALL + BEACH])]);
+    });
+
+  for (const split of [false, true])
+    for (const prior of [[], previous])
+      for (const cancel of [false, true])
+        test(`an unnamed cancelled reply stays off a later message${prior.length ? " below an earlier exchange" : ""} ${cancel ? "also cancelled" : "in progress"}${split ? ", in two chunks" : ""}`, () => {
+          const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+          page.follow(cancel);
+          expect(page.contents()).toEqual([HALL + BEACH, LAUNCH.content, SHIP]);
+          if (split) {
+            page.history([...prior, PROMPT]);
+            page.history([LAUNCH], true);
+          } else page.history([...prior, PROMPT, LAUNCH]);
+          if (cancel) page.loaded();
+          const rows = page.contents();
+          const later = rows.indexOf(LAUNCH.content);
+          expect(
+            rows.slice(later + 1),
+            "the first reply belongs above the follow-up",
+          ).not.toContain(HALL + BEACH);
+          expect(rows.filter((text) => text === LAUNCH.content)).toHaveLength(1);
+          if (!cancel) return;
+          page.announce();
+          page.history([
+            ...prior,
+            PROMPT,
+            reply(HALL, OWN),
+            LAUNCH,
+            reply(SHIP, { turnId: "launch-turn" }),
+          ]);
+          page.loaded();
+          expect(page.contents(), "a named read restores both turns").toEqual([
+            ...prior.map((m) => m.content),
+            ...asRows([HALL + BEACH, LAUNCH.content, SHIP]),
+          ]);
+        });
+
+  test("keeps a second cancelled turn when the host has only the start of the first", () => {
+    const page = cancelledInRead("reconnects", [HALL, BEACH]);
+    page.cancelsNext(LAUNCH.content, SHIP, "launch-turn");
+    const expected = asRows([HALL + BEACH, LAUNCH.content, SHIP]);
+    page.history([PROMPT, reply(HALL, OWN)]);
+    page.loaded();
+    expect(page.contents(), "between the reads").toEqual(expected);
+    for (let due = 2; due > 0; due--) {
+      page.announce();
+      page.unread();
+    }
+    expect(page.contents(), "when the others fail").toEqual(expected);
+  });
+
+  test("takes the host's other words for a turn that ended in a read and was not cancelled", () => {
+    const page = cancelledInRead("reconnects", [HALL, BEACH], { outcome: "success" });
+    for (const again of [false, true]) {
+      if (again) page.announce();
+      page.history([PROMPT, reply(OTHER, OWN)]);
+      page.loaded();
+    }
+    expect(page.contents()).toEqual(asRows([OTHER]));
   });
 });

@@ -15,6 +15,7 @@ import { makeFakeBackend, resultFrame } from "../../ui-server/tests/helpers/fake
 import { createFixtureApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
 
 type Frame = { type: string; [key: string]: unknown };
 type Age = "current" | "before bootstrap" | "without a hello" | "with a gap";
@@ -24,7 +25,9 @@ const Native = globalThis.WebSocket;
 const cleanups: (() => unknown)[] = [];
 let age: Age = "current";
 let wires: Wire[];
+let digests: PageDigests;
 beforeEach(() => {
+  digests = followDigests();
   age = "current";
   wires = [];
   Object.defineProperty(globalThis, "WebSocket", { ...real, value: Wire });
@@ -34,6 +37,7 @@ afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   } finally {
     Object.defineProperty(globalThis, "WebSocket", real);
+    await digests.restore();
   }
 });
 
@@ -170,6 +174,8 @@ async function ready(root: BrainUiRoot) {
     () => age === "without a hello" || root.stores.deletions.getState().validating.size === 0,
     "the chat check",
   );
+  // And the page has the proof its next connection offers.
+  await digests.settled();
   return wire;
 }
 async function reconnect(root: BrainUiRoot) {

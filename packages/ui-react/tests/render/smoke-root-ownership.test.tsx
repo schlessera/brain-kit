@@ -638,15 +638,20 @@ describe("activity and device root ownership", () => {
     const view = render(panel(a.root));
     try {
       await act(async () => {
-        a.requests[0].response.resolve(principalResponse([principal("Alpha agent")]));
+        a.matching("/auth/principals")[0].response.resolve(
+          principalResponse([principal("Alpha agent")]),
+        );
         await flushPromises();
       });
       fireEvent.click(view.getByRole("button", { name: /Revoke/i }));
-      expect(a.requests[1].init?.method).toBe("DELETE");
+      const revoke = a.requests.find((request) => request.init?.method === "DELETE")!;
+      expect(revoke.url).toContain("/auth/principals/");
       view.rerender(panel(b.root));
       await act(async () => {
-        b.requests[0].response.resolve(principalResponse([principal("Beta agent")]));
-        a.requests[1].response.resolve(Response.json({ ok: true }));
+        b.matching("/auth/principals")[0].response.resolve(
+          principalResponse([principal("Beta agent")]),
+        );
+        revoke.response.resolve(Response.json({ ok: true }));
         await flushPromises();
       });
       expect(view.getByText("Beta agent")).toBeTruthy();

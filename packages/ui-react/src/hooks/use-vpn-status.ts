@@ -2,6 +2,7 @@ import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
 import { beginStartup, verifiedLogin } from "../ws-client/startup.js";
+import { connectionLogOf } from "../ws-client/connection-log.js";
 import { canPollVpn, readVpnCheck, validAccountKey } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
@@ -90,6 +91,7 @@ export function useVpnStatus(localOnly = false) {
         return;
       }
       inFlight = true;
+      connectionLogOf(root).probing(true);
       const epoch = root.authLock.epoch();
       const opensAtStart = root.stores.connection.getState().socketOpens;
       try {
@@ -150,6 +152,7 @@ export function useVpnStatus(localOnly = false) {
             if (!socketOpenedDuringCheck) await root.authLock.expire("Login changed");
             return;
           }
+          connectionLogOf(root).host(status);
           if (status === "unauthorized") {
             await root.authLock.expire();
             if (disposed || root.authLock.state.getState().phase !== "active") return;
@@ -164,6 +167,7 @@ export function useVpnStatus(localOnly = false) {
         }
       } finally {
         inFlight = false;
+        connectionLogOf(root).probing(false);
         if (!disposed) {
           clearTimeout(timer);
           if (recheckRequested) {

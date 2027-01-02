@@ -161,6 +161,10 @@ export function withoutRetry(message: ChatMessage): ChatMessage {
   return rest;
 }
 
+/** `messages`, with the one that comes back if its turn fails: its pictures stay readable. */
+export const withAsked = (messages: ChatMessage[], { asked }: Pick<SessionChat, "asked">) =>
+  asked ? [...messages, asked.prompt] : messages;
+
 /** Free object URLs held by live message previews before dropping them. */
 export function revokeAttachmentUrls(messages: ChatMessage[], retained: ChatMessage[] = []) {
   const kept = new Set(retained.flatMap((m) => (m.attachments ?? []).map((a) => a.previewUrl)));
@@ -184,7 +188,7 @@ export function evictStale(
     .sort((a, b) => buffers[a].lastTouched - buffers[b].lastTouched);
   const next = { ...buffers };
   for (const id of evictable.slice(0, ids.length - MAX_BUFFERS)) {
-    revokeAttachmentUrls(next[id].messages);
+    revokeAttachmentUrls(withAsked(next[id].messages, next[id]));
     delete next[id];
   }
   return next;

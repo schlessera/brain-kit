@@ -31,6 +31,9 @@ export type SettingsTab =
   | "modules"
   | "storage";
 
+/** A group inside a Settings pane that an entry elsewhere lands on. */
+type SettingsTarget = "trust" | "connection";
+
 /** Full-screen surface currently shown inside the AppShell. */
 export type ActiveView = "chat" | "graph" | "activity";
 
@@ -100,7 +103,7 @@ export interface UIState {
   filePanelOpen: boolean;
   settingsPanelOpen: boolean;
   settingsTab: SettingsTab;
-  settingsTarget: "trust" | null;
+  settingsTarget: SettingsTarget | null;
   /**
    * @internal The desktop command palette, open or not. Kept in the root's
    * store so the rail's `All commands` button opens this application's
@@ -174,7 +177,7 @@ export interface UIState {
   setFilePanelOpen: (open: boolean) => void;
   setSettingsPanelOpen: (open: boolean) => void;
   /** Open settings straight onto a tab (menu entries, deep links). */
-  openSettings: (tab: SettingsTab, target?: "trust") => void;
+  openSettings: (tab: SettingsTab, target?: SettingsTarget) => void;
   setSettingsTab: (tab: SettingsTab) => void;
   /** Persisted per root; `dark` until the user says otherwise, which is what
    * the app has always been. A host that wants `system` as its default sets

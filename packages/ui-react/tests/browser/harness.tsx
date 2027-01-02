@@ -20,7 +20,7 @@
  */
 import axe from "axe-core";
 import { StrictMode, type ReactNode } from "react";
-import { afterAll, beforeAll, expect, onTestFinished } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, onTestFinished } from "vitest";
 import { commands, page } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -69,6 +69,22 @@ export function setDocumentTheme(theme: string) {
     else document.documentElement.dataset.theme = previous;
   });
   document.documentElement.dataset.theme = theme;
+}
+
+/**
+ * Answer `navigator.onLine` with true for each test of this file: the pinned
+ * container has no network, and Chromium there says so.
+ */
+export function pinBrowserOnline() {
+  let own: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    own = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
+  });
+  afterEach(() => {
+    if (own) Object.defineProperty(navigator, "onLine", own);
+    else Reflect.deleteProperty(navigator, "onLine");
+  });
 }
 
 /**

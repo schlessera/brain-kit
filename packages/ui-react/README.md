@@ -301,7 +301,6 @@ transcript remains reviewable if the browser removes its audio. Acceptance stays
 device-local even when host draft autosave is available; a subsequent user edit
 or explicit Send resumes the ordinary draft workflow.
 
-
 A root created with `localCapture: { sink }` also records without the host.
 While the host is unreachable the mic becomes "Record on this device": a tap
 opens the microphone and records with MediaRecorder into the sink, chunk by
@@ -476,15 +475,15 @@ no `import.meta.env`, no bundler globals — so the package works the same under
 Vite, webpack, Next.js or a plain bundle. The shell reads whatever it likes and
 passes values in.
 
-| Field | Default | What it does |
-| --- | --- | --- |
-| `appName` | `"Brain UI"` | Product name on the login screen and connection status |
-| `assistantName` | `"Brain"` | Name the assistant speaks as in the transcript |
-| `shareTitle` | `"Shared from Brain"` | Default title for shared artifacts |
-| `composerPlaceholder` | `"Ask your brain anything..."` | Composer placeholder |
-| `backendUrl` | `""` (same-origin) | Origin of the API/WebSocket backend, for a split topology |
-| `devTools` | `false` | Install the `window.__chatStore` / `window.__graphStore` fixture-injection handles |
-| `pdfWorkerUrl` | `""` (main thread) | URL of pdf.js's worker script, for the file viewer's PDF preview |
+| Field                 | Default                        | What it does                                                                       |
+| --------------------- | ------------------------------ | ---------------------------------------------------------------------------------- |
+| `appName`             | `"Brain UI"`                   | Product name on the login screen and connection status                             |
+| `assistantName`       | `"Brain"`                      | Name the assistant speaks as in the transcript                                     |
+| `shareTitle`          | `"Shared from Brain"`          | Default title for shared artifacts                                                 |
+| `composerPlaceholder` | `"Ask your brain anything..."` | Composer placeholder                                                               |
+| `backendUrl`          | `""` (same-origin)             | Origin of the API/WebSocket backend, for a split topology                          |
+| `devTools`            | `false`                        | Install the `window.__chatStore` / `window.__graphStore` fixture-injection handles |
+| `pdfWorkerUrl`        | `""` (main thread)             | URL of pdf.js's worker script, for the file viewer's PDF preview                   |
 
 Same-origin is the default topology: the server serves the built client and the
 API/WS from one origin, so nothing needs configuring. Set `backendUrl` only when
@@ -552,7 +551,9 @@ preference to paint correctly on the very first frame adds one inline line to
 its HTML before the stylesheet:
 
 ```html
-<script>document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark";</script>
+<script>
+  document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark";
+</script>
 ```
 
 The app types no colour of its own. Every utility colour `theme.css`
@@ -586,6 +587,31 @@ and Actions leave the request pending. Actions prints no accepted decision or
 policy-write receipt for a refused send. Reconnect restores the host's pending
 request after history; it never replays the refused decision. Review the card
 and choose again explicitly once connected.
+
+### Messages that failed
+
+A message whose turn failed before the host stored it stays in this page, with
+its failure and any partial answer. Reconnecting does not remove it and never
+sends it again. If the host has it after all, it is drawn once.
+
+A host can store a failed message and the next one as a single row. The page
+splits that row only with evidence: it drew or sent both messages itself, or it
+had read the failed one from the host as a row of its own. Without evidence, the
+row can just as well be one longer message from another device. The page then
+keeps the failure and the complete row, so some text can appear twice. For
+example, "Set sail" fails here, and the history then has "Set sail" and "And the
+tide?" in one row: the page shows the failed "Set sail" and, below it, the whole
+row.
+
+The same holds when a message's receipt was lost and the page cannot tell
+whether an identical message in the history is older: it keeps both.
+
+The host's answer to a message in the same words can also be shorter than the
+failed one, or say something else. Unless the turn's name, a tool or the
+message's place in the history shows that it is the same turn, the page keeps
+the host's answer whole and draws the failed one, whole and with its failure,
+right below it. When the host's answer holds all of the failed text, only the
+host's is drawn, and it carries the failure.
 
 ## Hygiene review in Actions
 
@@ -625,13 +651,13 @@ its stored receipt and Done notes remain unchanged.
 The exported store hooks are what a shell reads and calls, typed against a
 minimal view of each store rather than its full state:
 
-| Hook | View | Fields |
-| --- | --- | --- |
-| `useChatStore` | `ChatShellState` | `buffers`, `draft`, `activeSessionId` (what `activeChat` and `anyStreaming` read) |
+| Hook            | View              | Fields                                                                                                                       |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `useChatStore`  | `ChatShellState`  | `buffers`, `draft`, `activeSessionId` (what `activeChat` and `anyStreaming` read)                                            |
 | `useVoiceStore` | `VoiceShellState` | `mode`, `connecting`, `draining`, `reviewText` (dictated words not yet in a draft; a mounted composer moves them in at once) |
-| `useShareStore` | `ShareShellState` | `queue`, `busy` (what `hasPendingShare` reads) |
-| `useUIStore` | `UIShellState` | `activeView`, `setActiveView`, `setFilePanelOpen` |
-| `useFileStore` | `FileShellState` | `openFile`, `openDir` |
+| `useShareStore` | `ShareShellState` | `queue`, `busy` (what `hasPendingShare` reads)                                                                               |
+| `useUIStore`    | `UIShellState`    | `activeView`, `setActiveView`, `setFilePanelOpen`                                                                            |
+| `useFileStore`  | `FileShellState`  | `openFile`, `openDir`                                                                                                        |
 
 Each hook is a `ShellStoreHook<View>`: call it with a selector inside React,
 or use its `getState()` and `subscribe()` statics outside React, for example
@@ -640,10 +666,14 @@ in a service-worker reload guard:
 ```ts
 const isBusy = () => {
   const voice = useVoiceStore.getState();
-  return anyStreaming(useChatStore.getState())
-    || voice.mode !== "idle" || voice.connecting || voice.draining
-    || hasPendingShare(useShareStore.getState())
-    || hasUnsentText();
+  return (
+    anyStreaming(useChatStore.getState()) ||
+    voice.mode !== "idle" ||
+    voice.connecting ||
+    voice.draining ||
+    hasPendingShare(useShareStore.getState()) ||
+    hasUnsentText()
+  );
 };
 ```
 
@@ -770,7 +800,6 @@ accessible equivalent; accepted local file paths open the current root's
 viewer. Replay and static exports retain all nodes and edges, with no file
 controls in static output and no lookup needed to draw a graph.
 
-
 Markdown fences compose the kit `CodeBlock` with a permanent 44px head Copy
 control. Copy uses source text rather than linkified DOM text. The lazy
 highlighter soft-fails to the same plain source; its chat-only token theme
@@ -779,7 +808,6 @@ wrap for narrow transcripts, and exports retain the original fence content.
 The Storybook `Conversation/Code fence theme` preview uses the actual consumer
 renderer and shipped CSS within an isolated shadow root.
 
-
 Retained Activity run details draw `LaneChart` from recorded child intervals
 on one shared elapsed-time axis. A valid approval boundary alone creates
 hatching, and only spans still recorded as active in an active run get an open
@@ -787,7 +815,6 @@ tail. Completed spans require a recorded end; invalid or missing timestamps
 are disclosed. A complete textual interval list preserves names and outcomes,
 and the existing expandable trace remains available. No model-authored runtime
 state or timing telemetry is introduced.
-
 
 Activity run detail uses `AgentOrbit` for two or more retained subagents.
 Recorded types, pending approvals and terminal outcomes determine its state
@@ -878,6 +905,15 @@ opaque-tunnel rules have separate incoming-trust and recipient controls, with
 sending permission off by default. Repository/organization scopes remain
 explicitly disabled and unverified until the host advertises enforcement.
 Non-owner callers and older hosts without mutation availability remain read-only.
+
+Devices & agents starts with this device's connection: what the browser, the
+host, the live connection and the open session each report, and the disconnects,
+downtime and recovery this tab saw since it opened. The record stays in the
+tab's memory and resets on reload. Time in the background is counted apart, and
+recovery ends when the session is ready again, not when the socket opens. The
+connection banner's Details link opens this group. Copy report and Download
+report show the exact text for review first; it holds no messages, audio, keys,
+addresses or file paths, and nothing is uploaded.
 
 Below 900px the tab strip scrolls horizontally; desktop groups the section
 column by This device, This brain and Access. Arrow keys and Home/End move focus

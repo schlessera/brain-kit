@@ -21,6 +21,9 @@ import type { SettingsTab } from "../../src/stores/ui-state.js";
 import type { TrustSettingsRead } from "../../src/lib/trust-settings.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
+import { pinBrowserOnline } from "./harness.js";
+
+pinBrowserOnline();
 
 const trustRead = {
   revision: "0",
@@ -467,8 +470,14 @@ for (const width of [320, 900, 1280, 1440])
         assertLayout(pane, panel, width);
         if (width === 320)
           expect.soft(overflowing(panel), `SETTINGS_NO_HORIZONTAL_SCROLL ${pane.name}`).toEqual([]);
+        // The page's clock and this package's version are not the layout's.
+        const moving = panel.querySelectorAll(
+          "[data-connection-totals] > :first-child, [data-build-footer]",
+        );
+        expect(moving).toHaveLength(pane.name === "devices" ? 2 : 0);
         await expect(page.elementLocator(host)).toMatchScreenshot(
           `settings-${pane.name}-${theme}-${width}`,
+          { screenshotOptions: { mask: [...moving].map((node) => page.elementLocator(node)) } },
         );
       });
     }

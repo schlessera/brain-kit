@@ -101,6 +101,8 @@ export interface StartedFollowUp {
   /** `text` is the host's shortened report of a longer message; history has it whole. */
   textTruncated?: boolean;
   thinkingLevel?: ThinkingLevel;
+  /** This page sent it. */
+  mine?: true;
 }
 
 /** A deletion this client asked for and the host has not answered (#6568). */
@@ -571,6 +573,7 @@ export function createFollowUpStore() {
           turnId: started.turnId,
           ...(started.requestId ? { requestId: started.requestId } : {}),
           text: own ? mine.text : started.text,
+          ...(mine ? { mine: true as const } : {}),
           ...(started.source ? { source: started.source } : mine ? { source: mine.source } : {}),
           ...(mine?.attachments?.length ? { attachments: mine.attachments } : {}),
           ...(started.attachmentCount ? { attachmentCount: started.attachmentCount } : {}),
@@ -600,6 +603,7 @@ export function createFollowUpStore() {
             sessionId,
             requestId,
             text: changed ? changed.text : mine.text,
+            mine: true,
             ...(changed?.textTruncated ? { textTruncated: true } : {}),
             source: mine.source,
             ...(mine.attachments?.length ? { attachments: mine.attachments } : {}),

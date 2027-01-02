@@ -1,9 +1,11 @@
 import { AgentPolicyGroup } from "./agent-policy-group.js";
+import { ConnectionGroup } from "./connection-group.js";
 import { useEffect, useRef, useState } from "react";
 import type { PrincipalSummary } from "../../lib/api-client.js";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { verifiedLogin } from "../../ws-client/startup.js";
+import { useHostBuild } from "../../hooks/use-host-build.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { PrincipalList } from "./principal-list.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
@@ -24,6 +26,7 @@ function displayLabel(label: string): string {
 export function DevicesAgentsTab({ active }: { active: boolean }) {
   const api = useBrainApi();
   const root = useBrainUiRoot();
+  const host = useHostBuild(active);
   const lifetime = useRef(0);
   const request = useRef(0);
   const cachedPrincipals = active ? settingsTabCache(root).principals : null;
@@ -180,6 +183,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
         if (principal) void onRevoke(principal);
       }}
     >
+      <ConnectionGroup active={active} host={host} />
       <AgentPolicyGroup active={active} />
     </PrincipalList>
   );

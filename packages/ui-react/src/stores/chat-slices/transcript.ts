@@ -37,10 +37,28 @@ import {
   laterFrom,
   laterTurnOf,
   revokeAttachmentUrls,
+  withAsked,
 } from "./buffers.js";
 import { keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
 import { savedCallMatches, savedInputMatches } from "../../lib/saved-input.js";
+import {
+  bare,
+  drawnText,
+  includesDrawnText,
+  takeBack,
+  withPublishedSteps,
+} from "./published-steps.js";
+import {
+  beforeReplay,
+  cardsOf,
+  failedHere,
+  keepUnsaved,
+  replaced,
+  type Running,
+  withoutUnsaved,
+  withRequests,
+} from "./unsaved-failures.js";
 import { closedUnheard, drawAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /** Two known outcomes of one question agree. A withheld answer is not known. */
@@ -76,7 +94,7 @@ function releaseMisplacedAsks(rows: ChatMessage[], received: ChatMessage[]): voi
 
 /** The outcomes and drafts only this page holds, before a new socket drops an
  * unsettled replay (#6832). The host may cut any number of them in a row. */
-export function carryReplay(buffer: SessionChat): SessionChat["carried"] {
+function carryReplay(buffer: SessionChat): SessionChat["carried"] {
   const rows = buffer.replay?.base.messages ?? [];
   const asks = rows.flatMap((m) => m.askUserExchanges?.filter((e) => e.turnId) ?? []);
   const tools = rows.flatMap((m, i) =>
@@ -252,30 +270,6 @@ export function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page
   return slot;
 }
 
-/**
- * A history replay of a transcript already on screen (a reconnect's resume or
- * snapshot, #1013) keeps what it repeats: a message at the same place with the
- * same role and text keeps its id and time, so React keeps its node and the
- * reader's place. The streaming answer counts as repeated when one text
- * continues the other, and it stays streaming: the host's status after the
- * history says whether the turn is still running, and only that ends it.
- */
-function drawnText(message: Pick<ChatMessage, "content" | "parts">): string {
-  return (
-    message.parts
-      .filter((part) => part.kind === "text")
-      .map((part) => part.text)
-      .join("") || message.content
-  );
-}
-
-/** Lost deltas leave holes; subsequent deltas retain their order. */
-function includesDrawnText(text: string, drawn: string): boolean {
-  let at = 0;
-  for (let i = 0; i < text.length && at < drawn.length; i++) if (text[i] === drawn[at]) at++;
-  return at === drawn.length;
-}
-
 /** Shared tools keep their chronological IDs even when either copy missed a call. */
 function compatibleToolOrder(a: ToolCall[], b: ToolCall[]): boolean {
   const aIds = new Set(a.map((t) => t.id)),
@@ -379,6 +373,8 @@ function joinShells<T extends Pick<SessionChat, "messages">>(drawn: T, next: Cha
     const reply = rows[i + 1];
     const saved = next[i];
     if (reply?.role !== "assistant" || reply.turnShell || saved?.role !== "assistant") continue;
+    // `keepUnsaved` puts the cards of a turn that failed here with its failure.
+    if (failedHere(reply)) continue;
     if (drawnTurnOf(reply) !== turn) continue;
     const owner = replyTurnAt(next, i);
     if (owner && owner !== turn) continue;
@@ -587,17 +583,24 @@ function splitLater(reply: ChatMessage, saved: ChatMessage[]): [ChatMessage, Cha
  * what stands below it keeps its own place. Without `running`, a turn whose
  * end the page has not seen waits. What such a reply holds of the next turn
  * goes to that turn's reply. A prompt that only history has takes its place too.
+ * Rows that are `linedUp` have their places up to the last turn the page drew.
  */
 function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">>(
   drawn: T,
   next: ChatMessage[],
   running = true,
+  linedUp?: LinedUp,
 ): T {
   let rows = drawn.messages;
   for (const [end, last] of next.entries()) {
     const turn = last.turnId;
     let to = turn ? rows.findLastIndex((m) => !m.turnShell && drawnTurnOf(m) === turn) : -1;
-    const first = 1 + next.slice(0, end).findLastIndex((m) => m.role === "user" || !!m.turnId);
+    if (linedUp && !isLastDrawn(rows, to, next, end)) continue;
+    const first =
+      1 +
+      next
+        .slice(0, end)
+        .findLastIndex((m) => m.role === "user" || (!!m.turnId && !(linedUp && m.turnId === turn)));
     // The page has the prompt, and right below it the next prompt or its reply:
     // it has not drawn this one.
     const below = rows[first];
@@ -621,6 +624,12 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
         .findLastIndex((m) => ![undefined, turn].includes(drawnTurnOf(m)) || m.role === "user");
     const steps = next.slice(first, end);
     const prompt = next[first - 1];
+    if (linedUp) {
+      // What stands above the place of this turn is another one's.
+      const lacks = prompt?.role === "user" && rows[first - 1]?.role !== "user";
+      from = Math.max(from, lacks ? first - 1 : first);
+      if (from > to || rows.slice(from, to + 1).some(failedHere)) continue;
+    }
     if (prompt?.role === "user" && rows[from - 1]?.role !== "user") {
       rows = rows.toSpliced(from++, 0, prompt);
       to++;
@@ -656,7 +665,7 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
     // The saved reply holds what the rows before the last one add to it.
     const reply =
       own.length > steps.length
-        ? own.at(-1)!
+        ? joinUnsaved(own.slice(steps.length), last)
         : afterPublishedSteps(above.pop()!, steps, last, true);
     rows = [
       ...rows.slice(0, from),
@@ -665,10 +674,26 @@ function placeEndedTurns<T extends Pick<SessionChat, "messages" | "isStreaming">
       ...rows.slice(to + 1),
     ];
   }
-  rows = runLastShell(placeLastPrompt(rows, next), next);
+  const shell = rows.at(-1);
+  // Of the rows that are lined up, only such a shell can still lack its prompt.
+  const placesPrompt =
+    !linedUp || (!!shell?.turnShell && isAnswered(shell) && drawnTurnOf(shell) === linedUp.running);
+  rows = runLastShell(placesPrompt ? placeLastPrompt(rows, next) : rows, next);
   if (rows === drawn.messages) return drawn;
   return { ...drawn, messages: rows, isStreaming: drawn.isStreaming || !!rows.at(-1)!.isStreaming };
 }
+
+/** Rows that `withoutUnsaved` lined up with history, and the host's running turn. */
+interface LinedUp {
+  running?: string;
+}
+
+/** Whether `next` ends at `end` the turn that the page drew last, whose lowest row is `to`. */
+const isLastDrawn = (rows: ChatMessage[], to: number, next: ChatMessage[], end: number): boolean =>
+  to >= 0 &&
+  !rows.slice(to).some((m) => m.role === "user" || failedHere(m)) &&
+  // A host can name a turn on each of its rows.
+  !(next[end + 1]?.role === "assistant" && next[end + 1]!.turnId === next[end]!.turnId);
 
 /** Another client's prompt is known only from history. Give the rows that answer
  * it their place below it. An empty reply can be a greeting's, and answers none. */
@@ -699,16 +724,19 @@ function placeLastPrompt(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[
   return [...rows.slice(0, at), next[at]!, ...reply];
 }
 
+const isAnswered = (shell: ChatMessage): boolean =>
+  shell.toolCalls.some((t) => t.status !== "pending_approval") ||
+  !!shell.askUserExchanges?.some((e) => isSettledExchange(e) && !e.cancelled);
+
 /** A shell that got its call or its question answered is the start of a running
  * reply, and stands for all that is drawn of it. History ends before that reply, or
  * on an open step of it, which can still lack the call. The host does not send an
  * answered question again, so until then only the page shows it (#6950). */
 function runLastShell(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
   const shell = rows.at(-1);
-  const answered =
-    shell?.toolCalls.some((t) => t.status !== "pending_approval") ||
-    shell?.askUserExchanges?.some((e) => isSettledExchange(e) && !e.cancelled);
-  if (!shell?.turnShell || !answered) return rows;
+  // A turn that failed here is over, whatever its request was answered with.
+  if (failedHere(shell)) return rows;
+  if (!shell?.turnShell || !isAnswered(shell)) return rows;
   const last = next.at(-1);
   if (!last || !holdsAnyCall(last, shell.toolCalls)) {
     // Another use of the ID is another step.
@@ -722,7 +750,7 @@ function runLastShell(rows: ChatMessage[], next: ChatMessage[]): ChatMessage[] {
 // A turn the page saw end comes first, so that the prompt and request below it
 // line up with history. One it still draws as running keeps its row for the
 // steps before the last, which can still join a request to it.
-const placeShells: typeof placeEndedTurns = (drawn, next) => {
+const placeShells = (drawn: Drawn, next: ChatMessage[], linedUp?: LinedUp): Drawn => {
   const at = drawn.messages.findLastIndex((m) => m.isStreaming);
   const owner = at < 0 ? undefined : replyTurnAt(next, at);
   const row = drawn.messages[at];
@@ -734,12 +762,14 @@ const placeShells: typeof placeEndedTurns = (drawn, next) => {
   const placed = placeEndedTurns(
     joinShells(
       placeRequests(
-        placeEndedTurns(joinGrownStep(joinShells(drawn, next), next), next, false),
+        placeEndedTurns(joinGrownStep(joinShells(drawn, next), next), next, false, linedUp),
         next,
       ),
       next,
     ),
     next,
+    true,
+    linedUp,
   );
   const live = placed.messages.at(-1);
   if (placed === drawn || !live?.isStreaming || !isEmptyReply(live)) return placed;
@@ -965,17 +995,59 @@ function missesCalls(
   return (samePrompt || known) && includesDrawnText(drawnText(saved), drawnText(live));
 }
 
+/** The page drew all that is saved of a reply, and more text below it. */
+const goesOn = (drawn: string, saved: string): boolean =>
+  drawn.startsWith(saved) && !!drawn.slice(saved.length).trim();
+
+/** The rows that the page drew of a reply whose end asked for this read, for the one row
+ * that the host has of them. That row can be just their start (the page opened below a
+ * saved step), and then they stay together. Else the lowest one is what ran last. */
+function joinUnsaved(rows: ChatMessage[], saved: ChatMessage): ChatMessage {
+  const last = rows.at(-1)!;
+  if (!last.readAgain || rows.length === 1) return last;
+  const whole = rows.reduceRight((reply, row) => joinShell(row, reply));
+  const text = drawnText(whole);
+  const held = drawnText(saved);
+  const unsavedCall =
+    text.startsWith(held) &&
+    whole.toolCalls.some((t) => !saved.toolCalls.some((own) => own.id === t.id));
+  return goesOn(text, held) || unsavedCall ? whole : last;
+}
+
+/** A page opened during a turn missed the start of its reply. The host has saved that
+ * start, and not the end: the drawn text begins with the last words of the saved text.
+ * Only for the read that the turn's end asked for, and a row the host names as its own. */
+function missesOpening(row: ChatMessage | undefined, saved: ChatMessage): boolean {
+  if (!row?.readAgain || !saved.turnId || drawnTurnOf(row) !== saved.turnId) return false;
+  const drawn = drawnText(row);
+  const held = drawnText(saved);
+  if (isClipped(saved) || drawn.startsWith(held) || held.includes(drawn)) return false;
+  let size = Math.min(drawn.length, held.length);
+  while (size >= SHORT && !held.endsWith(drawn.slice(0, size))) size--;
+  return size >= SHORT && goesOn(drawn, drawn.slice(0, size));
+}
+
 /**
+ * A history replay of a transcript already on screen (a reconnect's resume or
+ * snapshot, #1013) keeps what it repeats: a message at the same place with the
+ * same role and text keeps its id and time, so React keeps its node and the
+ * reader's place. The streaming answer counts as repeated when one text
+ * continues the other, and it stays streaming: the host's status after the
+ * history says whether the turn is still running, and only that ends it.
+ *
  * `kept` are the leading messages an earlier chunk of the same replay
  * already reconciled (#4747): they are taken as they are, and only the
  * messages after them are reconciled. The rules below that look at the whole
  * replay still see every message.
+ *
+ * A reply that `isCut` holds only what the host's last step of it can lack.
  */
 function keepDrawnMessages(
   next: CutMessage[],
   previous: Pick<SessionChat, "messages" | "isStreaming">,
   partial = true,
   kept: ChatMessage[] = [],
+  isCut = false,
 ): Pick<SessionChat, "messages" | "isStreaming"> {
   // Only the transcript's tail can still be streaming: a message after it
   // (a follow-up that started) means its turn is over.
@@ -990,6 +1062,7 @@ function keepDrawnMessages(
   // Steps drawn above the row from an earlier replay can have grown since.
   const first = 1 + next.slice(0, start).findLastIndex((m) => m.role === "user" || !!m.turnId);
   const split =
+    !isCut &&
     previous.isStreaming &&
     drawn?.isStreaming &&
     start >= kept.length &&
@@ -1017,21 +1090,31 @@ function keepDrawnMessages(
     ...next.slice(kept.length).map((received, at) => {
       const i = kept.length + at;
       if (split && i >= start && i < tail) return received;
+      const endsReply = next[i + 1]?.role !== "assistant";
       const old =
         split && i === tail
-          ? afterPublishedSteps(drawn!, steps, next[tail]!, sameReply, !!prompt && samePlace)
-          : i === tail &&
+          ? joinSaved(drawn!, steps, next[tail]!, sameReply, !!prompt && samePlace)
+          : !isCut &&
+              i === tail &&
               i === start &&
               (missesText(drawn!, received) ||
                 missesCalls(drawn!, received, !!prompt && samePrompt, !!prompt && samePlace))
-            ? afterPublishedSteps(drawn!, [], received, true)
-            : previous.messages[i];
+            ? joinSaved(drawn!, [], received, true)
+            : endsReply && missesOpening(previous.messages[i], received)
+              ? joinSaved(previous.messages[i]!, [], received, true)
+              : previous.messages[i];
       if (!old || old.role !== received.role) return received;
       // A request shell stands for the entire reply. Its cards can belong
       // to any saved step, so never merge it into the first by position.
       // The last step is the shell's own if it holds one of its calls. It can
       // lack a later one.
-      if (old.turnShell && (i < tail || !holdsAnyCall(received, old.toolCalls))) return received;
+      // The failure right below it says which row it is: `withoutUnsaved` paired them.
+      if (
+        old.turnShell &&
+        (i < tail || !holdsAnyCall(received, old.toolCalls)) &&
+        !cardsOf(old, previous.messages[i + 1]).length
+      )
+        return received;
       // The first step can look just like a live answer to another prompt.
       // Check the final step's owner before retaining text or tools.
       const knownTurn = old.turnId ?? old.streamTurnId;
@@ -1113,7 +1196,8 @@ function keepDrawnMessages(
           mine.length > 0 &&
           opening.text.length > 0 &&
           opening.text[0] === mine[0]);
-      const continuing = live || !!(old.turnId ?? old.streamTurnId);
+      const endedHere = !!m.turnId && m.turnId === old.readAgain?.turnId;
+      const continuing = live || !!(old.turnId ?? old.streamTurnId) || endedHere;
       const same =
         mine === theirs ||
         boundedContinuation ||
@@ -1137,6 +1221,23 @@ function keepDrawnMessages(
       if (live && i === tail) {
         streaming = true;
         return { ...mergeLive(old, m), ...left };
+      }
+      // The host saved only the start of a turn whose end asked for this read.
+      if (old.readAgain && endsReply && m.role === "assistant" && goesOn(mine, theirs)) {
+        const whole = mergeLive(old, m);
+        return {
+          ...m,
+          content: whole.content,
+          parts: whole.parts,
+          thinking: whole.thinking,
+          toolCalls: whole.toolCalls,
+          askUserExchanges: whole.askUserExchanges,
+          blocks: whole.blocks,
+          files: whole.files,
+          readAgain: old.readAgain,
+          id: old.id,
+          timestamp: old.timestamp,
+        };
       }
       if (
         (continuing &&
@@ -1182,6 +1283,8 @@ function keepDrawnMessages(
         [next.at(-1)!],
         { messages: [live], isStreaming: true },
         false,
+        [],
+        isCut,
       );
       return {
         messages: [...messages.slice(0, -1), ...answer.messages],
@@ -1413,6 +1516,7 @@ function mergeLive(old: ChatMessage, m: CutMessage): ChatMessage {
     retrySentAt: m.failure ? m.retrySentAt : base.retrySentAt,
     retryText: m.failure ? m.retryText : base.retryText,
     failureLive: m.failure ? undefined : base.failureLive,
+    failureReceived: m.failure ? undefined : base.failureReceived,
     files: m.files ?? base.files,
     attachmentFiles: m.attachmentFiles ?? base.attachmentFiles,
     blocks: m.blocks ?? base.blocks,
@@ -1422,6 +1526,7 @@ function mergeLive(old: ChatMessage, m: CutMessage): ChatMessage {
     isStreaming: true,
     turnId: m.turnId,
     streamTurnId: old.turnId ?? old.streamTurnId,
+    hostRow: m,
   };
 }
 
@@ -1585,6 +1690,20 @@ function afterPublishedSteps(
   };
 }
 
+/** The live reply with the last of the saved steps it goes on from. Before it says
+ * anything of its own, the row is the host's: its words can be another turn's. */
+function joinSaved(
+  live: ChatMessage,
+  steps: ChatMessage[],
+  last: ChatMessage,
+  sameReply: boolean,
+  samePlace = false,
+): ChatMessage {
+  const joined = afterPublishedSteps(live, steps, last, sameReply, samePlace);
+  if (!isEmptyReply(live) || isEmptyReply(joined)) return joined;
+  return { ...joined, fromHistory: last.fromHistory };
+}
+
 /** History carries counts, never the local image bytes. Keep the host's
  * message, including any file metadata, when restoring a matching prompt. */
 function keepPagePrompt(saved: ChatMessage, local: ChatMessage): ChatMessage {
@@ -1700,9 +1819,7 @@ function reconcilePage(
     (sameTurn || samePrompt || next.length > base.startIndex + count)
   ) {
     const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
-    const remaining = steps.length
-      ? afterPublishedSteps(live, steps, last, sameTurn || samePrompt)
-      : live;
+    const remaining = steps.length ? joinSaved(live, steps, last, sameTurn || samePrompt) : live;
     const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
     if (match.isStreaming) {
       next[next.length - 1] = match.messages[0]!;
@@ -1791,6 +1908,7 @@ type TranscriptSliceSlice = Pick<
   | "applyOlderHistory"
   | "setMessages"
   | "appendMessages"
+  | "noteReadAgain"
   | "finishHistoryReplay"
 >;
 
@@ -1808,6 +1926,290 @@ function markRestoredNetworkApprovals(
     const { sending: _s, sendingScope: _sc, turnId: _t, ...rest } = item;
     return { ...rest, restored: true as const };
   });
+}
+
+/**
+ * Whether history ends just before a turn whose end asked for it (`noteReadAgain`):
+ * all that it lacks of `rows` is that turn's, and it has none of the turn's reply.
+ * The row above can be the reply of another such turn.
+ */
+const lacksReadAgain = (rows: ChatMessage[], received: number): boolean => {
+  const above = rows[received - 1];
+  return (
+    received < rows.length &&
+    rows.slice(received).every((row) => row.readAgain) &&
+    !(
+      above?.readAgain &&
+      above.role === "assistant" &&
+      above.readAgain.turnId === rows[received]!.readAgain?.turnId
+    )
+  );
+};
+
+/** That read is over, so a later one is compared as any other. */
+const withoutReadAgain = (rows: ChatMessage[]): ChatMessage[] =>
+  rows.some((row) => row.readAgain)
+    ? rows.map((row) => (row.readAgain ? { ...row, readAgain: undefined } : row))
+    : rows;
+
+type Drawn = Pick<SessionChat, "messages" | "isStreaming">;
+
+/** What the page drew of a cancelled turn, and the host's last row of it, to stand below. */
+interface Apart {
+  below: string;
+  rows: ChatMessage[];
+}
+
+/**
+ * A page opened during a turn can draw an ending that the host never saved, or words
+ * that the host has replaced since. Where the two texts do not meet, nothing tells which
+ * it is. So for a cancelled turn both are shown (#1717): `own` has the host's reply in
+ * the place of the drawn one, and `apart` what was drawn. Only for the read that the
+ * turn's end asked for, a reply of that turn, and rows the host names as its own.
+ */
+function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Apart[] } {
+  const turns = new Set(
+    drawn.messages.map((m) => (m.readAgain?.cancelled ? m.readAgain.turnId : undefined)),
+  );
+  let own = drawn;
+  const apart: Apart[] = [];
+  // More than one can be cancelled before a read has ended.
+  for (const turn of turns) {
+    if (!turn) continue;
+    const next = setTurnApart(own, history, turn);
+    own = next.own;
+    if (next.apart) apart.push(next.apart);
+  }
+  return apart.length ? { own, apart } : { own };
+}
+
+function setTurnApart(
+  drawn: Drawn,
+  history: CutMessage[],
+  turn: string,
+): { own: Drawn; apart?: Apart } {
+  let rows = drawn.messages;
+  let to = rows.findLastIndex(
+    (m) => m.role === "assistant" && !!m.readAgain?.cancelled && m.readAgain.turnId === turn,
+  );
+  if (to < 0 || drawnTurnOf(rows[to]!) !== turn) return { own: drawn };
+  const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
+  if (end < 0) return { own: drawn };
+  const isOther = (m: ChatMessage) =>
+    m.role === "user" || ![undefined, turn].includes(drawnTurnOf(m));
+  let from = 1 + rows.slice(0, to).findLastIndex(isOther);
+  const first = 1 + history.slice(0, end).findLastIndex(isOther);
+  const words = (...of: ChatMessage[]) => bare(of).replace(/…\[\d+charselided\]/g, "");
+  // The page can lack the turn's message, and then it drew the reply right below an earlier
+  // answer that names no turn. That one keeps its place, and the message goes below it.
+  const earlier = history.slice(0, first);
+  const asked = earlier.slice(-1);
+  const times = (of: ChatMessage[]) =>
+    of.filter((m) => m.role === "user" && m.content === asked[0]!.content).length;
+  if (asked[0]?.role === "user" && times(rows.slice(0, from)) < times(earlier)) {
+    const isEarlier = (m: ChatMessage) =>
+      !drawnTurnOf(m) && earlier.some((h) => h.role === "assistant" && words(h).includes(words(m)));
+    const start = from;
+    while (from < to && isEarlier(rows[from]!)) from++;
+    if (from > start) {
+      rows = rows.toSpliced(from++, 0, ...asked);
+      to++;
+    }
+  }
+  const own = rows === drawn.messages ? drawn : { ...drawn, messages: rows };
+  const mine = rows.slice(from, to + 1);
+  const saved = history.slice(first, end + 1);
+  if (mine.some(failedHere)) return { own: drawn };
+
+  // They meet if one reply holds all that was drawn and all that is saved, and not just
+  // one after the other: the texts share words, or a drawn step that is saved goes on into
+  // the rest. A replay that never ended can have set them apart already.
+  const next = [...asked, ...saved];
+  const before = placeShells({ messages: [...asked, ...mine], isStreaming: false }, next);
+  const joined = keepDrawnMessages(next, before, false).messages.slice(asked.length);
+  const text = words(...joined);
+  // Of a clipped text, what is left.
+  const isHeld = (m: ChatMessage) =>
+    bare([m])
+      .split(/…\[\d+charselided\]/)
+      .every((part) => text.includes(part));
+  const held = words(...saved);
+  const spoken = mine.filter((m) => words(m));
+  const rest = spoken.filter((m) => !held.includes(words(m)));
+  const meets =
+    !held ||
+    !rest.length ||
+    text.length < held.length + words(...rest).length ||
+    (rest.length < spoken.length && text.includes(words(...spoken)));
+  if (!rows[to]!.readAgain!.apart && meets && mine.every(isHeld) && saved.every(isHeld))
+    return { own };
+
+  const calls = new Set(saved.flatMap((m) => m.toolCalls.map((t) => t.id)));
+  const ended = {
+    isStreaming: false,
+    ...(saved.some((m) => m.runtimeNotice)
+      ? { runtimeNotice: undefined, runtimeNoticeLive: undefined }
+      : {}),
+    ...(saved.some((m) => m.journal) ? { journal: undefined, journalLive: undefined } : {}),
+  };
+  const below = mine.flatMap((m): ChatMessage[] => {
+    const toolCalls = m.toolCalls.filter((t) => !calls.has(t.id));
+    const asks = m.askUserExchanges?.filter((e) => !calls.has(e.requestId));
+    if (held.includes(words(m)) && !toolCalls.length && !asks?.length) return [];
+    const row = toolCalls.length === m.toolCalls.length ? m : withCalls(m, toolCalls);
+    const readAgain = { turnId: turn, cancelled: true as const, apart: true as const };
+    return [{ ...row, ...ended, askUserExchanges: asks, readAgain }];
+  });
+  return {
+    own: { ...drawn, messages: rows.toSpliced(from, mine.length, ...saved) },
+    apart: { below: history[end]!.id, rows: below },
+  };
+}
+
+/** The reconciled `messages` with the rows that `setApart` took out. */
+function putApart(messages: ChatMessage[], apart?: Apart[]): ChatMessage[] {
+  if (!apart) return messages;
+  const host = messages.filter((m) => !m.readAgain?.apart);
+  for (const { below, rows } of apart) {
+    const at = host.findLastIndex((m) => m.id === below);
+    host.splice(at < 0 ? host.length : at + 1, 0, ...showNotices(rows, []));
+  }
+  return host;
+}
+
+/**
+ * The `rest` of the drawn `rows`, in the places that history has for them. Without
+ * a failure of this page the two are the same, and have been placed already. With
+ * one, `withoutUnsaved` has lined them up, and only the last turn can lack a place.
+ */
+const placedRest = (
+  rows: ChatMessage[],
+  rest: ChatMessage[],
+  history: CutMessage[],
+  isStreaming: boolean,
+  running?: Running,
+): Drawn =>
+  rest === rows
+    ? { messages: rest, isStreaming }
+    : placeShells({ messages: rest, isStreaming }, history, { running: running?.turn });
+
+/**
+ * A page that opens a chat during a turn can draw the turn's reply before it has what
+ * stands above it. Once the turn is cancelled, give that reply the host's rows above it
+ * (#1717), so that the two line up. Its place is where the host names the turn. If it
+ * does not name it yet, that is below the last message, when nothing there is another's.
+ * A row above that is not from history is the page's own, and already has its place.
+ */
+function belowEarlier(drawn: Drawn, history: CutMessage[]): Drawn {
+  const rows = drawn.messages;
+  const at = rows.findIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
+  const turn = rows[at]?.readAgain?.turnId;
+  if (!turn || drawnTurnOf(rows[at]!) !== turn) return drawn;
+  const above = rows.slice(0, at);
+  if (!above.every((m) => m.fromHistory)) return drawn;
+  const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
+  const first =
+    1 +
+    history
+      .slice(0, end < 0 ? undefined : end)
+      .findLastIndex((m) => m.role === "user" || ![undefined, turn].includes(drawnTurnOf(m)));
+  if (first <= above.length) return drawn;
+  if (end < 0) {
+    if (history[first - 1]!.role !== "user") return drawn;
+    // A follow-up already drawn here may arrive in the next chunk. Wait for
+    // the turn id before inserting anything above it in the replay base.
+    if (rows.slice(at + 1).some((m) => m.role === "user")) return drawn;
+    // A later message can already be in history. Until each earlier message has
+    // a reply with its own turn id, the cancelled reply could belong above it.
+    for (let i = 0; i < first - 1; i++) {
+      if (history[i]!.role === "user" && !replyTurnAt(history, i + 1)) return drawn;
+    }
+  }
+  const earlier = history.slice(0, first).map((m, i) => {
+    const own = above[i];
+    return own?.role === m.role && own.content === m.content ? own : m;
+  });
+  return { ...drawn, messages: [...earlier, ...rows.slice(at)] };
+}
+
+/**
+ * What a chunk of `history` is reconciled with: the drawn rows, each in its place.
+ * The failed turns that only this page has have no place in history, and are taken
+ * out. Until all of history is here, a part of it can look like their own. So with
+ * such a turn the rows are `cut` where the host has them as several, and get their
+ * places once, in `settleReplay`. `base` still has every row, for the next chunk.
+ */
+function besideHistory(shown: Drawn, history: CutMessage[]) {
+  const drawn = belowEarlier(shown, history);
+  const { own, apart } = setApart(drawn, history);
+  const split = withoutUnsaved(own.messages, history, false);
+  const cut = split.rest !== own.messages;
+  const placed = cut ? { ...own, messages: split.rest } : placeShells(own, history);
+  return { ...split, own, apart, cut, placed, base: cut || apart ? drawn : placed };
+}
+
+/**
+ * A new socket drops a replay that never ended. The next one brings all of history
+ * again, and the failed turns this one had taken out are on this page alone (#1717).
+ * So can be the end of a cancelled turn.
+ */
+export function dropReplay(buffer: SessionChat): SessionChat {
+  const dropped = { ...buffer, replay: undefined, carried: carryReplay(buffer) };
+  const rows = beforeReplay(buffer);
+  if (rows === buffer.messages) return dropped;
+  const messages = showNotices(hideNotices(rows), []);
+  return { ...dropped, messages, isStreaming: messages.some((row) => row.isStreaming) };
+}
+
+/**
+ * `takeBack`, for an answer the host can have cut: its notice stays with what the
+ * host has there, and is no part of what the running turn said.
+ */
+export function takeBackOwn(row: ChatMessage, answer: ChatMessage[]): ReturnType<typeof takeBack> {
+  const taken = takeBack(hideNotices([row])[0]!, hideNotices(answer));
+  if (!taken) return undefined;
+  const { cutCalls: _calls, cutAsks: _asks, ...own } = taken.own as CutMessage;
+  return { restored: showNotice(taken.restored, []), own };
+}
+
+/** Where the drawn rows a replay is reconciled against first differ. */
+function firstMoved(before: ChatMessage[], now: ChatMessage[]): number {
+  const at = before.findIndex((row, i) => row.id !== now[i]?.id);
+  return at < 0 ? Infinity : at;
+}
+
+/**
+ * The replay as its last chunk left it, unless a failure that arrived since or
+ * the `running` turn says that an earlier message is another turn's than it seemed.
+ */
+function settleReplay(
+  chat: SessionChat,
+  running?: Running,
+): Pick<SessionChat, "messages" | "isStreaming"> {
+  const { base, received } = chat.replay!;
+  const shown = hideNotices(replaced(chat));
+  const { own, apart } = setApart({ messages: shown, isStreaming: base.isStreaming }, received);
+  const before = own.messages;
+  const { rest } = withoutUnsaved(before, received, true, running);
+  const next = restoreCut(received, before);
+  // The rows say which is live: a chunk can drop an answer that belongs here.
+  const placed = placedRest(before, rest, next, true, running);
+  const changed = placed.messages.findIndex((row, i) => row !== rest[i]);
+  const moved = firstMoved(withoutUnsaved(base.messages, received, false).rest, rest);
+  const at = changed < 0 ? moved : Math.min(moved, changed);
+  if (changed < 0 && at >= received.length) return chat;
+  const kept = keptRows(hideNotices(chat.messages).slice(0, at), placed.messages);
+  // A row that got its place now still holds every step of its reply.
+  const isCut = rest !== before && changed < 0;
+  const drawn = withNotices(keepDrawnMessages(next, placed, true, kept, isCut), next);
+  // `finishHistoryReplay` puts back what stands apart.
+  reconcileAsks(drawn.messages, apart ? shown : placed.messages);
+  const known = new Set([...base.messages, ...drawn.messages].map((row) => row.id));
+  const opened = chat.messages.slice(received.length).filter((row) => !known.has(row.id));
+  return {
+    messages: [...drawn.messages, ...opened],
+    isStreaming: drawn.isStreaming || opened.some((row) => row.isStreaming),
+  };
 }
 
 export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSlice {
@@ -1848,19 +2250,29 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const base = existing.historyPage;
         if (!base) return {};
         const shown = replace ? hideNotices(existing.messages) : existing.messages;
-        const next = replace
-          ? showNotices(
-              reconcilePage(
-                restoreCut(receiveNotices(messages, shown), shown),
-                { ...existing, messages: shown },
-                base,
-              ),
-              messages,
-            )
-          : [...showNotices(receiveNotices(messages), messages), ...shown];
+        let next = [...showNotices(receiveNotices(messages), messages), ...shown];
+        if (replace) {
+          const received = restoreCut(receiveNotices(messages, shown), shown);
+          // The older rows are the host's: a page's message is not one of them.
+          const drawn = [...received.slice(0, base.startIndex), ...shown];
+          // It says nothing about what runs, so an open question stays open.
+          const turn = drawn.findLast((row) => row.unsureTurn)?.unsureTurn;
+          const running = turn ? { turn } : undefined;
+          const { unsaved } = withoutUnsaved(drawn, received, true, running);
+          const missing = new Set(unsaved.flatMap(({ rows }) => rows));
+          const has = (row: ChatMessage) => !missing.has(row);
+          next = reconcilePage(
+            received,
+            { ...existing, messages: shown.filter(has) },
+            base.liveFrom === undefined
+              ? base
+              : { ...base, liveFrom: shown.slice(0, base.liveFrom).filter(has).length },
+          );
+          next = showNotices(keepUnsaved(next, drawn, next, running), messages);
+        }
         if (replace) {
           keepPageApprovals(next, existing.messages);
-          revokeAttachmentUrls(existing.messages, next);
+          revokeAttachmentUrls(existing.messages, withAsked(next, existing));
         }
         const askUser = reconcileAsks(next, existing.messages, existing);
         return { messages: next, askUser, historyPage };
@@ -1890,25 +2302,30 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           };
         }
         const existing = state.buffers[key];
-        const shown = existing && hideNotices(existing.messages);
+        const shown = existing && hideNotices(beforeReplay(existing));
         const received = receiveNotices(messages, shown);
         const next = shown ? restoreCut(received, shown) : received;
-        const base = shown
-          ? placeShells(
-              {
-                messages: existing.historyPage
-                  ? [...next.slice(0, existing.historyPage.startIndex), ...shown]
-                  : shown,
-                isStreaming: existing.isStreaming,
-              },
-              next,
-            )
-          : null;
-        const drawn = base
-          ? withNotices(keepDrawnMessages(next, base), next)
+        const before = shown && {
+          messages: existing.historyPage
+            ? [...next.slice(0, existing.historyPage.startIndex), ...shown]
+            : shown,
+          isStreaming: existing.isStreaming,
+        };
+        const split = before && besideHistory(before, next);
+        const drawn = split
+          ? withNotices(keepDrawnMessages(next, split.placed, true, [], split.cut), next)
           : { messages: showNotices(received, messages), isStreaming: false };
+        if (split)
+          drawn.messages = putApart(
+            withRequests(drawn.messages, split.own.messages, split.pairs),
+            split.apart,
+          );
         if (existing) reconcileAsks(drawn.messages, existing.messages);
-        if (existing) revokeAttachmentUrls(existing.messages, drawn.messages);
+        if (existing)
+          revokeAttachmentUrls(existing.messages, [
+            ...withAsked(drawn.messages, existing),
+            ...split!.unsaved.flatMap(({ rows }) => rows),
+          ]);
         const restoredApprovals = markRestoredNetworkApprovals(existing?.networkApprovals);
         const networkState = existing
           ? {
@@ -1932,13 +2349,14 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // nothing, the transcript is the host's now (#1328).
         const buffers = {
           ...state.buffers,
-          [key]: base
+          [key]: split
             ? {
                 ...emptyChat(),
                 ...networkState,
                 ...drawn,
                 historyPage,
-                replay: { base, received },
+                replay: { base: split.base, received, published: split.published },
+                ...(existing?.asked ? { asked: existing.asked } : {}),
                 ...(existing?.carried ? { carried: existing.carried } : {}),
                 historyConfirmed: true as const,
               }
@@ -1968,16 +2386,35 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // kept back as still being written is not drawn twice. The answer
           // as it stands now (deltas since) is the live one.
           const { base, received } = existing.replay;
-          const shown = hideNotices(existing.messages);
+          const shown = hideNotices(existing.messages).filter((m) => !m.readAgain?.apart);
           const all = [...received, ...receiveNotices(messages, shown)];
-          const now = shown.at(-1);
+          const newest = shown.at(-1);
+          const now =
+            newest && withPublishedSteps(newest, existing.replay.published?.get(newest.id));
           const live = base.messages.at(-1);
+          const failures = [...base.messages, ...shown].some(failedHere);
           const before =
-            now && live && now.id === live.id
+            now &&
+            live &&
+            now.id === live.id &&
+            // What an earlier chunk made of a turn that just ended is not all that was drawn.
+            !(live.readAgain && now.fromHistory) &&
+            // The host's row that an ended answer was taken for can be another turn's.
+            (!failures || live.isStreaming || !now.fromHistory || failedHere(now))
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
               : base;
           const next = restoreCut(all, before.messages);
-          const current = placeShells(before, next);
+          const {
+            own,
+            apart,
+            rest,
+            cut,
+            placed,
+            base: current,
+            unsaved,
+            pairs,
+            published,
+          } = besideHistory(before, next);
           // What earlier chunks reconciled stays as it is (#4747): only this
           // chunk's messages are reconciled, plus the earlier chunk's last
           // message when that chunk held it back as the live answer (it was
@@ -1985,28 +2422,39 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           // there across an inserted user message. `base` is the transcript
           // that earlier chunk reconciled against.
           const boundary = received.length - 1;
+          const then = withoutUnsaved(base.messages, received, false).rest;
           const held =
             boundary >= 0 &&
             base.isStreaming &&
-            (base.messages[boundary]?.isStreaming === true || boundary === base.messages.length);
+            (then[boundary]?.isStreaming === true || boundary === then.length);
+          // A later chunk can hold more of the turn whose end asked for this read.
+          const again = then.findIndex((m) => m.readAgain && m.role === "assistant");
           const restored = next.findIndex((m, i) => m !== all[i]);
           const kept = keptRows(
             shown
-              .slice(0, held ? boundary : received.length)
+              // This chunk can show that an earlier message is another turn's than
+              // it seemed: a chunk can end between a message and its answer.
+              .slice(0, Math.min(held ? boundary : received.length, firstMoved(then, rest)))
+              .slice(0, again < 0 ? undefined : again)
               .slice(0, restored < 0 ? undefined : restored),
-            current.messages,
+            placed.messages,
           );
-          const drawn = withNotices(keepDrawnMessages(next, current, true, kept), next);
+          const drawn = withNotices(keepDrawnMessages(next, placed, true, kept, cut), next);
+          drawn.messages = withRequests(drawn.messages, own.messages, pairs);
           releaseMisplacedAsks(drawn.messages, received);
-          reconcileAsks(drawn.messages, current.messages);
-          revokeAttachmentUrls(existing.messages, drawn.messages);
+          drawn.messages = putApart(drawn.messages, apart);
+          reconcileAsks(drawn.messages, apart ? before.messages : placed.messages);
+          revokeAttachmentUrls(existing.messages, [
+            ...withAsked(drawn.messages, existing),
+            ...unsaved.flatMap(({ rows }) => rows),
+          ]);
           return {
             buffers: {
               ...state.buffers,
               [key]: {
                 ...existing,
                 ...drawn,
-                replay: { base: current, received: all },
+                replay: { base: current, received: all, published },
                 lastTouched: Date.now(),
               },
             },
@@ -2024,38 +2472,84 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
-    finishHistoryReplay: (key, keepRunning) =>
-      mutateBuffer(key, (existing) => {
-        if (!existing.replay) return {};
+    noteReadAgain: (key, turnId, cancelled) =>
+      mutateBuffer(key, ({ messages }) => {
+        const reply = messages.findLastIndex((m) => m.role === "assistant");
+        // `keepUnsaved` places a turn that failed here.
+        if (reply < 0 || failedHere(messages[reply])) return {};
+        const turn = drawnTurnOf(messages[reply]!);
+        // A request's card can stand in a row of its own above the text.
+        const own = (m?: ChatMessage) =>
+          m?.role === "assistant" && !!turn && drawnTurnOf(m) === turn;
+        let first = reply;
+        while (own(messages[first - 1])) first--;
+        if (messages[first - 1]?.role === "user") first--;
+        const readAgain = { turnId, ...(cancelled ? { cancelled: true as const } : {}) };
+        return {
+          messages: messages.map((m, i) => (i >= first && i <= reply ? { ...m, readAgain } : m)),
+        };
+      }),
+
+    finishHistoryReplay: (key, keepRunning, turnId, sent) =>
+      mutateBuffer(key, (replaying) => {
+        if (!replaying.replay) return {};
         // The host sends approvals, then every pending question, then status.
         // Settle the provisional suffix once, before the first card. A later
         // request can still need its draft from the pre-replay transcript.
         const requests = keepRunning === "requests";
-        if (existing.replay.requests)
-          return requests ? {} : { replay: undefined, carried: undefined };
-        const replay = requests ? { ...existing.replay, requests: true as const } : undefined;
+        if (replaying.replay.requests)
+          return requests
+            ? {}
+            : {
+                messages: withoutReadAgain(replaying.messages),
+                replay: undefined,
+                carried: undefined,
+              };
+        const replay = requests ? { ...replaying.replay, requests: true as const } : undefined;
         const settled = requests ? { replay } : { replay, carried: undefined };
+        const running = { turn: keepRunning ? turnId : undefined, sent };
+        const existing = { ...replaying, ...settleReplay(replaying, running) };
+        const { base, received } = replaying.replay;
+        const { own, apart } = setApart(
+          { messages: hideNotices(replaced(replaying)), isStreaming: base.isStreaming },
+          received,
+        );
+        const before = own.messages;
+        const keep = (messages: ChatMessage[]) => {
+          const next = keepUnsaved(messages, before, received, running);
+          const shown = next === messages ? messages : showNotices(next, received);
+          const kept = putApart(shown, apart);
+          revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
+          // The read ends with the status below the requests, or with the next read.
+          return requests ? kept : withoutReadAgain(kept);
+        };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.
-        if (keepRunning && existing.isStreaming) return settled;
-        const { base, received } = existing.replay;
+        const { isStreaming } = existing;
+        if (keepRunning && isStreaming)
+          return { messages: keep(existing.messages), isStreaming, ...settled };
+        const rest = placedRest(
+          before,
+          withoutUnsaved(before, received, true, running).rest,
+          received,
+          base.isStreaming,
+          running,
+        ).messages;
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);
         // A full replay is already reconciled. Progress that opened another
         // message afterward is live, not an unreceived history suffix. A
         // lagging backend can also omit just the answer that was live before
         // the replay; retain that answer even if this status ends its turn.
+        // It can omit a turn that has just ended too, when that end asked for it.
         if (
-          received.length >= base.messages.length ||
+          received.length >= rest.length ||
           now?.id !== live?.id ||
-          (base.isStreaming &&
-            live?.isStreaming &&
-            received.length === base.messages.length - 1 &&
-            existing.messages
-              .slice(0, received.length)
-              .every((m, i) => m.id === base.messages[i]!.id))
+          (((base.isStreaming && live?.isStreaming && received.length === rest.length - 1) ||
+            lacksReadAgain(rest, received.length)) &&
+            existing.messages.slice(0, received.length).every((m, i) => m.id === rest[i]!.id))
         ) {
-          return settled;
+          return { messages: keep(existing.messages), ...settled };
         }
         const shown = hideNotices(existing.messages);
         const drawn = withNotices(
@@ -2063,12 +2557,14 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
             received,
             { messages: shown, isStreaming: existing.isStreaming },
             false,
+            [],
+            before.some(failedHere),
           ),
           received,
         );
-        reconcileAsks(drawn.messages, existing.messages);
-        revokeAttachmentUrls(existing.messages, drawn.messages);
-        return { ...drawn, ...settled };
+        const messages = keep(drawn.messages);
+        reconcileAsks(messages, existing.messages);
+        return { ...drawn, messages, ...settled };
       }),
   };
 }

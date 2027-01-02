@@ -3,6 +3,7 @@ import { EXPLICIT_RESUME_PARAM } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf } from "../stores/chat-state.js";
 import type { BrainApi } from "../lib/api-client.js";
+import { connectionLogOf } from "./connection-log.js";
 
 /**
  * The socket's URL, saying whether this page resumes its chat itself (#6278):
@@ -273,6 +274,9 @@ function prepare(root: BrainUiServices) {
     if (open && event.code === 1008 && current()) {
       const connection = root.stores.connection.getState();
       connection.recordWsClose(true, event.code);
+      const log = connectionLogOf(root);
+      log.transport("connected");
+      log.closed({ code: event.code, opened: true });
       void root.authLock.expire(event.reason);
       // A cold page has no work to snapshot or lock. Invalidate the held
       // probe explicitly so it cannot make this revoked login active.

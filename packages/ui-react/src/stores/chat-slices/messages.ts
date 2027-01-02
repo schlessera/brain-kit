@@ -5,7 +5,7 @@
  */
 import { isAskDeferredOutput } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { settleReceivedAsk } from "./ask-user.js";
-import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
+import type { ChatMessage, ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import {
   appendPart,
@@ -13,8 +13,11 @@ import {
   laterTurnOf,
   markLater,
   markLaterCall,
+  revokeAttachmentUrls,
   withoutRetry,
 } from "./buffers.js";
+import { claimPrompt } from "./claimed-prompts.js";
+import { answerAlone, timesAsked } from "./unsaved-failures.js";
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -22,6 +25,8 @@ type MessagesSliceSlice = Pick<
   | "setRetryHandle"
   | "markRetried"
   | "addUserMessage"
+  | "claimUserMessage"
+  | "noteAsked"
   | "startAssistantMessage"
   | "appendText"
   | "setStatsAnswer"
@@ -34,8 +39,19 @@ type MessagesSliceSlice = Pick<
   | "setToolResult"
 >;
 
+const emptyReply = (id: string): ChatMessage => ({
+  id,
+  role: "assistant",
+  content: "",
+  thinking: "",
+  toolCalls: [],
+  parts: [],
+  isStreaming: true,
+  timestamp: Date.now(),
+});
+
 export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
-  const { set, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
+  const { set, get, nextId, mutateBuffer, mutateToolHolder, mutateLastAssistant } = ctx;
   return {
     setMessageEffort(key, requestId, thinkingLevel, effectiveThinkingLevel) {
       mutateBuffer(key, (chat) => ({
@@ -76,12 +92,13 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
     // createIfMissing: a user-initiated send must never be dropped, even when
     // the active session's buffer hasn't been materialized yet (cold start
     // racing the history replay).
-    addUserMessage: (key, text, source, attachments, effort, files, attachmentFiles) =>
+    addUserMessage: (key, text, source, attachments, effort, files, attachmentFiles, turnId) =>
       mutateBuffer(
         key,
         (chat) => ({
-          messages: [
-            ...chat.messages,
+          messages: chat.messages.toSpliced(
+            answerAlone(chat.messages, turnId) ?? chat.messages.length,
+            0,
             {
               id: nextId(),
               role: "user",
@@ -92,30 +109,41 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
               timestamp: Date.now(),
               source: source ?? "typed",
               ...effort,
+              ...(effort?.requestId && (key === null || chat.historyConfirmed)
+                ? { sentBelow: timesAsked(chat.messages, text) }
+                : {}),
               ...(files?.length ? { files } : {}),
               ...(attachmentFiles?.length ? { attachmentFiles } : {}),
               ...(attachments && attachments.length > 0
                 ? { attachments, attachmentCount: attachments.length }
                 : {}),
             },
-          ],
+          ),
         }),
         true,
       ),
+
+    claimUserMessage(key, claim) {
+      const chat = key === null ? get().draft : get().buffers[key];
+      const next = chat && claimPrompt(chat.messages, claim, () => emptyReply(nextId()));
+      if (next) mutateBuffer(key, () => next);
+      return !!next;
+    },
+
+    noteAsked: (key, requestId, turn) =>
+      mutateBuffer(key, ({ messages, asked }) => {
+        const own = messages.find((m) => m.role === "user" && m.requestId === requestId);
+        if (!own) return {};
+        if (asked) revokeAttachmentUrls([asked.prompt], messages);
+        return { asked: { turn, prompt: own } };
+      }),
 
     startAssistantMessage: (key, turnId, requestId) =>
       mutateBuffer(key, (chat) => ({
         messages: [
           ...chat.messages,
           {
-            id: nextId(),
-            role: "assistant",
-            content: "",
-            thinking: "",
-            toolCalls: [],
-            parts: [],
-            isStreaming: true,
-            timestamp: Date.now(),
+            ...emptyReply(nextId()),
             ...(turnId ? { turnId } : {}),
             ...(requestId ? { requestId } : {}),
           },

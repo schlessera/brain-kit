@@ -25,6 +25,8 @@ interface SocketLeaseOptions {
   onStatusChange: (status: ConnectionStatus) => void;
   onClose: (close: WebSocketClose) => void;
   onProtocolError: NonNullable<BrainUiClientOptions["onProtocolError"]>;
+  /** The host answered this socket's probe: proof that it is alive. */
+  onPong?: () => void;
   /** A reply the client refused for want of its request's turn (#5599). */
   onUnboundReply?: (reply: ClientMessage) => void;
   /** Injected in tests; production opens a `BrainUiClient`. */
@@ -81,6 +83,9 @@ export function createSocketLease(options: SocketLeaseOptions) {
       },
       onProtocolError: (err) => {
         if (current()) options.onProtocolError(err);
+      },
+      onLiveness: (event) => {
+        if (event.type === "pong" && current()) options.onPong?.();
       },
     });
     socket = client;

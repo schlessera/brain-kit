@@ -39,6 +39,15 @@ export const permitImage = {
   reader: "image",
 } satisfies AttachmentFile;
 
+/** Another picture, sent in a message of its own. */
+export const mastImage = {
+  ...permitImage,
+  fileId: "00000000-0000-4000-8000-000000000013",
+  name: "mast.png",
+  path: ".brain-ui/attachments/00000000-0000-4000-8000-000000000013/mast.png",
+  sha256: "2".repeat(64),
+} satisfies AttachmentFile;
+
 /** `GET /api/attachments/:setId/photos` for `file`, whose photos are `numbers`. */
 export const photoList = (
   file: AttachmentFile,

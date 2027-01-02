@@ -47,13 +47,16 @@ export interface DispatchContext {
    */
   subscribeInbox: (view: InboxView, fresh?: boolean) => void;
   requestBrowserLocation: (msg: Extract<ServerMessage, { type: "location_request" }>) => void;
-  resyncIfNeeded: (sessionId: string | null) => void;
+  /** A turn of the session ended. `cancelled` is that turn, if the host says it cancelled it. */
+  resyncIfNeeded: (sessionId: string | null, cancelled?: string) => void;
   /**
    * An idle status for the selected session (or the host's unscoped
    * greeting): its history, if still unconfirmed, is asked for again (#1328).
    */
   restoreIfNeeded: (frameSessionId: string | null) => void;
   markHistoryReplaced: (key: ChatKey) => void;
+  /** The host owes this session another history after the one it has just sent. */
+  readsAgain: (sessionId: string) => boolean;
   /** A failed turn's retry was received, refused or is unknown. */
   retryReceipt: (msg: Extract<ServerMessage, { type: "retry_receipt" }>) => void;
   /** The host's receipt for a queued answer (D52 §2). */

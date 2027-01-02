@@ -21,6 +21,7 @@ import {
   registerAuthLifecycle,
 } from "./ws-client/account.js";
 import { createBootstrap } from "./ws-client/bootstrap.js";
+import { connectionLogOf, observeConnection } from "./ws-client/connection-log.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
 import { createHistoryPages } from "./ws-client/history-pages.js";
@@ -37,6 +38,7 @@ import {
   verifiedLogin,
   hasConnectionGate,
 } from "./ws-client/startup.js";
+import { createSessionReadiness } from "./ws-client/session-readiness.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -58,18 +60,25 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   const turnClock = createTurnClock(send);
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
+  const log = connectionLogOf(root);
+  const stopObserving = observeConnection(root);
 
   // An open transport alone cannot validate a login. Once one is known, wait
   // for the first frame before exposing a connected socket to stores.
   let waitingForLogin = false;
   const lease = createSocketLease({
     url: () => socketUrl(root, bootstrap.resumes() !== null),
-    bootstrap: () => bootstrap.offer(),
+    bootstrap: () => {
+      const offer = bootstrap.offer();
+      readiness.offered(offer?.requests);
+      return offer;
+    },
     initialSocket: () => initialSocket(root),
     disposed: () => disposed,
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      log.alive("message");
       const bound = verifiedLogin(root);
       if (
         bound &&
@@ -107,8 +116,17 @@ export function createWebSocketClient(root: BrainUiServices) {
       )
         root.stores.connection.setState({ awaitingFirstFrame: false });
     },
-    onStatusChange: (status) => handleStatusChange(status),
-    onClose: (close) => handleSocketClose(root, close, services.trackers),
+    onStatusChange: (status) => {
+      log.transport(status);
+      // Before the replays a new socket is asked for, which it counts.
+      readiness.socket(status === "connected");
+      handleStatusChange(status);
+    },
+    onClose: (close) => {
+      log.closed(close);
+      handleSocketClose(root, close, services.trackers);
+    },
+    onPong: () => log.alive("pong"),
     onProtocolError: (err) => {
       root.stores.connection
         .getState()
@@ -159,10 +177,16 @@ export function createWebSocketClient(root: BrainUiServices) {
     return sent;
   }
 
+  const readiness = createSessionReadiness(root, {
+    log,
+    healing: () => healing,
+    voiceOwned: (sessionId) => conversation.historyOwnerFor(sessionId) !== undefined,
+  });
   const history = createHistoryReplay(root, {
     socket: lease.client,
     requestFull: (sessionId) => {
-      lease.client()?.send({ type: "session_resume", sessionId });
+      if (lease.client()?.send({ type: "session_resume", sessionId }))
+        readiness.askedWhole(sessionId);
     },
   });
 
@@ -176,9 +200,11 @@ export function createWebSocketClient(root: BrainUiServices) {
   }
 
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
-  const pages = createHistoryPages(root, lease.client, restoration.progress, (message) =>
-    history.resume(message, (resume) => lease.client()?.send(resume) ?? false),
-  );
+  const pages = createHistoryPages(root, lease.client, restoration.progress, {
+    whole: (message) => history.resume(message, (resume) => lease.client()?.send(resume) ?? false),
+    asked: readiness.asked,
+    superseded: readiness.superseded,
+  });
   const outbound = createOutbound(root, {
     socket: lease.client,
     resumeHistory: (message) => {
@@ -214,7 +240,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 
   const deltas = createDeltaBuffer(root.stores.chat);
-  const healing = createReconnectHealing(root, send);
+  const healing = createReconnectHealing(root, send, readiness.reading);
   const bootstrap = createBootstrap(root, {
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     healing,
@@ -282,6 +308,8 @@ export function createWebSocketClient(root: BrainUiServices) {
     purge(key, local, confirmed) {
       deltas.discard(key);
       history.forget(key);
+      readiness.forget(key);
+      inbound.forget(key);
       const { chat, drafts } = root.stores;
       const view = chat.getState().activeSessionId;
       const { fresh, drafts: held } = drafts.getState();
@@ -335,6 +363,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     pages,
     healing,
     restoration,
+    readiness,
     retries,
     followUps,
     services,
@@ -448,6 +477,8 @@ export function createWebSocketClient(root: BrainUiServices) {
   function disconnect(): void {
     restoration.socketClosed();
     lease.close();
+    log.ended();
+    readiness.ended();
     handleStatusChange("disconnected");
     root.stores.activity.getState().setSupported(false);
     root.stores.activity.getState().resetSubscriptions();
@@ -521,6 +552,8 @@ export function createWebSocketClient(root: BrainUiServices) {
       retries.clearTimers();
       followUps.edits.dispose();
       disconnect();
+      stopObserving();
+      readiness.dispose();
       services.dispose();
       healing.dispose();
       history.dispose();

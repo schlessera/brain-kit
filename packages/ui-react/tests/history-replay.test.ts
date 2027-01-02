@@ -6,7 +6,7 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, spyOn, test, type Mock } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   INCREMENTAL_HISTORY_CAPABILITY,
   PROTOCOL_REV,
@@ -19,6 +19,7 @@ import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { approvalRequestFrame } from "../../ui-server/src/ws/frames.js";
 import { computeFixture } from "../../ui-server/tests/helpers/compute-host-fixture.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
 import { createHistoryReplay } from "../src/ws-client/history-replay.js";
 import { INPUT, KINDS, TOOL, type Kind, requestFrame } from "./ask-request-fixtures.js";
 import type { AnswerPayload } from "../src/lib/answer-delivery/types.js";
@@ -69,35 +70,19 @@ class Socket {
 
 const realSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
 const roots: BrainUiRoot[] = [];
-let hashes: Promise<ArrayBuffer>[] = [];
-let digest: Mock<typeof crypto.subtle.digest>;
+let digests: PageDigests;
 beforeEach(() => {
-  const original = crypto.subtle.digest.bind(crypto.subtle);
-  digest = spyOn(crypto.subtle, "digest").mockImplementation(((...args: [string, Uint8Array]) => {
-    const hash = original(...(args as Parameters<typeof original>));
-    hashes.push(hash);
-    return hash;
-  }) as typeof crypto.subtle.digest);
+  digests = followDigests();
 });
-afterEach(() => {
-  digest.mockRestore();
-  hashes = [];
+afterEach(async () => {
   try {
     for (const root of roots.splice(0)) root.dispose();
   } finally {
     if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
     else delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    await digests.restore();
   }
 });
-
-/** Every digest the page asked for has been read, and what it asked for next. */
-async function hashed() {
-  for (let seen = -1; seen !== hashes.length;) {
-    seen = hashes.length;
-    await Promise.all(hashes);
-    for (let i = 0; i < 5; i++) await Promise.resolve();
-  }
-}
 
 const hello = (extra: object = {}, incremental = true) => ({
   type: "server_hello",
@@ -190,7 +175,7 @@ async function reading(rows = LOG) {
   const { root, socket } = page();
   root.stores.chat.getState().setActiveSession("s1");
   respond(socket, rows);
-  await hashed();
+  await digests.settled();
   return { root, socket };
 }
 const drawn = (root: BrainUiRoot, sessionId = "s1") =>
@@ -226,7 +211,7 @@ test("rows added while away arrive alone, and the next reconnect offers all of t
   const [frame] = respond(reconnect(root), [...LOG, ...NEXT]);
   expect(frame).toMatchObject({ incremental: true, messages: NEXT });
   expect(drawn(root)).toEqual(shown([...LOG, ...NEXT]));
-  await hashed();
+  await digests.settled();
   expect(reconnect(root).resumes()[0]!.sinceIndex).toBe(6);
 });
 
@@ -256,7 +241,7 @@ test("a turn that runs on after its rows were read is not offered, and its rows 
   root.stores.chat.getState().setActiveSession("s1");
   const running = [...LOG, user("And me?", "t3"), answer("Bind", "t3")];
   respond(socket, running, { status: "thinking", turnId: "t3" });
-  await hashed();
+  await digests.settled();
   const next = reconnect(root);
   expect(next.resumes()[0]!.sinceIndex).toBe(4);
   const [frame] = respond(next, [...LOG, ...NEXT]);
@@ -272,7 +257,7 @@ test("a frame that rewrites an older turn offers only what came before it", asyn
     turnId: "t2",
     links: [{ from: "a.md", to: "b.md" }],
   });
-  await hashed();
+  await digests.settled();
   expect(reconnect(root).resumes()[0]!.sinceIndex).toBe(2);
 });
 
@@ -319,10 +304,10 @@ test("a suffix whose digest does not come out is read again in full", async () =
   const next = reconnect(root);
   const [good] = replyTo(next.resumes()[0]!, [...LOG, ...NEXT]);
   next.deliver({ ...JSON.parse(good!), headDigest: "0".repeat(64) });
-  await hashed();
+  await digests.settled();
   expect(next.resumes().slice(1)).toEqual([{ type: "session_resume", sessionId: "s1" }]);
   respond(next, LOG);
-  await hashed();
+  await digests.settled();
   expect(drawn(root)).toEqual(shown(LOG));
   expect(reconnect(root).resumes()[0]!.sinceIndex).toBe(4);
 });
@@ -344,7 +329,7 @@ test("a socket lost between chunks leaves the next one to offer nothing it does 
   const { root } = await reading();
   const next = reconnect(root);
   next.raw(replyTo(next.resumes()[0]!, [...LOG, ...suffix])[0]!);
-  await hashed();
+  await digests.settled();
   const third = reconnect(root);
   expect(third.resumes()[0]!.sinceIndex).toBe(4);
   respond(third, [...LOG, ...suffix]);
@@ -364,7 +349,7 @@ test("a host without the capability is offered nothing once it has said so", asy
   root.stores.chat.getState().setMessages("s2", []);
   root.connection.send({ type: "session_resume", sessionId: "s2" });
   respond(socket, LOG, undefined, "s2");
-  await hashed();
+  await digests.settled();
   const next = reconnect(root, hello({}, false));
   // Sent as the socket opened, before the host was known: it ignores the proof.
   expect(next.resumes()).toHaveLength(1);
@@ -389,7 +374,7 @@ test("another login's connection reuses nothing the first one read", async () =>
 });
 
 test("without a digest API every replay is full", async () => {
-  digest.mockImplementation(() => Promise.reject(new Error("insecure context")));
+  digests.spy.mockImplementation(() => Promise.reject(new Error("insecure context")));
   const { root } = await reading();
   expect(reconnect(root).resumes()).toEqual([{ type: "session_resume", sessionId: "s1" }]);
 });
@@ -400,7 +385,7 @@ test("a history the host's digest does not match is shown, and never offered", a
   const [good] = replyTo({ type: "session_resume", sessionId: "s1" }, LOG);
   socket.deliver({ ...JSON.parse(good!), headDigest: "0".repeat(64) });
   socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
-  await hashed();
+  await digests.settled();
   expect(drawn(root)).toEqual(shown(LOG));
   expect(reconnect(root).resumes()).toEqual([{ type: "session_resume", sessionId: "s1" }]);
 });
@@ -428,7 +413,7 @@ for (const more of [[], NEXT])
       isError: false,
       stateRoom: room(600, 3_000),
     });
-    await hashed();
+    await digests.settled();
     const third = reconnect(root);
     expect(third.resumes()[0]).toHaveProperty("headDigest");
     respond(third, [...LOG, ...more], undefined, "s1", room(500, 2_500));
@@ -456,7 +441,7 @@ async function voyage(incremental: boolean) {
   if (incremental) respond(socket, LOG);
   else socket.deliver({ type: "session_history", sessionId: "s1", messages: LOG });
   socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
-  await hashed();
+  await digests.settled();
   const turn = { sessionId: "s1", turnId: "t3" };
   root.stores.chat.getState().addUserMessage("s1", "And me?");
   root.stores.chat.getState().startAssistantMessage("s1");
@@ -524,14 +509,14 @@ test("a page that opens a chat with every row is offered once whole, never part 
   expect(chunks.length).toBeGreaterThan(2);
   // Lost after its first chunk: neither shown nor held.
   socket.raw(chunks[0]!);
-  await hashed();
+  await digests.settled();
   const second = reconnect(root, paging);
   const again = second.resumes().at(-1)!;
   expect(again.pageId).toBeString();
   expect(again).not.toHaveProperty("sinceIndex");
   respond(second, long);
   expect(root.stores.chat.getState().buffers.s1!.messages).toHaveLength(30);
-  await hashed();
+  await digests.settled();
   const third = reconnect(root, paging);
   expect(third.resumes().at(-1)).toMatchObject({ sinceIndex: 30 });
   expect(third.resumes().at(-1)).not.toHaveProperty("pageId");
@@ -540,7 +525,7 @@ test("a page that opens a chat with every row is offered once whole, never part 
   root.stores.chat.getState().setActiveSession("s2");
   respond(third, many, undefined, "s2");
   expect(root.stores.chat.getState().buffers.s2!.messages).toHaveLength(100);
-  await hashed();
+  await digests.settled();
   const fourth = reconnect(root, paging);
   expect(fourth.resumes("s2").at(-1)).toEqual({ type: "session_resume", sessionId: "s2" });
 });
@@ -569,7 +554,7 @@ async function replaying() {
   const reply = (resume: ClientSessionResume, rows: SessionHistoryMessage[]) =>
     replyTo(resume, rows).map((raw) => JSON.parse(raw) as ServerSessionHistory);
   for (const frame of reply(ask(), LOG)) replay.receive(frame);
-  await hashed();
+  await digests.settled();
   return { root, socket, replay, full, ask, reply };
 }
 
@@ -589,7 +574,7 @@ test("a partial reply that ends after its chat was deleted asks the host for not
   expect(frames).toMatchObject([{ incremental: true }]);
   root.stores.deletions.retire({ sessionId: "s1", historyOwnerIds: [] });
   for (const frame of frames) replay.receive(frame);
-  await hashed();
+  await digests.settled();
   expect(full).toEqual([]);
   replay.dispose();
 });

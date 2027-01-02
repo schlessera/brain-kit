@@ -35,8 +35,13 @@ export function createHistoryPages(
   root: BrainUiServices,
   socket: () => BrainUiClient | null,
   progress: (sessionId: string) => void,
-  /** Asks for the whole history, past the rows this page can prove it holds (#6277). */
-  resumeWhole: (message: ClientSessionResume) => boolean,
+  /** The reads of a session's newest state; an earlier range is not one. */
+  reads: {
+    /** Asks for the whole history, past the rows this page can prove it holds (#6277). */
+    whole(message: ClientSessionResume): boolean;
+    asked(sessionId: string, pageId?: string): void;
+    superseded(sessionId: string, pageId: string): void;
+  },
 ) {
   const { chat } = root.stores;
   let active: Read | undefined;
@@ -74,6 +79,7 @@ export function createHistoryPages(
   function cancel(failed = false) {
     const read = retire();
     if (read?.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
+    else if (read) reads.superseded(read.sessionId, read.pageId);
   }
 
   const unsubscribe = chat.subscribe((state) => {
@@ -143,7 +149,10 @@ export function createHistoryPages(
       // The hello asked for this page: the client sends it only if that went
       // unheard. A host without pages answers it with the whole history.
       active.inHello = false;
-      return client.send(opening(sessionId, active.pageId));
+      const { pageId } = active;
+      const sent = client.send(opening(sessionId, pageId));
+      if (sent) reads.asked(sessionId, pageId);
+      return sent;
     }
     if (active?.sessionId === sessionId) {
       // Retry replaces the unanswered request on this exact range. Do not
@@ -152,7 +161,11 @@ export function createHistoryPages(
       else cancel();
     }
     // Never offer an index on reattachment.
-    if (!earlier && !cold(sessionId)) return resumeWhole({ type: "session_resume", sessionId });
+    if (!earlier && !cold(sessionId)) {
+      const sent = reads.whole({ type: "session_resume", sessionId });
+      if (sent) reads.asked(sessionId);
+      return sent;
+    }
     const pageId = crypto.randomUUID();
     const base = earlier ? mark(sessionId, buffer!.historyPage!, "loading") : undefined;
     const read: Read = { sessionId, pageId, base, fallback };
@@ -173,6 +186,7 @@ export function createHistoryPages(
         : {}),
     });
     if (!sent) cancel(true);
+    else if (!base) reads.asked(sessionId, pageId);
     return sent;
   }
 
@@ -186,7 +200,8 @@ export function createHistoryPages(
         { type: "session_resume", sessionId: read.sessionId, beforeIndex: read.base.startIndex },
         true,
       );
-    else socket()?.send({ type: "session_resume", sessionId: read.sessionId });
+    else if (socket()?.send({ type: "session_resume", sessionId: read.sessionId }))
+      reads.asked(read.sessionId);
   }
 
   function page(msg: ServerSessionHistory, deliver: (message: ServerMessage) => void) {

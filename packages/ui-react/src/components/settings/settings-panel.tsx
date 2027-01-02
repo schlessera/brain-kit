@@ -597,11 +597,16 @@ const SettingsTabsLayout = memo(function SettingsTabsLayout({
   );
 });
 
+const CONNECTION_DETAILS = "[data-connection-details]";
+const PRIMARY_NAVIGATION =
+  'nav[aria-label="Primary"] :is(button, [role="button"], [role="tab"], [tabindex="0"])';
+
 /** Mounted before SlidePanel so its layout capture precedes native autofocus. */
 function SettingsFocusReturn({ open }: { open: boolean }) {
   const root = useBrainUiRoot();
   const opener = useRef<HTMLElement | null>(null);
   const previousVisibility = useRef({ open: false, root });
+  const target = useUIStore((s) => s.settingsTarget);
   // This earlier sibling captures before the drawer's layout autofocus.
   // One owner spans widths; resizing or replacing a brain is not a close.
   useLayoutEffect(() => {
@@ -610,6 +615,10 @@ function SettingsFocusReturn({ open }: { open: boolean }) {
     else if (open && !previous.open)
       opener.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // The connection banner lands here over an open Settings too, and is then
+    // what closing returns to.
+    if (open && target === "connection")
+      opener.current = document.querySelector<HTMLElement>(CONNECTION_DETAILS) ?? opener.current;
     let restore = 0;
     if (!open && previous.open && previous.root === root) {
       const target = opener.current;
@@ -624,14 +633,24 @@ function SettingsFocusReturn({ open }: { open: boolean }) {
           !previousVisibility.current.open &&
           previousVisibility.current.root === root
         )
-          focusFirst([target]);
+          focusFirst(
+            // The banner goes when the connection returns, and can come back
+            // as another element meanwhile.
+            target?.matches(CONNECTION_DETAILS)
+              ? [
+                  target,
+                  document.querySelector<HTMLElement>(CONNECTION_DETAILS),
+                  ...document.querySelectorAll<HTMLElement>(PRIMARY_NAVIGATION),
+                ]
+              : [target],
+          );
       });
     }
     previousVisibility.current = { open, root };
     return () => {
       if (restore) cancelAnimationFrame(restore);
     };
-  }, [open, root]);
+  }, [open, root, target]);
   return null;
 }
 

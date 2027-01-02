@@ -158,6 +158,34 @@ describe("reconnect healing", () => {
     healing.resyncIfNeeded("s1");
     expect(out.sent).toEqual([{ type: "session_resume", sessionId: "s1" }]);
   });
+
+  for (const reader of ["a follow-up refresh", "the resync"] as const)
+    for (const [name, cancelled, mark] of [
+      ["its cancelled turn", "sirens", { turnId: "sirens", cancelled: true }],
+      ["another cancelled turn", "aeaea", undefined],
+      ["an ended turn", undefined, undefined],
+    ] as const)
+      test(`${reader} at the end of ${name} says whether the reply was cancelled`, () => {
+        const root = makeRoot();
+        const out = recorder();
+        const healing = createReconnectHealing(root, out.send);
+        const chat = root.stores.chat.getState();
+        chat.setActiveSession("s1");
+        chat.addUserMessage("s1", "Sail past the Sirens", "typed");
+        chat.startAssistantMessage("s1", "sirens");
+        healing.disconnected();
+        healing.connected();
+        healing.replayEnded("s1", true, "sirens");
+        if (reader === "a follow-up refresh") healing.refreshAfterTurn("s1");
+        out.sent.length = 0;
+        healing.resyncIfNeeded("s1", cancelled);
+        healing.resyncIfNeeded("s1", cancelled);
+        expect(out.sent, "history is read once").toEqual([
+          { type: "session_resume", sessionId: "s1" },
+        ]);
+        const reply = root.stores.chat.getState().buffers.s1!.messages.at(-1)!;
+        expect(reply.readAgain).toEqual(mark);
+      });
 });
 
 describe("restoration driver", () => {

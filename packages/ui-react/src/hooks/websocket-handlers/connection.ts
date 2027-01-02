@@ -2,6 +2,7 @@ import {
   FIRST_PARTY_FAILURE_CLASSES,
   FOLLOW_UP_ACTIONS_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { lostPrompt } from "../../stores/chat-slices/unsaved-failures.js";
 import type { ServerMessageHandlerMap } from "./types.js";
 
 type ConnectionFrame =
@@ -180,7 +181,9 @@ export const connectionFrameHandlers = {
         );
       if (!pending) return;
     }
-    if (context.buffer()?.isStreaming || msg.failure) {
+    const chat = context.buffer();
+    // A replay can have taken the failing turn's message and its answer away.
+    if (chat?.isStreaming || msg.failure || lostPrompt(chat, context.frameTurnId)) {
       context.state.failAssistantMessage(
         context.key,
         msg.failure ?? { errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown, message: msg.message },

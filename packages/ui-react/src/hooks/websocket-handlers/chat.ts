@@ -5,7 +5,10 @@ import {
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
+import { sentBelow } from "../../lib/send-order.js";
 import { ownImageCount } from "../../lib/photo-set.js";
+import { unfoldPrompts } from "../../stores/chat-slices/folded-prompts.js";
+import { beforeReplay, holdsCancelled } from "../../stores/chat-slices/unsaved-failures.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
@@ -207,6 +210,26 @@ function sentSince(
   return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
 }
 
+/** The messages of this chat that the host has given no receipt for: they are drawn apart from the transcript. */
+const unreceipted = (context: DispatchContext) =>
+  Object.values(context.stores.drafts.getState().sends)
+    .filter(
+      (send) =>
+        send.sessionId === context.key &&
+        (send.state === "pending" || send.state === "unconfirmed"),
+    )
+    .map(({ text, requestId }) => ({ text, below: sentBelow(context.stores, requestId) }));
+
+/** The history before a request that is sent again. One whose turn ended, and that only
+ * `awaits` its answer, does not say what runs. */
+const settleBeforeRequest = (context: DispatchContext, awaits = false) =>
+  context.state.finishHistoryReplay(
+    context.key,
+    "requests",
+    context.runningTurn ?? (awaits ? undefined : context.frameTurnId),
+    unreceipted(context),
+  );
+
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
     const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
@@ -270,7 +293,7 @@ export const chatFrameHandlers = {
     // The host resends pending approvals after all history chunks (#1259).
     // Finish that replay before restoring its card, so the later running
     // status cannot replace it with history that has no tool entry yet.
-    context.state.finishHistoryReplay(context.key, "requests");
+    settleBeforeRequest(context);
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
@@ -326,7 +349,7 @@ export const chatFrameHandlers = {
   },
   // The request frame's turn is the binding the answer must carry (#910).
   ask_user_request: (msg, context) => {
-    context.state.finishHistoryReplay(context.key, "requests");
+    settleBeforeRequest(context, msg.awaiting);
     context.state.setAskUserRequest(
       context.key,
       msg.requestId,
@@ -339,7 +362,7 @@ export const chatFrameHandlers = {
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_list_request: (msg, context) => {
-    context.state.finishHistoryReplay(context.key, "requests");
+    settleBeforeRequest(context, msg.awaiting);
     const { prompt, scale, items, allowSkip, notes } = msg;
     context.state.setAskUserListRequest(
       context.key,
@@ -359,7 +382,7 @@ export const chatFrameHandlers = {
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_rank_request: (msg, context) => {
-    context.state.finishHistoryReplay(context.key, "requests");
+    settleBeforeRequest(context, msg.awaiting);
     const { prompt, items, cutoff } = msg;
     context.state.setAskUserRankRequest(
       context.key,
@@ -373,7 +396,7 @@ export const chatFrameHandlers = {
       context.state.deferAskExchange(context.key, msg.requestId, true, context.frameTurnId);
   },
   ask_user_form_request: (msg, context) => {
-    context.state.finishHistoryReplay(context.key, "requests");
+    settleBeforeRequest(context, msg.awaiting);
     context.state.setAskUserFormRequest(
       context.key,
       msg.requestId,
@@ -469,7 +492,10 @@ export const chatFrameHandlers = {
         msg.retrySentAt,
         context.frameTurnId,
       );
-    context.resyncIfNeeded(msg.sessionId);
+    context.resyncIfNeeded(
+      msg.sessionId,
+      msg.outcome === "cancelled" ? context.frameTurnId : undefined,
+    );
   },
   // Receipts are connection-wide: they never reach a session's demux.
   retry_receipt: (msg, context) => context.retryReceipt(msg),
@@ -536,7 +562,7 @@ export const chatFrameHandlers = {
   session_history: (msg, context) => {
     const buffer = context.key === null ? context.state.draft : context.state.buffers[context.key];
     const prefix = bridgePrefixOf(context.stores, context.key);
-    const converted = msg.messages.map((entry) => {
+    const received = msg.messages.map((entry) => {
       const message = convertHistoryMessage(entry, prefix);
       if (!message.turnId) return message;
       const old =
@@ -577,13 +603,25 @@ export const chatFrameHandlers = {
             rangeDigest: msg.rangeDigest,
           }
         : undefined;
+    const sent = unreceipted(context).map(({ text }) => text);
     if (context.key !== null && isOlderHistory(msg, buffer)) {
-      context.state.applyOlderHistory(context.key, converted, msg.mode === "replace", page);
+      const replace = msg.mode === "replace";
+      const { startIndex } = buffer!.historyPage!;
+      const older = replace
+        ? [
+            ...received.slice(0, startIndex),
+            ...unfoldPrompts(received.slice(startIndex), buffer!.messages, { sent }),
+          ]
+        : received;
+      context.state.applyOlderHistory(context.key, older, replace, page);
       context.state.joinAskAnswers(context.key);
       if (msg.stateRoom) context.state.setStateRoom(context.key, msg.stateRoom, true);
       context.state.setContextSize(context.key, msg.contextSize);
       return;
     }
+    const before = msg.append ? buffer?.replay?.received : [];
+    const drawn = buffer?.replay ? beforeReplay(buffer) : (buffer?.messages ?? []);
+    const converted = before ? unfoldPrompts(received, drawn, { before, sent }) : received;
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
       context.state.joinAskAnswers(context.key);
@@ -609,7 +647,19 @@ export const chatFrameHandlers = {
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {
-      context.state.finishHistoryReplay(context.key, !ended || unheard);
+      // A read that began before a turn was cancelled can lack what the next one has, so
+      // what the page drew of that turn is compared with the last read that is due (#1717).
+      // Until then the rows are in their places, as below a request.
+      const buffer = context.buffer();
+      const waits =
+        !!buffer && holdsCancelled(buffer) && context.readsAgain(context.frameSessionId);
+      // The turn an end names is over, so only another status names the running one.
+      context.state.finishHistoryReplay(
+        context.key,
+        waits ? "requests" : !ended || unheard,
+        ended ? undefined : context.frameTurnId,
+        unreceipted(context),
+      );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     if (!ended && msg.status !== "queued" && context.frameTurnId)
@@ -631,7 +681,10 @@ export const chatFrameHandlers = {
     if (msg.status === "idle" || msg.status === "cancelled") {
       context.state.endTurnQuestions(context.key, context.frameTurnId);
       const current = context.stores.chat.getState();
-      context.resyncIfNeeded(context.frameSessionId ?? current.activeSessionId);
+      context.resyncIfNeeded(
+        context.frameSessionId ?? current.activeSessionId,
+        msg.status === "cancelled" ? context.frameTurnId : undefined,
+      );
       // The selected session's history is still unconfirmed (#1328): the
       // host is idle, so no snapshot is coming. Only the active session's
       // own (or an unscoped legacy) idle counts.

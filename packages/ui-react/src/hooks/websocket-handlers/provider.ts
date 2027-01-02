@@ -5,6 +5,8 @@ type ProviderFrame = "session_info";
 export const providerFrameHandlers = {
   session_info: (msg, context) => {
     context.ensureActivitySubscription(msg.sessionId);
+    if (msg.requestId && context.frameTurnId)
+      context.stores.chat.getState().noteAsked(msg.sessionId, msg.requestId, context.frameTurnId);
     // The reply to this page's own prompt is that turn's before it sends
     // anything, so it still is if the page misses what comes next (#6832).
     if (msg.requestId && context.frameTurnId)

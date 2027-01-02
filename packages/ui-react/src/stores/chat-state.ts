@@ -51,6 +51,7 @@ import { createStreamingSlice } from "./chat-slices/streaming.js";
 import { createTranscriptSlice } from "./chat-slices/transcript.js";
 import type { AnswerDelivery, BoundDelivery } from "../lib/answer-delivery/types.js";
 import type { RestoredApprovalClosure } from "../lib/restored-approvals.js";
+import type { PublishedSteps } from "./chat-slices/published-steps.js";
 
 export type { MessagePart };
 export { isSettledExchange } from "./chat-slices/ask-user.js";
@@ -126,6 +127,12 @@ export interface ChatMessage {
   /** History gave the rows above this running reply their places, and it had
    * nothing yet. It leaves if its turn ends with nothing drawn on it. */
   heldEmpty?: true;
+  /** @internal Its turn ran when its history was read, so the end of the turn asked
+   * for history again (#577). The host can save the turn later than that. `turnId` is
+   * that turn: a call of it can be drawn on a saved step, which names none. `cancelled`
+   * says that the host cancelled it, and `apart` that the row stands below the host's
+   * copy of the reply until that read ends (#1717). */
+  readAgain?: { turnId?: string; cancelled?: true; apart?: true };
   /**
    * The /stats answer (#97), drawn from the kit in place of text. The
    * command answers from REST, not from a turn; `localExchange` says whether
@@ -153,6 +160,21 @@ export interface ChatMessage {
   retried?: { offset: number; sentAt?: number };
   /** Received live in this client; absent on history replay. */
   failureLive?: boolean;
+  /** @internal The failure came as a live frame; unlike `failureLive` it outlasts the announcement (#577). */
+  failureReceived?: true;
+  /**
+   * @internal The turn that ran when the host's newest message had the words of
+   * a failed one here, and nothing said which of the two it belongs to (#577).
+   */
+  unsureTurn?: string;
+  /** @internal This page had sent the same words without a receipt when that turn ran (#577). */
+  unsureSent?: true;
+  /** @internal A failed answer kept below the host's shorter one, which can be another turn's (#577). */
+  belowHost?: true;
+  /** @internal How many messages in these words were above it when it was sent here (#1717). */
+  sentBelow?: number;
+  /** @internal What the host had of a running answer when a replay last joined the two (#1717). */
+  hostRow?: ChatMessage;
   /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,
@@ -523,6 +545,22 @@ export interface GoogleReadGrantsView {
   })[];
 }
 
+/** A message of this page whose receipt came late: the host's history can hold it already (#577). */
+export interface MessageClaim {
+  requestId: string;
+  text: string;
+  /** What the chat had drawn when it was sent. Absent when the page did not know. */
+  below?: readonly ChatMessage[];
+  /** The turn the receipt names. */
+  turnId?: string;
+  /** The receipt is the turn's error. */
+  failed?: boolean;
+  /** How many messages with the same words were sent after it and still wait for theirs. */
+  later?: number;
+  /** What the page knows of the message and the history does not. */
+  shown?: Partial<ChatMessage>;
+}
+
 export interface SessionChat {
   /** @internal Host cursor for a contiguous suffix. Live rows never advance it. */
   historyPage?: {
@@ -570,13 +608,21 @@ export interface SessionChat {
    * @internal The latest history replay (#1013): what was on screen before
    * it, and every message its chunks have brought so far, so each appended
    * chunk is reconciled against the same transcript the first one was.
+   * `published` has what a drawn row lacks for as long: the host keeps it above.
    */
   replay?: {
     base: Pick<SessionChat, "messages" | "isStreaming">;
     received: ChatMessage[];
-    /** History is settled. Keep the prior drafts until all requests arrive. */
+    published?: ReadonlyMap<string, PublishedSteps>;
+    /** History is settled. Keep the prior drafts until all requests arrive, and what was
+     * drawn of a cancelled turn until the last read that is due. */
     requests?: true;
   };
+  /**
+   * @internal The newest message of this page that a receipt gave a turn. A replay
+   * can take the message away while its turn runs, and the turn can fail then (#1717).
+   */
+  asked?: { turn: string; prompt: ChatMessage };
   /**
    * @internal What replays cut off by a disconnect (#6832) had not yet given
    * back: the question drafts and dismissals, and the closed or finished
@@ -809,7 +855,13 @@ export interface ChatState {
     effort?: { requestId: string; thinkingLevel?: ThinkingLevel },
     files?: SharedFileMeta[],
     attachmentFiles?: AttachmentFile[],
+    /** Its turn, when a receipt names it: an answer already drawn without the message goes below. */
+    turnId?: string,
   ) => void;
+  /** Take the host's row for this page's message. False when no row can be it, and it is to be added. */
+  claimUserMessage: (key: ChatKey, claim: MessageClaim) => boolean;
+  /** The host names the turn of this page's message. */
+  noteAsked: (key: ChatKey, requestId: string, turn: string) => void;
   startAssistantMessage: (key: ChatKey, turnId?: string, requestId?: string) => void;
   // `turnId` on a streamed write is the turn whose frame it is: it goes to that
   // turn's reply. Without one it goes to the last assistant message.
@@ -1110,8 +1162,17 @@ export interface ChatState {
   ) => void;
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
-  /** @internal The host's status after history settles a chunked replay. */
-  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean | "requests") => void;
+  /** @internal `turnId` ended, or was `cancelled`. It ran when its history was read, so that
+   * is read again. */
+  noteReadAgain: (key: ChatKey, turnId?: string, cancelled?: boolean) => void;
+  /** @internal The host's status after history settles a chunked replay. `turnId` is the running turn,
+   * and `sent` what this page sent without a receipt yet. */
+  finishHistoryReplay: (
+    key: ChatKey,
+    keepRunning?: boolean | "requests",
+    turnId?: string,
+    sent?: readonly { text: string; below?: readonly ChatMessage[] }[],
+  ) => void;
 
   // Session lifecycle
   /**

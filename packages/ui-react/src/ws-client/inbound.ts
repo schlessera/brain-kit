@@ -1,5 +1,6 @@
-import { carryReplay } from "../stores/chat-slices/transcript.js";
+import { dropReplay } from "../stores/chat-slices/transcript.js";
 import { separateOpenApprovals } from "../stores/chat-slices/turn-reply.js";
+import { failedHere } from "../stores/chat-slices/unsaved-failures.js";
 import type {
   ClientMessage,
   ConsumerServerMessage,
@@ -11,6 +12,7 @@ import {
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { sentBelow } from "../lib/send-order.js";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
 import type { SessionChat } from "../stores/chat-store.js";
@@ -22,6 +24,7 @@ import { sessionActivity } from "./session-activity.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
 import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
+import type { createSessionReadiness } from "./session-readiness.js";
 import type { TurnRetries } from "./turn-retry.js";
 import type { FollowUpPlacement } from "./follow-ups.js";
 import { refusalReason } from "../lib/turn-failure-core.js";
@@ -41,6 +44,10 @@ interface InboundDeps {
   pages?: Pick<HistoryPages, "receive" | "discard">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded" | "onDiscard">;
+  readiness: Pick<
+    ReturnType<typeof createSessionReadiness>,
+    "arrived" | "frame" | "discarded" | "readsAgain"
+  >;
   retries: Pick<TurnRetries, "receipt">;
   followUps: FollowUpPlacement;
   services: AccountServices;
@@ -100,6 +107,37 @@ const CONVERSATION_OWNED = new Set<ServerMessage["type"]>([
   "conversation_permission",
 ]);
 
+/** What a resume sends again of finished turns. None of it says which turn is running. */
+const SAYS_NO_TURN = new Set<ServerMessage["type"]>([
+  "message_blocks",
+  "message_links",
+  "turn_journal",
+  "usage",
+  "google_calendar_answered",
+  "google_read_answered",
+  "tool_resolution",
+]);
+
+const WRITES = new Set<ServerMessage["type"]>(["text_delta", "thinking_delta", "tool_use_start"]);
+
+type Question = Extract<
+  ConsumerServerMessage,
+  {
+    type:
+      | "ask_user_request"
+      | "ask_user_list_request"
+      | "ask_user_rank_request"
+      | "ask_user_form_request";
+  }
+>;
+
+const isAwaitingQuestion = (msg: ConsumerServerMessage): msg is Question =>
+  (msg.type === "ask_user_request" ||
+    msg.type === "ask_user_list_request" ||
+    msg.type === "ask_user_rank_request" ||
+    msg.type === "ask_user_form_request") &&
+  msg.awaiting === true;
+
 /**
  * Every inbound frame, in order: the voice conversation's prefilter (its own
  * frames go from there straight to the map), the restoration and
@@ -112,6 +150,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   const endedTurns = new Map<string, Set<string>>();
   /** The turn each session is running, as this socket's own frames say. */
   const runningTurns = new Map<string, string>();
+  /** Questions that wait for the frame that says which turn is running. */
+  const heldQuestions = new Map<string, ConsumerServerMessage[]>();
 
   /**
    * Lazily open a session-scoped activity subscription (live subagent rows,
@@ -162,6 +202,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       resyncIfNeeded: deps.healing.resyncIfNeeded,
       restoreIfNeeded: deps.restoration.restoreIfNeeded,
       markHistoryReplaced: deps.healing.markHistoryReplaced,
+      readsAgain: deps.readiness.readsAgain,
       retryReceipt: deps.retries.receipt,
       answerReceipt: (msg) => {
         // An answer to a question whose turn ended starts the next turn in
@@ -320,6 +361,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     return true;
   }
 
+  /** A frame of this socket that is never applied. */
+  function discarded(msg: ServerMessage): void {
+    deps.readiness.discarded(msg);
+    // It may have said which turn runs, or that none does.
+    const { sessionId } = msg as { sessionId?: string };
+    if (sessionId) runningTurns.delete(sessionId);
+  }
+
   /**
    * A frame for a chat being deleted is dropped, and one for a chat still
    * being checked waits: `again` runs once the host says it is live.
@@ -327,7 +376,10 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   function withheld(msg: ServerMessage, again: () => void, adopted?: string): boolean {
     const deletions = root.stores.deletions;
     const scope = msg as { sessionId?: string; ownerId?: string };
-    if (deletions.fencedFrame(scope)) return true;
+    if (deletions.fencedFrame(scope)) {
+      discarded(msg);
+      return true;
+    }
     const key = deletions.validatingFrame(scope);
     if (!key || key === adopted) return false;
     const opens = root.stores.connection.getState().socketOpens;
@@ -335,22 +387,28 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       msg.type === "session_history" || (msg.type === "status" && msg.status === "idle");
     const asked = history ? deps.restoration.onDiscard(key) : undefined;
     const pageId = msg.type === "session_history" ? msg.pageId : undefined;
+    const current = () => opens === root.stores.connection.getState().socketOpens;
     deletions.defer(
       key,
       () => {
-        if (opens === root.stores.connection.getState().socketOpens) again();
+        if (current()) again();
       },
-      asked || pageId
-        ? () => {
-            asked?.();
-            if (pageId) deps.pages?.discard(pageId);
-          }
-        : undefined,
+      () => {
+        asked?.();
+        if (pageId) deps.pages?.discard(pageId);
+        if (current()) discarded(msg);
+      },
     );
     return true;
   }
 
   function handleServerMessage(msg: ServerMessage): void {
+    // Once, in the order the host sent them: what waits for a check is applied later.
+    deps.readiness.arrived(msg);
+    route(msg);
+  }
+
+  function route(msg: ServerMessage): void {
     if (deps.disposed() || root.authLock.state.getState().phase !== "active") return;
     // Retire before a non-delta frame could flush the retired chat's queued
     // text, or an earlier read's staged history.
@@ -363,7 +421,10 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     let adopted: string | undefined;
     if (msg.type === "server_hello") deletions.hello(msg);
     else {
-      if (deletions.fencedFrame(msg as { sessionId?: string; ownerId?: string })) return;
+      if (deletions.fencedFrame(msg as { sessionId?: string; ownerId?: string })) {
+        discarded(msg);
+        return;
+      }
       // A retained owner can disappear from the list when its first
       // native session adopts it. Only the matching snapshot read on
       // this socket can prove that transition. Publish the native binding
@@ -373,13 +434,13 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       if (adopted && !deletions.mine(adopted)) adopted = undefined;
       // Before paging stages it: the read a page belongs to must still be
       // open when the frame comes back.
-      if (withheld(msg, () => handleServerMessage(msg), adopted)) return;
+      if (withheld(msg, () => route(msg), adopted)) return;
     }
     // Paging can hand on a transcript it staged from earlier frames, whose
     // chat may have been closed or put under a check since.
     const deliver = (frame: ServerMessage): void => {
-      if (frame === msg) dispatch(frame, adopted);
-      else if (!withheld(frame, () => deliver(frame))) dispatch(frame);
+      if (frame !== msg && withheld(frame, () => deliver(frame))) return;
+      deps.readiness.frame(frame, () => dispatch(frame, frame === msg ? adopted : undefined));
     };
     if (deps.pages) deps.pages.receive(msg, deliver);
     else deliver(msg);
@@ -401,9 +462,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       return;
     }
     if (deps.services.safety.frame(msg)) return;
+    // No status has to follow a replay that the host gives up, and `prefilter` ends its error.
+    if (msg.type === "error") releaseQuestions(msg);
     if (!prefilter(msg)) return;
     noteRunningTurn(msg);
-    handleFrame(msg);
+    if (!holdQuestion(msg)) {
+      releaseQuestions(msg);
+      handleFrame(msg);
+    }
     // A lagging snapshot can also reconstruct an open tool without a
     // request frame. Apply the same terminal evidence to its saved reply.
     if (msg.type === "session_history" && msg.sessionId) {
@@ -461,6 +527,33 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     if (msg.type === "tool_approval_request") separateApprovals(msg.toolUseId, sessionId);
   }
 
+  /**
+   * The host sends a question whose turn ended before the status that names the
+   * running turn, and the history is settled before its card is drawn. A failure
+   * that only this page has can be in the running turn's words, and nothing but
+   * that name tells the two apart (#577). Keep the question until it is here.
+   */
+  function holdQuestion(msg: ConsumerServerMessage): boolean {
+    if (!isAwaitingQuestion(msg) || !msg.sessionId || runningTurns.has(msg.sessionId)) return false;
+    const chat = root.stores.chat.getState().buffers[msg.sessionId];
+    if (!chat?.replay || chat.replay.requests) return false;
+    if (![...chat.messages, ...chat.replay.base.messages].some(failedHere)) return false;
+    heldQuestions.set(msg.sessionId, [...(heldQuestions.get(msg.sessionId) ?? []), msg]);
+    return true;
+  }
+
+  /** Draws the questions that waited for `msg`, in their order, before it is handled. */
+  function releaseQuestions(msg: ConsumerServerMessage): void {
+    const { sessionId, turnId } = msg as { sessionId?: string; turnId?: string };
+    const held = sessionId && heldQuestions.get(sessionId);
+    if (!held || CONNECTION_WIDE.has(msg.type) || SAYS_NO_TURN.has(msg.type)) return;
+    if (msg.type === "status" && msg.status === "queued") return;
+    heldQuestions.delete(sessionId);
+    // Only the running turn writes.
+    if (turnId && WRITES.has(msg.type)) runningTurns.set(sessionId, turnId);
+    for (const question of held) handleFrame(question);
+  }
+
   /** Keep the open cards under `toolUseId`, except those of the chat the
    * request goes to, from being answered as a request they do not show. */
   function separateApprovals(toolUseId: string, except?: string): void {
@@ -495,19 +588,16 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
             .getState()
             .associateVoice(pending.draftId, msg.sessionId, msg.requestId, pending.sessionId);
       }
-      if (deps.services.drafts.receipt(msg.requestId, "accepted", msg.sessionId))
+      const { turnId } = msg as { turnId?: string };
+      const turn = turnId ? { turnId } : {};
+      if (deps.services.drafts.receipt(msg.requestId, "accepted", msg.sessionId, undefined, turn))
         state.clearChatReceipt(msg.requestId);
       // A follow-up sent as the session went idle runs at once, never queued:
       // its turn is starting now, so it is the agent's (#1002).
       if (msg.type === "session_info") {
+        const below = sentBelow(root.stores, msg.requestId);
         const started = root.stores.followUp.getState().takeLocal(msg.requestId);
-        const turnId = (msg as { turnId?: string }).turnId;
-        if (started)
-          deps.followUps.place({
-            ...started,
-            sessionId: msg.sessionId,
-            ...(turnId ? { turnId } : {}),
-          });
+        if (started) deps.followUps.place({ ...started, sessionId: msg.sessionId, ...turn }, below);
       }
     } else if (msg.type === "error" && !msg.requestId) {
       deps.services.drafts.error(msg);
@@ -523,6 +613,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
           msg.turnId && msg.sessionId ? "accepted" : "refused",
           msg.sessionId,
           refusalReason(msg),
+          { turnId: msg.turnId, failed: true },
         )
       )
         state.clearChatReceipt(msg.requestId);
@@ -531,11 +622,17 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // A turn-scoped error is not a refusal: the follow-up's turn started
       // and failed before it named itself, so the message is the agent's and
       // belongs above that failure.
+      const below = sentBelow(root.stores, msg.requestId);
       const ran =
         msg.turnId && msg.sessionId
           ? root.stores.followUp.getState().takeLocal(msg.requestId)
           : null;
-      if (ran) deps.followUps.place({ ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! });
+      if (ran)
+        deps.followUps.place(
+          { ...ran, sessionId: msg.sessionId!, turnId: msg.turnId! },
+          below,
+          true,
+        );
       else root.stores.followUp.getState().dropLocal(msg.requestId);
     }
   }
@@ -729,10 +826,17 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
 
   return {
     handleServerMessage,
+    /** A chat was closed: its frames are dropped from here on, and the next read sends it again. */
+    forget(sessionId: string): void {
+      runningTurns.delete(sessionId);
+      heldQuestions.delete(sessionId);
+    },
     /** A new socket: turns ended on the previous one no longer filter its frames. */
     resetTurns(): void {
       endedTurns.clear();
       runningTurns.clear();
+      // The next socket sends them again.
+      heldQuestions.clear();
       // A connect greeting may send status before re-announcing cards.
       // It cannot settle an interrupted replay from the previous socket,
       // whose drafts and closures the next one still has to give back.
@@ -741,7 +845,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       let interrupted = false;
       for (const [id, buffer] of Object.entries(buffers)) {
         if (!buffer.replay) continue;
-        buffers[id] = { ...buffer, replay: undefined, carried: carryReplay(buffer) };
+        buffers[id] = dropReplay(buffer);
         interrupted = true;
       }
       if (interrupted) chat.setState({ buffers });

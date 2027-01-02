@@ -25,7 +25,7 @@ export function supportsFileShare(filename: string, mime?: string): boolean {
   );
 }
 
-/** Saves `file` through the browser. */
+/** Saves `file` through the browser, with nothing sent anywhere. */
 export function triggerDownload(file: File): void {
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");
