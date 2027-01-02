@@ -91,14 +91,19 @@ export function referencePoolDouble(
       records: typeof records;
       events: PoolEvent[];
       capacityRoots: number;
+      /** What `poolStatus` refuses new admission for; `measured` false leaves out its accounting. */
+      refusal: NativePoolStatus["refusal"];
+      measured: boolean;
     } = {
     records,
     events,
     capacityRoots: options.capacityRoots ?? 64,
+    refusal: null,
+    measured: true,
     async poolStatus() {
       return {
-        qualified: true,
-        refusal: null,
+        qualified: pool.refusal === null,
+        refusal: pool.refusal,
         fsid: "00000000-0000-4000-8000-000000002429",
         limits: {
           combinedBytes: 64 * 1024 ** 2,
@@ -107,7 +112,8 @@ export function referencePoolDouble(
           physicalFloorBytes: 4096,
           maxIdentities: 4096,
         },
-        accounting: null,
+        // Only whether the pool was measured matters here.
+        accounting: pool.measured ? {} : null,
         physical: null,
         counts: { reserved: 0, writable: 0, sealed: 0, deleting: 0, deleted: 0, reclaimed: 0 },
         identities: records.size,

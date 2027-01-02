@@ -14,11 +14,8 @@ import type { WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import {
-  ROOT_SERVER_DOCS_URL,
-  WORKER_HOST_DOCS_URL,
-  WorkerHostNotice,
-} from "../../src/components/chat/worker-host-notice.js";
+import { WorkerHostNotice } from "../../src/components/chat/worker-host-notice.js";
+import { ROOT_SERVER_DOCS_URL, WORKER_HOST_DOCS_URL } from "../../src/lib/host-docs.js";
 import { failurePresentation } from "../../src/lib/turn-failure.js";
 
 afterEach(cleanup);

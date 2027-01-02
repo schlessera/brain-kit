@@ -293,6 +293,8 @@ const workerInit = z
     agentFiles: z.record(z.string(), z.string()),
     fixedAppend: text.optional(),
     cachedNpmModules: text.optional(),
+    /** The worker has no mounts of its own (#3137): `/tmp` is the machine's, not turn temp. */
+    unconfined: z.boolean().optional(),
     /** Present for an autonomous turn: pi reaches inference only through the relay socket. */
     inference: carried<PiWorkerInference>(
       z.object({ provider: text, basePath: text, placeholder: text }),
@@ -339,7 +341,13 @@ type Named<T> = { [K in keyof Required<T>]: T[K] };
 export type PiWorkerInitState = Named<
   Pick<
     PiWorkerInit,
-    "profileId" | "agentFiles" | "fixedAppend" | "cachedNpmModules" | "inference" | "relayed"
+    | "profileId"
+    | "agentFiles"
+    | "fixedAppend"
+    | "cachedNpmModules"
+    | "unconfined"
+    | "inference"
+    | "relayed"
   >
 >;
 /** The `init` fields written before the transcript: every one no later step adds. */

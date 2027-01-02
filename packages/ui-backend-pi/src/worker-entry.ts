@@ -17,6 +17,7 @@ import {
   WORKER_INFERENCE_SOCKET,
   WORKER_SCRATCH,
 } from "@schlessera/brain-host-runtime/worker";
+import { workerAgentDir } from "./config/env.js";
 import { createBrainAccess, type BrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
@@ -153,7 +154,8 @@ async function initialize(init: PiWorkerInit): Promise<void> {
   const started = performance.now();
   const timing = (phase: string, durationMs: number) =>
     send({ type: "startup_timing", phase, durationMs });
-  const state = PI_WORKER_STATE;
+  // The launcher sets it to `PI_WORKER_STATE`, or to a private directory in a worker without mounts (#3137).
+  const state = workerAgentDir() ?? PI_WORKER_STATE;
   mkdirSync(state, { recursive: true });
   authPath = join(state, "auth.json");
   originalAuth = init.agentFiles["auth.json"];
@@ -256,7 +258,12 @@ async function initialize(init: PiWorkerInit): Promise<void> {
   };
   const buildToolkit = resources.buildToolkit;
   resources.buildToolkit = (caps) =>
-    bindings.attach(buildToolkit(caps), caps, controller.signal, turnTempPressure(init.env));
+    bindings.attach(
+      buildToolkit(caps),
+      caps,
+      controller.signal,
+      init.unconfined ? undefined : turnTempPressure(init.env),
+    );
   // Capture before SessionManager.inMemory runs so v1/v2 migrations (which
   // mutate header.version to 3 in place) still emit a full snapshot (#6081).
   const initialHeader = init.entries?.[0] as { type?: unknown; version?: unknown } | undefined;

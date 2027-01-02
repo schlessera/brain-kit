@@ -148,6 +148,12 @@ export interface HandoffState {
   retrySupported: boolean | null;
   setRetrySupported(supported: boolean | null): void;
   /**
+   * `server_hello.capabilities.handoffSummary` (#3135): false when the host drafts no summary at all. Null until the
+   * current socket's hello (or its absence) says.
+   */
+  summarySupported: boolean | null;
+  setSummarySupported(supported: boolean | null): void;
+  /**
    * Each one-click Retry-on's key, by failed turn and profile (#5692): a second click after a lost answer reuses it,
    * so the host returns the destination it made rather than starting another. Dropped once refused.
    */
@@ -197,6 +203,8 @@ export function createHandoffStore(_env?: StoreEnvironment, hidden?: (key: strin
     setAttachmentsSupported: (attachmentsSupported) => set({ attachmentsSupported }),
     retrySupported: null,
     setRetrySupported: (retrySupported) => set({ retrySupported }),
+    summarySupported: null,
+    setSummarySupported: (summarySupported) => set({ summarySupported }),
     retryKeys: {},
     retryKey: (failedTurnId, providerId) => {
       const slot = `${failedTurnId}:${providerId}`;

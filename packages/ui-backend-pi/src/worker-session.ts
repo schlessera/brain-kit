@@ -442,6 +442,7 @@ export async function openPiWorkerSession(
     relayed: Boolean(hostInference),
     agentDir,
     agentFiles,
+    ...(admission.native ? { nativeProvider: admission.native.provider } : {}),
     allowedTools,
     confirmPatterns,
     get bridgeTools() {

@@ -53,6 +53,8 @@ export type OverlayProps = OverlayName & {
   closeLabel?: string;
   /** The id of the element whose text describes the overlay (`aria-describedby`). */
   describedBy?: string;
+  /** Panel only: one control drawn in the header, between the title and Close. */
+  headerExtra?: ReactNode;
   children: ReactNode;
 } & DataAttributes;
 
@@ -259,6 +261,7 @@ export function Overlay(p: OverlayProps) {
               >
                 {p.title}
               </h2>
+              {p.headerExtra}
               {dismiss && (
                 <IconButton
                   size="md"

@@ -110,6 +110,7 @@ export function createClaudeBackendWithTimers(
       console[level === "debug" ? "log" : level](`[claude-backend] ${message}`, attrs ?? ""));
   const history = createHistory({
     brainPath: options.brainPath,
+    ...(options.dataOnly ? { dataOnly: true as const } : {}),
     retirement,
     log,
     listSessionsFn: options.listSessionsFn ?? sdkListSessions,

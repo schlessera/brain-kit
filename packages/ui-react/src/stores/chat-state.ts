@@ -987,6 +987,11 @@ export interface ChatState {
   ) => void;
   cancelAskUser: (key: ChatKey, requestId: string) => void;
   /**
+   * @internal The host refused a message naming `requestId` (#3136). If that was
+   * the dismissal of a card, the host's next request for that card opens it.
+   */
+  dismissalRefused: (requestId: string) => void;
+  /**
    * Make a submitted exchange editable again: its answer is cleared and it is
    * the buffer's pending exchange once more. Only for an answer the host has
    * confirmed it did not take (#910).

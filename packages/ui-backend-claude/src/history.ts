@@ -6,7 +6,8 @@ import {
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { stripHostContextFromTitle } from "./host-context-title.js";
 import { sessionReplay } from "@schlessera/brain-ui-sdk/server";
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import {
   listSessions as sdkListSessions,
@@ -42,6 +43,8 @@ import { readTranscriptEntries } from "./transcript-entries.js";
  */
 export interface HistoryDeps {
   brainPath: string;
+  /** Read only this directory's own transcripts, so the SDK never runs Git in it (#3136). */
+  dataOnly?: true;
   /** @internal Isolated native storage for offline tests. */
   env?: Record<string, string | undefined>;
   listSessionsFn?: typeof sdkListSessions;
@@ -65,7 +68,10 @@ export function createHistory(deps: HistoryDeps): History {
   async function listSessions(): Promise<ChatSession[]> {
     let sdkSessions: Awaited<ReturnType<typeof sdkListSessions>>;
     try {
-      sdkSessions = await listSessionsFn({ dir });
+      sdkSessions = await listSessionsFn({
+        dir,
+        ...(deps.dataOnly ? { includeWorktrees: false } : {}),
+      });
     } catch {
       sdkSessions = [];
     }
@@ -121,6 +127,12 @@ export function createHistory(deps: HistoryDeps): History {
     try {
       if (isSessionId(sessionId)) restoreArchivedSession(sessionId, archive);
       const root = dirname(dirname(transcriptPaths(dir, deps.env).live));
+      // The SDK asks Git for the worktrees of a session this directory does not hold.
+      if (
+        deps.dataOnly &&
+        !existsSync(join(transcriptPaths(dir, deps.env).live, `${sessionId}.jsonl`))
+      )
+        throw new Error(`Session ${sessionId} not found`);
       const history = await buildSessionHistory(
         sessionId,
         getSessionMessagesFn,

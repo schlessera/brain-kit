@@ -80,6 +80,7 @@ import {
   type WorkerHome,
   type WorkerSandbox,
 } from "./worker-sandbox.js";
+import { mountPointsUnder, realBrainDirectory } from "./worker-mount-scan.js";
 import { WORKER_EMPTY_HOME, WORKER_XDG_HOME, WORKER_XDG_DIRS } from "./worker-xdg.js";
 import {
   limitFailureMessage,
@@ -115,6 +116,7 @@ import {
   workerFilesystemFilterRefusal,
 } from "./worker-filesystem-filter.js";
 import { workerEnvironmentArgs } from "./worker-environment.js";
+import { launchUnconfinedWorkerSteps, unconfinedLimitsPlan } from "./unconfined-worker.js";
 import {
   holdLiveViewBarriers,
   privateHomeMasks,
@@ -123,7 +125,7 @@ import {
   type HomeBarrierReliance,
 } from "./worker-private-homes.js";
 import {
-  PROVIDER_RELAY_KEYS_NAME,
+  relayedProviderKeyNames,
   PROVIDER_RELAY_SOCKET_NAME,
   WORKER_PROVIDER_RELAY_SOCKET,
 } from "./provider-relay.js";
@@ -244,6 +246,12 @@ export interface WorkerLaunch {
    * read-only, whatever the sandbox profile would otherwise make writable.
    */
   readOnlyBrain?: boolean;
+  /**
+   * The chat this worker runs a turn of. A worker without isolation keeps its
+   * private directories under a name made from it, so that a path the model is
+   * shown stays the same from turn to turn (docs/decisions/provider-history.md).
+   */
+  chatKey?: string;
   /** Host-owned immutable execution view for snapshot consumers. */
   startupView?: WorkerStartupView;
   /** Async-acquired stage and its owned startup reference, consumed by this launch. */
@@ -1020,7 +1028,6 @@ export function workerCommand(
   let relayedKeyNames: string[] = [];
   if (input.egress) {
     const separateIdentity = Boolean(workerIdentityHelper());
-    const serverUid = process.getuid?.();
     const directory = verifyPrivateSocketDirectory(
       input.egress.proxyDir,
       "proxy.sock",
@@ -1051,22 +1058,7 @@ export function workerCommand(
       /* No secret relay: no host secret is reachable. */
     }
     if (providerRelay) {
-      try {
-        const keysPath = join(directory, PROVIDER_RELAY_KEYS_NAME),
-          keysInfo = lstatSync(keysPath);
-        if (
-          keysInfo.isFile() &&
-          keysInfo.uid === serverUid &&
-          (keysInfo.mode & 0o022) === 0 &&
-          keysInfo.size <= 64 * 1024
-        ) {
-          relayedKeyNames = readFileSync(keysPath, "utf8")
-            .split("\n")
-            .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name));
-        }
-      } catch {
-        /* No listed custom keys. */
-      }
+      relayedKeyNames = relayedProviderKeyNames(directory);
     }
   }
   if (
@@ -1340,6 +1332,7 @@ export function workerCommand(
           input.sandbox.protection,
           input.sandbox.retainedFolders,
           writable.workspaceReadOnly ? ["workspaces"] : [],
+          writable.sealed,
         )
       : []),
     // Strict already mounts startup code read-only. Restore no live ancestors:
@@ -1816,6 +1809,8 @@ function sandboxMounts(
     readOnlyBinds: [] as string[],
     env: [] as string[],
     workspaceReadOnly: false,
+    /** Folders `protectedWorkerMounts` mounts read-only, in its order. */
+    sealed: [] as string[],
   };
   const sandbox = input.sandbox;
   if (!sandbox) return out;
@@ -1860,6 +1855,17 @@ function sandboxMounts(
           out.readOnlyBinds.push("--ro-bind", mount.readOnlyPath, join(brain, rel));
           out.workspaceReadOnly = true;
         }
+      } else if (sandbox.profile === "governed" && mount.readOnlyPath) {
+        // Only a local server's scratch names a path here (#3137). Its files may be
+        // shared with others outside the brain, so a launch that cannot seal it is refused.
+        if (
+          !sandbox.protection ||
+          mount.readOnlyPath !== join(brain, rel) ||
+          realBrainDirectory(brain, rel, false) !== mount.readOnlyPath ||
+          mountPointsUnder(mount.readOnlyPath).length
+        )
+          throw new WorkerHostError(`the read-only ${rel} area could not be qualified at launch`);
+        out.sealed.push(rel);
       }
       continue;
     }
@@ -1940,12 +1946,16 @@ export interface PrepareWorkerSandboxOptions {
   timing?: (name: string) => () => void;
   profile?: "governed" | "strict";
   protectedPaths?: readonly string[];
+  /** Accept packages that link outside the brain, in folders mounted read-only; trusted local mode only (#3140). */
+  sharedPackages?: boolean;
   /** Literal existing provider folder roots to retain read-write, with every ancestor. */
   folderPaths?: readonly string[];
   appearedPaths?: readonly string[];
   readPaths?: readonly string[];
   maskPaths?: readonly string[];
   maintenance?: import("./maintenance-worker.js").MaintenanceHost;
+  /** A trusted local server's own Git, instead of a maintenance worker (#3137). */
+  scratchGit?: import("./worker-sandbox.js").ScratchGit;
   restricted?: boolean;
   /** Which writable areas this worker gets. Default: all of them. */
   areas?: readonly WorkerAreaName[];
@@ -2023,7 +2033,11 @@ function* prepareWorkerSandboxSteps(
   if (wantsScratch) {
     const end = step("sandbox_scratch");
     try {
-      preparedScratch = yield* resolveScratchMountSteps(brain, options.maintenance);
+      preparedScratch = yield* resolveScratchMountSteps(
+        brain,
+        options.maintenance,
+        options.scratchGit,
+      );
     } catch (error) {
       // A launch refused for private state is the scratch check's verdict, not a read-only scratch (F40).
       if (privateStateRefusalOf(error)) throw error;
@@ -2087,6 +2101,18 @@ function* prepareWorkerSandboxSteps(
     options.profile === "governed"
       ? resolveWorkerProtection(brain, {
           paths: options.protectedPaths,
+          sharedPackages: options.sharedPackages,
+          // The folders `sandboxMounts` mounts read-only from these same results.
+          sharedFolders: [
+            ...(preparedScratch &&
+            !preparedScratch.mount.writable &&
+            preparedScratch.mount.readOnlyPath
+              ? [WORKER_AREAS.scratch]
+              : []),
+            ...(!workspaceMount.writable && workspaceMount.readOnlyPath
+              ? [WORKER_AREAS.workspaces]
+              : []),
+          ],
           appeared: options.appearedPaths,
           folderPaths: options.folderPaths,
           readOnlyRoots: workspaceMount.writable ? [] : ["workspaces"],
@@ -2883,6 +2909,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
   let plan: WorkerLimitsPlan;
   try {
     plan = launchLimits(input);
+    if (input.sandbox?.unconfined) plan = unconfinedLimitsPlan(plan);
   } catch (error) {
     void releaseLaunchInputs().catch(() => {
       /* Native broker keeps the recoverable checkpoint identity. */
@@ -2906,6 +2933,17 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       throw new WorkerHostError(
         `the worker's cgroup could not be created (${reason}); the next turn runs without cgroup limits and says so`,
       );
+    }
+  }
+  // Only the trusted local-mode admission sets the marker (#3137); the launch itself re-checks its shape.
+  if (input.sandbox?.unconfined) {
+    try {
+      return yield* launchUnconfinedWorkerSteps(input, plan, cgroup);
+    } catch (error) {
+      cgroup?.remove();
+      throw error instanceof WorkerHostError || workerCleanupUnconfirmed(error)
+        ? error
+        : new WorkerHostError(error instanceof Error ? error.message : String(error));
     }
   }
   let pipes: ReturnType<typeof createWorkerPipes> | undefined;

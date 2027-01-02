@@ -113,6 +113,8 @@ export function createAccountServices(
         root.stores.handoff.getState().setAttachmentsSupported(false);
         // Nor a retry on another profile (#5692).
         root.stores.handoff.getState().setRetrySupported(false);
+        // It may still draft a handoff summary: only a hello says that a host never does (#3135).
+        root.stores.handoff.getState().setSummarySupported(true);
       }
       answersReady = true;
       admitted = socket.principalKey;
@@ -125,6 +127,7 @@ export function createAccountServices(
       // A replacement socket may reach an older host: unknown until its hello says (#5708).
       root.stores.handoff.getState().setAttachmentsSupported(null);
       root.stores.handoff.getState().setRetrySupported(null);
+      root.stores.handoff.getState().setSummarySupported(null);
       if (!answersReady) return;
       answersReady = false;
       services.answers.disconnected();

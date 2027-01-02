@@ -63,7 +63,17 @@ import { accent, color, font, token } from "../var-tokens.js";
  * `Acts` with its own roving stop. ↑↓ / Home / End stay inside it and never
  * cross the divider into the tablist. All commands is the third stop. A rail
  * given neither acts nor the callback is the one stop it always was; the
- * wordmark and the spend meter are not controls and are never stops.
+ * wordmark and the spend meter are not controls and are never stops. A
+ * `notice` is one more plain button, after the destinations' stop and before
+ * the acts'.
+ *
+ * ## The notice sits above the last destination
+ *
+ * That is Settings in the app (#3139 G1). A tablist may hold only tabs, so the
+ * notice follows it in the document and flex `order` draws it between the last
+ * two: ↑↓ still walk the destinations alone. It is sticky at both edges of the
+ * scrolling middle, so no scroll position and no short window hides it, and
+ * `components.css` keeps a focused row clear of it.
  */
 export interface RailItem {
   icon: IconName;
@@ -101,8 +111,24 @@ export interface RailAct {
   onClick?: () => void;
 }
 
+/**
+ * A standing fact about the server, such as `Limited` (#3139). It is neither
+ * a destination nor an act: never amber-active and outside both roving groups.
+ * It is drawn directly above the last destination and stays in view while the
+ * rail scrolls. It is static at rest and in every state; nothing about it moves.
+ */
+export interface RailNotice {
+  /** The visible word, drawn in capitals. Short enough for the 44px column. */
+  label: string;
+  /** The accessible name: the whole fact and where the press leads. */
+  name: string;
+  onClick: () => void;
+}
+
 export interface SideRailProps {
   items?: RailItem[];
+  /** One standing notice, directly above the last destination at both widths. */
+  notice?: RailNotice;
   /**
    * The acts under the destinations (D52 §1): at most four. Collapsed, only
    * the acts with no effect, cost or reason are drawn.
@@ -204,6 +230,9 @@ export function SideRail(p: SideRailProps) {
     else focusSibling(event.currentTarget, delta, "[data-rail-act]");
   }
 
+  // With a notice the rows share one column at its 3px gap; the acts keep their 12px around the divider.
+  const afterNotice: CSSProperties | undefined = p.notice ? { order: 3, marginTop: 9 } : undefined;
+
   const rail: CSSProperties = {
     width: expanded ? Number(p.width) || 208 : 60,
     // The two declarations that keep a rail out of the wave-2 row hazard: an
@@ -279,15 +308,20 @@ export function SideRail(p: SideRailProps) {
           rail's one control is never pushed out of it. */}
       <div
         className={middleScrolls ? "bk-side-rail-middle" : undefined}
+        data-notice={p.notice ? "" : undefined}
         style={{
           display: "flex",
           flexDirection: "column",
-          gap: 12,
+          gap: p.notice ? 3 : 12,
           ...(!middleScrolls && p.onOpenPalette ? { minHeight: 0, overflow: "hidden" } : null),
         }}
       >
         <div
-          style={{ display: "flex", flexDirection: "column", gap: 3 }}
+          style={
+            p.notice
+              ? { display: "contents" }
+              : { display: "flex", flexDirection: "column", gap: 3 }
+          }
           role={anyInteractive ? "tablist" : undefined}
           aria-orientation={anyInteractive ? "vertical" : undefined}
         >
@@ -302,6 +336,7 @@ export function SideRail(p: SideRailProps) {
               padding: expanded ? "8px 11px" : "8px 0",
               justifyContent: expanded ? "flex-start" : "center",
               borderRadius: 10,
+              order: p.notice && i === src.length - 1 ? 2 : undefined,
               cursor: act ? "pointer" : "default",
               background: on ? token("rail-tint-active") : "transparent",
               color: on ? accent.amber.ink : color.inkMute,
@@ -371,11 +406,53 @@ export function SideRail(p: SideRailProps) {
           })}
         </div>
 
+        {p.notice ? (
+          <div className="bk-side-rail-notice-slot">
+            <button
+              type="button"
+              className="bk-row bk-side-rail-notice"
+              data-rail-notice=""
+              aria-label={p.notice.name}
+              onClick={p.notice.onClick}
+              style={{
+                ...BUTTON_RESET,
+                display: "flex",
+                flexDirection: expanded ? "row" : "column",
+                alignItems: "center",
+                justifyContent: expanded ? "flex-start" : "center",
+                gap: expanded ? 11 : 3,
+                padding: expanded ? "8px 11px" : "6px 0",
+                borderRadius: 10,
+                border: `1px solid ${token("chip-border-amber")}`,
+                cursor: "pointer",
+                color: accent.amber.ink,
+                ...({ "--hv-bg": token("chip-tint-amber") } as CSSProperties),
+              }}
+            >
+              <Icon icon="attention" size={expanded ? 15 : 14} />
+              <span
+                style={{
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
+                  textTransform: "uppercase",
+                  letterSpacing: expanded ? ".07em" : 0,
+                  font: `600 ${expanded ? 10 : 8.5}px/1.2 ${font.mono}`,
+                }}
+              >
+                {p.notice.label}
+              </span>
+            </button>
+          </div>
+        ) : null}
+
         {acts.length > 0 ? (
           <>
-            <div aria-hidden style={{ flex: "none", height: 1, background: color.line }} />
             <div
-              style={{ display: "flex", flexDirection: "column", gap: 3 }}
+              aria-hidden
+              style={{ flex: "none", height: 1, background: color.line, ...afterNotice }}
+            />
+            <div
+              style={{ display: "flex", flexDirection: "column", gap: 3, ...afterNotice }}
               role={anyAct ? "toolbar" : undefined}
               aria-orientation={anyAct ? "vertical" : undefined}
               aria-label={anyAct ? "Acts" : undefined}

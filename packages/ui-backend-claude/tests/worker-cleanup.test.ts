@@ -7,7 +7,7 @@
  */
 import { expect, spyOn, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as internal from "@schlessera/brain-host-runtime/internal";
@@ -18,6 +18,84 @@ import { createStateLedger } from "@schlessera/brain-host-runtime/internal";
 
 const MiB = 1024 * 1024;
 const native = process.platform === "linux" && Boolean(Bun.which("bwrap"));
+
+test("Claude keeps a local worker's reservation until a later close confirms the end its exit could not", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-local-cleanup-"));
+  const brain = join(root, "ithaca"),
+    saved = join(root, "config"),
+    home = join(root, "home");
+  for (const dir of [brain, saved, home]) mkdirSync(dir);
+  writeFileSync(join(saved, "settings.json"), "{}");
+  // What local mode resolves for a trusted turn on a machine without isolation.
+  const sandbox = {
+    brain: realpathSync(brain),
+    restricted: false,
+    profile: "governed" as const,
+    unconfined: true as const,
+    areas: [],
+    scratchAliasesRemoved: [],
+  };
+  let closes = 0,
+    confirmed = false;
+  const unknownEnd = (close?: () => Promise<void>) =>
+    Object.assign(new Error("Circe hides a process"), { cleanupUnconfirmed: true, close });
+  const original = internal.launchAgentWorkerAsync;
+  // The real local worker; only what its exit could read is refused.
+  const launch = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(async (input) => {
+    const worker = await original(input);
+    const exited = worker.exited.then(() => {
+      throw unknownEnd(async () => {
+        closes++;
+        if (!confirmed) throw unknownEnd();
+      });
+    });
+    exited.catch(() => {});
+    return { ...worker, exited };
+  });
+  const scheduled: Array<() => void> = [];
+  const cleanup = createCleanupReconciler({
+    log: () => {},
+    schedule: (run) => {
+      scheduled.push(run);
+      return () => {};
+    },
+  });
+  const ledger = createStateLedger();
+  try {
+    const spawner = createWorkerSpawn(
+      brain,
+      {},
+      new AbortController().signal,
+      undefined,
+      sandbox,
+      undefined,
+      undefined,
+      { ledger, cleanup, limits: { allowanceBytes: 4 * MiB, budgetBytes: 8 * MiB } },
+    );
+    const child = spawner.spawn({
+      command: "/bin/true",
+      args: [],
+      env: { CLAUDE_CONFIG_DIR: saved, HOME: home },
+      signal: new AbortController().signal,
+    } as never);
+    child.stdout.resume();
+    child.stdin.end();
+    child.on("error", () => {});
+    await expect(spawner.finish()).rejects.toThrow("Circe hides a process");
+    expect(ledger.live, "CLAUDE_UNCONFIRMED_LOCAL_END_KEEPS_RESERVATION").toBe(1);
+    expect(cleanup.held, "CLAUDE_UNCONFIRMED_LOCAL_END_RETAINED").toBe(1);
+    expect(closes).toBe(1);
+    confirmed = true;
+    scheduled.shift()!();
+    await until(() => ledger.live === 0, "CLAUDE_CONFIRMED_LOCAL_END_RELEASES", 2_000);
+    expect(cleanup.held).toBe(0);
+    expect(closes).toBe(2);
+  } finally {
+    cleanup.close();
+    launch.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test.skipIf(!native)(
   "Claude keeps a worker's reservation charged until its awaited handle cleanup confirms, and while it is refused",

@@ -1598,7 +1598,9 @@ clone migrates by moving lines, never by regenerating them:
   interrupted move leaves both intact and the next run finishes it; a file
   that cannot be read is never deleted. Repeating it changes nothing. A brain
   the run cannot write is left as it is. ui-server starts one index run at boot
-  when a legacy file is present.
+  when a legacy file is present. A trusted local server does not: until the
+  owner's own `brain index` or `brain sync` has moved the file, it refuses to
+  start `index`, `add` and `hygiene` (except `hygiene list`).
 - **Committed paths and union attributes.** The move deletes the legacy
   tracked paths and adds the new ones; `brain sync` commits both as derived
   caches. The template's `.gitattributes` carries `merge=union` for the two new

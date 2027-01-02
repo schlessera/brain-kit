@@ -22,7 +22,7 @@ import {
 } from "../governance/safety-store.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import { assertLive, ChatRetiredError, type RetiredChatIdentities } from "./chat-lifecycle.js";
-import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnClassifier } from "../classification/classify-turn.js";
 import { BUDGET_COMPUTE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { legacyBudget } from "../brain/budget-coverage.js";
@@ -140,6 +140,8 @@ export interface WsHostOptions {
   journal?: import("../brain/turn-journal.js").TurnJournal;
   /** @internal Hosted worker admission/reconciliation, supplied by createApp. */
   policyProposals?: import("../brain/policy-proposal.js").PolicyProposals;
+  /** @internal A server that can never publish a policy change refuses each proposal itself, before its card (#3136). */
+  refusePolicyChange?: () => Error;
   governedTurns?: import("../brain/governed-turn.js").GovernedTurns;
   /**
    * @internal The host's Jev client for the extraction judge (#4089), shared by
@@ -157,6 +159,8 @@ export interface WsHostOptions {
   referenceWorktreeAccess?: boolean;
   /** @internal The agent tools over reference source and worktrees (#2432); used only with `referenceWorktreeAccess`. */
   referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
+  /** @internal A server that can never have managed sources or worktrees answers their tools itself (#3138). */
+  refuseReference?: typeof import("../local/references.js").refuseReference;
   /** @internal Hosted external compute (#3108). */
   computeTools?: import("../brain/compute-host.js").ComputeHost;
   /**
@@ -213,6 +217,12 @@ export interface WsHostOptions {
   secretRelay?: HostSecretRelaySource;
   /** @internal The host secret store the capture card writes to (#5703); absent, `request_secret` refuses. */
   secretStore?: Pick<import("../secrets/store.js").HostSecretStore, "list" | "put">;
+  /** @internal Refuses unless the capability is available on fresh evidence (#3135); asked after an operation's live checks. */
+  requireCapability?: import("../capabilities/resolver.js").RequireCapability;
+  /** @internal Local mode (#3136): a frame it refuses never reaches its handler. */
+  refuseFrame?: (
+    type: ClientMessage["type"],
+  ) => import("../capabilities/resolver.js").CapabilityUnavailableError | undefined;
   /** Concrete contained staging root for track attachments; absent refuses the new path. */
   brainPath?: string;
   /** @internal Where the application route evaluates the brain's own code (#1648). */
@@ -245,6 +255,12 @@ export interface WsHostOptions {
    * Absent means bridge tools do not prune.
    */
   scratchPrune?: () => Promise<void>;
+  /**
+   * Set in local mode (#3140): an applied mask or markup layer does not prune
+   * the scratch area of the developer's own brain.
+   * @internal Supplied by createApp.
+   */
+  keepScratch?: boolean;
   /** Display name used in connection/status copy. */
   appName?: string;
   /** Per-turn timeout in ms (default 10 minutes). */
@@ -398,6 +414,10 @@ export class WsHost {
   /** @internal Concrete host-owned scope observation and process control. */
   readonly scope?: import("../brain/turn-scope.js").TurnScope;
   readonly journal?: import("../brain/turn-journal.js").TurnJournal;
+  /** @internal Local mode's refusal of a client frame (#3136), asked before its handler. */
+  readonly refuseFrame?: WsHostOptions["refuseFrame"];
+  /** @internal The capability check an operation asks after its live checks (#3135). */
+  readonly requireCapability?: WsHostOptions["requireCapability"];
   /** @internal Shared across adapters, native tools, curated applications and index refresh. */
   readonly workerLock: KeyedLock;
   /** @internal Trusted server-state placement, revalidated at each turn. */
@@ -409,6 +429,8 @@ export class WsHost {
   readonly indexBatch?: import("../brain/index-batch.js").IndexBatch;
   /** @internal Hosted worker admission/reconciliation. */
   readonly policyProposals?: import("../brain/policy-proposal.js").PolicyProposals;
+  /** @internal The answer to every new policy proposal on a server that cannot publish one (#3136). */
+  readonly refusePolicyChange?: WsHostOptions["refusePolicyChange"];
   readonly governedTurns?: import("../brain/governed-turn.js").GovernedTurns;
   /** @internal The extraction judge's Jev client (#4089). */
   readonly extractionJudge?: import("../classification/jev-client.js").JevClient;
@@ -418,6 +440,8 @@ export class WsHost {
   readonly referenceWorktreeAccess: boolean;
   /** @internal The agent tools over reference source and worktrees (#2432), present only with `referenceWorktreeAccess`. */
   readonly referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
+  /** @internal The answer to every reference tool on a server without them (#3138). */
+  readonly refuseReference?: WsHostOptions["refuseReference"];
   /** @internal Hosted external compute (#3108). */
   readonly computeTools?: import("../brain/compute-host.js").ComputeHost;
   /** @internal The per-deployment capabilities the operator configured (#6503). */
@@ -524,6 +548,8 @@ export class WsHost {
   readonly labels: PillLabels | null;
   /** @internal Host wiring (#1053). */
   readonly scratchPrune?: () => Promise<void>;
+  /** @internal Host wiring (#3140). */
+  readonly keepScratch: boolean;
   /**
    * Scoped instruments, resolved once — `[ws]` is the existing log prefix.
    * @internal Host wiring (#1053).
@@ -563,8 +589,11 @@ export class WsHost {
     this.workerLock = options.workerLock ?? createKeyedLock();
     this.journal = options.journal;
     this.policyProposals = options.policyProposals;
+    this.refusePolicyChange = options.refusePolicyChange;
     this.scope = options.scope;
     this.brainPath = options.brainPath;
+    this.refuseFrame = options.refuseFrame;
+    this.requireCapability = options.requireCapability;
     this.identitySentinelDirectory = options.identitySentinelDirectory;
     this.applicationPlanner = options.applicationPlanner;
     this.indexBatch = options.indexBatch;
@@ -575,6 +604,7 @@ export class WsHost {
       options.referenceWorktrees && options.referenceWorktreeAccess,
     );
     if (this.referenceWorktreeAccess) this.referenceTools = options.referenceTools;
+    this.refuseReference = options.refuseReference;
     this.computeTools = options.computeTools;
     this.configuredCapabilities = options.configuredCapabilities;
     this.apify = options.apify;
@@ -735,6 +765,7 @@ export class WsHost {
         })
       : null;
     if (options.scratchPrune) this.scratchPrune = options.scratchPrune;
+    this.keepScratch = options.keepScratch ?? false;
     // A failed history read's text is withheld in a chat that holds Google data (#5612 item 61).
     this.failureReplay = new FailureReplay(
       this.catalog,

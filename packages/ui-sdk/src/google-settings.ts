@@ -19,6 +19,7 @@
  * Times are ISO 8601 strings, except a training confirmation's
  * `confirmedAt`, which is epoch milliseconds as #5127 answers it.
  */
+import type { CapabilityRefusal } from "./capability-report.js";
 import type { PolicyChangeReview } from "./tool-contracts/policy.js";
 
 /** A definite revocation's restriction (#5124): its cause, when it was kept, and whether it outlives a restart. */
@@ -151,6 +152,16 @@ export interface GoogleSettingsRead {
    * voice providers this host offers that a confirmation can name.
    */
   voice: { account: string | null; providers: string[] };
+  /**
+   * Additive (#3136): why this server does nothing the repository's policy
+   * says, as a local server answers before the repository is trusted and once
+   * another directory took its place. While it is present the policy is only
+   * what its file says: `account` is read without comparing it with the
+   * policy's, every endpoint is `unchecked` whatever an earlier check found,
+   * no read starts a check, and a check or a voice confirmation is refused
+   * with the same reason. Absent on a hosted server.
+   */
+  refusal?: CapabilityRefusal;
 }
 
 /** One Settings policy proposal, opened for the owner's review. */

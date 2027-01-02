@@ -54,6 +54,7 @@ export "." (./src/index.ts)
   type RestrictedEnvelope
   type RetainedCleanup
   type RlimitName
+  type ScratchGit
   type SessionRetirement
   type SessionRetirementOptions
   type StateLedger
@@ -163,6 +164,7 @@ export "." (./src/index.ts)
   turnTempLeftFact
   turnTempLeftovers
   turnTempLimit
+  unconfinedLimitsPlan
   workerCleanupUnconfirmed
   workerCommandPolicyNote
   workerExecHelpers
@@ -270,6 +272,7 @@ export "./internal" (./src/internal.ts)
   WORKER_EGRESS_TRANSPORT_ENV
   WORKER_HOST_QUALIFICATION_TTL_MS
   WORKER_INFERENCE_SOCKET
+  WORKER_PIPES_REQUIREMENT
   WORKER_REFERENCE_ROOT
   WORKER_SCRATCH
   WORKER_SECRET_RELAY_SOCKET
@@ -378,6 +381,7 @@ export "./internal" (./src/internal.ts)
   requireWorkerHost
   requireWorkerHostAsync
   reserveMaintenanceTemp
+  resolveHostScratch
   resolveMaintenanceTempLimits
   resolveTurnTempLimits
   resolveWorkerProtection
@@ -414,6 +418,7 @@ export "./internal" (./src/internal.ts)
   workerMaskCover
   workerNoteLimits
   workerOutwardNote
+  workerPipesSupported
   workerPrivateHomeRefusal
   workerProfile
   workerSandboxNote
@@ -429,6 +434,7 @@ export "./internal/native-brain-error" (./src/server/native-brain-manager-error.
 
 export "./internal/proc-identity" (./src/server/proc-identity.ts)
   type ProcStat
+  gone
   parseProcStat
   procChildren
   procTasks
@@ -885,11 +891,13 @@ signatures (every public export and the types it is made of)
     export interface PrepareWorkerSandboxOptions {
         profile?: "governed" | "strict";
         protectedPaths?: readonly string[];
+        sharedPackages?: boolean;
         folderPaths?: readonly string[];
         appearedPaths?: readonly string[];
         readPaths?: readonly string[];
         maskPaths?: readonly string[];
         maintenance?: import("./maintenance-worker.js").MaintenanceHost;
+        scratchGit?: import("./worker-sandbox.js").ScratchGit;
         restricted?: boolean;
         areas?: readonly WorkerAreaName[];
         codeChanges?: boolean;
@@ -947,6 +955,8 @@ signatures (every public export and the types it is made of)
     }
   RlimitName (packages/host-runtime/src/server/worker-limits.ts)
     export type RlimitName = keyof typeof RLIMIT_ROWS;
+  ScratchGit (packages/host-runtime/src/server/worker-sandbox.ts)
+    export type ScratchGit = (args: readonly string[]) => Promise<number>;
   SessionRetirement (packages/host-runtime/src/server/native-history-removal.ts)
     export type SessionRetirement = ReturnType<typeof createSessionRetirement>;
   SessionRetirementOptions (packages/host-runtime/src/server/native-history-removal.ts)
@@ -1036,7 +1046,7 @@ signatures (every public export and the types it is made of)
     const WORKER_INFERENCE_SOCKET: "/run/brain-inference/relay.sock";
   WORKER_SCRATCH (packages/host-runtime/src/server/worker-constants.ts)
     const WORKER_SCRATCH: "/tmp/brain-worker-scratch";
-  WORKER_STATE (packages/host-runtime/src/server/worker-sandbox.ts)
+  WORKER_STATE (packages/host-runtime/src/server/worker-constants.ts)
     const WORKER_STATE: "/tmp/brain-worker-state";
   WORKER_STATE_BYTES_ENV (packages/host-runtime/src/server/worker-state-limits.ts)
     const WORKER_STATE_BYTES_ENV: "BRAIN_UI_WORKER_STATE_BYTES";
@@ -1140,6 +1150,7 @@ signatures (every public export and the types it is made of)
     export interface WorkerLaunch {
         brainPath: string;
         readOnlyBrain?: boolean;
+        chatKey?: string;
         startupView?: WorkerStartupView;
         preparedOutput?: PreparedWorkerOutput;
         areaOutput?: {
@@ -1614,6 +1625,8 @@ signatures (every public export and the types it is made of)
     export function turnTempLeftovers(options: TurnTempLeftoverOptions): TurnTempLeftovers;
   turnTempLimit (packages/host-runtime/src/server/worker-turn-temp.ts)
     export function turnTempLimit(allowanceBytes: number, tool?: string): WorkerNoteLimit;
+  unconfinedLimitsPlan (packages/host-runtime/src/server/unconfined-worker.ts)
+    export function unconfinedLimitsPlan(plan: WorkerLimitsPlan): WorkerLimitsPlan;
   workerCleanupUnconfirmed (packages/host-runtime/src/server/worker-identity.ts)
     export function workerCleanupUnconfirmed(error: unknown): error is {
         cleanupUnconfirmed: true;

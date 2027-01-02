@@ -181,7 +181,7 @@ if (!childMode) {
     const mountedProviders = registerAsrClient.mock.calls.map(
       ([providerId]: [string, AsrClientFactory]) => providerId,
     );
-    expect(new Set(mountedPacks).size, "STRICT_MODE_MOUNTS_RENDERER_PACKS").toBe(8);
+    expect(new Set(mountedPacks).size, "STRICT_MODE_MOUNTS_RENDERER_PACKS").toBe(9);
     expect([...new Set(mountedProviders)]).toEqual(["deepgram", "gemini", "webspeech"]);
 
     harness.registerBuiltinRenderers();
@@ -197,7 +197,8 @@ if (!childMode) {
     // The Apify pack (#3163) is global too: its approval cards carry fixed
     // names, and its results arrive under either backend's tool spelling.
     // GitHub (#3795), Gmail (#4210) and Calendar (#4225) each expose
-    // the same host contracts under each backend's spelling.
+    // the same host contracts under each backend's spelling, and so do the
+    // managed sources and worktrees (#3139).
     expect(distinct.map((pack) => pack.backend ?? "global")).toEqual([
       "global",
       "global",
@@ -207,6 +208,7 @@ if (!childMode) {
       "claude",
       "pi",
       "global",
+      "global",
     ]);
     expect(distinct[0]).toBe(harness.brainUiToolPack);
     expect(distinct[1]).toBe(harness.apifyToolPack);
@@ -215,6 +217,7 @@ if (!childMode) {
     expect(distinct[4]).toBe(harness.calendarToolPack);
     expect(distinct[5]).toBe(harness.claudeToolPack);
     expect(distinct[6]).toBe(harness.piToolPack);
+    expect(distinct[7]).toBe(harness.referenceToolPack);
     // A pack rebuilt per call would show up as an extra distinct object above.
     // The repeats must still reach the registry (no module latch), so every
     // pack was handed over more than once.

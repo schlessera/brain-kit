@@ -2,7 +2,13 @@
  * Ask-user exchanges (#1361): question, list, rank and form cards, their
  * answers, dismissal and reopening, and the delivery state of each answer.
  */
-import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
+import type {
+  AskUserExchange,
+  ChatKey,
+  ChatMessage,
+  ChatState,
+  SessionChat,
+} from "../chat-state.js";
 import {
   insertRequestShell,
   settleOlderReply,
@@ -15,7 +21,13 @@ import type { ChatSliceContext } from "./buffers.js";
 import { placeAsk, takeLaterCall } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { deliveryFor, deliveryKey, withDelivery } from "../../lib/answer-delivery/types.js";
-import { currentAsk, keepAskDraft, sameAskKind, sameQuestion } from "../../lib/ask-exchanges.js";
+import {
+  currentAsk,
+  draftOwner,
+  keepAskDraft,
+  sameAskKind,
+  sameQuestion,
+} from "../../lib/ask-exchanges.js";
 import { askDuplicateRefused, askWasDismissed, receivedAskResult } from "../../lib/ask-history.js";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
@@ -99,7 +111,8 @@ function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange, unsure = f
  * UPDATED, never appended again:
  *
  * - a settled card stays settled: a late or replayed request frame cannot
- *   revive an answered or dismissed question;
+ *   revive an answered or dismissed question. Only a dismissal the host
+ *   refused is taken back first (`reopenRefused`);
  * - a pending card keeps its payload and whatever the user is drafting in it,
  *   and learns its turn if it did not know it;
  * - a request claiming a different turn than a live card already holds is a
@@ -207,6 +220,70 @@ function addExchange(
   return { messages: msgs, askUser: slotFor(chat.askUser, exchange, awaiting) };
 }
 
+/**
+ * The chat with `asked` open again after the host refused its dismissal
+ * (#3136), and the cards it opened. Null when it holds no such card: one whose
+ * dismissal was refused, of the same turn, with no answer or result. The copies
+ * a replay keeps open with it, so that none of them dismisses the card again.
+ */
+function reopenRefused(
+  chat: SessionChat,
+  asked: AskUserExchange,
+  refused: (e: AskUserExchange) => boolean,
+  awaiting = false,
+): { chat: SessionChat; cards: AskUserExchange[] } | null {
+  const { requestId, turnId } = asked;
+  if (!turnId) return null;
+  const opened = new Map<AskUserExchange, AskUserExchange>();
+  const dismissed = (e: AskUserExchange) =>
+    e.requestId === requestId &&
+    e.turnId === turnId &&
+    sameAskKind(e, asked) &&
+    !!e.cancelled &&
+    !e.terminal &&
+    !e.failed &&
+    !isSettledExchange({ ...e, cancelled: undefined });
+  const open = (e: AskUserExchange): AskUserExchange => {
+    if (!dismissed(e)) return e;
+    const { cancelled: _c, ...rest } = e;
+    const next = opened.get(e) ?? keepAskDraft(e, rest);
+    opened.set(e, next);
+    return next;
+  };
+  const reopen = (rows: ChatMessage[]) =>
+    rows.map((m) =>
+      m.askUserExchanges?.some(dismissed)
+        ? { ...m, askUserExchanges: m.askUserExchanges.map(open) }
+        : m,
+    );
+  // A call with a result is over. Only a deferred question waits after its result.
+  const over = (m: ChatMessage) =>
+    m.askUserExchanges?.some(dismissed) &&
+    m.toolCalls.some((t) => t.id === requestId && (t.output !== undefined || t.outputCut));
+  if (!awaiting && chat.messages.some(over)) return null;
+  const { replay, carried } = chat;
+  const next: SessionChat = {
+    ...chat,
+    messages: reopen(chat.messages),
+    ...(replay
+      ? { replay: { ...replay, base: { ...replay.base, messages: reopen(replay.base.messages) } } }
+      : {}),
+    ...(carried ? { carried: { ...carried, asks: carried.asks.map(open) } } : {}),
+  };
+  const cards = [...opened.keys()];
+  return cards.some(refused) ? { chat: next, cards } : null;
+}
+
+/** Every copy of a question that any chat of this page holds. */
+function copiesOf(state: ChatState, requestId: string): AskUserExchange[] {
+  const { draft, detachedDrafts, buffers } = state;
+  const chats = [draft, ...Object.values(detachedDrafts), ...Object.values(buffers)];
+  const rows = chats.flatMap((c) => [...(c?.messages ?? []), ...(c?.replay?.base.messages ?? [])]);
+  const asks = rows.flatMap((m) => m.askUserExchanges ?? []);
+  const carried = chats.flatMap((c) => c?.carried?.asks ?? []);
+  return [...asks, ...carried].filter((e) => e.requestId === requestId);
+}
+
 /** The question the composer answers. One the host asks takes the place of an
  * older one, on whichever row its card is. One that only awaits its answer, sent
  * again after a reconnect, does not take the place of a question still open (#6925). */
@@ -277,6 +354,7 @@ type AskUserSliceSlice = Pick<
   | "submitAskUserListAnswers"
   | "submitAskUserAnswers"
   | "cancelAskUser"
+  | "dismissalRefused"
   | "reopenAskExchange"
   | "deliveries"
   | "setDelivery"
@@ -395,35 +473,48 @@ export function settleReceivedAsk(
 
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
   const { set, get, mutateBuffer } = ctx;
+  /**
+   * The cards this page dismissed, by their draft's identity (#3136). A refusal
+   * names only the request, and an id can be used again in another chat or turn.
+   */
+  const dismissals = new WeakMap<AskUserExchange, "sent" | "refused">();
+  const dismissal = (e: AskUserExchange) => dismissals.get(draftOwner(e));
+  /** A request frame. The first one after a refused dismissal opens its card. */
+  const ask = (
+    key: ChatKey,
+    exchange: AskUserExchange,
+    awaiting?: boolean,
+    runningTurn?: string,
+  ): void => {
+    let reopened: AskUserExchange[] = [];
+    mutateBuffer(key, (chat) => {
+      const open = reopenRefused(chat, exchange, (e) => dismissal(e) === "refused", awaiting);
+      if (!open) return addExchange(chat, exchange, awaiting, runningTurn);
+      const drawn = addExchange(open.chat, exchange, awaiting, runningTurn);
+      if (!drawn.messages) return {};
+      reopened = open.cards;
+      return { replay: open.chat.replay, carried: open.chat.carried, ...drawn };
+    });
+    for (const card of reopened) dismissals.delete(draftOwner(card));
+  };
   return {
     setAskUserRequest: (key, requestId, questions, turnId, awaiting, runningTurn) =>
-      mutateBuffer(key, (chat) =>
-        addExchange(
-          chat,
-          { requestId, questions, ...(turnId ? { turnId } : {}) },
-          awaiting,
-          runningTurn,
-        ),
-      ),
+      ask(key, { requestId, questions, ...(turnId ? { turnId } : {}) }, awaiting, runningTurn),
 
     setAskUserListRequest: (key, requestId, list, turnId, awaiting, runningTurn) =>
-      mutateBuffer(key, (chat) =>
-        addExchange(
-          chat,
-          { requestId, questions: [], list, ...(turnId ? { turnId } : {}) },
-          awaiting,
-          runningTurn,
-        ),
+      ask(
+        key,
+        { requestId, questions: [], list, ...(turnId ? { turnId } : {}) },
+        awaiting,
+        runningTurn,
       ),
 
     setAskUserRankRequest: (key, requestId, rank, turnId, awaiting, runningTurn) =>
-      mutateBuffer(key, (chat) =>
-        addExchange(
-          chat,
-          { requestId, questions: [], rank, ...(turnId ? { turnId } : {}) },
-          awaiting,
-          runningTurn,
-        ),
+      ask(
+        key,
+        { requestId, questions: [], rank, ...(turnId ? { turnId } : {}) },
+        awaiting,
+        runningTurn,
       ),
 
     submitAskUserRankOrder: (key, requestId, order, unchanged) =>
@@ -437,13 +528,11 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       ),
 
     setAskUserFormRequest: (key, requestId, form, turnId, awaiting, runningTurn) =>
-      mutateBuffer(key, (chat) =>
-        addExchange(
-          chat,
-          { requestId, questions: [], form, ...(turnId ? { turnId } : {}) },
-          awaiting,
-          runningTurn,
-        ),
+      ask(
+        key,
+        { requestId, questions: [], form, ...(turnId ? { turnId } : {}) },
+        awaiting,
+        runningTurn,
       ),
 
     submitAskUserFormAnswers: (key, requestId, formAnswers, visibleNodes) =>
@@ -477,10 +566,23 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         })),
       ),
 
-    cancelAskUser: (key, requestId) =>
+    cancelAskUser: (key, requestId) => {
+      // One question per id can wait at the host, so a later refusal is this one's.
+      for (const e of copiesOf(get(), requestId))
+        if (dismissal(e) === "sent") dismissals.delete(draftOwner(e));
+      // The host can refuse it (#3136): the card keeps what was chosen in it.
       mutateBuffer(key, (chat) =>
-        updateExchange(chat, requestId, (e) => ({ ...e, cancelled: true })),
-      ),
+        updateExchange(chat, requestId, (e) => {
+          dismissals.set(draftOwner(e), "sent");
+          return keepAskDraft(e, { ...e, cancelled: true });
+        }),
+      );
+    },
+
+    dismissalRefused: (requestId) => {
+      for (const e of copiesOf(get(), requestId))
+        if (dismissal(e) === "sent") dismissals.set(draftOwner(e), "refused");
+    },
 
     reopenAskExchange: (key, requestId) =>
       mutateBuffer(key, (chat) => {

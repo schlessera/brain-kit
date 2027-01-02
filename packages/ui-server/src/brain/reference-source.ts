@@ -43,6 +43,7 @@ import {
   GitHubReferenceMetadataError,
   type createGitHubReferenceAccess,
 } from "./github-reference-access.js";
+import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 import { githubReferenceRepository } from "./github-reference-identity.js";
 import {
   ReferenceRecordingError,
@@ -205,6 +206,12 @@ export function referenceSourceName(repository: ReferenceRepository, revision: s
 }
 
 export function createReferenceSources(options: {
+  /**
+   * Refuses unless managed storage can take a new copy, on fresh evidence
+   * (#3135). Asked before one is staged, never for a copy that is already
+   * published: serving that needs only its own live checks.
+   */
+  requireCapability?: RequireCapability;
   db: Database;
   pool: ReferencePool;
   transport: ReferenceTransport;
@@ -1208,6 +1215,11 @@ export function createReferenceSources(options: {
     signal.throwIfAborted();
     const { domain, repository, revision } = input,
       key = sourceKey(domain, repository.canonical, revision);
+    await options.requireCapability?.("managed_sources", signal).catch((error: unknown) => {
+      throw error instanceof CapabilityUnavailableError
+        ? new ReferenceSourceError("unavailable", error.message)
+        : error;
+    });
     const name = referenceSourceName(repository, revision),
       view = await viewFor(domain);
     if (closed || abandoned) throw new ReferenceSourceError("cancelled", "Server shutting down.");

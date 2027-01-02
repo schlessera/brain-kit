@@ -42,7 +42,7 @@ import {
  * those requests (docs/decisions/governed-writable-workers.md, "Cost and
  * budgets").
  */
-import { rmSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { createPrivateSocketDirectory, securePrivateSocket } from "./private-socket-dir.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +70,26 @@ export const PROVIDER_RELAY_SOCKET_NAME = "providers.sock";
  * custom keys it holds, one per line, so the launcher can name them withheld.
  */
 export const PROVIDER_RELAY_KEYS_NAME = "providers.keys";
+
+/** The operator-listed custom key names the relay in `directory` holds; none unless the server alone wrote them. */
+export function relayedProviderKeyNames(directory: string): string[] {
+  try {
+    const path = join(directory, PROVIDER_RELAY_KEYS_NAME),
+      info = lstatSync(path);
+    if (
+      !info.isFile() ||
+      info.uid !== process.getuid?.() ||
+      (info.mode & 0o022) !== 0 ||
+      info.size > 64 * 1024
+    )
+      return [];
+    return readFileSync(path, "utf8")
+      .split("\n")
+      .filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name));
+  } catch {
+    return [];
+  }
+}
 /** Where a governed or strict turn worker reaches the relay. */
 export const WORKER_PROVIDER_RELAY_SOCKET = `${WORKER_EGRESS_DIR}/${PROVIDER_RELAY_SOCKET_NAME}`;
 /** A request body larger than this is refused before anything is forwarded. */

@@ -92,6 +92,8 @@ export interface PiWorkerRpcContext {
   relayed: boolean;
   agentDir: string;
   agentFiles: Record<string, string>;
+  /** The one provider whose login the worker holds, in a trusted local turn (#3137). */
+  nativeProvider?: string;
   allowedTools: ReadonlySet<string>;
   confirmPatterns: ReturnType<typeof compileConfirmPatterns>;
   bridgeTools: ReturnType<typeof createPiBridgeTools>;
@@ -255,13 +257,13 @@ export const SAFETY_UNSETTLED_AFTER_EFFECT =
 async function syncAuth(
   msg: PiWorkerRpc,
   _bridge: BackendBridge,
-  { relayed, agentDir, agentFiles }: PiWorkerRpcContext,
+  { relayed, agentDir, agentFiles, nativeProvider }: PiWorkerRpcContext,
 ): Promise<unknown> {
   // A relayed worker's auth.json is a placeholder; the host refreshes its own store.
   if (relayed) throw new Error("A relayed pi worker cannot write the host's credential state");
   if (Object.keys(msg.input).length !== 1 || typeof msg.input.content !== "string")
     throw new Error("Malformed native pi state request");
-  syncPiAuth(agentDir, agentFiles["auth.json"], msg.input.content);
+  syncPiAuth(agentDir, agentFiles["auth.json"], msg.input.content, nativeProvider);
   agentFiles["auth.json"] = msg.input.content;
   return { ok: true };
 }

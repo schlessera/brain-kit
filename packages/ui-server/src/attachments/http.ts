@@ -3,6 +3,7 @@ import { open } from "node:fs/promises";
 import type { Context } from "hono";
 import { ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 import { DraftError } from "../drafts/errors.js";
+import type { LocalOwnership } from "../local/ownership.js";
 
 /** What the attachment routes share: ids, refusals, one upload's body, and an original served back. */
 
@@ -94,23 +95,30 @@ export async function receiveFile(
   declared: number | null,
   path: string,
   limit?: number,
+  own?: LocalOwnership,
 ): Promise<{ bytes: number; sha256: string }> {
   const handle = await open(path, "wx", 0o600);
   try {
+    await own?.claim(path);
     return await receiveBody(c, declared, (chunk) => handle.write(chunk), limit);
   } finally {
     await handle.close();
   }
 }
 
-export function originalChanged(c: Context): Response {
-  return c.json(
-    {
-      error: "ATTACHMENT_CHANGED",
-      message: "The original changed since it was stored. Nothing of it is served.",
-    },
-    409,
-  );
+/** A local server won't replace a file it didn't make (#3138). Answered as an original that isn't the recorded one. */
+export class PlaceTaken extends Error {
+  constructor() {
+    super("Another file has this place in the photo set. It was left as it is.");
+    this.name = "PlaceTaken";
+  }
+}
+
+export function originalChanged(
+  c: Context,
+  message = "The original changed since it was stored. Nothing of it is served.",
+): Response {
+  return c.json({ error: "ATTACHMENT_CHANGED", message }, 409);
 }
 
 /** Verified bytes as a download, or shown inline when `preview` names their image type. */

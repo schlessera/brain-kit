@@ -286,6 +286,7 @@ export const backendModule: BackendModule = defineBackendModule({
         exec: context.exec,
         ...(context.maintenance ? { maintenance: context.maintenance } : {}),
         brainPath: context.brainPath,
+        ...(context.dataOnly ? { dataOnly: true as const } : {}),
         workerState: {
           ...(allowanceBytes !== undefined ? { allowanceBytes } : {}),
           ...(budgetBytes !== undefined ? { budgetBytes } : {}),

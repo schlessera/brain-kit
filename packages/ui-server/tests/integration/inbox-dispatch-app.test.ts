@@ -6,7 +6,7 @@
  * cron poke, WebSocket resolution from two devices, and a supervisor restart.
  */
 import { autonomousCapabilities } from "../helpers/fake-backend.js";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import { createFixtureApp as createApp } from "../helpers/native-app-fixture.js"
 import { testServerConfig } from "../helpers/test-config.js";
 import { until } from "../../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../../src/agent/backend.js";
+import * as resolver from "../../src/capabilities/resolver.js";
 import { createSilentObservability } from "../../src/observability/index.js";
 import { createPrincipal } from "../../src/db/principals.js";
 import { createInboxStore } from "../../src/inbox/store.js";
@@ -323,4 +324,53 @@ test("BRAIN_UI_AUTONOMOUS_YIELD_AFTER_MS reaches the autonomous turn the app dis
   expect(await running.poke()).toMatchObject({ claimed: 1, dispatchEnabled: true });
   expect(w.turns).toHaveLength(1);
   expect(w.turns[0]!.autonomous!.yieldAfterMs).toBe(15_000);
+});
+
+test("queued work starts no turn while its capability is refused (#3135)", async () => {
+  const create = resolver.createCapabilityResolver,
+    asked: string[] = [];
+  let refused = true;
+  const spy = spyOn(resolver, "createCapabilityResolver").mockImplementation((options) => {
+    const real = create(options);
+    return {
+      ...real,
+      async require(id, signal) {
+        asked.push(id);
+        if (id === "unattended" && refused)
+          throw new resolver.CapabilityUnavailableError(id, "probe_timeout");
+        return real.require(id, signal);
+      },
+    };
+  });
+  cleanup.push(() => spy.mockRestore());
+  const w = world(),
+    running = await boot(w, true);
+  const principal = seedServingDb(running.app.db, (seeding) =>
+    createPrincipal(seeding, { authMethod: "password", label: "Odysseus", ttlSeconds: 3600 }),
+  );
+  const cookie = await serializeSigned("brain_ui_session", principal.id, SECRET);
+  const queue = async (key: string, text: string) => {
+    const response = await fetch(`${running.origin}/api/queue`, {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json", origin: running.origin },
+      body: JSON.stringify({ key, text }),
+    });
+    expect(response.status).toBe(201);
+    return ((await response.json()) as { itemId: string }).itemId;
+  };
+  const held = await queue("odysseus-loom", "Penelope asks that the loom be recorded.");
+  // A failed pass answers 503, so the host's cron tries the item again later.
+  const poked = await fetch(`${running.origin}/api/internal/inbox/poke`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${readFileSync(w.tokenFile, "utf8").trim()}` },
+  });
+  expect([poked.status, w.turns.length], "REFUSED_QUEUED_WORK_STARTS_NO_TURN").toEqual([503, 0]);
+  expect(asked, "QUEUED_WORK_ASKS_FOR_ITS_CAPABILITY").toContain("unattended");
+  expect(createInboxStore(running.app.db).getItem(held)!.status).not.toBe("done");
+  // The wired dispatcher is what makes the capability available, so an
+  // allowed item reaches its turn through the same resolver.
+  refused = false;
+  await queue("odysseus-sail", "Eurylochus asks that the torn sail be recorded.");
+  await running.poke();
+  expect(w.turns).toHaveLength(1);
 });

@@ -1,6 +1,6 @@
 /**
- * Wide Settings panes (#4538, #4537 D6). Storage, Models, Modules and Skills
- * opt in with `width="wide"`: the pane and its header row span the window
+ * Wide Settings panes (#4538, #4537 D6). Storage, Models, Modules, Skills
+ * and System opt in with `width="wide"`: the pane and its header row span the window
  * beside the section column, and only the content below the header caps at
  * 1200px. Every other pane keeps its 720px column. Inside a wide pane, prose
  * keeps the 68ch reading measure, and grids stack by the pane container's
@@ -19,6 +19,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import type { SettingsTab } from "../../src/stores/ui-state.js";
 import type { TrustSettingsRead } from "../../src/lib/trust-settings.js";
+import { CAPTURED } from "../fixtures/capability-reports.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
@@ -191,6 +192,7 @@ const PANES: Array<{
   ready: string[];
   content?: true;
   header?: true;
+  respond?: (path: string) => Response;
 }> = [
   {
     tab: "appearance",
@@ -258,6 +260,20 @@ const PANES: Array<{
     ready: ["Storage inspection is unavailable", "History and guidance are unavailable"],
   },
   {
+    tab: "system",
+    name: "system",
+    module: () => import("../../src/components/settings/system-tab.js"),
+    wide: true,
+    prose: true,
+    grids: 0,
+    ready: ["Local · trusted for this repository", "Size of one file"],
+    content: true,
+    respond: (path) =>
+      path === "/api/status"
+        ? Response.json({ capabilityReport: CAPTURED.localTrusted })
+        : fixtures(path),
+  },
+  {
     tab: "security",
     name: "security",
     module: () => import("../../src/components/settings/passkey-tab.js"),
@@ -284,7 +300,7 @@ async function mount(
   width: number,
   height: number,
   theme: "dark" | "light",
-  respond: (path: string) => Response = fixtures,
+  respond: (path: string) => Response = pane.respond ?? fixtures,
   ready: string[] = pane.ready,
 ) {
   expect(ready.length, `SETTINGS_PANE_READY_MARKER ${pane.name}`).toBeGreaterThan(0);

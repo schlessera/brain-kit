@@ -16,6 +16,7 @@ import { useInboxStore } from "../../stores/inbox-store.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useChatStore, activeChat } from "../../stores/chat-store.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
+import { useHandoffStore } from "../../stores/handoff-store.js";
 import { HANDOFF_ENTRY_LABEL, useHandoffEntry } from "../../hooks/use-handoff-entry.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
@@ -53,6 +54,8 @@ export function DesktopPaletteBody({
     activeChat(s).messages.some((m) => m.role === "assistant" && !m.isStreaming),
   );
   const handoff = useHandoffEntry(activeSessionId, hasSettledTurn);
+  // Local mode drafts no summary (#3139), so opening the review spends nothing there.
+  const summarizes = useHandoffStore((s) => s.summarySupported !== false);
   const finePointer = useFinePointer();
   const routes = useDesktopRoutes();
   const inboxOnline = useInboxStore((s) => s.online);
@@ -106,6 +109,12 @@ export function DesktopPaletteBody({
       label: "Storage",
       tone: "neutral",
       action: () => root.stores.ui.getState().openSettings("storage"),
+    },
+    {
+      icon: "health",
+      label: "System",
+      tone: "neutral",
+      action: () => root.stores.ui.getState().openSettings("system"),
     },
     { icon: "graph", label: "Graph", tone: "purple", action: routes.graph },
     {
@@ -161,7 +170,7 @@ export function DesktopPaletteBody({
             icon: "share" as const,
             label: HANDOFF_ENTRY_LABEL,
             tone: "teal" as const,
-            cost: "spends",
+            ...(summarizes ? { cost: "spends" } : {}),
             ...(handoff.why ? { why: handoff.why } : {}),
             action: routes.inChat(handoff.open),
           },

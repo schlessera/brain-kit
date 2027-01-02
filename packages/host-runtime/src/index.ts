@@ -147,6 +147,7 @@ export {
 export { createWorkerFileObserver } from "./server/worker-file-observer.js";
 export { nativeStartupCheckpoint } from "./server/worker-startup-view.js";
 export type { NativeCheckpoint } from "./server/native-brain-manager-protocol.js";
+export { unconfinedLimitsPlan } from "./server/unconfined-worker.js";
 export { rewriteWorkerRtk } from "./server/worker-rtk.js";
 export { egressBootstrapEntry } from "./server/egress-proxy.js";
 
@@ -184,6 +185,7 @@ export type {
   WorkerLimitsPlan,
   WorkerResourceLimits,
 } from "./server/worker-limits.js";
+export type { ScratchGit } from "./server/worker-sandbox.js";
 export type { WorkerOutputStorage } from "./server/worker-native-output.js";
 export type { StateLedger } from "./server/worker-state-budget.js";
 export type { LimitsInput } from "./server/worker-state-limits.js";

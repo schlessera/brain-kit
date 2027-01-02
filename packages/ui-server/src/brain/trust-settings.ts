@@ -249,6 +249,8 @@ export function createTrustSettings(options: {
   ownerRoot?: Readonly<ReferenceOwnerRoot>;
   /** The composed host has installed the origin admission and stream fences. */
   originEnforcement?: true;
+  /** The host can never publish a policy edit (#3136): saved rules still apply, and none is offered or prepared. */
+  publication?: false;
   /** The composed host's immutable reads record their input with repository
    * rules applied (#3615). Without it, repository rules are not enforced. */
   repositoryEnforcement?: true;
@@ -269,7 +271,7 @@ export function createTrustSettings(options: {
     root = resolve(options.root);
   }
   const brain = hash(root);
-  const preparationAvailable = () => process.platform === "linux";
+  const preparationAvailable = () => process.platform === "linux" && options.publication !== false;
   const capabilities = {
     ...TRUST_RUNTIME_CAPABILITIES,
     repositoryIdentity: !!options.github,
@@ -761,7 +763,7 @@ export function createTrustSettings(options: {
     );
   };
   return {
-    /** Whether protected Settings preparation can run on this host platform. */
+    /** Whether protected Settings preparation can run on this host. */
     preparationAvailable,
     /** Whether this host can both prepare and enforce a future origin rule. */
     futureRulesAvailable: () =>

@@ -1906,6 +1906,7 @@ signatures (every public export and the types it is made of)
     }
   GovernedTurns (packages/ui-server/src/brain/governed-turn.ts)
     export interface GovernedTurns {
+        readonly checksWorkerHost?: true;
         begin(turnId: string, signal: AbortSignal, origin?: "interactive" | "voice", preference?: "governed" | "strict", route?: GovernedTurnRoute, timing?: PhaseTimer): Promise<GovernedTurnHold>;
         bindSession(turnId: string, sessionId: string): Promise<void>;
         exposures(sessionIds: readonly string[]): Promise<ProviderExposure[]>;
@@ -2714,6 +2715,8 @@ signatures (every public export and the types it is made of)
             backupRoots: readonly string[];
             gitRoots: readonly string[];
         };
+        mode?: "hosted" | "local";
+        localTrust?: string | null;
         nativeBrain?: {
             socketPath: string;
             timeoutMs: number;

@@ -1,5 +1,5 @@
 /** One privileged Markdown application boundary, owned by the server. */
-import { requireCore } from "../core-peer.js";
+import { coreFailureText, requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import * as fs from "node:fs";
@@ -26,7 +26,12 @@ import { BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
 import { createHostBoundary, MAINTENANCE_ENTRY, type HostBoundary } from "./host-boundary.js";
 import { createIndexBatch, IndexFlushError, type IndexBatch } from "./index-batch.js";
 import { publishedIndexMiss } from "./client.js";
-import { allowedCode, IndexUnreadableError, runFacts } from "./index-failure.js";
+import {
+  allowedCode,
+  IndexUnreadableError,
+  KeepingIndexUnavailableError,
+  runFacts,
+} from "./index-failure.js";
 import { subprocessEnv } from "../config/env.js";
 import { createProtectedTargetCheck, PROTECTED_TARGET_REFUSAL } from "./protected-target.js";
 import { admitHeld, AuthorityHeld, retryHeld, type AuthorityHold } from "./authority-hold.js";
@@ -129,6 +134,22 @@ export const inProcessPlanner: ApplicationPlanner = {
   },
 };
 
+/** Never falls back to `indexBrain`: that one moves the caches (#3138). */
+async function indexKeepingCaches(
+  root: string,
+  paths: readonly string[] | undefined,
+): Promise<void> {
+  let core: Pick<typeof import("@schlessera/brain/host"), "indexBrainKeepingCaches">;
+  try {
+    core = requireCore<typeof import("@schlessera/brain/host")>("host", [
+      "indexBrainKeepingCaches",
+    ]);
+  } catch (error) {
+    throw new KeepingIndexUnavailableError(coreFailureText("host", error));
+  }
+  await core.indexBrainKeepingCaches(root, paths);
+}
+
 const PLAN_TIMEOUT_MS = 120_000;
 const OUTCOME_VALUE = (value: unknown): boolean =>
   value === null ||
@@ -168,7 +189,11 @@ export function validatePlan(raw: unknown): CapturePlan {
 /** The planner behind a host boundary: in a maintenance worker while the boundary holds, in-process otherwise. */
 export function boundaryPlanner(
   boundary: HostBoundary,
-  options: { afterIndex?: () => void } = {},
+  options: {
+    afterIndex?: () => void;
+    /** A trusted local server's in-process index leaves the brain's generated-text caches alone (#3138). */
+    keepCaches?: boolean;
+  } = {},
 ): ApplicationPlanner {
   const execute = (request: Record<string, unknown>, purpose: string, signal?: AbortSignal) =>
     boundary.run({
@@ -221,7 +246,10 @@ export function boundaryPlanner(
       );
     },
     async index(root, signal, paths) {
-      if (!boundary.isolated()) return inProcessPlanner.index(root, signal, paths);
+      if (!boundary.isolated())
+        return options.keepCaches
+          ? indexKeepingCaches(root, paths)
+          : inProcessPlanner.index(root, signal, paths);
       // Markdown has committed: the turn ending or being cancelled does not
       // stop the index refresh that follows it, as in-process indexing never did.
       // Its answer feeds receipts: a failure names facts, never worker text (#5088).

@@ -1619,6 +1619,9 @@ backends, with `code` one of `unavailable`, `unauthorized`, `missing`,
 its code, as is a stale source's `error`. Each Git command of a request waits
 up to 30 seconds for the host's maintenance budget; a request still refused
 then is `busy` with retry guidance, and nothing ran (additive, 0.45.0, #4079).
+A local development server has neither service (#3138): every valid call is
+`unavailable`, its message names what needs native storage and what to do
+instead, and nothing is fetched, allocated or looked up.
 
 `source` is `{ repository, revision, domain, commit, path, freshness,
 refreshedAt, validatedAt, error }`. `freshness` is `fresh` or `stale`; a stale
@@ -2103,6 +2106,9 @@ level and a billing identity. There is no approval tool.
 - **Voice and unattended turns.** Voice turns refuse all three. A turn that
   can show no card refuses `schedule_task` and `cancel_scheduled_task` before
   the host is reached. Autonomous turns register none of them.
+- **Local mode** (#3136). A new chat does not carry the tools, whatever
+  `BRAIN_UI_SCHEDULE_INFERENCE_ORIGINS` says. In a chat that a hosted run
+  opened with them, all three refuse with `unsupported_capability`.
 
 A refusal is a tool error whose text is
 `{ ok: false, error: { code, message } }`. The codes are `invalid_request`,
@@ -3647,6 +3653,12 @@ accepts exactly `{ content, rationale }`: complete governance.md, bounded to
 characters. It is available only through an interactive hosted bridge,
 including ordinary interactive dictation. It is absent from genuine voice
 and autonomous rosters and excluded from bridge auto-allow lists.
+
+A server in local mode (`BRAIN_UI_MODE=local`, #3136) cannot publish a policy
+change, because publication needs the native journal. The tool stays listed
+there. Every call, and the native permission checkpoint before it, is refused
+with what is missing and what the owner can do instead. The refusal comes
+before validation, so no approval card is raised and no proposal is recorded.
 
 The server validates the governance schema before raising a per-use approval
 card. Invalid input returns errors and creates no card. The native permission

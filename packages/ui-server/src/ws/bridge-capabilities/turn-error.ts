@@ -3,6 +3,7 @@ import {
   BackendRequestError,
   FastOutputUnavailableError,
 } from "@schlessera/brain-ui-sdk/server";
+import { CapabilityUnavailableError } from "../../capabilities/resolver.js";
 import { privateStateRefusalOf, WorkerHostError } from "@schlessera/brain-host-runtime/internal";
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
 import { JournalCapacityError } from "../../brain/journal-objects.js";
@@ -227,6 +228,15 @@ export function emitTurnError(
           message: "That session already has a running turn.",
           ...correlation,
         },
+        turn,
+      ),
+    );
+  } else if (err instanceof CapabilityUnavailableError) {
+    report("CAPABILITY_UNAVAILABLE", err.message);
+    host.sendToTurnAudience(
+      turn.principalId,
+      withTurnScope(
+        { type: "error", code: "CAPABILITY_UNAVAILABLE", message: err.message, ...correlation },
         turn,
       ),
     );

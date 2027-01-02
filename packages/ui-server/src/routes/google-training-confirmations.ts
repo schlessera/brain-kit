@@ -27,6 +27,7 @@ import {
   GOOGLE_TRAINING_RECIPIENT_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AppEnv } from "../app-env.js";
+import type { CapabilityUnavailableError } from "../capabilities/resolver.js";
 import type { GoogleAvailabilityStatus } from "../google/credential.js";
 import type { GoogleTrainingConfirmations } from "../google/training-confirmations.js";
 import { readJsonBody } from "../middleware/body-limit.js";
@@ -48,6 +49,8 @@ interface GoogleVoiceConfirmationDeps {
   ): Promise<
     Pick<GoogleAvailabilityStatus, "state" | "reason" | "account" | "revocation" | "disconnect">
   >;
+  /** Local mode (#3136): why the repository's policy is not in force now, read live. Absent on a hosted server. */
+  refusal?(): CapabilityUnavailableError | undefined;
   now?: () => number;
 }
 
@@ -167,6 +170,8 @@ export function createGoogleTrainingConfirmationRoutes(deps: {
     // Authority is read again after the checks, with nothing awaited before the write: a principal revoked meanwhile records nothing.
     const principalId = c.get("principal")!.id;
     if (!deps.authorized(principalId)) return c.json({ error: OWNER_ONLY }, 403);
+    const refusal = voice.refusal?.();
+    if (refusal) return c.json(refusal.toRefusal(), 503);
     await deps.store.confirm({
       id: randomUUID(),
       brainId: deps.brainId,

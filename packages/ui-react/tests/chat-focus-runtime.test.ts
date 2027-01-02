@@ -8,6 +8,7 @@ import type { Browser, Page } from "playwright";
 import { createRecordingObservability } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
 
 // The same real-Chrome prerequisite enforced by the unit CI jobs. Focus is
@@ -20,6 +21,11 @@ let origin = "",
   brain = "";
 let sequence = 0;
 const replies = new Map<string, unknown>();
+const histories = new Map<string, SessionHistoryMessage[]>();
+/** The hosted handoff summary: what each run was asked, and its answer once released. */
+const SUMMARY = "Odysseus packed the raft; the rope still has to be tarred.";
+const summaries: string[] = [];
+let summaryHeld: Promise<void> = Promise.resolve();
 
 let host: RuntimeHost | undefined;
 
@@ -33,11 +39,27 @@ beforeAll(async () => {
       permissions: true,
       askUser: true,
       concurrentSessions: false,
+      autonomous: true,
     }),
     listProfiles: () => [{ id: "focus-scripted", label: "Local fixture" }],
     listSessions: async () => [],
-    getHistory: async () => [],
-    async startTurn({ prompt: contextPrompt, bridge }) {
+    getHistory: async (sessionId) => histories.get(sessionId) ?? [],
+    async startTurn({ prompt: contextPrompt, bridge, autonomous }) {
+      if (autonomous) {
+        summaries.push(contextPrompt);
+        await summaryHeld;
+        bridge.emit({ type: "text_delta", sessionId: "summary", text: SUMMARY });
+        bridge.emit({
+          type: "result",
+          sessionId: "summary",
+          outcome: "success",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+          costUsd: 0.02,
+        });
+        return;
+      }
       // The host appends admitted budget context; fixture routing uses only
       // the fictional first line while the backend still receives it in full.
       const prompt = contextPrompt.split("\n", 1)[0]!;
@@ -110,6 +132,14 @@ beforeAll(async () => {
           }),
         );
       }
+      histories.set(sessionId, [
+        { role: "user", content: prompt, toolCalls: [] },
+        {
+          role: "assistant",
+          content: `Completed ${prompt}`,
+          toolCalls: [],
+        },
+      ]);
       bridge.emit({ type: "text_delta", sessionId, text: `Completed ${prompt}` });
       bridge.emit({
         type: "result",
@@ -251,4 +281,30 @@ describe.skipIf(!executablePath)("mounted public chat decision focus", () => {
         await page.context().close();
       }
     });
+});
+
+describe.skipIf(!executablePath)("the handoff sheet on a hosted server", () => {
+  // The counterpart of the local case in local-development-runtime.test.ts (#3139).
+  test("asks for the model's summary, says it spends while it runs, and shows it", async () => {
+    let release!: () => void;
+    summaryHeld = new Promise((done) => (release = done));
+    const page = await open("pack the raft");
+    try {
+      const card = page.locator("[data-approval-card]");
+      await card.getByRole("button", { name: "Allow", exact: true }).click();
+      await completed(page, "pack the raft");
+      await page.evaluate("window.__focusFixture.openHandoff()");
+      const sheet = page.getByRole("dialog");
+      await sheet.getByText(/^Drafting a summary with .+ · spends$/u).waitFor();
+      expect(await sheet.innerText()).not.toContain("No summary:");
+      release();
+      await sheet.getByText(/^summarized by .+ · \$0\.02$/u).waitFor();
+      expect(await sheet.locator("textarea").inputValue()).toBe(SUMMARY);
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0]).toContain("Completed pack the raft");
+    } finally {
+      release();
+      await page.context().close();
+    }
+  });
 });

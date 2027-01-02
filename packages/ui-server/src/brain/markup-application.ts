@@ -385,6 +385,8 @@ interface MarkupOutcome {
 
 export function createMarkupApplication(options: {
   maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  /** Local mode (#3140): write the PNG and remove nothing else. */
+  keepScratch?: boolean;
   root: string;
   principalId: string;
   turnId: string;
@@ -599,27 +601,29 @@ export function createMarkupApplication(options: {
                 durabilityError = error instanceof Error ? error.message : String(error);
               }
               let pruneError: string | undefined;
-              try {
-                const core = requireCore<typeof import("@schlessera/brain/module")>("scratch", [
-                  "pruneScratch",
-                ]);
-                authority(request.principalId, request.turnId);
-                // The layer this operation just wrote is protected from its own
-                // cleanup; later passes apply the usual scratch policy.
-                const pruned = core.pruneScratch(root, Date.now(), {
-                  pinnedPaths: new Set([markupPath!]),
-                  protectedPaths:
-                    options.protectedPaths || options.workspaceReadOnly
-                      ? protectedPlaces(root, protectedPaths, options.workspaceReadOnly)
-                      : protectedPaths,
-                });
-                for (const removal of pruned.removed) {
-                  changes.push({ path: removal.path, contentHash: null });
-                  effects.push({ path: removal.path, content: null, base: null });
+              if (!options.keepScratch) {
+                try {
+                  const core = requireCore<typeof import("@schlessera/brain/module")>("scratch", [
+                    "pruneScratch",
+                  ]);
+                  authority(request.principalId, request.turnId);
+                  // The layer this operation just wrote is protected from its own
+                  // cleanup; later passes apply the usual scratch policy.
+                  const pruned = core.pruneScratch(root, Date.now(), {
+                    pinnedPaths: new Set([markupPath!]),
+                    protectedPaths:
+                      options.protectedPaths || options.workspaceReadOnly
+                        ? protectedPlaces(root, protectedPaths, options.workspaceReadOnly)
+                        : protectedPaths,
+                  });
+                  for (const removal of pruned.removed) {
+                    changes.push({ path: removal.path, contentHash: null });
+                    effects.push({ path: removal.path, content: null, base: null });
+                  }
+                  if (pruned.failed.length) pruneError = "Some scratch files could not be pruned.";
+                } catch (error) {
+                  pruneError = error instanceof Error ? error.message : String(error);
                 }
-                if (pruned.failed.length) pruneError = "Some scratch files could not be pruned.";
-              } catch (error) {
-                pruneError = error instanceof Error ? error.message : String(error);
               }
               return {
                 ok: true,

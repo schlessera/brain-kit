@@ -1,20 +1,32 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Callout, Disclosure, Placeholder, Surface } from "@schlessera/brain-ui-kit";
+import {
+  Button,
+  Callout,
+  Disclosure,
+  Placeholder,
+  Surface,
+  TextButton,
+} from "@schlessera/brain-ui-kit";
 import type { AgentPolicyRead } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
+import { useSystemLink } from "../../hooks/use-system-link.js";
 import { rememberFileEntry } from "../../lib/file-entry-focus.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
 
-/** Read-only facts: the host's admission reader and actual resource-limit report. */
+/** Read-only facts from the host's admission reader. Resource limits are listed on System alone (#3139). */
 export function AgentPolicyGroup({
   active,
   refreshKey = 0,
+  place = "devices",
 }: {
   active: boolean;
   refreshKey?: number;
+  /** Which of the policy groups this is, for Back from System. */
+  place?: string;
 }) {
   const api = useBrainApi(),
-    root = useBrainUiRoot();
+    root = useBrainUiRoot(),
+    limits = useSystemLink(`limits:${place}`, "limits");
   const cachedPolicy = active ? settingsTabCache(root).agentPolicy : null;
   const [loaded, setLoaded] = useState<{
     facts: AgentPolicyRead;
@@ -155,36 +167,20 @@ export function AgentPolicyGroup({
                 {facts.profiles.voice}
               </p>
               <div className="min-w-0 [&_[role=button]]:min-h-11 [&_[aria-expanded]>span]:whitespace-normal!">
-                <Disclosure label="Enforcing limits and protected paths">
-                  <p className="text-xs">Only reported enforcing limits are shown.</p>
-                  {facts.workerLimits ? (
-                    <ul className="space-y-1 text-xs">
-                      {facts.workerLimits.enforced.map((limit) => (
-                        <li key={`${limit.limit}:${limit.source}`}>
-                          {limit.limit}: {limit.value} ({limit.source}
-                          {["data", "file_size", "memory"].includes(limit.limit)
-                            ? ", bytes"
-                            : limit.limit === "cpu"
-                              ? ", CPUs"
-                              : ""}
-                          )
-                        </li>
-                      ))}
-                      {facts.workerLimits.absent.map((limit) => (
-                        <li key={`${limit.limit}:${limit.source}`}>
-                          {limit.limit}: not enforced — {limit.reason}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs">Worker resource limits: not reported.</p>
-                  )}
+                <Disclosure label="Protected paths">
                   <ul className="space-y-1 font-mono text-xs" aria-label="Protected paths">
                     {facts.protectedPaths.map((path) => (
                       <li key={path}>{path}</li>
                     ))}
                   </ul>
                 </Disclosure>
+              </div>
+              <div className="flex" {...limits.holder}>
+                <TextButton
+                  label="Resource limits are in System"
+                  iconEnd="next"
+                  onClick={limits.open}
+                />
               </div>
             </div>
           </Surface>

@@ -4177,6 +4177,7 @@ export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
       "too_long",
       "queue_full",
       "anchor_gone",
+      "unavailable",
     ]),
     message: z.string().max(500),
   }),

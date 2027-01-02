@@ -416,6 +416,7 @@ export function createNativeJournalFixture(
               );
             if (message.operation === "releaseStage")
               return Response.json(await client.releaseStage(message.id, request.signal));
+            if (message.operation === "poolStatus") return Response.json(await client.poolStatus());
             if (message.operation === "inspectStage")
               throw Error("Copied native fixture cannot qualify stage inspection.");
             if (message.operation !== "delta")

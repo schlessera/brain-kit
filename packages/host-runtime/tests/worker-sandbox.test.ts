@@ -19,10 +19,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { workerCommand } from "../src/server/worker-launcher";
+import { prepareWorkerSandboxAsync, workerCommand } from "../src/server/worker-launcher";
 import {
   CREDENTIALS_NOTE,
+  resolveHostScratch,
   resolveScratchMount,
   resolveWorkspacesMount,
   scanForOutsideLinks,
@@ -286,6 +288,73 @@ describe("worker sandbox writable areas (#1626)", () => {
       f.cleanup();
     }
   });
+
+  test("without a local server's Git such a name is unlinked, as on every hosted turn", () => {
+    const root = fs.realpathSync(mkdtempSync(join(tmpdir(), "odysseus-scratch-")));
+    try {
+      const brain = join(root, "ithaca"),
+        outside = join(root, "policy.md"),
+        alias = join(brain, ".brain/scratch/policy-alias.md");
+      mkdirSync(join(alias, ".."), { recursive: true });
+      writeFileSync(outside, GOLDEN);
+      linkSync(outside, alias);
+      expect(resolveScratchMount(brain).removed, "HOSTED_ALIAS_REMOVED").toEqual([
+        ".brain/scratch/policy-alias.md",
+      ]);
+      expect(existsSync(alias)).toBe(false);
+      expect(readFileSync(outside, "utf8")).toBe(GOLDEN);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // A trusted local server names its own Git (#3137); scratch is then a developer's folder.
+  test.each(["isolated", "unconfined"] as const)(
+    "a local %s turn removes no scratch name, and gets a read-only area while one leads outside",
+    async (kind) => {
+      const f = fixture();
+      try {
+        const scratch = join(f.brain, ".brain/scratch"),
+          alias = join(scratch, "node_modules/lyre/index.js"),
+          ignored = async () => 0;
+        const prepare = async () => {
+          if (kind === "unconfined") return resolveHostScratch(f.brain, ignored);
+          const sandbox = await prepareWorkerSandboxAsync(f.brain, {
+            sharedPackages: true,
+            scratchGit: ignored,
+          });
+          return {
+            mount: sandbox.areas.find(({ name }) => name === "scratch")!.mount,
+            removed: sandbox.scratchAliasesRemoved,
+          };
+        };
+        mkdirSync(join(alias, ".."), { recursive: true });
+        writeFileSync(join(scratch, "draft.pdf"), "draft");
+        linkSync(join(scratch, "draft.pdf"), join(scratch, "draft-copy.pdf"));
+        expect(await prepare(), "CONTAINED_LINKS_STAY_WRITABLE").toMatchObject({
+          mount: { writable: true },
+          removed: [],
+        });
+        linkSync(f.policy, alias);
+        for (const attempt of ["first", "second"])
+          expect(await prepare(), `LOCAL_ALIAS_IS_READ_ONLY_${attempt}`).toEqual({
+            mount: {
+              writable: false,
+              readOnlyPath: scratch,
+              reason:
+                "hard-linked to files outside .brain/scratch/: .brain/scratch/node_modules/lyre/index.js",
+            },
+            removed: [],
+          });
+        expect(readFileSync(alias, "utf8"), "LOCAL_ALIAS_KEPT").toBe(GOLDEN);
+        expect(lstatSync(f.policy).nlink).toBe(2);
+        rmSync(alias);
+        expect((await prepare()).mount.writable, "WRITABLE_AGAIN").toBe(true);
+      } finally {
+        f.cleanup();
+      }
+    },
+  );
 
   // Root reads an execute-only directory anyway, so the walk would see the link.
   test.skipIf(process.getuid?.() === 0)(
@@ -877,6 +946,41 @@ describe("the sandbox note's wording (#1654)", () => {
         workerSandboxNote({ ...strict, profile: "restricted", restricted: true }),
         "RESTRICTED_NOTE_UNCHANGED",
       ).not.toContain("Each answer is a new turn");
+    },
+  );
+
+  // Local mode without isolation (#3138): no mount stops a write there, so the agent is asked and not misled.
+  test.each([true, false])(
+    "the note and the log say what a scratch area that is left alone really is (unconfined: %p)",
+    (unconfined) => {
+      const reason = "hard-linked to files outside .brain/scratch/: .brain/scratch/lyre.js";
+      const local = (mount: WorkerSandbox["areas"][number]["mount"]): WorkerSandbox => ({
+        ...strict,
+        profile: "governed",
+        ...(unconfined ? { unconfined } : {}),
+        codeChanges: true,
+        areas: [{ name: "scratch", rel: ".brain/scratch", mount }],
+      });
+      const sandbox = local({ writable: false, reason }),
+        note = workerSandboxNote(sandbox),
+        log = workerSandboxWarnings(sandbox);
+      const mounted = `   - \`.brain/scratch/\` is read-only this turn: ${reason}.`,
+        asked = `   - Do not write in \`.brain/scratch/\` this turn: ${reason}. Nothing here stops a write.`,
+        nowhere =
+          " There is nowhere to put a file for the reader; say so instead of linking a turn-temp file.";
+      expect(note, "NOTE_STATES_THE_WORKER").toContain((unconfined ? asked : mounted) + nowhere);
+      expect(note).not.toContain(unconfined ? mounted : asked);
+      expect(note).toContain(
+        `2. **Persistent areas: none ${unconfined ? "to write in" : "writable"} this turn.**`,
+      );
+      expect(log).toEqual([
+        `worker scratch area is ${unconfined ? "not mounted read-only; the agent is told not to write there" : "read-only"} this turn: ${reason}`,
+      ]);
+      const writable = workerSandboxNote(
+        local({ writable: true, path: `${brain}/.brain/scratch` }),
+      );
+      expect(writable).toContain("   - `.brain/scratch/` is writable. Write the file there");
+      expect(writable).not.toContain("Do not write in");
     },
   );
 

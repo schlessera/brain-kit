@@ -262,7 +262,8 @@ describe("ActivityPage lifecycle", () => {
       await act(flushPromises);
       const pageTimers = () => [...liveIntervals].filter((id) => !before.has(id));
       expect(hashListeners.size).toBe(1);
-      expect(pageTimers(), "the live row's ticker is running").toHaveLength(1);
+      // And the shared capability report's minute (#3139), which the page alone reads here.
+      expect(pageTimers(), "the live row's ticker is running").toHaveLength(2);
       expect(activityMessages(socket)).toEqual([
         { type: "activity_subscribe", view: "index", spansOnly: true },
       ]);

@@ -553,13 +553,14 @@ describe("DesktopPalette on the kit CommandPalette", () => {
     const names = view.getAllByRole("option").map((o) => o.textContent);
     // Jump to: the five destinations with their remapped keys, then keyless
     // Storage and Graph, then New chat. Sessions is one row, not two (D52 §1).
-    expect(names.slice(0, 8).map((n) => n?.replace(/⏎/g, ""))).toEqual([
+    expect(names.slice(0, 9).map((n) => n?.replace(/⏎/g, ""))).toEqual([
       "Chat⌘1",
       "Sessions⌘2",
       "Actions⌘3",
       "Files⌘4",
       "Settings⌘5",
       "Storage",
+      "System",
       "Graph",
       "New chat",
     ]);
@@ -1130,6 +1131,7 @@ describe("desktop panes (D37)", () => {
       "Skills",
       "Modules",
       "Storage",
+      "System",
       "Security",
       "Devices & agents",
     ]);

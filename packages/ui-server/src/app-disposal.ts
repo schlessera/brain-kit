@@ -38,6 +38,7 @@ const APP_DISPOSAL_ORDER = [
   "storage",
   "storage-history-flush",
   "storage-history",
+  "capabilities",
   "scratch-prune",
   "scratch-pins",
   "code-history",
@@ -53,6 +54,8 @@ const APP_DISPOSAL_ORDER = [
   // The native lease closes before host execution and the database.
   "native-leases",
   "ephemeral-state",
+  // The empty directory an untrusted brain's worker checks use (#3136).
+  "worker-check",
   "execution-gate",
   // The Google availability record's retries write through the activity's governance writer.
   "google-availability",

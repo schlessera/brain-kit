@@ -20,6 +20,11 @@ beforeAll(registerDom);
 afterAll(unregisterDom);
 
 const roots: BrainUiRoot[] = [];
+/**
+ * The notice reads the server's status and draws again once that is answered
+ * (#3139). These tests end before that, and React would draw without a DOM.
+ */
+const unanswered = () => new Promise<Response>(() => {});
 afterEach(() => {
   cleanup();
   for (const root of roots.splice(0)) root.dispose();
@@ -56,7 +61,7 @@ function renderWithMountProbe(selector: string, element: ReactNode) {
 test("ScopeCapCard mounts its pause live region empty and populates it after commit", () => {
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: "ithaca-session" });
@@ -89,7 +94,7 @@ test("ScopeCapCard mounts its pause live region empty and populates it after com
 test("StateRoomNotice mounts its warning live region empty and populates it after commit", () => {
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: "ithaca-session" });
@@ -114,7 +119,7 @@ test("StateRoomNotice mounts its warning live region empty and populates it afte
 test("the long-chat notice mounts its live region empty and populates it after commit (#5695)", () => {
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: "ithaca-session" });
@@ -139,7 +144,7 @@ test("the long-chat notice mounts its live region empty and populates it after c
 test("TurnJournal mounts its live region empty and populates it after commit", () => {
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => new Response(null, { status: 404 }),
+    request: unanswered,
   });
   roots.push(root);
   root.stores.chat.setState({ activeSessionId: "ithaca-session" });

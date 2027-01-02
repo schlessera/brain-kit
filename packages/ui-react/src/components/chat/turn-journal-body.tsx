@@ -15,6 +15,7 @@ import { useTurnRevert } from "./use-turn-revert.js";
 import { computeDiffRows, diffText } from "../../lib/diff.js";
 import { ApifyTurnCost, useApifyTurn } from "./apify-turn-cost.js";
 import { usd } from "../../lib/apify.js";
+import { CapabilityNotice } from "../capability/capability-notice.js";
 
 export interface TurnJournalBodyProps {
   sessionId: string | null;
@@ -398,6 +399,7 @@ export function TurnJournalBody({
       {readable && !details && !error && <p>Loading retained changes…</p>}
       {error && <p role="status">{error}</p>}
       {details && <h3 className="font-medium">What changed</h3>}
+      <CapabilityNotice id="undo" text="Undo isn't available here." place={turnId} />
       {revert.controls}
       {details?.codeChanges?.map((receipt) => (
         <CodeChanges

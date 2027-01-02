@@ -118,6 +118,7 @@ export function createMaskApplicationSlice(
   // The scratch prune that follows a mask never removes a masked folder's files.
   const applyMask = createMaskApplication({
     maintenance: host.maintenance,
+    keepScratch: host.keepScratch,
     root,
     maskFilename: (submitted, canonical) => maskFilename!(submitted, canonical),
     principalId,

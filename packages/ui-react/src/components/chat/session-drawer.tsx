@@ -1,6 +1,7 @@
 import { useSessionDeletion } from "./chat-deletion.js";
 import { useRef } from "react";
 import { SlidePanel } from "../layout/slide-panel.js";
+import { LimitedChip } from "../capability/limited-chip.js";
 import { SessionList } from "./session-list.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { focusFirst, scrollToStart } from "../../lib/destination-start.js";
@@ -68,6 +69,7 @@ export function SessionDrawer({
       destination
       panelRef={panelRef}
       returnFocus={returnFocus}
+      headerExtra={<LimitedChip />}
     >
       {overlay}
       <SessionList {...props} deletion={deletion} />

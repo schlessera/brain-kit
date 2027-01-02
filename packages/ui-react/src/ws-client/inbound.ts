@@ -10,6 +10,7 @@ import type {
 import {
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
+  HANDOFF_SUMMARY_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf, type ChatState, type ChatKey } from "../stores/chat-state.js";
@@ -422,6 +423,9 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       root.stores.handoff
         .getState()
         .setRetrySupported(msg.capabilities?.[HANDOFF_RETRY_CAPABILITY] === true);
+      root.stores.handoff
+        .getState()
+        .setSummarySupported(msg.capabilities?.[HANDOFF_SUMMARY_CAPABILITY] !== false);
       // Resume reports even an empty queue. Revalidate retained background
       // pills too; the selected session already reattaches on connection.
       for (const sessionId of Object.keys(root.stores.followUp.getState().pending)) {

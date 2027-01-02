@@ -256,6 +256,21 @@ for (const [where, open] of Object.entries(entryPoints)) {
   });
 }
 
+test("the desktop palette's entry is priced only where opening the review runs a model", async () => {
+  AVAILABLE.push(CODEX);
+  try {
+    const { root, entry } = await entryPoints["the desktop palette"]();
+    expect(entry.textContent).toContain("spends");
+    // Local mode drafts no summary (#3139).
+    act(() => root.stores.handoff.getState().setSummarySupported(false));
+    expect(entry.isConnected).toBe(true);
+    expect(entry.textContent).not.toContain("spends");
+    expect(entry.getAttribute("aria-disabled")).toBeNull();
+  } finally {
+    AVAILABLE.pop();
+  }
+});
+
 describe("useBackendName", () => {
   function Names({ ids }: { ids: Array<string | undefined> }) {
     const name = useBackendName();

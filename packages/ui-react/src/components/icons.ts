@@ -39,6 +39,7 @@ export {
   GitPullRequest,
   Globe,
   HardDrive,
+  Server,
   ImageOff,
   KeyRound,
   Laptop,

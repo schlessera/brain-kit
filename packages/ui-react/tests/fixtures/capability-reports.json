@@ -1,0 +1,1194 @@
+{
+  "hosted": {
+    "mode": "hosted",
+    "modeReason": "This server runs in hosted mode.",
+    "generation": 1,
+    "identity": {
+      "app": "app-hosted",
+      "brain": "brain-ithaca",
+      "account": "account-penelope",
+      "authEpoch": "epoch-1"
+    },
+    "limited": {
+      "active": true,
+      "capabilityIds": [
+        "network_control",
+        "credential_separation"
+      ],
+      "asOf": null
+    },
+    "capabilities": [
+      {
+        "id": "browse",
+        "label": "Browse files and past sessions",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "this brain folder"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "files"
+        ]
+      },
+      {
+        "id": "repository_code",
+        "label": "Use search, modules and the brain's configuration",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "the brain's own code"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "search"
+        ]
+      },
+      {
+        "id": "agent_turns",
+        "label": "Chat with an agent",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "tool permissions and policy"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat"
+        ]
+      },
+      {
+        "id": "voice_tasks",
+        "label": "Ask for work in a live conversation",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "tool permissions and policy"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "voice"
+        ]
+      },
+      {
+        "id": "undo",
+        "label": "Undo agent changes",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "each recorded turn"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "undo"
+        ]
+      },
+      {
+        "id": "managed_sources",
+        "label": "Use managed sources",
+        "group": "can_do",
+        "availability": "disabled",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "turned_off",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "managed_worktrees",
+        "label": "Use managed worktrees",
+        "group": "can_do",
+        "availability": "disabled",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "turned_off",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "unattended",
+        "label": "Run scheduled and queued work",
+        "group": "can_do",
+        "availability": "disabled",
+        "guarantee": {
+          "strength": "none",
+          "scope": ""
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "turned_off",
+        "affects": [
+          "schedules"
+        ]
+      },
+      {
+        "id": "worker_isolation",
+        "label": "Agent isolation",
+        "group": "protection",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "network_control",
+        "label": "Network control",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task's connections"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "egress_control_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "credential_separation",
+        "label": "Credential separation",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "agent accounts"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "native_credentials",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "resource_limits",
+        "label": "Memory, CPU and process limits for a task",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "cgroups_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "process_limits",
+        "label": "Limits on each process",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "only the limits listed as set"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "rlimits_partial",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "temporary_storage",
+        "label": "Temporary storage limit",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "storage_limits",
+        "label": "Disk limits",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "quota_unavailable",
+        "remedy": "watch_disk_space",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "spending_limits",
+        "label": "Spending limits",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "soft",
+          "scope": "each turn, chat and day"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "estimated",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      }
+    ],
+    "limits": [
+      {
+        "id": "memory",
+        "label": "Memory for a task",
+        "unit": "bytes",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "pids",
+        "label": "Processes for a task",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "cpu",
+        "label": "CPU for a task",
+        "unit": "percent",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "data",
+        "label": "Memory per process",
+        "unit": "bytes",
+        "value": 16410521600,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "file_size",
+        "label": "Size of one file",
+        "unit": "bytes",
+        "value": 17179869184,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "open_files",
+        "label": "Open files per process",
+        "unit": "count",
+        "value": 65536,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "processes",
+        "label": "Processes and threads",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      }
+    ]
+  },
+  "localPreTrust": {
+    "mode": "local_pre_trust",
+    "modeReason": "BRAIN_UI_MODE is local and this repository is not trusted.",
+    "generation": 1,
+    "identity": {
+      "app": "app-localPreTrust",
+      "brain": "brain-ithaca",
+      "account": "account-penelope",
+      "authEpoch": "epoch-1"
+    },
+    "limited": {
+      "active": true,
+      "capabilityIds": [
+        "repository_code",
+        "agent_turns",
+        "voice_tasks",
+        "undo",
+        "managed_sources",
+        "managed_worktrees",
+        "network_control",
+        "credential_separation"
+      ],
+      "asOf": null
+    },
+    "capabilities": [
+      {
+        "id": "browse",
+        "label": "Browse files and past sessions",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "this brain folder"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "files"
+        ]
+      },
+      {
+        "id": "repository_code",
+        "label": "Use search, modules and the brain's configuration",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "the brain's own code"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "pre_trust",
+        "remedy": "restart_with_trust",
+        "affects": [
+          "search"
+        ]
+      },
+      {
+        "id": "agent_turns",
+        "label": "Chat with an agent",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "pre_trust",
+        "remedy": "restart_with_trust",
+        "affects": [
+          "chat"
+        ]
+      },
+      {
+        "id": "voice_tasks",
+        "label": "Ask for work in a live conversation",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "pre_trust",
+        "remedy": "restart_with_trust",
+        "affects": [
+          "voice"
+        ]
+      },
+      {
+        "id": "undo",
+        "label": "Undo agent changes",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each recorded turn"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "snapshot_unavailable",
+        "remedy": "use_git_history",
+        "affects": [
+          "undo"
+        ]
+      },
+      {
+        "id": "managed_sources",
+        "label": "Use managed sources",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "reference_pool_unavailable",
+        "remedy": "use_selected_repository",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "managed_worktrees",
+        "label": "Use managed worktrees",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "worktree_allocation_unavailable",
+        "remedy": "use_selected_repository",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "unattended",
+        "label": "Run scheduled and queued work",
+        "group": "can_do",
+        "availability": "disabled",
+        "guarantee": {
+          "strength": "none",
+          "scope": ""
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "disabled_in_local_mode",
+        "affects": [
+          "schedules"
+        ]
+      },
+      {
+        "id": "worker_isolation",
+        "label": "Agent isolation",
+        "group": "protection",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "network_control",
+        "label": "Network control",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task's connections"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "egress_control_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "credential_separation",
+        "label": "Credential separation",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "agent accounts the server's relay carries"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "native_credentials",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "resource_limits",
+        "label": "Memory, CPU and process limits for a task",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "cgroups_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "process_limits",
+        "label": "Limits on each process",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "only the limits listed as set"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "rlimits_partial",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "temporary_storage",
+        "label": "Temporary storage limit",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "storage_limits",
+        "label": "Disk limits",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "quota_unavailable",
+        "remedy": "watch_disk_space",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "spending_limits",
+        "label": "Spending limits",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "soft",
+          "scope": "each turn, chat and day"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "estimated",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      }
+    ],
+    "limits": [
+      {
+        "id": "memory",
+        "label": "Memory for a task",
+        "unit": "bytes",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "pids",
+        "label": "Processes for a task",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "cpu",
+        "label": "CPU for a task",
+        "unit": "percent",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "data",
+        "label": "Memory per process",
+        "unit": "bytes",
+        "value": 16410521600,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "file_size",
+        "label": "Size of one file",
+        "unit": "bytes",
+        "value": 17179869184,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "open_files",
+        "label": "Open files per process",
+        "unit": "count",
+        "value": 65536,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "processes",
+        "label": "Processes and threads",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      }
+    ]
+  },
+  "localTrusted": {
+    "mode": "local_trusted",
+    "modeReason": "BRAIN_UI_MODE is local and this repository is trusted.",
+    "generation": 1,
+    "identity": {
+      "app": "app-localTrusted",
+      "brain": "brain-ithaca",
+      "account": "account-penelope",
+      "authEpoch": "epoch-1"
+    },
+    "limited": {
+      "active": true,
+      "capabilityIds": [
+        "undo",
+        "managed_sources",
+        "managed_worktrees",
+        "worker_isolation",
+        "network_control",
+        "credential_separation"
+      ],
+      "asOf": null
+    },
+    "capabilities": [
+      {
+        "id": "browse",
+        "label": "Browse files and past sessions",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "this brain folder"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "files"
+        ]
+      },
+      {
+        "id": "repository_code",
+        "label": "Use search, modules and the brain's configuration",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "none",
+          "scope": "the brain's own code"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "search"
+        ]
+      },
+      {
+        "id": "agent_turns",
+        "label": "Chat with an agent",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "tool permissions and policy"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "chat"
+        ]
+      },
+      {
+        "id": "voice_tasks",
+        "label": "Ask for work in a live conversation",
+        "group": "can_do",
+        "availability": "available",
+        "guarantee": {
+          "strength": "application",
+          "scope": "tool permissions and policy"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "affects": [
+          "voice"
+        ]
+      },
+      {
+        "id": "undo",
+        "label": "Undo agent changes",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each recorded turn"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "snapshot_unavailable",
+        "remedy": "use_git_history",
+        "affects": [
+          "undo"
+        ]
+      },
+      {
+        "id": "managed_sources",
+        "label": "Use managed sources",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "reference_pool_unavailable",
+        "remedy": "use_selected_repository",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "managed_worktrees",
+        "label": "Use managed worktrees",
+        "group": "can_do",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "worktree_allocation_unavailable",
+        "remedy": "use_selected_repository",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "unattended",
+        "label": "Run scheduled and queued work",
+        "group": "can_do",
+        "availability": "disabled",
+        "guarantee": {
+          "strength": "none",
+          "scope": ""
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "disabled_in_local_mode",
+        "affects": [
+          "schedules"
+        ]
+      },
+      {
+        "id": "worker_isolation",
+        "label": "Agent isolation",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "namespaces_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "network_control",
+        "label": "Network control",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task's connections"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "egress_control_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "credential_separation",
+        "label": "Credential separation",
+        "group": "protection",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "agent accounts the server's relay carries"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "native_credentials",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "resource_limits",
+        "label": "Memory, CPU and process limits for a task",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "cgroups_unavailable",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "process_limits",
+        "label": "Limits on each process",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "kernel",
+          "scope": "only the limits listed as set"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker limits",
+          "freshness": "fresh"
+        },
+        "reason": "rlimits_partial",
+        "remedy": "see_isolation_guide",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "temporary_storage",
+        "label": "Temporary storage limit",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "each task"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "worker check",
+          "freshness": "fresh"
+        },
+        "reason": "temporary_storage_unlimited",
+        "remedy": "watch_disk_space",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      },
+      {
+        "id": "storage_limits",
+        "label": "Disk limits",
+        "group": "limit",
+        "availability": "unavailable",
+        "guarantee": {
+          "strength": "none",
+          "scope": "managed copies"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "native storage",
+          "freshness": "fresh"
+        },
+        "reason": "quota_unavailable",
+        "remedy": "watch_disk_space",
+        "affects": [
+          "workspace"
+        ]
+      },
+      {
+        "id": "spending_limits",
+        "label": "Spending limits",
+        "group": "limit",
+        "availability": "available",
+        "guarantee": {
+          "strength": "soft",
+          "scope": "each turn, chat and day"
+        },
+        "evidence": {
+          "observedAt": "2026-07-12T08:00:00.000Z",
+          "source": "server",
+          "freshness": "fresh"
+        },
+        "reason": "estimated",
+        "affects": [
+          "chat",
+          "voice"
+        ]
+      }
+    ],
+    "limits": [
+      {
+        "id": "memory",
+        "label": "Memory for a task",
+        "unit": "bytes",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "pids",
+        "label": "Processes for a task",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "cpu",
+        "label": "CPU for a task",
+        "unit": "percent",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "data",
+        "label": "Memory per process",
+        "unit": "bytes",
+        "value": 16410521600,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "file_size",
+        "label": "Size of one file",
+        "unit": "bytes",
+        "value": 17179869184,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "open_files",
+        "label": "Open files per process",
+        "unit": "count",
+        "value": 65536,
+        "strength": "kernel",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      },
+      {
+        "id": "processes",
+        "label": "Processes and threads",
+        "unit": "count",
+        "value": null,
+        "strength": "none",
+        "observedAt": "2026-07-12T08:00:00.000Z"
+      }
+    ]
+  }
+}

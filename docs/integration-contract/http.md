@@ -556,6 +556,42 @@ recorded setup step there. The probe's own requirement is unchanged
 ([additive, #3664](../integration-contract.md#setup-timeouts-name-their-step-additive-0450-3664)).
 Clients must tolerate either mode being absent.
 
+### Capability report (additive, #3135)
+
+Authenticated `GET /api/status` gains `capabilityReport`, typed as
+`CapabilityReport` in `@schlessera/brain-ui-sdk/protocol`. `WorkerHostStatus`
+is unchanged. The [local development guide](../local-development.md#capabilities)
+lists the ids, reasons, remedies and freshness windows; the
+[decision](../decisions/local-capability-report.md) says why they are separate.
+
+| Field | Meaning |
+| --- | --- |
+| `mode`, `modeReason` | `hosted`, `local_pre_trust` or `local_trusted`, and one sentence saying why. |
+| `generation` | Increases within a server process whenever the reported facts change. |
+| `identity` | Opaque `{ app, brain, account, authEpoch }`. Discard a report whose identity is not the current one. |
+| `limited` | `{ active, capabilityIds, asOf }`, computed by the server. Clients do not derive it. `asOf` is ISO UTC when a listed capability's evidence is no longer fresh, else null. |
+| `capabilities[]` | `{ id, label, group, availability, guarantee: { strength, scope }, evidence: { observedAt, source, freshness }, reason?, remedy?, affects }` |
+| `limits[]` | `{ id, label, value, unit, strength, observedAt }`; `value` is null when no limit applies. |
+
+`availability` is `available`, `unavailable`, `disabled` or `unknown`.
+`strength` is `kernel`, `application`, `soft`, `configured`, `none` or
+`unknown`. `freshness` is `fresh`, `stale` or `unknown`. None of the three
+implies another. Clients tolerate unknown ids, reasons and remedies, and read a
+missing field as unknown. A server without `capabilityReport` does not report
+its capabilities; that is not a claim that everything is available.
+
+Reading the report admits nothing. An operation runs its own live checks, then
+renews the evidence it needs, and can refuse with 503
+`{ error: "capability_unavailable", capabilityId, reason, message, remedy? }`
+(`CapabilityRefusal`), before any effect. On a hosted server the two revert
+requests can answer so for `undo`. On a hosted or a local server a refused turn
+ends with the WebSocket error code `CAPABILITY_UNAVAILABLE`, and a refused
+handoff summary with a failed `handoff_draft`
+([wire contract](wire.md#capability-refusal-additive-0470-3136)). Each new worker check renews the entries it
+decides, a turn's own check included. `POST /api/status/worker-host` also
+renews this report's evidence; its response is unchanged.
+`CAPABILITY_REASONS` and `CAPABILITY_REMEDIES` give the wording for each code.
+
 <a id="missed-scheduled-jobs-additive-0460-5714"></a>
 
 ### Missed scheduled jobs (additive, 0.46.0, #5714)
@@ -1717,8 +1753,9 @@ run on this server, and where the server evaluates the brain's own code.
   `reason` is
   `server_cwd_in_brain` (the server was started inside the brain, so Bun
   already loaded the brain's `bunfig.toml` and `.env` into it),
-  `database_in_brain`, or `worker_host_unavailable` (with the probe's
-  requirement as `detail`). `hostExecution` stays `"worker"` once a governed
+  `database_in_brain`, `worker_host_unavailable` (with the probe's
+  requirement as `detail`), or `local_mode` (#3136: the server was started in
+  local development mode, which has no worker boundary). `hostExecution` stays `"worker"` once a governed
   turn has ever run on this brain or a real probe has proven the worker
   boundary in this process; otherwise it is `"host"`.
 
@@ -1726,6 +1763,36 @@ Boot records it, and `POST /api/status/worker-host` re-records it in its
 answer. Each change is logged once: a warning, except for
 `worker_host_unavailable`, which the worker host entry already warns about.
 Clients must tolerate it being absent.
+
+### Local development mode (additive, #3136)
+
+`BRAIN_UI_MODE=local` starts the interface without managed native storage
+([guide](../local-development.md)). The default, `hosted`, and its refusal to
+start without a native manager are unchanged, and nothing selects local mode by
+itself. In local mode every route keeps its shape. A route that needs something
+the server does not have answers 503 with a `CapabilityRefusal`, before it reads
+a body or has an effect:
+
+| Refused | When | `capabilityId`, `reason` |
+| --- | --- | --- |
+| Queue, share, schedule changes and the internal Queue poke | Always | `unattended`, `disabled_in_local_mode` |
+| Undo, code restoration, attachment removal, Keep in brain, and policy edits, all of which need the turn journal | Always | `undo`, `snapshot_unavailable` |
+| Every route that is not known to work on data alone | Repository not trusted | `repository_code`, `pre_trust` |
+| `POST /api/google/endpoints/check`, `POST /api/google/training-confirmations/confirm`, `GET /api/sessions/:id/google/gmail/messages/:message/body`, and `GET /api/apify` and `POST /api/apify/actors/revoke`, which act in an account as the repository's policy directs | Repository not trusted | `repository_code`, `pre_trust` |
+| Every route the two rows above name | Brain directory replaced since the server started | `repository_code`, `identity_changed` |
+
+A refused read never answers as an empty success. Accounts, settings, status,
+recorded sessions, activity and file reads need no trust, except the reads the
+table names. Over the WebSocket a
+refused message gets the refused form of the answer its sender waits for, or else
+`error` with code `CAPABILITY_UNAVAILABLE`, the reason's `message` and the
+message's `requestId` and `sessionId` when it has them
+([wire contract](wire.md#capability-refusal-additive-0470-3136)).
+
+In a trusted repository (#3137), `agent_turns` and `voice_tasks` are `available`
+in the [capability report](#capability-report-additive-3135). `worker_isolation`,
+`network_control` and `credential_separation` follow the live worker check: they
+are `unavailable` when this machine cannot isolate an agent.
 
 <a id="internal-queue-poke-additive"></a>
 
@@ -3407,7 +3474,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/google/status` | none | `{ account, endpoints, checking, policy, voice }` |
+| `GET /api/google/status` | none | `{ account, endpoints, checking, policy, voice, refusal? }` |
 | `POST /api/google/endpoints/check` | strict JSON `{}` | `{ endpoints }`; 409 `{ error, code: "google_unavailable", reason }` when it checked nothing or kept nothing |
 | `POST /api/google/policy` | strict JSON `{ edit, baseHash }` | `{ turn_id, request_id, review }`, the pending review |
 | `POST /api/google/policy/:turnId/:requestId` | strict JSON `{ approve: boolean }` | the review's `PolicyChangeReview` |
@@ -3457,6 +3524,18 @@ is 401, any other principal is 403, and a failure is a scoped 503
   that sees no change starts nothing, a running check that lists an endpoint
   settles that endpoint's change, and a check that fails or refuses is not
   repeated until the next change.
+- **In local mode nothing asks Google until the repository is trusted**
+  (additive, #3136), nor once another directory took its place. The status read
+  then carries `refusal`, the `CapabilityRefusal` the refused routes answer
+  ([local mode](#local-development-mode-additive-3136)). `policy`, `voice.account`
+  and what `account.scopes` and `account.policyWrites` say of the policy are only
+  what its file says. `account` is read without comparing it with the policy's
+  account, every endpoint is `unchecked` whatever an earlier check found, and the
+  read starts no check. The endpoint check and the voice confirmation answer 503
+  with the same refusal. Trust is read again after the body, before each request
+  leaves and before the answer, so a check that was running stops, keeps nothing
+  and answers the refusal. Withdrawing, revoking and the disconnect stay open. A
+  hosted server never sends `refusal`.
 - **The endpoint check** lists each turned-on endpoint's tool catalog once
   (`tools/list`, compared with the allow-list as `brain google status
   --catalog` compares it, `checkGoogleMcpCatalog`,

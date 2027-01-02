@@ -198,6 +198,8 @@ This ships in a minor.
   recognises its own move by the optional `ServerSessionQueue.moved` and, on a
   refusal with the action `move`, by `ServerFollowUpRefused.moveId`. The
   `FollowUpRefusalCode` `anchor_gone` answers only a move.
+- `FollowUpRefusalCode` adds `unavailable` (#3136): a local server refuses the
+  change now, whatever the queue holds.
 - `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpMoveSchema`.
 - `@schlessera/brain-ui-kit`: rows can be moved when `PendingFollowUpsProps` has
   its optional `onMove`, which is told a `PendingFollowUpPlace`.
@@ -2241,7 +2243,8 @@ no compatibility guarantee; these exports type them.
 
 `@schlessera/brain-ui-sdk/protocol` exports, from
 `packages/ui-sdk/src/google-settings.ts`: `GoogleSettingsRead` (`GET
-/api/google/status`: `{ account, endpoints, checking, policy, voice }`),
+/api/google/status`: `{ account, endpoints, checking, policy, voice }`, and
+additively `refusal?: CapabilityRefusal`, #3136),
 `GoogleSettingsAccountRead`, `GoogleScopeRead`, `GoogleRevocationRead`,
 `GoogleEndpointRead` and `GoogleEndpointState` (`"unchecked" | "answered" |
 "not_answered" | "refused"`), `GoogleEndpointCheckRead`,
@@ -3936,7 +3939,11 @@ records the compatibility evidence.
   reader and an optional read-only index flag. It returns the destination,
   proposed content, base content (null for a new file) and ingest outcome
   without writing the document. `indexBrain` refreshes committed Markdown,
-  optionally limited to changed paths when the index permits. Both evaluate
+  optionally limited to changed paths when the index permits.
+  `indexBrainKeepingCaches` (#3138) takes the same arguments and does the same
+  work, but moves no generated-text cache out of the root and drops no line
+  from one. Check that it exists before relying on that: a release without it
+  has no other index that keeps them. All three evaluate
   brain configuration and close the database before returning. Governed
   hosts run them in credential-free maintenance workers. The caller still
   enforces masking, checks the base and authorizes the write.
@@ -6834,6 +6841,58 @@ with Retry. `BRAIN_UI_OUTPUT_STAGING_BYTES` and
 oversized starting copies refused as `worker_state_exceeded`. Under the native
 storage requirement below, inputs use native checkpoints; writes beyond
 the filesystem allowance fail with `ENOSPC`. Internal launch/request fields remain internal.
+
+### Local development mode (additive, #3136)
+
+`ServerConfig` gains `mode` (`BRAIN_UI_MODE`, `"hosted"` when absent) and
+`localTrust` (`BRAIN_UI_LOCAL_TRUST`). With `mode: "local"`, `createApp` needs no
+`nativeBrain` and refuses one. It also refuses to start with a non-loopback host
+or origin, a trusted proxy, no durable database, a working directory inside the
+brain, or trust that names another directory. The hosted requirement below is
+unchanged. The experimental `BackendModuleContext.dataOnly` tells a backend that
+the repository is not trusted: it reads recorded sessions as files and starts
+nothing there, Git included. An absent field keeps today's behaviour.
+
+### Trusted local workers (additive, #3137)
+
+`PrepareWorkerSandboxOptions` takes `scratchGit` (`ScratchGit`, also exported):
+how the caller runs the Git checks of the brain's scratch folder. A trusted
+local server passes its own Git. Without it a maintenance worker runs them, as
+in every hosted turn.
+
+### Shared packages in local mode (additive, #3140)
+
+`PrepareWorkerSandboxOptions` takes `sharedPackages`. With it, a `governed`
+layout accepts files below `node_modules` that are hardlinked to, or symlinks
+that lead to, something outside the brain. It also accepts a hardlinked file in
+a folder the same launch mounts read-only: `workspaces`, unless code changes are
+on, and with `scratchGit` a `.brain/scratch` that is not writable for the turn.
+Such a scratch area then has `readOnlyPath`. Every name the file has in the
+brain must be in one of these folders. Any other link of that kind is still
+refused. The caller must be trusted local mode: without the option, and so in
+every hosted turn, such packages select `strict` as before.
+`CapabilityReason` gains `protection_unverified`.
+
+`CapabilityReason` also gains `temporary_folder_unsupported` and
+`CapabilityRemedy` gains `move_temporary_folder`. A server gives them when the
+filesystem of its temporary folder cannot hold a worker's pipes. They replace
+`namespaces_unavailable`, `temporary_storage_unlimited` and, in local mode,
+`egress_control_unavailable` and `native_credentials` for that one cause. The
+worker is then refused before it starts, and the worker check's `requirement`
+names the folder.
+
+### System page and LIMITED notice (additive, #3139)
+
+`@schlessera/brain-ui-kit`: `SideRailProps` adds optional `notice`
+(`RailNotice`: `label`, `name`, `onClick`), one plain button drawn directly
+above the last destination and kept in view while the rail scrolls, outside the
+tablist and the acts toolbar. A panel `Overlay`
+adds optional `headerExtra`, drawn between the title and Close. Without them
+both draw what they drew before. `@schlessera/brain-ui-react`: the API client's
+`status` and `checkWorkerHost` take an optional `AbortSignal`, and `status` is
+typed with the optional
+[`capabilityReport`](http.md#capability-report-additive-3135). The client reads
+it for display only: it disables no control and never sends it to a provider.
 
 ### Native hosted storage (breaking host requirement, #1790)
 

@@ -856,6 +856,15 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(notice(root), "the refused frame was another one").toBeUndefined();
   });
 
+  test("a local server's refusal that names nothing frees it too, with the server's reason", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    const message = "The brain directory was replaced after the server started.";
+    socket.deliver({ type: "error", code: "CAPABILITY_UNAVAILABLE", message, sessionId: S });
+    expect(store(root).removing).toEqual({});
+    expect(notice(root)).toBe(`“${winds.text}” was not deleted. ${message}`);
+  });
+
   test("with one deletion in each of two chats it blames neither, and each chat keeps its own words", () => {
     const { root, socket } = waiting();
     const other = "sess-aeaea";

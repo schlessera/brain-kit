@@ -407,9 +407,10 @@ for (const theme of ["dark", "light"] as const) {
         o.textContent!.replace("⏎", ""),
       );
       const fine = mode !== "coarse";
-      expect(names.slice(0, 8), "Jump to, remapped, with Storage and Graph keyless").toEqual([
+      expect(names.slice(0, 9), "Jump to, remapped, with Storage and Graph keyless").toEqual([
         ...DESTINATIONS.map((d, i) => (fine ? `${d}⌘${i + 1}` : d)),
         "Storage",
+        "System",
         "Graph",
         "New chat",
       ]);

@@ -341,6 +341,49 @@ export const ThreeTabStops = WithActs.extend({
   },
 });
 
+const NOTICE_NAME = "Limited: 3 features or protections reduced. Opens System.";
+
+/**
+ * A standing fact about the server (#3139), drawn directly above the last
+ * destination. It is not a destination or an act: it takes its own tab stop
+ * between theirs, claims no selection and never moves.
+ */
+export const WithNotice = WithActs.extend({
+  args: { notice: { label: "Limited", name: NOTICE_NAME, onClick: fn() } },
+  play: async ({ canvas, args, userEvent }) => {
+    const notice = await canvas.findByRole("button", { name: NOTICE_NAME });
+    await expect(notice).toHaveTextContent("Limited");
+    await expect(notice.closest('[role="tablist"], [role="toolbar"]')).toBeNull();
+    await expect(notice).not.toHaveAttribute("aria-selected");
+    await expect(notice.getAnimations({ subtree: true })).toEqual([]);
+
+    const tabs = await canvas.findAllByRole("tab");
+    const acts = await canvas.findByRole("toolbar", { name: "Acts" });
+    tabs[1]!.focus();
+    await userEvent.tab();
+    await expect(document.activeElement).toBe(notice);
+    await userEvent.tab();
+    await expect(document.activeElement).toBe(acts.querySelector("button"));
+    // The arrows walk the destinations alone, past the notice drawn between them.
+    tabs.at(-2)!.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(document.activeElement).toBe(tabs.at(-1));
+    await userEvent.click(notice);
+    await expect(args.notice?.onClick).toHaveBeenCalledTimes(1);
+    for (const item of args.items ?? []) await expect(item.onClick).not.toHaveBeenCalled();
+  },
+});
+
+/** 60px. The word stays, under its glyph, because a glyph alone says nothing. */
+export const CollapsedWithNotice = WithNotice.extend({
+  args: { expanded: false },
+  play: async ({ canvas }) => {
+    const notice = await canvas.findByRole("button", { name: NOTICE_NAME });
+    await expect(notice).toHaveTextContent("Limited");
+    await expect(notice.scrollWidth).toBeLessThanOrEqual(notice.clientWidth);
+  },
+});
+
 /**
  * ↑↓ / Home / End walk the acts and wrap inside the toolbar; they never cross
  * the divider into the destinations. Arrows move and do not invoke; ⏎ and

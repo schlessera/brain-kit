@@ -181,18 +181,24 @@ export function resendPendingApprovals(
 /**
  * Re-send the pending questions of all four ask kinds, optionally only those
  * of one session. `session_resume` uses the filtered form after its history
- * replaced the client's transcript (#910).
+ * replaced the client's transcript (#910). With `requestId`, only that question.
  */
 export function resendPendingAsks(
   host: WsHost,
   ws: WSContext,
   principalId: string,
   sessionId?: string,
+  requestId?: string,
 ): void {
   const { coordinator } = host;
   const mine = audienceOf(host, principalId);
-  const wanted = (p: { turn: { sessionId: string | null; principalId: string } }) =>
-    (sessionId === undefined || p.turn.sessionId === sessionId) && mine(p.turn.principalId);
+  const wanted = (p: {
+    requestId: string;
+    turn: { sessionId: string | null; principalId: string };
+  }) =>
+    (requestId === undefined || p.requestId === requestId) &&
+    (sessionId === undefined || p.turn.sessionId === sessionId) &&
+    mine(p.turn.principalId);
   for (const p of coordinator.pendingAsks("ask_user").values()) {
     if (!wanted(p)) continue;
     host.sendMessage(
@@ -240,6 +246,7 @@ export function resendPendingAsks(
   // Questions that deferred their answer (#5691).
   for (const awaiting of coordinator.awaitingAsks()) {
     if (sessionId !== undefined && awaiting.sessionId !== sessionId) continue;
+    if (requestId !== undefined && awaiting.ask.entry.requestId !== requestId) continue;
     if (!mine(awaiting.turnPrincipalId)) continue;
     host.sendMessage(ws, awaitingAskFrame(awaiting));
   }

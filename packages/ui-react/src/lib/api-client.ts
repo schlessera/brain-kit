@@ -39,6 +39,7 @@ import type {
   HygieneWorktreeDetailsRead,
   SessionNetworkGrantsResponse,
   SessionRecoveryResult,
+  CapabilityReport,
   WorkerHostStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type {
@@ -911,8 +912,10 @@ export function createBrainApi(
 
     vpnCheck: () => fetchJson<{ vpn: boolean }>("/vpn-check"),
 
-    status: () =>
+    status: (signal?: AbortSignal) =>
       fetchJson<{
+        /** Absent on an older server (#3135); its absence says nothing about what works. */
+        capabilityReport?: CapabilityReport;
         /** Absent on an older server; metadata cannot load client code. */
         contentRenderers?: ContentRendererDeclaration[];
         /** Optional for servers predating software identity reporting. */
@@ -928,14 +931,18 @@ export function createBrainApi(
         activeSession: boolean;
         /** Only the worker host is typed here (#1632); see `SystemStatus.runtime`. */
         runtime?: { workerHost?: WorkerHostStatus };
-      }>("/status", { cache: "no-store" }),
+      }>("/status", { cache: "no-store", ...(signal ? { signal } : {}) }),
 
     /**
      * "Check again" (#1632): the server re-runs its worker host probe and
      * answers with what it recorded. A pass admits nothing; every turn still
      * runs its own probe.
      */
-    checkWorkerHost: () => fetchJson<WorkerHostStatus>("/status/worker-host", { method: "POST" }),
+    checkWorkerHost: (signal?: AbortSignal) =>
+      fetchJson<WorkerHostStatus>("/status/worker-host", {
+        method: "POST",
+        ...(signal ? { signal } : {}),
+      }),
 
     brainSearch: (
       q: string,

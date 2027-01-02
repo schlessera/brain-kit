@@ -65,6 +65,7 @@ import { focusAfterDecision, isEditableTarget, singleKey } from "../../lib/singl
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { PushToggle } from "./push-toggle.js";
 import type { ActivityReportRequest } from "./activity-report.js";
+import { LimitedChip } from "../capability/limited-chip.js";
 import { LazySettingsPanel } from "../layout/lazy-panels.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
@@ -1075,6 +1076,7 @@ export function ActivityPage() {
               >
                 Actions
               </h1>
+              <LimitedChip />
               {pricingStale && (
                 <span className="order-last flex basis-full @[480px]/activity:order-none @[480px]/activity:ml-auto @[480px]/activity:basis-auto">
                   <Button

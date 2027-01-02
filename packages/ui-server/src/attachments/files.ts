@@ -1,12 +1,26 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  rmdir,
+  unlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { ATTACHMENT_DIR, ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 import { imageHeader } from "@schlessera/brain-common/internal/image-header";
 import { safeResolve } from "../files/walker.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import { detectKind } from "./detect.js";
+import { PlaceTaken } from "./http.js";
 import { photoNumber, sheetNumber, type FoundPhoto } from "./photo-sets.js";
 import { FILE_ID, PHOTO_SET_NAME, type AttachmentRow, type NewAttachment } from "./store.js";
 
@@ -15,6 +29,9 @@ import { FILE_ID, PHOTO_SET_NAME, type AttachmentRow, type NewAttachment } from 
  * `.brain-ui/attachments/<fileId>/<name>` inside the brain, so both backends'
  * file tools can open the stable reference with no new mount. Every host read
  * re-checks the recorded size and SHA-256 and never follows a link.
+ *
+ * `own` is what a local server made itself (#3138). With it, a file it can't
+ * show it made is never removed, moved or replaced; a hosted server passes none.
  */
 
 /** Absolute attachment root, created when absent. Refuses a root that is a link. */
@@ -142,9 +159,14 @@ export async function readVerified(
 /**
  * Sweep step 2's filesystem half: unlink one marked file's directory, after
  * checking it is a plain directory directly under the root. `rm` removes the
- * directory's entries without following links.
+ * directory's entries without following links. False when part of it stays,
+ * because a local server didn't make it.
  */
-export async function unlinkAttachment(brainRoot: string, fileId: string): Promise<void> {
+export async function unlinkAttachment(
+  brainRoot: string,
+  fileId: string,
+  own?: LocalOwnership,
+): Promise<boolean> {
   if (!FILE_ID.test(fileId)) throw new Error("Invalid attachment id");
   const root = await attachmentRoot(brainRoot);
   const dir = join(root, fileId);
@@ -152,14 +174,21 @@ export async function unlinkAttachment(brainRoot: string, fileId: string): Promi
   try {
     info = await lstat(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
     throw error;
   }
   if (info.isSymbolicLink() || !info.isDirectory())
     throw new Error("An attachment directory is not a plain directory.");
   if ((await realpath(dir)) !== dir || !isWithin(root, dir, { includeRoot: false }))
     throw new Error("An attachment directory left the root.");
+  return discard(dir, own);
+}
+
+/** Remove a directory and what it holds; for a local server, only what it made. False when something stays. */
+export async function discard(dir: string, own?: LocalOwnership): Promise<boolean> {
+  if (own) return own.remove(dir);
   await rm(dir, { recursive: true, force: true });
+  return true;
 }
 
 /** The published directories under the root, and the partials a crash left. */
@@ -195,36 +224,85 @@ async function photoSetDir(root: string, setId: string): Promise<string> {
   return dir;
 }
 
-/** Move one received photo or contact sheet to its place in the set, whole and read-only, in one operation. */
+/**
+ * Move one received photo or contact sheet to its place in the set, whole and read-only, in one operation. It
+ * replaces what is there, except that a local server refuses to replace a file it didn't make.
+ */
 export async function publishInSet(
   root: string,
   setId: string,
   name: string,
   received: string,
+  own?: LocalOwnership,
 ): Promise<void> {
-  await mkdir(join(root, setId), { recursive: true, mode: 0o755 });
+  const made = await mkdir(join(root, setId), { recursive: true, mode: 0o755 });
+  if (made) await own?.claim(join(root, setId));
   await chmod(received, 0o444);
-  await rename(received, join(await photoSetDir(root, setId), name));
+  const target = join(await photoSetDir(root, setId), name);
+  if (own && !own.owns(target)) await moveToFree(received, target);
+  else await rename(received, target);
+  await own?.claim(target);
+}
+
+/** Rename, but refuse when something has the name already. */
+async function moveToFree(from: string, to: string): Promise<void> {
+  try {
+    await link(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new PlaceTaken();
+    // A filesystem without hard links: look first, then rename.
+    const taken = await lstat(to).then(
+      () => true,
+      (missing: NodeJS.ErrnoException) => {
+        if (missing.code === "ENOENT") return false;
+        throw missing;
+      },
+    );
+    if (taken) throw new PlaceTaken();
+    return rename(from, to);
+  }
+  await unlink(from);
 }
 
 /**
  * Remove one of a set's files and leave the directory, even an empty one: for a caller without the set's lock, whose
- * removal of it could cross a photo that is just arriving.
+ * removal of it could cross a photo that is just arriving. False when the file stays, because a local server didn't
+ * make it.
  */
-export async function unlinkKeepingSet(root: string, setId: string, name: string): Promise<void> {
-  await rm(join(await photoSetDir(root, setId), name), { force: true });
+export async function unlinkKeepingSet(
+  root: string,
+  setId: string,
+  name: string,
+  own?: LocalOwnership,
+): Promise<boolean> {
+  const path = join(await photoSetDir(root, setId), name);
+  if (own) return own.remove(path);
+  await rm(path, { force: true });
+  return true;
 }
 
-/** Remove one of a set's files, and the set's directory with its last one. A file that is already gone is fine. */
-export async function unlinkInSet(root: string, setId: string, name: string): Promise<void> {
+/**
+ * Remove one of a set's files, and the set's directory with its last one. A file that is already gone is fine. False
+ * when the file stays, because a local server didn't make it.
+ */
+export async function unlinkInSet(
+  root: string,
+  setId: string,
+  name: string,
+  own?: LocalOwnership,
+): Promise<boolean> {
   try {
     const dir = await photoSetDir(root, setId);
-    await rm(join(dir, name), { force: true });
+    if (own) {
+      if (!(await own.remove(join(dir, name)))) return false;
+      if (!own.owns(dir)) return true;
+    } else await rm(join(dir, name), { force: true });
     await rmdir(dir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
   }
+  return true;
 }
 
 /** The plain files in a set's directory. */
@@ -239,6 +317,7 @@ export async function pruneSheets(
   root: string,
   setId: string,
   recorded: readonly { number: number }[],
+  own?: LocalOwnership,
 ): Promise<void> {
   const names = await photoSetFiles(root, setId).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
@@ -246,8 +325,10 @@ export async function pruneSheets(
   });
   for (const name of names) {
     const number = sheetNumber(name);
-    if (number !== null && !recorded.some((sheet) => sheet.number === number))
-      await unlinkInSet(root, setId, name);
+    if (number === null || recorded.some((sheet) => sheet.number === number)) continue;
+    // Another local server may be about to record the sheet it just put here.
+    if (own && !own.settled(join(root, setId, name))) continue;
+    await unlinkInSet(root, setId, name, own);
   }
 }
 
@@ -261,10 +342,12 @@ export async function separateStray(
   brainRoot: string,
   setId: string,
   name: string,
+  own?: LocalOwnership,
 ): Promise<NewAttachment | null> {
   const root = await attachmentRoot(brainRoot);
   const fileId = crypto.randomUUID();
   await mkdir(join(root, fileId), { mode: 0o755 });
+  await own?.claim(join(root, fileId));
   await rename(join(await photoSetDir(root, setId), name), join(root, fileId, name));
   return describeOrphan(brainRoot, fileId);
 }
@@ -353,8 +436,20 @@ export async function describeOrphan(
   };
 }
 
-export async function removePartial(brainRoot: string, name: string): Promise<void> {
+export async function removePartial(
+  brainRoot: string,
+  name: string,
+  own?: LocalOwnership,
+): Promise<void> {
   if (!/^\.[a-f0-9-]{36}\.partial$/.test(name)) return;
   const root = await attachmentRoot(brainRoot);
-  await rm(join(root, name), { recursive: true, force: true });
+  // A local server's own half upload, once the process that received it is gone.
+  if (own && !own.settled(join(root, name))) return;
+  await discard(join(root, name), own);
+}
+
+/** Whether a local server made this directory and all it holds, and no process can still be working on it. */
+export async function madeAll(dir: string, own: LocalOwnership): Promise<boolean> {
+  if (!own.settled(dir)) return false;
+  return (await readdir(dir)).every((name) => own.settled(join(dir, name)));
 }

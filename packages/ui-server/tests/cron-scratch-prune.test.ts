@@ -4,8 +4,16 @@
  * pass is a log line, not a crash; a hung pass is killed at its deadline;
  * and closing the server kills a pass in flight and waits for it.
  */
-import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { installFakeBrain } from "./helpers/fake-brain-cli";
@@ -21,6 +29,7 @@ import {
 } from "../src/cron/scratch-prune";
 import { createRecordingObservability } from "../src/observability/index";
 import { createTestApp } from "./helpers/test-app";
+import { until } from "../../../tests/helpers/until";
 import { privateMaintenanceTest } from "./helpers/private-maintenance-test.js";
 
 const { createFixtureBrainClient: createBrainClient } = installNativeBrainClientFixtures();
@@ -182,6 +191,53 @@ describe("startScratchPrune", () => {
     scheduled[0].check();
     await pruner.tick();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("startScratchPrune in local mode (#3140)", () => {
+  test("only the owner's own pass prunes; boot, the timer and a tool refresh the pins", async () => {
+    let refreshed = 0,
+      failing = false,
+      check = () => {};
+    const { brain, calls } = scriptedBrain([]);
+    const observability = createRecordingObservability();
+    const pruner = startScratchPrune({
+      brain,
+      keep: true,
+      log: observability.logger("cron"),
+      pins: {
+        file: "/ithaca/pins.json",
+        refresh: async () => {
+          refreshed++;
+          if (failing) throw new Error("unavailable transcript");
+        },
+      },
+      every: (each) => ((check = each), () => {}),
+    });
+    await pruner.tick();
+    expect([refreshed, calls.length], "LOCAL_BOOT_PASS").toEqual([1, 0]);
+    check();
+    await pruner.tick();
+    expect([refreshed, calls.length], "LOCAL_HOURLY_PASS").toEqual([2, 0]);
+
+    // Asked for while an automatic pass runs: it waits, then really prunes.
+    const automatic = pruner.tick();
+    expect(await pruner.run({})).toBe("Pruned");
+    await automatic;
+    expect([refreshed, calls.length], "OWNER_PASS").toEqual([4, 1]);
+
+    failing = true;
+    await pruner.tick();
+    await expect(pruner.run({})).rejects.toThrow("unavailable transcript");
+    expect(calls.length, "OWNER_PASS_NEEDS_PINS").toBe(1);
+    expect(
+      observability.logs.count({
+        scope: "cron",
+        severity: "WARN",
+        body: "scratch pins could not be refreshed",
+      }),
+    ).toBe(1);
+    await pruner.close();
   });
 });
 
@@ -350,6 +406,7 @@ async function withBootPruneApp(
     bin: string;
     observability: ReturnType<typeof createRecordingObservability>;
   }) => Promise<void>,
+  prepare?: (root: string) => void,
 ) {
   const root = mkdtempSync(join(tmpdir(), "brain-app-close-"));
   const bin = join(root, "node_modules", ".bin", "brain");
@@ -357,6 +414,7 @@ async function withBootPruneApp(
   const failures: unknown[] = [];
   try {
     installFakeBrain(root, { body: source });
+    prepare?.(root);
     const observability = createRecordingObservability();
     app = await createApp({
       config: testServerConfig({ brain: root, db: ":memory:" }),
@@ -383,6 +441,50 @@ async function withBootPruneApp(
   if (failures.length === 1) throw failures[0];
   if (failures.length) throw new AggregateError(failures, "BOOT_PRUNE_FIXTURE_TEARDOWN_FAILED");
 }
+
+test("a hosted server still prunes at boot and every hour", async () => {
+  if (
+    await privateMaintenanceTest(
+      import.meta.path,
+      "a hosted server still prunes at boot and every hour",
+    )
+  )
+    return;
+  const chart = (root: string) => join(root, ".brain/scratch/old-chart.md"),
+    draw = (root: string) => {
+      mkdirSync(join(root, ".brain/scratch"), { recursive: true });
+      writeFileSync(chart(root), "Odysseus drew this.\n");
+    };
+  const interval = spyOn(globalThis, "setInterval");
+  try {
+    await withBootPruneApp(
+      `import { rmSync } from "node:fs";
+if (process.argv[2] === "scratch") rmSync((process.env.BRAIN_ROOT ?? ".") + "/.brain/scratch/old-chart.md", { force: true });
+`,
+      async ({ app, root, observability }) => {
+        const warnings = () =>
+          observability.logs.find({ scope: "cron" }).map((entry) => entry.attributes.error);
+        const gone = (what: string) =>
+          until(
+            () => !existsSync(chart(root)),
+            () => `${what}: ${JSON.stringify(warnings())}`,
+          );
+        await gone("HOSTED_BOOT_PRUNE");
+        // The boot pass has ended, so the timer below starts one of its own.
+        await app.wsHost.scratchPrune!();
+        draw(root);
+        for (const [check, ms] of interval.mock.calls)
+          if (ms === SCRATCH_PRUNE_INTERVAL_MS) (check as () => void)();
+        await gone("HOSTED_HOURLY_PRUNE");
+        await app.wsHost.scratchPrune!();
+        expect(app.wsHost.keepScratch, "HOSTED_MASKS_PRUNE").toBe(false);
+      },
+      draw,
+    );
+  } finally {
+    interval.mockRestore();
+  }
+});
 
 describe("BrainUiApp.close", () => {
   test("resolves only once a scratch prune in flight has been killed and has exited", async () => {

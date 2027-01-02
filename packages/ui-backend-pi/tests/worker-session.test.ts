@@ -21,6 +21,7 @@ import { openPiWorkerSession } from "../src/worker-session.js";
 import { getPiHistory } from "../src/history.js";
 import { savePiSession } from "../src/session-storage.js";
 import {
+  parseServerMessage,
   PI_PIPE_MAX_BYTES,
   PI_WORKER_STATE,
   sendPipe,
@@ -580,6 +581,47 @@ test("a prompted Pi turn hands its refused turn-temp close to the reconciler onl
       worker.processStateLedger().turnTempHeld,
       "PI_PROMPTED_RECONCILED_CLOSE_RELEASES_RESERVATION",
     ).toBe(baseline);
+  } finally {
+    cleanup.close();
+    owner.mockRestore();
+  }
+});
+test("Pi keeps a local worker's reservation until a later close confirms the end its exit could not (#3137)", async () => {
+  const base = launch.getMockImplementation()!;
+  const retries: Array<() => void> = [];
+  const cleanup = worker.createCleanupReconciler({
+    schedule: (run) => {
+      retries.push(run);
+      return () => {};
+    },
+    log() {},
+  });
+  const owner = spyOn(worker, "processCleanupReconciler").mockReturnValue(cleanup);
+  const baseline = worker.processStateLedger().live;
+  let confirmed = false;
+  const unknownEnd = (close?: () => Promise<void>) =>
+    Object.assign(new Error("Circe hides a process"), { cleanupUnconfirmed: true, close });
+  // A worker without isolation has no turn-temp handle: only its exit's refusal can say that its end is unknown.
+  launch.mockImplementation(async (...args: unknown[]) => {
+    const child = await base(...args);
+    const exited = child.exited.then(() => {
+      throw unknownEnd(async () => {
+        if (!confirmed) throw unknownEnd();
+      });
+    });
+    exited.catch(() => {});
+    return { ...child, exited };
+  });
+  try {
+    await turn(null);
+    expect(cleanup.held, "PI_UNCONFIRMED_LOCAL_END_RETAINED").toBe(1);
+    expect(worker.processStateLedger().live, "PI_UNCONFIRMED_LOCAL_END_KEEPS_RESERVATION").toBe(
+      baseline + 1,
+    );
+    confirmed = true;
+    retries.shift()!();
+    await until(() => cleanup.held === 0, "PI_CONFIRMED_LOCAL_END_RELEASES", 2_000);
+    expect(worker.processStateLedger().live).toBe(baseline);
   } finally {
     cleanup.close();
     owner.mockRestore();
@@ -1211,7 +1253,7 @@ test("initialization failure keeps a cleanup owner beyond the foreground retry l
   }
 });
 
-for (const refused of ["turn-temp", "native-output"] as const)
+for (const refused of ["turn-temp", "native-output", "exit"] as const)
   test(`post-launch refusal retries ${refused} before releasing its charge`, async () => {
     const baseline = worker.processStateLedger().turnTempHeld;
     const base = launch.getMockImplementation()!;
@@ -1231,6 +1273,15 @@ for (const refused of ["turn-temp", "native-output"] as const)
       outputs = 0,
       failedChild = true;
     const failure = new Error("Odysseus start callback refused");
+    let ends = 0;
+    const unknownEnd = (): never => {
+      throw Object.assign(new Error("worker end unconfirmed"), {
+        cleanupUnconfirmed: true,
+        close: async () => {
+          if (++ends <= 7) unknownEnd();
+        },
+      });
+    };
     const notices: unknown[] = [];
     const view = {
       brain,
@@ -1265,6 +1316,8 @@ for (const refused of ["turn-temp", "native-output"] as const)
         ? child
         : {
             ...child,
+            // Without an isolated worker's handles, only its exit can say that its end is unknown.
+            exited: refused === "exit" ? child.exited.then(unknownEnd) : child.exited,
             turnTemp: {
               root,
               space: () => ({ total: MiB, free: MiB }),
@@ -1596,3 +1649,50 @@ test("Pi worker-launch and worker-session stop paths use killAsync without block
     clearInterval(timer);
   }
 });
+
+// What a turn may write is a fact of that turn (#3138): it goes with the message, as its worker really is.
+test.each([true, false])(
+  "the prompt, never the system prompt, says that scratch is left alone (unconfined: %p)",
+  async (unconfined) => {
+    echoedPrompts = [];
+    const { session } = await openPiWorkerSession({ brainPath: brain }, sessionDir, {
+      caps: {} as never,
+      workerSandbox: {
+        brain,
+        restricted: false,
+        profile: "governed",
+        codeChanges: true,
+        ...(unconfined ? { unconfined } : {}),
+        areas: [
+          {
+            name: "scratch",
+            rel: ".brain/scratch",
+            mount: { writable: false, reason: "hard-linked to files outside .brain/scratch/" },
+          },
+        ],
+        scratchAliasesRemoved: [],
+        home: { mode: "xdg" },
+      } as never,
+    });
+    try {
+      await session.prompt("Return to Ithaca");
+      const mounted = "`.brain/scratch/` is read-only this turn: hard-linked",
+        asked = "Do not write in `.brain/scratch/` this turn: hard-linked";
+      expect(echoedPrompts).toHaveLength(1);
+      expect(echoedPrompts[0], "TOLD_IN_THE_MESSAGE").toContain(unconfined ? asked : mounted);
+      expect(echoedPrompts[0], "AS_ITS_WORKER_REALLY_IS").not.toContain(
+        unconfined ? mounted : asked,
+      );
+      // The worker reads its init through a schema that refuses a field it does not know (#2518).
+      expect(parseServerMessage(receivedInit), "ITS_WORKER_READS_THE_INIT").toBe(receivedInit);
+      expect("unconfined" in receivedInit, "ONLY_A_LOCAL_INIT_SAYS_SO").toBe(unconfined);
+      // Handed over apart from the system prompt, which only an autonomous turn's worker adds it to.
+      const { sandboxNote: _note, ...fixed } = receivedInit;
+      expect(JSON.stringify(fixed), "SYSTEM_PROMPT_HAS_NO_TURN_FACT").not.toContain(
+        "Where files go in this turn",
+      );
+    } finally {
+      session.dispose();
+    }
+  },
+);

@@ -188,6 +188,19 @@ export interface WorkerSandbox {
   /** Frozen at admission; changing a saved preference never changes this turn. */
   readonly codeChanges?: boolean;
   readonly restricted: boolean;
+  /**
+   * @internal The turn runs with the developer's own access and no isolation:
+   * set only by trusted local mode where the worker host is unavailable
+   * (#3137), never by a hosted server, a backend or a client.
+   */
+  readonly unconfined?: true;
+  /**
+   * @internal Asked before a trusted local turn runs its profile on the
+   * profile's own credential, because the host relay does not carry that
+   * profile (#3137). It rejects when the chat's history may not reach a
+   * provider the host cannot name. Absent: only the host relay is allowed.
+   */
+  readonly directInference?: () => Promise<void>;
   /** Resolved filesystem profile. Omitted legacy layouts are strict. */
   readonly profile?: WorkerProfile;
   /** Why a requested governed turn had to use the stronger strict profile. */

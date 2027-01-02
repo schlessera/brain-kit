@@ -557,7 +557,7 @@
  * native panning and roving focus still scroll the middle. Ordinary mouse
  * geometry stays at its 36px default for destinations, acts and the button. */
 .bk-side-rail[data-expanded="false"] { padding-inline: 8px; }
-.bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette { min-height: 36px; }
+.bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette, .bk-side-rail-notice { min-height: 36px; }
 .bk-side-rail > .bk-side-rail-middle {
   min-height: 0;
   overflow-y: auto;
@@ -571,19 +571,48 @@
    * after both. */
   padding-bottom: 2px;
 }
+/* The notice stays in view above the last destination (#3139): below the rows
+ * before it until they fit, then above the ones after it. The slot is opaque
+ * because rows scroll beneath it, and a row that takes focus scrolls clear of
+ * the edge the slot can hold. The bottom inset crosses the middle's trailing
+ * 2px, where rows would show below it. The middle never gets shorter than it
+ * and those 2px, which the end of the list keeps it out of. */
+.bk-side-rail {
+  --rail-notice: 44px;
+}
+.bk-side-rail-notice-slot {
+  position: sticky;
+  inset-block: 0 -2px;
+  z-index: 1;
+  order: 1;
+  flex: none;
+  display: flex;
+  background: var(--bk-rail-bg);
+}
+.bk-side-rail > .bk-side-rail-middle[data-notice] { min-height: calc(var(--rail-notice) + 2px); }
+.bk-side-rail-middle[data-notice] > [role="tablist"] > * {
+  flex: none;
+  scroll-margin-bottom: calc(var(--rail-notice) + 3px);
+}
+.bk-side-rail-middle[data-notice] > [role="tablist"] > :last-child {
+  scroll-margin-block: calc(var(--rail-notice) + 3px) 0;
+}
+.bk-side-rail-middle[data-notice] .bk-side-rail-act { scroll-margin-top: calc(var(--rail-notice) + 3px); }
 @media (any-pointer: coarse) {
-  .bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette { min-height: 44px; }
+  .bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette, .bk-side-rail-notice { min-height: 44px; }
   /* 60px includes a 1px border: 7.5px insets leave a real 44px row. */
   .bk-side-rail[data-expanded="false"] { padding-inline: 7.5px; }
-  .bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette { position: relative; }
+  .bk-side-rail [role="tab"], .bk-side-rail-act, .bk-side-rail-palette, .bk-side-rail-notice { position: relative; }
   /* The round paint otherwise cuts the inset-corner hit tests out of the box.
    * Transparent rectangular reach stays inside the row, with the 3px gap
    * untouched, so adjacent rows cannot steal each other's targets. */
-  .bk-side-rail [role="tab"]::before, .bk-side-rail-act::before, .bk-side-rail-palette::before {
+  .bk-side-rail [role="tab"]::before, .bk-side-rail-act::before, .bk-side-rail-palette::before, .bk-side-rail-notice::before {
     content: "";
     position: absolute;
     inset: 0;
   }
+  /* The notice has a border, and `inset` starts inside it. */
+  .bk-side-rail-notice::before { inset: -1px; }
 }
 
 /* `CommandPalette` rows: 34px for a mouse, 44px targets under a coarse

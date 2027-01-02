@@ -18,6 +18,7 @@ export function SlidePanel({
   destination = false,
   panelRef,
   returnFocus,
+  headerExtra,
   headerAction,
   children,
 }: {
@@ -40,6 +41,8 @@ export function SlidePanel({
    */
   panelRef?: Ref<HTMLElement>;
   returnFocus?: boolean;
+  /** One control in a drawer's header, before Close. */
+  headerExtra?: ReactNode;
   headerAction?: ReactNode;
   children: ReactNode;
 }) {
@@ -78,12 +81,14 @@ export function SlidePanel({
       onClose={onClose}
       surfaceRef={panelRef}
       returnFocus={returnFocus}
+      headerExtra={headerExtra}
     >
       {headerAction && (
         <header className="bk-overlay-header">
           <h2 tabIndex={-1} data-destination-heading="">
             {title}
           </h2>
+          {headerExtra}
           <div className="flex items-center">
             {headerAction}
             <IconButton

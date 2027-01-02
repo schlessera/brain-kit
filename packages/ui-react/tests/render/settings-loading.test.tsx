@@ -183,11 +183,14 @@ describe("settings loading and modules optimization", () => {
 
   test("pointer hover on Modules tab prefetches list while keyboard focus traversal makes zero API requests", async () => {
     const requestedPaths: string[] = [];
+    let statusReads = 0;
     const root = createBrainUiRoot({
       storage: null,
       request: async (url) => {
         const path = new URL(url, "https://ithaca.example").pathname;
-        requestedPaths.push(path);
+        // The panel's own LIMITED tag reads this once, whatever has focus (#3139).
+        if (path === "/api/status") statusReads++;
+        else requestedPaths.push(path);
         if (path === "/api/modules") {
           return Response.json({ enabled: odysseusModules, available: [] });
         }
@@ -219,6 +222,7 @@ describe("settings loading and modules optimization", () => {
       fireEvent.pointerEnter(modulesTab);
       await act(flushPromises);
       expect(requestedPaths).toEqual(["/api/modules"]);
+      expect(statusReads).toBe(1);
 
       // Clicking Modules renders all modules immediately without waiting for another fetch.
       fireEvent.click(modulesTab);

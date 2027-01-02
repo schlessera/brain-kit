@@ -12,6 +12,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,6 +36,7 @@ import { createWsHandlers } from "../src/ws/connection.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createMarkupRoutes } from "../src/routes/markup.js";
 import type { RunningTurn } from "../src/ws/turns.js";
+import { loadMaskFilename } from "../src/agent/mask-names.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { createFixtureMaintenanceHost } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
@@ -72,6 +74,7 @@ async function fixture(
     voice?: boolean;
     capable?: boolean;
     answer?: Answer;
+    keepScratch?: boolean;
     layer?: (frame: Record<string, unknown>) => Uint8Array<ArrayBuffer>;
   } = {},
 ) {
@@ -90,6 +93,7 @@ async function fixture(
     registry: createStaticBackendRegistry([makeFakeBackend({ id: backendId })], backendId),
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,
+    ...(options.keepScratch === undefined ? {} : { keepScratch: options.keepScratch }),
   });
   currentHost = host;
   const frames: Record<string, unknown>[] = [];
@@ -100,6 +104,18 @@ async function fixture(
     send(text: string) {
       const frame = JSON.parse(text) as Record<string, unknown>;
       frames.push(frame);
+      if (frame.type === "mask_request")
+        void handleClientMessage(
+          host,
+          ws,
+          {
+            type: "mask_response",
+            requestId: frame.requestId as string,
+            maskPng: png(16, 12).toString("base64"),
+            turnId: frame.turnId as string,
+          },
+          { principal: { id: "odysseus" } as never, authorization, protocolRev: 3 },
+        );
       if (frame.type !== "markup_request") return;
       if (options.answer === "decline") {
         void handleClientMessage(
@@ -239,6 +255,42 @@ test.each(["claude", "pi"] as const)(
           { data: readFileSync(join(f.root, "photos/raft-at-ithaca.jpg")), mime: "image/jpeg" },
         ),
       ).toBeNull();
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.each([
+  ["a hosted server prunes", false],
+  ["a local server keeps (#3140)", true],
+] as const)(
+  "after a markup layer and after a mask, %s what is past its time in scratch",
+  async (_what, keepScratch) => {
+    const f = await fixture({ keepScratch });
+    try {
+      const scratch = join(f.root, ".brain/scratch"),
+        chart = join(scratch, "old-chart.md"),
+        longAgo = new Date(Date.now() - 10 * 86_400_000),
+        draw = () => {
+          writeFileSync(chart, "Odysseus drew this.\n");
+          utimesSync(chart, longAgo, longAgo);
+        };
+      draw();
+      await f.bridge.requestImageMarkup!({ imagePath: "photos/raft-at-ithaca.jpg" });
+      expect(f.layers()).toHaveLength(1);
+      expect(existsSync(chart), "AFTER_MARKUP").toBe(keepScratch);
+
+      draw();
+      const imagePath = ".brain/scratch/raft.png";
+      writeFileSync(join(f.root, imagePath), png(16, 12, { fill: [120, 90, 60] }));
+      const mask = await f.bridge.requestMask!(imagePath, "Paint the sail");
+      const maskPath = (await loadMaskFilename("claude"))(imagePath, imagePath);
+      expect(await f.bridge.applyImageMask!({ imagePath, maskPath, png: mask })).toMatchObject({
+        ok: true,
+      });
+      expect(existsSync(join(f.root, maskPath)), "MASK_WRITTEN").toBe(true);
+      expect(existsSync(chart), "AFTER_MASK").toBe(keepScratch);
     } finally {
       f.cleanup();
     }

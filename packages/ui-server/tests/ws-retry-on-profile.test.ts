@@ -10,6 +10,7 @@ import {
   composeHandoffText,
   composeRetriedHandoffText,
   HANDOFF_RETRY_CAPABILITY,
+  HANDOFF_SUMMARY_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { withChatFiles } from "../src/attachments/context";
@@ -441,6 +442,8 @@ async function harness(options: { piTakesImages?: boolean } = {}) {
 test("the host says it retries a message on another profile", async () => {
   const h = await harness();
   expect(h.hello.capabilities?.[HANDOFF_RETRY_CAPABILITY]).toBe(true);
+  // Only a host that drafts no summary says so (#3135).
+  expect(h.hello.capabilities).not.toHaveProperty(HANDOFF_SUMMARY_CAPABILITY);
 });
 
 test("Retry on another profile creates one destination whose first message is the retained original, by reference", async () => {

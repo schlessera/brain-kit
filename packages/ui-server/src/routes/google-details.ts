@@ -13,6 +13,7 @@ import {
 import { GMAIL_MESSAGE_ID_PATTERN } from "@schlessera/brain-common/internal/google-operations";
 
 import type { AppEnv } from "../app-env.js";
+import type { CapabilityUnavailableError } from "../capabilities/resolver.js";
 import type { Principal } from "../db/principals.js";
 import { GOOGLE_MESSAGE_BODY_ROUTE, type GoogleToolsHost } from "../google/host.js";
 import { logGoogleCall, type GoogleCallLogger } from "../google/call-log.js";
@@ -33,6 +34,8 @@ interface GoogleDetailRouteDeps {
   history: (sessionId: string) => Promise<SessionHistoryMessage[]>;
   /** Settles once catalog writes submitted before it have committed. */
   settled?: () => Promise<void>;
+  /** Local mode (#3136): why the repository's policy is not in force now, read live. Absent on a hosted server. */
+  refusal?: () => CapabilityUnavailableError | undefined;
   /**
    * The host's `brain` logger (#6013): each Google refusal the route answers writes one line of its code and reason
    * (`logGoogleCall`, `../google/call-log.ts`), never the session or message it named.
@@ -193,9 +196,13 @@ export function createGoogleDetailRoutes(deps: GoogleDetailRouteDeps): Hono<AppE
     // Re-checked while Google's approval waits, as a turn's authority is: a grant answers only for a live request.
     const isCurrent = () =>
       !signal.aborted &&
+      !deps.refusal?.() &&
       deps.principalValid(principal) &&
       deps.owns(principal, sessionId) &&
       !deps.retired(sessionId);
+    // The history was awaited: a repository replaced meanwhile decides nothing.
+    const refusal = deps.refusal?.();
+    if (refusal) return c.json(refusal.toRefusal(), 503);
     const read = await deps.tools.messageBody(principal.id, policy, messageId, sessionId, {
       policyHash,
       isCurrent,

@@ -9,6 +9,7 @@ import type {
   HandlerContext,
 } from "./handlers/context.js";
 import { CLIENT_MESSAGE_HANDLERS } from "./handlers/index.js";
+import { answerRefusedFrame } from "./refused-frame.js";
 
 export type { ConnectionState } from "./handlers/context.js";
 export { turnIdMatches } from "./handlers/context.js";
@@ -43,5 +44,11 @@ export async function handleClientMessage(
     connection,
     requireEcho: (connection.protocolRev ?? 2) >= PROTOCOL_REV_CLIENT_ECHO,
   };
+  // Local mode (#3136): refused before the handler reads anything else of the frame.
+  const refusal = host.refuseFrame?.(msg.type);
+  if (refusal) {
+    answerRefusedFrame(ctx, msg, refusal);
+    return;
+  }
   await handle(ctx, msg);
 }

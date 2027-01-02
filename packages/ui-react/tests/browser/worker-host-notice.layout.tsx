@@ -11,10 +11,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import type { ClientMessage, WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
 import { Composer } from "../../src/components/chat/composer.js";
-import {
-  ROOT_SERVER_DOCS_URL,
-  WORKER_HOST_DOCS_URL,
-} from "../../src/components/chat/worker-host-notice.js";
+import { ROOT_SERVER_DOCS_URL, WORKER_HOST_DOCS_URL } from "../../src/lib/host-docs.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { touchFloor } from "./hit-reach.js";

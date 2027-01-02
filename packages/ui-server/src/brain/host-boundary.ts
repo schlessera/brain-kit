@@ -510,6 +510,12 @@ export interface HostBoundaryOptions {
   identitySentinelDirectory?: string;
   /** Trusted shared host credential state; omitted server/cron instances use the per-UID domain. */
   credentialDomain?: HostCredentialDomain;
+  /**
+   * Local mode (#3136): the brain's code runs with the server's own access,
+   * and only while `require` accepts it. It is asked before every launch and by
+   * `isolated`, so again right before the spawn. Never combined with `nativeManager`.
+   */
+  local?: { require(): void };
   /** The one configured host manager; never discovered through the repository. */
   nativeManager?: Parameters<typeof prepareNativeWorkerStartupView>[1];
   /**
@@ -891,11 +897,25 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     const postShiftRefusal = operationalStateRefusal(walkLayoutAfter, checkOptions?.aliasScan);
     return { refusal: postShiftRefusal, walked: false };
   };
-  const governed = (startupView?: WorkerStartupView, checkedState?: OperationalStateCheck) =>
-    governedAvailability(
+  const local = options.local;
+  if (local && options.nativeManager)
+    throw new Error("Local mode has no native manager; a host uses one or the other.");
+  const LOCAL_UNAVAILABLE = {
+    available: false as const,
+    reason: "local_mode" as const,
+    detail:
+      "local mode runs without managed native storage, so no turn or command gets the hosted worker boundary",
+  };
+  const governed = (
+    startupView?: WorkerStartupView,
+    checkedState?: OperationalStateCheck,
+  ): GovernedAvailability => {
+    if (local) return LOCAL_UNAVAILABLE;
+    return governedAvailability(
       { ...layout, workerHost: () => workerHost(startupView) },
       checkedState ?? checkOperationalState(),
     );
+  };
   const prepareInput = (signal?: AbortSignal) => {
     if (!options.nativeManager)
       throw new Error(
@@ -908,6 +928,13 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
   // governed turn, so a later failing probe never hands the brain's code back
   // to the host. Only a server that never could run one keeps it there.
   const isolated = () => {
+    // Local mode has no worker boundary to route to, and never pretends to.
+    // A caller told "no" may evaluate the brain in this process, so asking is
+    // itself refused while the brain's code may not run.
+    if (local) {
+      local.require();
+      return false;
+    }
     // Configured managed mode never hands executable repository inputs to
     // the host because a capability probe or native preparation failed.
     if (options.nativeManager) return true;
@@ -1307,6 +1334,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     governed,
     async prepare(signal, preparedView, timing) {
       signal?.throwIfAborted();
+      if (local) return LOCAL_UNAVAILABLE;
       try {
         await preflight("shared", signal);
       } catch (error) {
@@ -1420,6 +1448,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       );
     },
     status: () => {
+      if (local) return { hostExecution: "host", ...LOCAL_UNAVAILABLE };
       const availability = governed();
       if (!availability.available && availability.reason === "private_state_unverified")
         return { hostExecution: "worker", ...availability, ...boundaryStatus() };
@@ -1515,6 +1544,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       // Cancellation and authority first: a refused or cancelled call never waits on the deferred check (F38).
       admissionSignal?.throwIfAborted();
       execution.assertAuthorized?.();
+      local?.require();
       await preflight(execution.gate, admissionSignal);
       const admission = { ...execution, signal: admissionSignal };
       admissionSignal?.throwIfAborted();
@@ -1708,6 +1738,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     async launch(execution) {
       execution.signal?.throwIfAborted();
       execution.assertAuthorized?.();
+      local?.require();
       await preflight(execution.gate, execution.signal);
       execution.signal?.throwIfAborted();
       const hold =
@@ -2017,6 +2048,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       );
     },
     async runSync(execution) {
+      local?.require();
       // Synchronous maintenance holds no writer gate of its own.
       await preflight("none");
       if (execution.credentials)

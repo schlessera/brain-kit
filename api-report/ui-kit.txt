@@ -513,6 +513,7 @@ export "." (./src/index.ts)
   type QuoteTone
   type RailAct
   type RailItem
+  type RailNotice
   RankList
   type RankListProps
   Receipt
@@ -4091,6 +4092,7 @@ signatures (every public export and the types it is made of)
         keepLive?: string;
         closeLabel?: string;
         describedBy?: string;
+        headerExtra?: ReactNode;
         children: ReactNode;
     } & DataAttributes;
   OverlayVariant (packages/ui-kit/src/chrome/Overlay.tsx)
@@ -4616,6 +4618,12 @@ signatures (every public export and the types it is made of)
         shortcut?: string;
         onClick?: () => void;
     }
+  RailNotice (packages/ui-kit/src/desktop/SideRail.tsx)
+    export interface RailNotice {
+        label: string;
+        name: string;
+        onClick: () => void;
+    }
   RankList (packages/ui-kit/src/decisions/AskUserRankCard.tsx)
     export function RankList(p: RankListProps): import("react").JSX.Element;
   RankListProps (packages/ui-kit/src/decisions/AskUserRankCard.tsx)
@@ -4841,6 +4849,7 @@ signatures (every public export and the types it is made of)
   SideRailProps (packages/ui-kit/src/desktop/SideRail.tsx)
     export interface SideRailProps {
         items?: RailItem[];
+        notice?: RailNotice;
         acts?: RailAct[];
         onOpenPalette?: () => void;
         active?: number;

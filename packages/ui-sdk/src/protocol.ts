@@ -81,6 +81,24 @@ import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
 export { historyDigestRow, historyDigestSession } from "./history-digest.js";
 export { compactHistoryRow, type CompactHistoryMessage } from "./compact-history.js";
+import type { CapabilityReport } from "./capability-report.js";
+export {
+  CAPABILITY_REASONS,
+  CAPABILITY_REMEDIES,
+  type CapabilityAvailability,
+  type CapabilityEntry,
+  type CapabilityGroup,
+  type CapabilityId,
+  type CapabilityLimit,
+  type CapabilityMode,
+  type CapabilityOperation,
+  type CapabilityReason,
+  type CapabilityRefusal,
+  type CapabilityRemedy,
+  type CapabilityReport,
+  type EvidenceFreshness,
+  type GuaranteeStrength,
+} from "./capability-report.js";
 export {
   LONG_CHAT_STEP_TOKENS,
   CACHE_LIFETIME_FALLBACK_MS,
@@ -687,6 +705,12 @@ export const HANDOFF_ATTACHMENTS_CAPABILITY = "handoffAttachments";
  * another profile. A client offers "Retry on <profile>" only when it is present.
  */
 export const HANDOFF_RETRY_CAPABILITY = "handoffRetry";
+/**
+ * `server_hello` capability (additive; #3135): `false` when the host drafts no
+ * handoff summary at all, which is local mode. A client then asks for none and
+ * says so. Absent everywhere else, on older hosts too: a summary may be asked for.
+ */
+export const HANDOFF_SUMMARY_CAPABILITY = "handoffSummary";
 /**
  * The line that follows a reviewed handoff and its references when the
  * destination's first message also carries the source's retained failed
@@ -2833,7 +2857,9 @@ export type GovernedUnavailableReason =
   | "private_state_in_brain"
   | "private_state_unverified"
   | "private_state_exposed"
-  | "worker_host_unavailable";
+  | "worker_host_unavailable"
+  /** A local-mode server, which has no worker boundary (additive, #3136). */
+  | "local_mode";
 
 export type GovernedStatus = {
   hostExecution: "worker" | "host";
@@ -2932,6 +2958,11 @@ export interface SystemStatus {
    * reference. Absent from a server that does not report its runtime.
    */
   runtime?: { workerHost?: WorkerHostStatus };
+  /**
+   * What this server can do for this brain, how strongly and on what evidence
+   * (#3135). Absent from a server that does not report its capabilities.
+   */
+  capabilityReport?: CapabilityReport;
 }
 
 /**
@@ -3853,6 +3884,7 @@ export interface ServerSessionQueue {
  * - `too_long`: the new text is longer than a message may be (#6571).
  * - `queue_full`: the new text would not fit in the session's queue (#6571).
  * - `anchor_gone`: the follow-up it was to go before has left the queue (#6569).
+ * - `unavailable`: a local server refuses the change now; `message` says why (#3136).
  */
 export type FollowUpRefusalCode =
   | "started"
@@ -3862,7 +3894,8 @@ export type FollowUpRefusalCode =
   | "empty"
   | "too_long"
   | "queue_full"
-  | "anchor_gone";
+  | "anchor_gone"
+  | "unavailable";
 
 /**
  * Server → Client (additive, #6568). The host did not make the change this

@@ -94,7 +94,12 @@ afterEach(async () => {
 
 const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
-async function mount(width: number, height: number, theme: "dark" | "light") {
+async function mount(
+  width: number,
+  height: number,
+  theme: "dark" | "light",
+  capabilities: Record<string, boolean> = {},
+) {
   frameBefore = { width: window.innerWidth, height: window.innerHeight };
   outerBefore = await commands.formViewport(width, height);
   await page.viewport(width, height);
@@ -139,7 +144,7 @@ async function mount(width: number, height: number, theme: "dark" | "light") {
   // Its first frame settles what it can do. Nothing is sent before that.
   socket.onmessage?.(
     new MessageEvent("message", {
-      data: JSON.stringify({ type: "server_hello", protocolRev: 5, capabilities: {} }),
+      data: JSON.stringify({ type: "server_hello", protocolRev: 5, capabilities }),
     }),
   );
   await nextFrame();
@@ -238,6 +243,26 @@ for (const c of cases) {
     // The summary's busy state says it spends before anything else is shown.
     expect(dialog.textContent).toContain("Drafting a summary with Claude Opus · spends");
     expect(dialog.textContent).toContain("Nothing is sent until you start it.");
+  });
+
+  // A local server drafts no summary (#3135): the reason stands in place of the busy state.
+  test(`${name}: on a local server the draft stays the no-model one, and the reason fits`, async () => {
+    const { dialog } = await mount(c.width, c.height, c.theme, { handoffSummary: false });
+    expect(dialog.textContent).toContain("drafted from the last 6 messages · no model");
+    expect(dialog.textContent).not.toContain("Drafting a summary");
+    const note = [...dialog.querySelectorAll<HTMLElement>("p")].find(
+      (p) => p.textContent === "No summary: This action is not available in local mode.",
+    )!;
+    expect(note, "the reason is shown").toBeDefined();
+    const at = note.getBoundingClientRect();
+    const panel = dialog.querySelector(".bk-overlay-surface")!.getBoundingClientRect();
+    expect(at.height, "the reason is drawn").toBeGreaterThan(0);
+    expect(at.right, "the reason fits the sheet").toBeLessThanOrEqual(panel.right + 0.5);
+    expect(note.scrollWidth, "the reason is not cut off").toBeLessThanOrEqual(note.clientWidth);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(c.width);
+    expect(dialog.querySelector("textarea")!.value).toContain("Sail past the Sirens");
+    const asked = FixtureSocket.last!.sent.map((raw) => JSON.parse(raw).type as string);
+    expect(asked.filter((type) => type.startsWith("handoff"))).toEqual([]);
   });
 
   test(`${name}: Esc cancels and returns focus to the opener`, async () => {

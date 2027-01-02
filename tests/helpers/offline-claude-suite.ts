@@ -60,7 +60,7 @@ function collect(stream: ReadableStream<Uint8Array>) {
 }
 
 /** Runs `file` with `bun test` inside the isolation; the combined output and how it ended. */
-async function runIsolated(file: string, budgetMs: number) {
+async function runIsolated(file: string, budgetMs: number, pathFirst?: string) {
   const root = resolve(import.meta.dir, "../..");
   const cwd = packageRoot(file);
   const factor = deadlineFactor();
@@ -72,6 +72,8 @@ async function runIsolated(file: string, budgetMs: number) {
   const argv = [
     // Each sandbox ends with its parent, so the watchdog's kill ends the run inside too.
     ...isolation.flatMap((arg) => (arg === "bwrap" ? [arg, "--die-with-parent"] : [arg])),
+    // Only the file's own run looks programs up here first; the isolation above keeps the host's.
+    ...(pathFirst ? ["env", `PATH=${pathFirst}:${process.env.PATH}`] : []),
     process.execPath,
     "test",
     `./${relative(cwd, file)}`,
@@ -117,11 +119,12 @@ async function runIsolated(file: string, budgetMs: number) {
  * The registrars `file` (its `import.meta.path`) defines its tests with. Run
  * as usual they register nothing, and one test runs the whole file inside the
  * isolation instead; `budgetMs` bounds that run, a watchdog well above the
- * file's own duration.
+ * file's own duration. `pathFirst` is a directory the run inside looks programs
+ * up in before any other: Bun reads PATH once, so a test cannot add it itself.
  */
 export function offlineClaudeSuite(
   file: string,
-  { budgetMs = 300_000 }: { budgetMs?: number } = {},
+  { budgetMs = 300_000, pathFirst }: { budgetMs?: number; pathFirst?: string } = {},
 ): Registrars {
   const inside = process.env[OFFLINE_SUITE_ENV];
   // A run inside never starts another: it is for exactly one file.
@@ -140,12 +143,14 @@ export function offlineClaudeSuite(
   bun.test(
     `${basename(file)} runs with only loopback and none of a host's managed Claude Code settings`,
     async () => {
-      const { exit, output } = await runIsolated(file, budgetMs);
+      const { exit, output } = await runIsolated(file, budgetMs, pathFirst);
       bun.expect(exit, output).toBe(0);
       const passed = Number(/^\s*(\d+) pass$/m.exec(output)?.[1] ?? 0);
       bun.expect(passed, output).toBeGreaterThan(0);
       bun.expect(output, output).toMatch(/^\s*0 fail$/m);
       console.log(`${basename(file)}: ${passed} pass inside the offline isolation`);
+      // What a passing run recorded about its machine would otherwise be lost here.
+      for (const [line] of output.matchAll(/^observed: .*$/gm)) console.log(line);
     },
     budgetMs + 10_000,
   );

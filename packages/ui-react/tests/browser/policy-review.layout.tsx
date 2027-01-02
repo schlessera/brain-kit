@@ -9,6 +9,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { activeChat, useChatStore } from "../../src/stores/chat-store.js";
 import { ToolMessage } from "../tool-message.js";
+import { printedLimits } from "./printed-limits.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -104,7 +105,7 @@ const patch = (value: Record<string, unknown> = {}) =>
       status?: number;
       principal: string;
     }>;
-    policy: { hash: string };
+    policy: { hash: string; policy: { budgets: { turn: { block_tokens?: number } } } };
     journalChanges: Array<{ path: string; actor: string; class: string }>;
     journalPolicies: Array<{ policy_hash: string | null }>;
     admitted: Array<{ hash: string | null }>;
@@ -704,7 +705,8 @@ test("read-only settings use the admission cache's last valid/default facts and 
   await expect.poll(() => host.querySelector('[data-policy-state="declined"]')).not.toBeNull();
   const sceneRenderer = renderer!,
     sceneUi = ui!;
-  const hash = (await patch()).policy.hash;
+  const { policy } = await patch({ budget: true });
+  expect(policy.policy.budgets.turn.block_tokens).toBe(512000000);
   await patch({ invalidFile: true });
   flushSync(() =>
     sceneRenderer.render(
@@ -714,13 +716,19 @@ test("read-only settings use the admission cache's last valid/default facts and 
     ),
   );
   await expect.poll(() => host.textContent).toContain("Enforcing the last valid version");
-  expect(host.textContent).toContain(hash);
+  expect(host.textContent).toContain(policy.hash);
   expect(host.querySelectorAll("textarea,input,select")).toHaveLength(0);
-  await page
-    .getByRole("button", { name: "Enforcing limits and protected paths", exact: true })
-    .click();
-  expect(host.textContent).toContain("Only reported enforcing limits are shown");
+  await page.getByRole("button", { name: "Protected paths", exact: true }).click();
+  expect(host.querySelector('[aria-label="Protected paths"]')).not.toBeNull();
+  // System is the one place that lists resource limits (#3139), and the route sent this pane some.
+  const { workerLimits } = await sceneUi.api.agentPolicy();
+  expect(workerLimits?.enforced.map(({ limit }) => limit)).toContain("open_files");
+  expect(await printedLimits(host, workerLimits), "LIMITS_ONE_OWNER").toEqual([]);
+  // Nor does it print the budget that the policy in force sets.
   expect(host.textContent).not.toContain("512000000");
+  await expect
+    .element(page.getByRole("button", { name: "Resource limits are in System", exact: true }))
+    .toBeVisible();
   await page.getByRole("button", { name: "Open governance policy", exact: true }).click();
   await expect
     .poll(() => ui!.stores.file.getState().currentPath)

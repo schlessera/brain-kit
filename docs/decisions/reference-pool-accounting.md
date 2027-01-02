@@ -1,5 +1,10 @@
 # Decision — reference pool allocation, admission and recovery
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> Hosted behaviour is unchanged. Local mode has no reference pool and refuses
+> allocation from one.
+
 [#2428](https://github.com/schlessera/brain-kit/issues/2428) implements the
 storage foundation that the [reference-worktree decision](reference-worktrees.md#a-separate-logical-btrfs-volume-and-finite-allocation-budget)
 selected: a separate logical Btrfs volume with a combined allowance (10 GiB by

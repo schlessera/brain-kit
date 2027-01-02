@@ -546,6 +546,7 @@ to touch `process.env`.
 | `NOMINATIM_PUBLIC_SERVICE_ELIGIBLE` | Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses. | false |
 | `NOMINATIM_URL` | Reverse-geocoding endpoint. | https://nominatim.openstreetmap.org |
 | `NOMINATIM_USER_AGENT` | Identifying User-Agent for Nominatim (usage-policy requirement). | brain-kit-ui/1.0 |
+| `PI_CODING_AGENT_DIR` | pi's own state directory: its login, models and settings. Inside an agent worker the server sets it to that worker's private copy. | ~/.pi/agent |
 
 Reads whose variable *name* is configuration rather than code:
 
@@ -553,6 +554,7 @@ Reads whose variable *name* is configuration rather than code:
 | --- | --- |
 | filtered environment snapshot (`subprocessEnv`) | At each tool or brain command spawn, forwards the SDK agent allowlist plus valid operator names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn names. The control variable itself is never forwarded. This is internal transport, not unrestricted inheritance or additional supported configuration. |
 | pi provider API key for a restricted autonomous turn | The selected provider's key from pi's own environment variable, or a `$NAME` reference in `auth.json` or `models.json`, read in the server for the inference relay. The worker never receives the value. |
+| pi provider API key for a trusted local turn the relay does not carry | In local mode with a trusted repository, the selected provider's own key variables, or the names its login references, are given to that one worker when the inference relay cannot carry the profile. No other provider's are. |
 | web-search provider catalog (`WEB_SEARCH_PROVIDERS`) | Presence check for each web-search provider's API key (EXA_API_KEY, PERPLEXITY_API_KEY, BRAVE_API_KEY, …), so a provider configured by environment rather than by `web-search.json` is not reported as unusable. Values are never read out. |
 
 Generated from `packages/ui-backend-pi/src/config/env.ts` by `bun run env-docs`. Edit the descriptor, not this table.

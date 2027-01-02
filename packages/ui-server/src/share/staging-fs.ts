@@ -28,6 +28,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
+import type { LocalOwnership } from "../local/ownership.js";
 import { SHARE_STAGING_DIR } from "@schlessera/brain-ui-sdk/protocol";
 
 /** The staging directory, or a component on its way, is a link or changed while it was in use. */
@@ -170,6 +171,8 @@ export async function writeExclusive(
   dir: StagingDirectory,
   name: string,
   bytes: Uint8Array | string,
+  /** Told once the file exists, before anything is written to it. */
+  created?: () => void,
 ): Promise<void> {
   const file = await open(
     at(dir, validName(name)),
@@ -177,6 +180,7 @@ export async function writeExclusive(
     0o644,
   );
   try {
+    created?.();
     await file.writeFile(bytes);
   } finally {
     await file.close();
@@ -191,6 +195,7 @@ export function writeExclusiveSync(
   dir: StagingDirectory,
   name: string,
   bytes: Uint8Array | string,
+  created?: () => void,
 ): void {
   const fd = openSync(
     at(dir, validName(name)),
@@ -198,6 +203,7 @@ export function writeExclusiveSync(
     0o644,
   );
   try {
+    created?.();
     writeFileSync(fd, bytes);
   } finally {
     closeSync(fd);
@@ -230,32 +236,40 @@ export function publishDirectory(
  * Remove `parent`'s entry `name` and everything below it. A link or file is
  * unlinked, never followed; a directory is opened without following links,
  * emptied through its own descriptor and removed only while its entry still
- * names that directory. An absent entry is already removed.
+ * names that directory. An absent entry is already removed. With `own`, what a
+ * local server didn't make stays, and so does the directory that holds it
+ * (#3138); the answer is false when something did.
  */
-export function removeEntry(parent: StagingDirectory, name: string): void {
+export function removeEntry(parent: StagingDirectory, name: string, own?: LocalOwnership): boolean {
   const path = at(parent, validName(name));
+  const kept = () => own !== undefined && !own.owns(join(parent.path, name));
   let info;
   try {
     info = lstatSync(path);
   } catch (error) {
-    if (errno(error) === "ENOENT") return;
+    if (errno(error) === "ENOENT") return true;
     throw error;
   }
   if (!info.isDirectory()) {
+    if (kept()) return false;
     try {
       unlinkSync(path);
     } catch (error) {
       if (errno(error) !== "ENOENT") throw error;
     }
-    return;
+    return true;
   }
   const dir = openDirectory(path, join(parent.path, name));
   try {
     if (dir.dev !== info.dev || dir.ino !== info.ino)
       throw new StagingTopologyError("A staging directory changed while it was in use");
-    for (const entry of readdirSync(`/proc/self/fd/${dir.fd}`)) removeEntry(dir, entry);
+    let whole = true;
+    for (const entry of readdirSync(`/proc/self/fd/${dir.fd}`))
+      if (!removeEntry(dir, entry, own)) whole = false;
+    if (!whole || kept()) return false;
     verifyEntry(parent, name, dir);
     rmdirSync(path);
+    return true;
   } finally {
     closeSync(dir.fd);
   }
@@ -272,23 +286,26 @@ export function listDirectory(dir: StagingDirectory): import("node:fs").Dirent[]
  * the brain before it is removed. A linked staging directory refuses, and a
  * component that changes while it is in use refuses, so the caller keeps its
  * receipt for a later, safe retry; an absent staging directory or arrival is
- * already removed.
+ * already removed. False when a local server's `own` kept something.
  */
 export function removeStagedArrival(
   brainPath: string,
   stagingId: string,
   guard?: (path: string) => void,
-): void {
+  own?: LocalOwnership,
+): boolean {
   if (!/^[a-f0-9-]{36}$/.test(stagingId)) throw new Error("Invalid staging id");
   let root: StagingRoot | null | undefined;
+  let whole = true;
   try {
     for (const name of [stagingId, `.${stagingId}.partial`]) {
       guard?.(`${SHARE_STAGING_DIR}/${name}`);
       if (root === undefined) root = openStagingRoot(brainPath, false);
       if (!root) continue;
       root.verify();
-      removeEntry(root.dir, name);
+      if (!removeEntry(root.dir, name, own)) whole = false;
     }
+    return whole;
   } finally {
     root?.close();
   }

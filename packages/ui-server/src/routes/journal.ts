@@ -4,6 +4,7 @@ import type { AppEnv } from "../app-env.js";
 import { isHumanOwner, type Principal } from "../db/principals.js";
 import type { CodeChangeHistory } from "../brain/code-change-history.js";
 import type { TurnJournal } from "../brain/turn-journal.js";
+import { CapabilityUnavailableError, type RequireCapability } from "../capabilities/resolver.js";
 import { overlapReader, servedOverlaps } from "../brain/journal-overlaps.js";
 import type { TurnJournalDetails } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -40,10 +41,12 @@ export function createJournalRoutes({
   journal,
   codeHistory,
   owns,
+  requireCapability,
 }: {
   journal: TurnJournal;
   codeHistory?: CodeChangeHistory;
   owns?: (sessionId: string, principalId: string) => boolean;
+  requireCapability?: RequireCapability;
 }): Hono<AppEnv> {
   /** Whether the caller's account may see the named chat's journal. */
   const known = (c: Context<AppEnv>) => {
@@ -154,6 +157,7 @@ export function createJournalRoutes({
         if (!codeHistory) return c.json({ error: "Code history actions are unavailable." }, 503);
         if (!known(c)) return revertUnavailable(c);
         try {
+          await requireCapability?.("undo", c.req.raw.signal);
           return c.json(
             await codeHistory.revert(
               id,
@@ -163,7 +167,8 @@ export function createJournalRoutes({
               checkout,
             ),
           );
-        } catch {
+        } catch (error) {
+          if (error instanceof CapabilityUnavailableError) return c.json(error.toRefusal(), 503);
           return revertUnavailable(c);
         }
       })

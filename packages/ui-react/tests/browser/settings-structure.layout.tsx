@@ -33,6 +33,7 @@ const panes = [
   "Skills",
   "Modules",
   "Storage",
+  "System",
   "Security",
   "Devices & agents",
 ];
@@ -113,7 +114,7 @@ for (const width of [320, 768, 1280])
           .getByRole("tab")
           .elements()
           .map((el) => el.getAttribute("aria-label") ?? el.textContent),
-        "SETTINGS_EIGHT_PANES",
+        "SETTINGS_PANES",
       ).toEqual(panes);
       const models = page.getByRole("tab", { name: "Models", exact: true });
       expect(models.element().getAttribute("aria-selected")).toBe("true");
@@ -158,7 +159,7 @@ for (const width of [320, 768, 1280])
           .getByRole("tab")
           .elements()
           .filter((el) => (el as HTMLButtonElement).disabled),
-      ).toHaveLength(8);
+      ).toHaveLength(9);
       flushSync(() => ui.stores.principal.setState({ mintPending: false }));
       await page.getByRole("tab", { name: "Accounts", exact: true }).click();
       await import("../../src/components/settings/accounts-tab.js");
@@ -172,6 +173,7 @@ for (const width of [320, 768, 1280])
         ["Skills", "skills-tab"],
         ["Modules", "modules-tab"],
         ["Storage", "storage-tab"],
+        ["System", "system-tab"],
         ["Security", "passkey-tab"],
         ["Devices & agents", "devices-agents-tab"],
       ]) {
@@ -179,6 +181,7 @@ for (const width of [320, 768, 1280])
         // Explicit imports isolate cold transforms from the bounded DOM polls.
         if (module === "skills-tab") await import("../../src/components/settings/skills-tab.js");
         if (module === "storage-tab") await import("../../src/components/settings/storage-tab.js");
+        if (module === "system-tab") await import("../../src/components/settings/system-tab.js");
         if (module === "modules-tab") await import("../../src/components/settings/modules-tab.js");
         if (module === "passkey-tab") await import("../../src/components/settings/passkey-tab.js");
         if (module === "devices-agents-tab")

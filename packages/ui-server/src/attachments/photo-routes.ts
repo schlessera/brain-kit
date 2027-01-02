@@ -1,5 +1,5 @@
 import type { Logger } from "@opentelemetry/api-logs";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import {
@@ -14,9 +14,11 @@ import type { AppEnv } from "../app-env.js";
 import type { Principal } from "../db/principals.js";
 import { DraftAuthError, type DraftError } from "../drafts/errors.js";
 import type { AwaitableDraftStore } from "../drafts/store.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import { readBodyBytes } from "../middleware/body-limit.js";
 import {
   attachmentRoot,
+  discard,
   jpegSize,
   pruneSheets,
   publishInSet,
@@ -61,6 +63,7 @@ interface PhotoSetRoutesDeps {
   brainRoot: string;
   store: AwaitableDraftStore;
   instanceId: string;
+  own?: LocalOwnership;
   waitForBoot(): Promise<unknown>;
   log?: Logger;
   /** Uploads being received by every attachment route. */
@@ -125,7 +128,7 @@ async function sessionIdOf(c: Context): Promise<string | null> {
 }
 
 export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
-  const { brainRoot, store, intake, run } = deps;
+  const { brainRoot, store, own, intake, run } = deps;
   const app = new Hono<AppEnv>();
   // A set's directory and its record change together: one change of a set at a time.
   const locks = createKeyedLock();
@@ -134,7 +137,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
   async function dropOldSheets(setId: string): Promise<void> {
     try {
       await store.settled?.();
-      await pruneSheets(await attachmentRoot(brainRoot), setId, store.sheets(setId));
+      await pruneSheets(await attachmentRoot(brainRoot), setId, store.sheets(setId), own);
     } catch (error) {
       deps.log?.emit({
         severityText: "WARN",
@@ -200,8 +203,9 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         const root = await attachmentRoot(brainRoot);
         partial = join(root, `.${crypto.randomUUID()}.partial`);
         await mkdir(partial, { mode: 0o755 });
+        await own?.claim(partial);
         const received = join(partial, "upload");
-        const { bytes, sha256 } = await receiveFile(c, declared, received);
+        const { bytes, sha256 } = await receiveFile(c, declared, received, undefined, own);
         const pixels = jpegSize(await readFile(received));
         if (!pixels) throw invalid("A photo is a JPEG image.");
         const photo = {
@@ -221,12 +225,12 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
           // A number that is recorded has its file, or had one: only the store answers for it.
           if (await recorded()) return store.commitPhoto(principalId, setId, photo);
           try {
-            await publishInSet(root, setId, photoName(number), received);
+            await publishInSet(root, setId, photoName(number), received, own);
             return await store.commitPhoto(principalId, setId, photo);
           } catch (error) {
             // Unknown outcomes keep the file: boot gives one without a record its own place.
             if (!(await recorded().catch(() => true)))
-              await unlinkInSet(root, setId, photoName(number));
+              await unlinkInSet(root, setId, photoName(number), own);
             throw error;
           }
         });
@@ -236,7 +240,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         intake.inFlight -= 1;
         if (reservationId)
           await Promise.resolve(store.releaseReservation(reservationId)).catch(() => {});
-        if (partial) await rm(partial, { recursive: true, force: true }).catch(() => {});
+        if (partial) await discard(partial, own).catch(() => {});
       }
     }),
   );
@@ -251,9 +255,11 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         const set = await store.deletePhoto(principalId, setId, number);
         await dropOldSheets(setId);
         try {
-          await unlinkInSet(await attachmentRoot(brainRoot), setId, photoName(number));
+          const root = await attachmentRoot(brainRoot);
+          if (!(await unlinkInSet(root, setId, photoName(number), own)))
+            throw new Error("This server didn't make the file.");
         } catch (error) {
-          // The record says deleted: the next sweep or boot removes the file.
+          // The record says deleted: the next sweep or boot removes the file, unless it isn't this local server's.
           deps.log?.emit({
             severityText: "WARN",
             body: "a deleted photo's file could not be removed",
@@ -285,8 +291,15 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         const root = await attachmentRoot(brainRoot);
         partial = join(root, `.${crypto.randomUUID()}.partial`);
         await mkdir(partial, { mode: 0o755 });
+        await own?.claim(partial);
         const received = join(partial, "upload");
-        const { bytes, sha256 } = await receiveFile(c, declared, received, PHOTO_SHEET_MAX_BYTES);
+        const { bytes, sha256 } = await receiveFile(
+          c,
+          declared,
+          received,
+          PHOTO_SHEET_MAX_BYTES,
+          own,
+        );
         const pixels = jpegSize(await readFile(received));
         if (!pixels || Math.max(pixels.width, pixels.height) > PHOTO_SHEET_MAX_EDGE)
           throw invalid(
@@ -296,7 +309,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         return await locks.withLock(setId, async () => {
           await store.replaceSheet(principalId, setId, sheet);
           try {
-            await publishInSet(root, setId, sheetName(number), received);
+            await publishInSet(root, setId, sheetName(number), received, own);
             return c.json(await store.commitSheet(principalId, setId, sheet), 201);
           } finally {
             // What this sheet replaced, and its own file when it was not recorded.
@@ -305,7 +318,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         });
       } finally {
         intake.inFlight -= 1;
-        if (partial) await rm(partial, { recursive: true, force: true }).catch(() => {});
+        if (partial) await discard(partial, own).catch(() => {});
       }
     }),
   );

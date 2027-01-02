@@ -26,7 +26,7 @@ function runningReply(turnId?: string) {
   return root;
 }
 
-for (const code of ["RATE_LIMITED", "PARSE_ERROR"] as const) {
+for (const code of ["RATE_LIMITED", "PARSE_ERROR", "CAPABILITY_UNAVAILABLE"] as const) {
   for (const turnId of ["active", undefined]) {
     test(`${code} preserves a non-empty ${turnId ? "identified" : "unidentified"} running reply`, () => {
       const root = runningReply(turnId);
@@ -81,6 +81,44 @@ test("a scoped backend failure ends its own running reply without another assist
     isStreaming: false,
   });
   expect(buffer.isStreaming).toBe(false);
+});
+
+test("a refused message fails the reply that waits for it, and a refused turn its own", () => {
+  const refused = {
+    type: "error",
+    code: "CAPABILITY_UNAVAILABLE",
+    message: "Not trusted",
+  } as const;
+  const root = createBrainUiRoot({ storage: null });
+  roots.push(root);
+  const chat = root.stores.chat.getState();
+  chat.startDraftTurn();
+  chat.addUserMessage(null, "How is the crossing going?", "typed", undefined, {
+    requestId: "crossing",
+  });
+  chat.startAssistantMessage(null, undefined, "crossing");
+  root.connection.handleServerMessage({ ...refused, requestId: "crossing" });
+  const failed = { failure: { message: "Not trusted" }, isStreaming: false };
+  expect(root.stores.chat.getState().draft!.messages[1]).toMatchObject(failed);
+
+  const running = runningReply("active");
+  running.connection.handleServerMessage({ ...refused, sessionId: SESSION, turnId: "active" });
+  expect(running.stores.chat.getState().buffers[SESSION].messages[1]).toMatchObject(failed);
+});
+
+test("a refused decision that names no request stops recording and asks for the inbox again", () => {
+  const root = createBrainUiRoot({ storage: null });
+  roots.push(root);
+  root.stores.inbox.setState({
+    supported: true,
+    inFlight: { "harbour-fee": { kind: "dismiss", state: "sent", sentVersion: 1 } as never },
+  });
+  root.connection.handleServerMessage({
+    type: "error",
+    code: "CAPABILITY_UNAVAILABLE",
+    message: "Not trusted",
+  });
+  expect(root.stores.inbox.getState().inFlight["harbour-fee"]?.state).toBe("refused");
 });
 
 test("a turn-scoped refusal code still fails its own reply", () => {

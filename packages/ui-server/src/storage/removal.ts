@@ -148,7 +148,7 @@ export function createStorageRemoval(
       )
       .get(brain, principal) as Row | null;
     let available =
-      !closed && process.platform === "linux" && options.boundary.isolated() && status.available;
+      !closed && process.platform === "linux" && status.available && options.boundary.isolated();
     if (available) {
       try {
         attachments();

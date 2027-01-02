@@ -49,6 +49,7 @@ export function createMarkupSlice(
   const { protectedPaths, turnData } = options;
   const apply = createMarkupApplication({
     maintenance: host.maintenance,
+    keepScratch: host.keepScratch,
     root,
     principalId,
     turnId,

@@ -108,6 +108,7 @@ app.post("/fixture", async c => {
   const patch = await c.req.json(); if (patch.mode !== undefined) mode = patch.mode;
   if (patch.stale) writeFileSync(path, original + "Later outside-turn edit.\n");
   if (patch.account) principalNow = testPrincipal("telemachus");
+  if (patch.budget) writeFileSync(path, original.replace("schema_version: 1\n", "schema_version: 1\nbudgets:\n  turn: { block_tokens: 512000000 }\n"));
   if (patch.invalidFile) writeFileSync(path, "---\nschema_version: 9\n---\nInvalid outside-turn edit.\n");
   if (patch.missingFile) { const { unlinkSync } = await import("node:fs"); unlinkSync(path); }
   return c.json({ bytes: (await import("node:fs")).existsSync(path) ? readFileSync(path, "utf8") : null, original, proposed, writes, proposals, reads, decisions, receiptTimeline, publicationTimeline, journalChanges: db.query("SELECT path,actor,class FROM turn_journal_changes").all(), journalPolicies: db.query("SELECT policy_hash FROM turn_journal_turns ORDER BY started_at").all(), admitted, policy: governedTurns.facts().policy, events: db.query("SELECT actor, kind, payload FROM governance_events").all() });

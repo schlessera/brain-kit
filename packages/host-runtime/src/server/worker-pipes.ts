@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { runWorkerStepsSync, workerStepRun } from "./worker-steps.js";
+import { runWorkerStepsAsync, runWorkerStepsSync, workerStepRun } from "./worker-steps.js";
 import { createNativeFifos } from "./worker-fifo.js";
 
 /**
@@ -98,6 +98,51 @@ async function fifosReleased(fifos: readonly FifoIdentity[], limitMs = 5_000): P
 const nodeReadable = (stream: ReadableStream<Uint8Array>): Readable =>
   Readable.fromWeb(stream as unknown as import("node:stream/web").ReadableStream<Uint8Array>);
 
+/** What a host lacks when its temporary folder cannot hold worker pipes, as the worker check reports it. */
+export const WORKER_PIPES_REQUIREMENT =
+  "a temporary folder (TMPDIR) on a filesystem that supports named pipes and keeps an open one usable after its name is removed";
+
+/**
+ * The filesystem of the temporary folder cannot hold a worker's pipes
+ * (#3140). Observed on a Windows folder mounted in WSL2 (9p): `fstat` of an
+ * open FIFO answers ENOENT once its name is gone, so the worker's bootstrap
+ * could neither check its descriptors nor say why it refused.
+ */
+class WorkerPipesUnsupportedError extends Error {
+  constructor(cause?: unknown) {
+    super(WORKER_PIPES_REQUIREMENT, { cause });
+    this.name = "WorkerPipesUnsupportedError";
+  }
+}
+
+/** `mknod(2)`: the filesystem does not support the type of node requested. */
+const EPERM = 1;
+
+/** The check every worker's bootstrap makes of its protocol descriptors, made before one is started. */
+function requireUsablePipes(fds: readonly number[]): void {
+  let usable: boolean;
+  try {
+    usable = fds.every((fd) => fstatSync(fd).isFIFO());
+  } catch (error) {
+    throw new WorkerPipesUnsupportedError(error);
+  }
+  if (!usable) throw new WorkerPipesUnsupportedError();
+}
+
+/**
+ * Whether the temporary folder can hold a worker's pipes now. No worker,
+ * isolated or not, starts without them. Any other failure is thrown.
+ */
+export async function workerPipesSupported(): Promise<boolean> {
+  try {
+    (await runWorkerStepsAsync(createWorkerPipesSteps())).cleanup();
+    return true;
+  } catch (error) {
+    if (error instanceof WorkerPipesUnsupportedError) return false;
+    throw error;
+  }
+}
+
 /** Bun's "pipe" channels are sockets. Use owned, unlinked real FIFO endpoints. */
 export function createWorkerPipes() {
   return runWorkerStepsSync(createWorkerPipesSteps());
@@ -121,7 +166,15 @@ export function* createWorkerPipesSteps() {
   };
   try {
     const paths = ["stdin", "stdout", "stderr"].map((name) => join(root, name));
-    if (!createNativeFifos(paths, 0o600, "mkfifo failed")) {
+    let native: boolean;
+    try {
+      native = createNativeFifos(paths, 0o600, "mkfifo failed");
+    } catch (error) {
+      if (((error as Error).cause as { errno?: number } | undefined)?.errno === EPERM)
+        throw new WorkerPipesUnsupportedError(error);
+      throw error;
+    }
+    if (!native) {
       const mkfifo = Bun.which("mkfifo");
       if (!mkfifo) throw new Error("mkfifo is required for pipe-only worker stdio");
       const result = yield* workerStepRun([mkfifo, "-m", "600", ...paths]);
@@ -147,6 +200,7 @@ export function* createWorkerPipesSteps() {
     // Paths disappear before any worker starts; the only access is through the
     // three explicit protocol descriptors. No host-backed scratch is exposed.
     rmSync(root, { recursive: true });
+    requireUsablePipes([...owned]);
     return {
       child: [input[0], output[1], error[1]] as const,
       parent: [input[1], output[0], error[0]] as const,

@@ -12,6 +12,7 @@ import {
   type GooglePolicyEdit,
   type GooglePolicyField,
 } from "@schlessera/brain-ui-kit";
+import { explanation } from "../../lib/capability-copy.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
@@ -93,6 +94,9 @@ const GOOGLE_SETUP_GUIDE_URL =
 const POLICY_OFF_REASON = "Google is off in your policy, so these can't be changed until it's on.";
 const POLICY_INVALID_REASON =
   "The policy file doesn't validate, so Settings can't propose a change. Repair the policy file first.";
+
+const POLICY_REFUSED_REASON =
+  "Brain does nothing this policy says here, so these can't be changed now.";
 
 /** No Google home on this host, so no token, no connect and no kept record: the kit's not-set-up card (#6014). */
 const notSetUp = (account: GoogleSettingsAccountRead) =>
@@ -205,6 +209,10 @@ function checkWords(
  *   then draws none of the rest. While a valid policy turns Google off, the
  *   kit says so on the account card, and the policy controls stay in place,
  *   held, with that reason: Settings never writes the first `google` block.
+ * - **Nothing the policy says is in force** (`refusal`, #3136): a local server
+ *   whose repository is not trusted, or was replaced. The section says why and
+ *   what helps, once above everything. It offers no check and no voice
+ *   confirmation, and holds the policy controls. What takes consent back stays.
  * - **A check this screen did not start.** While the status says an endpoint
  *   check runs that this screen did not ask for, the section reads the
  *   status again on a bounded backoff (`checkingPollDelay`), only while it
@@ -701,9 +709,13 @@ export function GoogleSection({
   const off = read ? read.policy.valid && !read.policy.enabled : false;
   // The kit's restricted state, which draws no children (`GoogleSettingsSection`).
   const restricted = Boolean(account?.revocation);
-  const voice = read?.voice.account
-    ? { account: read.voice.account, providers: read.voice.providers }
-    : null;
+  // A local server that does nothing the policy says (#3136): the policy is only what its file says.
+  const refusal = read?.refusal;
+  const known = refusal && explanation(refusal);
+  const voice =
+    read?.voice.account && !refusal
+      ? { account: read.voice.account, providers: read.voice.providers }
+      : null;
   /** The confirmations and their Withdraw; `giving` adds the voice confirmation, which restricted never offers. */
   const trainingList = (giving: boolean) => (
     <LazyChunkBoundary
@@ -730,13 +742,31 @@ export function GoogleSection({
       <p className="sr-only" role="status">
         {announcement}
       </p>
+      {refusal && (
+        <div className="mb-3" data-google-refusal={refusal.reason}>
+          <Callout
+            tone="amber"
+            variant="boxed"
+            icon="attention"
+            text={[
+              "Brain doesn't use Google here.",
+              known?.reason ?? refusal.message,
+              known?.remedy,
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          />
+        </div>
+      )}
       <GoogleSettingsSection
         state={read ? "ready" : failed ? "failed" : "loading"}
         account={account && accountView(account, now)}
         enabled={!off}
         setupGuide={GOOGLE_SETUP_GUIDE_URL}
         endpoints={read ? endpointViews(read.endpoints, now) : []}
-        {...(account?.state === "available" ? { onCheckEndpoints: checkEndpoints } : {})}
+        {...(account?.state === "available" && !refusal
+          ? { onCheckEndpoints: checkEndpoints }
+          : {})}
         checking={checking || (read?.checking === true && !failed)}
         {...(account && (account.reason !== "token_missing" || account.revocation)
           ? { onOpenDisconnect: openDisconnect }
@@ -781,12 +811,14 @@ export function GoogleSection({
               <LazyGooglePolicyControls
                 policy={policyView(read.policy)}
                 // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
-                editable={read.policy.valid && !off}
-                {...(!read.policy.valid
-                  ? { readOnlyReason: POLICY_INVALID_REASON }
-                  : off
-                    ? { readOnlyReason: POLICY_OFF_REASON }
-                    : {})}
+                editable={read.policy.valid && !off && !refusal}
+                {...(refusal
+                  ? { readOnlyReason: POLICY_REFUSED_REASON }
+                  : !read.policy.valid
+                    ? { readOnlyReason: POLICY_INVALID_REASON }
+                    : off
+                      ? { readOnlyReason: POLICY_OFF_REASON }
+                      : {})}
                 pending={edit?.field ?? null}
                 review={reviewOf(edit)}
                 checkSendTo={checkSendTo}

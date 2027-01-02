@@ -102,7 +102,7 @@ const message = (role: "user" | "assistant", content: string): ChatMessage => ({
   timestamp: 0,
 });
 
-function setup(opts: { summarize?: boolean; holdHello?: boolean } = {}) {
+function setup(opts: { summarize?: boolean; holdHello?: boolean; local?: boolean } = {}) {
   const root = createBrainUiRoot({ storage: null, storagePrefix: "handoff-test" });
   roots.push(root);
   Object.assign(root.api, {
@@ -119,7 +119,11 @@ function setup(opts: { summarize?: boolean; holdHello?: boolean } = {}) {
   act(() => socket.open());
   if (!opts.holdHello)
     act(() =>
-      socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities: {} }),
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: opts.local ? { handoffSummary: false } : {},
+      }),
     );
   root.stores.provider.setState({
     available: [
@@ -355,6 +359,70 @@ describe("opening the review", () => {
     await flush();
     expect(socket.frames().some((f) => f.type === "handoff_prepare")).toBe(false);
     expect(screen.q.getByText("drafted from the last 6 messages · no model")).toBeTruthy();
+  });
+
+  // Local mode refuses every summary (#3135), whatever the backend can do.
+  const LOCAL_NOTE = "No summary: This action is not available in local mode.";
+  for (const summarize of [true, false])
+    test(`a local server's ${summarize ? "capable" : "incapable"} backend: the no-model draft with the reason, and nothing asked for`, async () => {
+      const { root, socket } = setup({ local: true, summarize });
+      open(root);
+      await flush();
+      expect(textarea().value).toContain("Answer: Sail past the Sirens.");
+      expect(screen.q.getByText("drafted from the last 6 messages · no model")).toBeTruthy();
+      expect(screen.q.getByText(LOCAL_NOTE)).toBeTruthy();
+      expect(screen.q.queryByRole("button", { name: "Stop" })).toBeNull();
+      expect(textarea().getAttribute("aria-busy")).toBeNull();
+
+      // Writing and starting work as ever, and still ask for no summary.
+      typeInto(textarea(), "My own words.");
+      expect(screen.q.getByText("your text")).toBeTruthy();
+      act(() => start().click());
+      expect(
+        socket.frames().filter((f) => f.type === "chat_message" || f.type.startsWith("handoff")),
+      ).toEqual([
+        expect.objectContaining({ type: "chat_message", text: "My own words.", source: "handoff" }),
+      ]);
+    });
+
+  test("a local server's Refresh takes the new messages and asks for no summary", async () => {
+    const { root, socket } = setup({ local: true });
+    open(root);
+    await flush();
+    act(() => {
+      const chat = root.stores.chat.getState();
+      chat.setMessages("src", [
+        ...chat.buffers.src!.messages,
+        message("user", "And Scylla?"),
+        message("assistant", "Keep to her side."),
+      ]);
+    });
+    act(() => screen.q.getByRole("button", { name: "Refresh draft" }).click());
+    await flush();
+    expect(textarea().value).toContain("Answer: Keep to her side.");
+    expect(screen.q.getByText(LOCAL_NOTE)).toBeTruthy();
+    expect(socket.frames().some((f) => f.type.startsWith("handoff"))).toBe(false);
+  });
+
+  test("a refused summary keeps the no-model draft and says why; a new connection's hello decides again", async () => {
+    const { root, socket } = setup();
+    open(root);
+    await flush();
+    act(() =>
+      socket.deliver({
+        type: "handoff_draft",
+        handoffId: "h-ithaca-0001-p1",
+        state: "failed",
+        message: "The brain directory was replaced after the server started.",
+      }),
+    );
+    expect(screen.q.getByText("drafted from the last 6 messages · no model")).toBeTruthy();
+    expect(
+      screen.q.getByText("No summary: The brain directory was replaced after the server started."),
+    ).toBeTruthy();
+    expect(root.stores.handoff.getState().summarySupported).toBe(true);
+    act(() => socket.close());
+    expect(root.stores.handoff.getState().summarySupported).toBeNull();
   });
 
   test("over the limit, Start is disabled with the reason", async () => {

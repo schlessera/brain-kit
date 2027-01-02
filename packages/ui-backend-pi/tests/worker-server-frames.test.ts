@@ -76,6 +76,7 @@ test("every server frame passes unchanged, a resumed transcript included (#2518)
   const frames = [
     init(),
     { ...init(), entries: [{ type: "session" }, { type: "from-a-later-pi" }], sandboxNote: "" },
+    { ...init(), unconfined: true },
     { type: "answer", id: 1 },
     { type: "answer", id: 1, value: null },
     { type: "answer", id: 1, error: "" },
@@ -100,6 +101,7 @@ test("a malformed server frame names its fields and never repeats a value (#2518
     [{ ...init(), backend: { brainPath: 7 } }, ": backend.brainPath"],
     [{ ...init(), env: {} }, ": env.caps"],
     [{ ...init(), entries: secret }, ": entries"],
+    [{ ...init(), unconfined: secret }, ": unconfined"],
     [
       { ...init(), relayed: { provider: secret } },
       ": relayed.basePath, relayed.socket, relayed.credential, relayed.providerConfig",

@@ -4,6 +4,7 @@ import { useUIStore } from "../../stores/ui-store.js";
 import { useChatStore, activeChat, pendingApprovals } from "../../stores/chat-store.js";
 import { useInboxStore, pendingDecisionCount } from "../../stores/inbox-store.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
+import { useLimited } from "../capability/limited-chip.js";
 import { useChatCommands } from "../chat/use-chat-commands.js";
 
 /**
@@ -47,6 +48,7 @@ export function MobileTabBar() {
   const connected = useConnectionStore((s) => s.wsStatus === "connected");
   const runCommand = useChatCommands();
   const needsYou = decisionCount + approvalCount;
+  const limited = useLimited();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [restoreFocus, setRestoreFocus] = useState(true);
@@ -164,6 +166,8 @@ export function MobileTabBar() {
             icon="settings"
             iconTone="neutral"
             title="Settings"
+            value={limited ? "LIMITED" : undefined}
+            valueTone={limited ? "amber" : undefined}
             chevron
             onClick={go(() => press("settings"))}
           />

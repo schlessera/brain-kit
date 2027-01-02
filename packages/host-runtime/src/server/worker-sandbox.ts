@@ -26,7 +26,12 @@ import {
 } from "@schlessera/brain-common/internal/worker-areas";
 import { brainGitSteps } from "./maintenance-worker.js";
 import { MaintenanceTempBusyError } from "./maintenance-temp-budget.js";
-import { runWorkerStepsSync, workerStep, type WorkerSteps } from "./worker-steps.js";
+import {
+  runWorkerStepsAsync,
+  runWorkerStepsSync,
+  workerStep,
+  type WorkerSteps,
+} from "./worker-steps.js";
 import { WORKER_XDG_HOME } from "./worker-xdg.js";
 import {
   mountPointsUnder,
@@ -95,7 +100,7 @@ export const WORKER_AREA_ROOT = "/tmp/brain-worker-areas";
 export const WORKER_WORKTREE_ROOT = "/tmp/brain-worktrees";
 /** Where a worker reads shared reference source (#2432): `public/` and `private/`, one entry per published source. */
 export const WORKER_REFERENCE_ROOT = "/tmp/brain-reference";
-import { WORKER_DATA_ROOT } from "./worker-constants.js";
+import { WORKER_DATA_ROOT, WORKER_STATE } from "./worker-constants.js";
 /**
  * Where a strict worker reads its turn's data tree (#2848): the startup
  * documents plus this turn's own committed applications, with the turn's
@@ -103,13 +108,7 @@ import { WORKER_DATA_ROOT } from "./worker-constants.js";
  * byte-identical from turn to turn.
  */
 export { WORKER_DATA_ROOT };
-/**
- * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
- * (#1625). Only that worker's mount namespace holds it.
- *
- * @experimental Backend toolkit (#6814); may change before 1.0.
- */
-export const WORKER_STATE = "/tmp/brain-worker-state";
+export { WORKER_STATE };
 /**
  * The fixed places below a worker's `/tmp` where the launcher mounts something
  * other than its turn temp: its runtime state, a strict worker's writable area
@@ -157,6 +156,13 @@ function unlinkScanned(dir: string, alias: ScannedAlias): void {
 }
 
 /**
+ * Runs one read-only Git query in the brain and answers with its exit code:
+ * for a trusted local server (#3137), whose Git runs on the host and which has
+ * no native checkpoint a maintenance worker could start from.
+ */
+export type ScratchGit = (args: readonly string[]) => Promise<number>;
+
+/**
  * Whether git excludes the scratch directory, asked of git itself as core's
  * `scratchIgnored` does, and in the same cases: the brain has its own `.git`
  * or sits inside a parent repository (`isGitRepo`). A brain in no repository
@@ -176,6 +182,7 @@ function hasAncestorGit(brain: string): boolean {
 function* scratchIgnoredByGit(
   brain: string,
   maintenance?: import("./maintenance-worker.js").MaintenanceHost,
+  hostGit?: ScratchGit,
 ): WorkerSteps<true | { refused: string }> {
   const git = Bun.which("git");
   const own = Boolean(lstatSync(join(brain, ".git"), { throwIfNoEntry: false }));
@@ -185,16 +192,20 @@ function* scratchIgnoredByGit(
       ? { refused: "git is not available to confirm .brain/scratch/ is gitignored" }
       : true;
   }
+  const query = (args: readonly string[]) =>
+    hostGit
+      ? workerStep<number>(
+          () => {
+            throw new Error("the host's own scratch check is asynchronous");
+          },
+          () => hostGit(args),
+        )
+      : admittedGitSteps(brain, args, deadline, maintenance);
   // Query check-ignore directly first: inside either an own repo or a parent
   // repo, exit 0 (ignored) and exit 1 (not ignored) settle in one maintenance
   // worker instead of running rev-parse first. Only exit 128 without a local
   // `.git` needs parent-repo disambiguation.
-  const exitCode = yield* admittedGitSteps(
-    brain,
-    ["check-ignore", "-q", "--no-index", "--", BRAIN_SCRATCH_DIR],
-    deadline,
-    maintenance,
-  );
+  const exitCode = yield* query(["check-ignore", "-q", "--no-index", "--", BRAIN_SCRATCH_DIR]);
   if (exitCode === 0) return true;
   if (exitCode === 1) {
     return {
@@ -211,12 +222,7 @@ function* scratchIgnoredByGit(
   }
   if (!own && exitCode === 128) {
     if (!hasAncestorGit(brain)) return true;
-    const inRepo = yield* admittedGitSteps(
-      brain,
-      ["rev-parse", "--git-dir"],
-      deadline,
-      maintenance,
-    );
+    const inRepo = yield* query(["rev-parse", "--git-dir"]);
     if (inRepo === 127)
       return { refused: "git could not run to confirm .brain/scratch/ is gitignored" };
     if (inRepo !== 0) return true;
@@ -265,7 +271,11 @@ function* admittedGitSteps(
  * `<brain>/.brain/scratch`, created when missing and bound read-write when it
  * is a real, gitignored directory with no mount below it. A scratch name whose
  * file also has a name outside scratch is unlinked first: scratch is
- * disposable, and the other name keeps its data.
+ * disposable, and the other name keeps its data. A trusted local server
+ * (`hostGit`) works in the developer's own repository, so it removes nothing
+ * and leaves scratch read-only for the turn instead (#3137): `readOnlyPath`
+ * names the directory a governed launch then mounts read-only, because the
+ * rest of that brain is writable.
  */
 export function resolveScratchMount(
   brain: string,
@@ -274,10 +284,19 @@ export function resolveScratchMount(
   return runWorkerStepsSync(resolveScratchMountSteps(brain, maintenance));
 }
 
+/** The same area for a worker nothing mounts it for, checked with the host's own Git (#3137). */
+export function resolveHostScratch(
+  brain: string,
+  hostGit: ScratchGit,
+): Promise<{ mount: WorkerMount; removed: string[] }> {
+  return runWorkerStepsAsync(resolveScratchMountSteps(brain, undefined, hostGit));
+}
+
 /** `resolveScratchMount` as steps: its git check runs in a worker a caller can await (#2416). */
 export function* resolveScratchMountSteps(
   brain: string,
   maintenance?: import("./maintenance-worker.js").MaintenanceHost,
+  hostGit?: ScratchGit,
 ): WorkerSteps<{ mount: WorkerMount; removed: string[] }> {
   const dir = realBrainDirectory(brain, BRAIN_SCRATCH_DIR, true);
   if (dir === null || typeof dir === "object")
@@ -309,6 +328,15 @@ export function* resolveScratchMountSteps(
       mount: { writable: false, reason: ".brain/scratch/ contains the brain itself" },
       removed: [],
     };
+  if (hostGit && scan.outside.length)
+    return {
+      mount: {
+        writable: false,
+        readOnlyPath: dir,
+        reason: `hard-linked to files outside .brain/scratch/: ${shown(scan.outside)}`,
+      },
+      removed: [],
+    };
   const removed: string[] = [];
   for (const alias of scan.aliases) {
     const rel = alias.rel;
@@ -325,8 +353,16 @@ export function* resolveScratchMountSteps(
       };
     }
   }
-  const ignored = yield* scratchIgnoredByGit(brain, maintenance);
-  if (ignored !== true) return { mount: { writable: false, reason: ignored.refused }, removed };
+  const ignored = yield* scratchIgnoredByGit(brain, maintenance, hostGit);
+  if (ignored !== true)
+    return {
+      mount: {
+        writable: false,
+        ...(hostGit ? { readOnlyPath: dir } : {}),
+        reason: ignored.refused,
+      },
+      removed,
+    };
   return { mount: { writable: true, path: dir }, removed };
 }
 
@@ -335,8 +371,8 @@ export function workerProfile(sandbox: WorkerSandbox): WorkerProfile {
 }
 
 /** What the worker can read of the brain's secrets and the host's provider keys (#1666). */
-const secretsNote = (kept: readonly string[], relayed: boolean) =>
-  `**Secrets.** The brain's \`.env*\` files cannot be read here, and this worker holds no provider keys${kept.length ? ` except ${kept.map((name) => `\`${name}\``).join(", ")}` : ""}. ${relayed ? RELAY_NOTE : `A \`brain\` command that needs ${kept.length ? "another" : "an"} embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results.`} Do not look for keys elsewhere; say which provider was unavailable. ${CREDENTIALS_NOTE}`;
+const secretsNote = (kept: readonly string[], relayed: boolean, unconfined?: boolean) =>
+  `**Secrets.** The brain's \`.env*\` files ${unconfined ? "must not be read" : "cannot be read here"}, and this worker holds no provider keys${kept.length ? ` except ${kept.map((name) => `\`${name}\``).join(", ")}` : ""}. ${relayed ? RELAY_NOTE : `A \`brain\` command that needs ${kept.length ? "another" : "an"} embedding, completion, reranking or image provider key reports the provider as unavailable (\`provider_unavailable\`), and \`brain search\` then falls back to keyword results.`} Do not look for keys elsewhere; say which provider was unavailable. ${CREDENTIALS_NOTE}`;
 /**
  * Where a credential must not go, and what a pasted one means (#5703). Fixed
  * text: it names no live fact, so the note moves only when its facts do.
@@ -377,6 +413,24 @@ const PROFILE_LINES: Record<
   strict: (sandbox, identityNote, egress) =>
     `**Profile: \`strict\`.** ${sandbox.fallbackReason ? `Governed was unavailable: ${sandbox.fallbackReason}. ` : ""}${READ_ONLY_BRAIN_RULE} Any other write, \`git commit\` or index command in the brain fails with \`EROFS\` (\`Read-only file system\`), and so do hard links, renames and symlinks from the writable areas into it: that is the sandbox, not something to work around.\n${identityNote}${egress ? ` ${EGRESS_NOTE}` : ""}`,
 };
+
+/**
+ * A trusted local turn on a machine that cannot isolate its worker (#3137).
+ * Constant text: the note moves only when the machine's answer does.
+ */
+const UNCONFINED_LINE =
+  "**Profile: `governed`, without isolation.** This is the developer's own machine, in local mode, and it could not isolate this worker: a command here has the developer's own access to files, processes and the network. Nothing but these rules keeps a mistake inside the brain, so change files only in the brain and in turn temp unless the user asks for another place, never run a command that ends other programs, and never read `.env*` files, logins or keys. Direct Markdown changes are indexed after the turn. Network connections are direct: they are not recorded or limited. Undo is unavailable.";
+const UNCONFINED_TEMP =
+  "`$BRAIN_WORKER_SCRATCH`, `$TMPDIR` and the per-turn `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `XDG_DATA_HOME`. `/tmp` itself is the machine's own and is not cleaned up: do not write there. There is no size limit, so clean up large files; the turn temp tool is unavailable";
+
+/**
+ * A persistent area that an unconfined worker is told to leave alone (#3138).
+ * No mount makes it read-only there, so the line asks and does not claim it.
+ */
+const leaveAlone = ({ rel, mount }: WorkerArea) =>
+  mount.writable
+    ? undefined
+    : `   - Do not write in \`${rel}/\` this turn: ${mount.reason}. Nothing here stops a write. There is nowhere to put a file for the reader; say so instead of linking a turn-temp file.`;
 
 /** The line for each state an area's mount can be in, naming the area by its resolved path. */
 const AREA_LINES: Record<
@@ -454,18 +508,22 @@ export function workerSandboxNote(
   } else {
     const scratch = sandbox.areas.find((area) => area.name === "scratch" && area.mount.writable);
     lines.push(
-      PROFILE_LINES[profile](sandbox, identityNote, resolvedFacts.egress === true),
+      sandbox.unconfined
+        ? UNCONFINED_LINE
+        : PROFILE_LINES[profile](sandbox, identityNote, resolvedFacts.egress === true),
       "",
-      `1. **Turn temp:** ${turnTempPlaces()}. ${TURN_TEMP_RULE}`,
+      `1. **Turn temp:** ${sandbox.unconfined ? UNCONFINED_TEMP : turnTempPlaces()}. ${TURN_TEMP_RULE}`,
       sandbox.areas.some((area) => area.mount.writable)
         ? "2. **Persistent areas: kept across turns.**"
-        : "2. **Persistent areas: none writable this turn.**",
-      ...sandbox.areas.map((area) =>
-        AREA_LINES[area.name](
-          area,
-          profile === "governed" ? area.rel : `${WORKER_AREA_ROOT}/${area.name}`,
-          sandbox.codeChanges,
-        ),
+        : `2. **Persistent areas: none ${sandbox.unconfined ? "to write in" : "writable"} this turn.**`,
+      ...sandbox.areas.map(
+        (area) =>
+          (sandbox.unconfined ? leaveAlone(area) : undefined) ??
+          AREA_LINES[area.name](
+            area,
+            profile === "governed" ? area.rel : `${WORKER_AREA_ROOT}/${area.name}`,
+            sandbox.codeChanges,
+          ),
       ),
       ...(profile === "strict"
         ? [
@@ -496,7 +554,11 @@ export function workerSandboxNote(
           ]
         : []),
       "",
-      secretsNote(resolvedFacts.providerKeys ?? [], resolvedFacts.egress === true),
+      secretsNote(
+        resolvedFacts.providerKeys ?? [],
+        resolvedFacts.egress === true,
+        sandbox.unconfined,
+      ),
     );
   }
   if (profile !== "restricted" && sandbox.providerMasks?.folders.length) {
@@ -554,13 +616,16 @@ export function workerSandboxNote(
 
 /**
  * What the server log should say about a resolved sandbox: each area that
- * exists but stays read-only, and each scratch alias removed. Repo-relative
- * paths only. An absent workspace directory is the default, not a warning.
+ * exists but stays read-only (or, without isolation, that the agent is only
+ * told to leave alone), and each scratch alias removed. Repo-relative paths
+ * only. An absent workspace directory is the default, not a warning.
  */
 export function workerSandboxWarnings(sandbox: WorkerSandbox): string[] {
   const warnings = sandbox.areas.flatMap(({ name, mount }) =>
     !mount.writable && !mount.missing
-      ? [`worker ${name} area is read-only this turn: ${mount.reason}`]
+      ? [
+          `worker ${name} area is ${sandbox.unconfined ? "not mounted read-only; the agent is told not to write there" : "read-only"} this turn: ${mount.reason}`,
+        ]
       : [],
   );
   if (sandbox.scratchAliasesRemoved.length) {

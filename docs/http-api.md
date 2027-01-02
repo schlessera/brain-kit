@@ -178,7 +178,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/:sequence/preview` | S | Read a bounded text preview | Owner, ambient, or the delegated principal that ran the turn (403 otherwise); raw UTF-8 bytes; explicit size/line/binary fallback, no coercion. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/:sequence/:side` | S | Download a retained raw version | Owner, ambient, or the delegated principal that ran the turn (403 otherwise); before/after only; durable read lease, no direct hash access. |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/code/preview` | S | Preview one checkout's owned endpoint diff | Exact session/turn/checkout; no source object-store dependency. |
-| POST | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert` | S | Confirm a checkout revert | Current owner, stable operation identity and fresh matching endpoint; otherwise conflict. |
+| POST | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert` | S | Confirm a checkout revert | Current owner, stable operation identity and fresh matching endpoint; otherwise conflict. 503 `capability_unavailable` when native storage does not answer (#3135). |
 | GET | `/api/sessions/:sessionId/turns/:turnId/journal/code/revert/:id` | S | Reconcile a checkout history action | Principal/session/turn-bound read; never repeats effects. |
 | GET | `/api/journal/configuration-coverage` | S | Read the brain's current untraced configuration-input set | Latest complete inventoried turn only; explicit `unknown`, never an empty list. |
 | GET | `/api/agent-policy` | I | Read shared admission policy and reported enforcing limits | Read-only Devices & agents facts; no editor or duplicate policy cache. |
@@ -205,7 +205,7 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/sessions/:id/network-grants/:grantId` | S | Revoke one standing network grant for a chat | Authenticated owner of the session's account (#3595); records `network_grant_revoked`, `Cache-Control: no-store`, affects later connections only. |
 | GET | `/api/sessions/:id/github/:owner/:repo/:number/:part` | I | Page one part of a GitHub object a session's GitHub tool result returned | Chat GitHub components (#3796, #3795); owner account only, display data never provider context, no compatibility guarantee. |
 | GET | `/api/sessions/:id/github/avatars/:login` | I | Serve the avatar of a login in a session's GitHub results from this origin | Chat GitHub components (#3796, #3795); owner account only, magic-byte image check, bounded in-memory cache, every failure 404. |
-| GET | `/api/sessions/:id/google/gmail/messages/:message/body` | I | Serve the whole text body of a Gmail message a session's Gmail read returned | Chat Gmail components (#4207); owner account only, decided again under the current policy and hidden labels, display data never provider context, no compatibility guarantee. |
+| GET | `/api/sessions/:id/google/gmail/messages/:message/body` | I | Serve the whole text body of a Gmail message a session's Gmail read returned | Chat Gmail components (#4207); owner account only, decided again under the current policy and hidden labels, display data never provider context, no compatibility guarantee; 503 `capability_unavailable` in local mode without trust (#3136). |
 | GET | `/api/google/approvals` | I | List this owner's remembered Google approvals for this brain | Google approval management (#4212); current human owner only, `private, no-store`, read-only, never grants authority ([section](#google-approval-management-internal-4212)). |
 | POST | `/api/google/approvals/revoke` | I | Revoke one remembered Google approval | Google approval management (#4212); matches only this principal, brain and approval id. |
 | GET | `/api/sessions/:id/google/allowances` | I | List the live Google allowances of one owned chat | Google approval management (#4212); current chat owner only, old epochs, expired grants, changed policies and normal-policy chats excluded. |
@@ -217,11 +217,11 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/sessions/:id/google/inverses/undo` | I | Undo one reversible Gmail write of one owned chat | Gmail undo (#4217); same owner rule, strict JSON `{ inverseId }`; an owner action, so no approval card and no training gate; held by the disconnect fence, refusing `disconnected` while Google is disconnected (#5756) ([section](#gmail-undo-internal-4217)). |
 | GET | `/api/google/training-confirmations` | I | List the owner's "does not train on my data" confirmations | Google training warning (#5127); current Google owner, `private, no-store`; only `POST …/confirm` creates one, a voice provider's, from Settings (#4218) ([section](integration-contract/http.md#google-training-confirmations-additive-5127)). |
 | POST | `/api/google/training-confirmations/withdraw` | I | Withdraw one training confirmation | Google training warning (#5127); same owner rule, strict JSON `{ id }`, matches only this brain; applies to the next Google call and to the next model request of a chat that holds Google results (#5547). A Google disconnect deletes every confirmation for the disconnected account (#5547). |
-| POST | `/api/google/training-confirmations/confirm` | I | Give a voice provider's training confirmation from Settings | Google training warning (#5127, #4218); same owner rule, strict JSON `{ recipient, account }`; a voice recipient for the policy's account only, and only while the credential is available and connected to that account; records the row a warning card records ([section](integration-contract/http.md#google-training-confirmations-additive-5127)). |
+| POST | `/api/google/training-confirmations/confirm` | I | Give a voice provider's training confirmation from Settings | Google training warning (#5127, #4218); same owner rule, strict JSON `{ recipient, account }`; a voice recipient for the policy's account only, and only while the credential is available and connected to that account; records the row a warning card records; 503 `capability_unavailable` in local mode without trust (#3136) ([section](integration-contract/http.md#google-training-confirmations-additive-5127)). |
 | GET | `/api/google/disconnect` | S | Preview the owner's Google disconnect: the credential's state, the chats marked as holding Google data, an earlier disconnect's unfinished chat deletions, the stores it purges and what it cannot reach | Google disconnect (#5124) and the Settings panel (#4218); current Google owner only, `private, no-store` ([section](integration-contract/http.md#google-disconnect)). |
 | POST | `/api/google/disconnect` | S | Close Google admission, revoke the grant at Google, remove the token, purge the host's Google stores, delete every training confirmation for the account, delete every reviewed marked chat the owner does not keep and continue an earlier disconnect's unfinished deletions | Same owner rule; strict JSON `{ reviewed, keep }`; 409 when a chat was marked since the preview, changing nothing; a failed revocation still purges and names the manual step (`revocation_failed`); the answer is `partial` when a local step did not finish, a disconnect record that could not be written included (#5571); the account's training confirmations go (#5547), so a reconnect warns again; since #5128 the account's Google write state goes too, a kept chat's included: inverses with their snapshots and undo state, session allowances, send locks, and the ledger's remembered approvals and sent digests; `unrecordedWrites` counts the cancelled Gmail and Calendar writes that may have reached Google and still ran when the purge began, whose audit lines are not kept (#5756), an upper bound (#5604). |
-| GET | `/api/google/status` | I | Read Google settings for Gmail and Calendar, the connected account and its grant against the policy, the Workspace MCP endpoints and their last check, the policy's `google` block and the voice confirmation's binding | Google settings (#4218); current Google owner only, `private, no-store`; the read never contacts Google itself, and starts the endpoint check, once per change it sees, when a service is newly turned on or the account newly available (#6014) ([section](#google-settings-internal-4218)). |
-| POST | `/api/google/endpoints/check` | I | Check that each Workspace MCP endpoint the policy turns on answers | Google settings (#4218); same owner rule, strict JSON `{}`; one `tools/list` per endpoint (each request at most twice, page by page), never a mail read or a tool call; an endpoint that answered names the allow-listed tools its catalog lacks (`missingTools`, additively, #5599), and of those the ones it lists in a shape the host does not accept (`incompatibleTools`, additively, #5604); one check per host at a time, a second request joining it; under the disconnect fence and stopped by shutdown; 409 while the credential is unavailable, sending nothing. |
+| GET | `/api/google/status` | I | Read Google settings for Gmail and Calendar, the connected account and its grant against the policy, the Workspace MCP endpoints and their last check, the policy's `google` block and the voice confirmation's binding | Google settings (#4218); current Google owner only, `private, no-store`; the read never contacts Google itself, and starts the endpoint check, once per change it sees, when a service is newly turned on or the account newly available (#6014); in local mode without trust it starts none and says why in `refusal` (#3136) ([section](#google-settings-internal-4218)). |
+| POST | `/api/google/endpoints/check` | I | Check that each Workspace MCP endpoint the policy turns on answers | Google settings (#4218); same owner rule, strict JSON `{}`; one `tools/list` per endpoint (each request at most twice, page by page), never a mail read or a tool call; an endpoint that answered names the allow-listed tools its catalog lacks (`missingTools`, additively, #5599), and of those the ones it lists in a shape the host does not accept (`incompatibleTools`, additively, #5604); one check per host at a time, a second request joining it; under the disconnect fence and stopped by shutdown; 409 while the credential is unavailable, sending nothing; 503 `capability_unavailable` in local mode without trust (#3136), sending nothing. |
 | POST | `/api/google/policy` | I | Propose one Settings › Google policy edit for the owner's review | Google settings (#4218); same owner rule, strict JSON `{ edit, baseHash }`; writes nothing. |
 | POST | `/api/google/policy/:turnId/:requestId` | I | Answer one Settings › Google policy review | Google settings (#4218); the proposing owner only, strict JSON `{ approve }`; only an approval writes, a repeated answer reads the recorded outcome. |
 | GET | `/api/sessions/:id/attachment-reads` | S | Read a session's recorded attachment reads, outcome and scope only | Sent-row read states (#3589, #3155); preserve the session and message-reference filters, no text and no provider path. |
@@ -276,8 +276,8 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/vpn-check` | I | Probe authenticated reachability and name the account partition | React ConnectionGate probe; mode-independent {vpn:true} is UI transport, not a VPN assertion for integrations. Additive `accountKey` names the device-local account partition ([contract](integration-contract/http.md#account-partition-key-additive-1014)). |
 | GET | `/api/web-search` | I | Read backend web-search settings | 503 when pi is configured but its package is missing or does not export `webSearchSettings`. Pi settings UI; backend-specific config editor rather than a query API. |
 | PUT | `/api/web-search` | I | Update provider routing/keys for conversations started afterwards | 503 as for `GET`. Pi settings UI; backend-specific config editor rather than a query API. |
-| GET | `/api/apify` | I | Read Apify provider state, policy and spend | Additively #3580: `actor_approvals: [{ actor_id, actor, approved_at }]` lists remembered Actor approvals, timestamp in Unix milliseconds.  Settings UI (#3159, #3163); live human owners only. Reports `disabled`, `authentication_required`, `configured` or `unavailable`; never a token. Contacts Apify only while the policy enables it. Additively since #3163 also `policy` (the effective `apify` block, each grant's `active`/`expired`/`other_account` status, the policy hash an edit names as its base) and `spend` (`ledger` `absent`/`read`/`unavailable`, today's account-wide and brain ledger scopes, and unsettled runs, never as $0). `?session=&turn=` adds that turn's scope; another account's chat reads as an unknown session's, with nothing spent (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)). Without it, `spend.unresolved` lists only the runs of chats the caller may act on, chosen before its cap of 50; the day, brain and coverage figures still count every run (#5951). `?refresh=1` re-verifies the token and settles open runs first. |
-| POST | `/api/apify/actors/revoke` | I | Revoke one remembered Actor approval | Live human owners only. Strict `{ actor_id }`, immutable alphanumeric id. Returns `{ revoked: true }`; idempotent, scoped to brain, principal and bound account. |
+| GET | `/api/apify` | I | Read Apify provider state, policy and spend | Additively #3580: `actor_approvals: [{ actor_id, actor, approved_at }]` lists remembered Actor approvals, timestamp in Unix milliseconds.  Settings UI (#3159, #3163); live human owners only. Reports `disabled`, `authentication_required`, `configured` or `unavailable`; never a token. Contacts Apify only while the policy enables it. Additively since #3163 also `policy` (the effective `apify` block, each grant's `active`/`expired`/`other_account` status, the policy hash an edit names as its base) and `spend` (`ledger` `absent`/`read`/`unavailable`, today's account-wide and brain ledger scopes, and unsettled runs, never as $0). `?session=&turn=` adds that turn's scope; another account's chat reads as an unknown session's, with nothing spent (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)). Without it, `spend.unresolved` lists only the runs of chats the caller may act on, chosen before its cap of 50; the day, brain and coverage figures still count every run (#5951). `?refresh=1` re-verifies the token and settles open runs first. In local mode without trust it answers 503 `capability_unavailable` and sends nothing (#3136). |
+| POST | `/api/apify/actors/revoke` | I | Revoke one remembered Actor approval | Live human owners only. Strict `{ actor_id }`, immutable alphanumeric id. Returns `{ revoked: true }`; idempotent, scoped to brain, principal and bound account; 503 `capability_unavailable` in local mode without trust (#3136): only Apify can say which account is bound. |
 | POST | `/api/apify/account` | I | Confirm the token's changed Apify account | Settings UI (#3159); live human owners only. Starts a new authority generation; accepts no token. |
 | POST | `/api/apify/policy` | I | Propose one Apify setting through the policy-change review | Settings UI (#3163); live human owners only. `{ change, base_hash }` names exactly one of `enabled`, `discovery`, `actors` or `remove_grant` and the policy version it changes. Returns `{ turn_id, request_id, review }` with a pending `PolicyChangeReview` of the complete proposed `governance.md`; writes nothing. 409 when the policy changed since it was read; 422 when the file cannot be rewritten exactly. |
 | POST | `/api/apify/policy/:turnId/:requestId` | I | Answer that exact review | Settings UI (#3163); only the proposing owner. `{ approve }`; an approval lets the existing policy writer publish it inside a user journal window. A repeated or late answer returns the recorded receipt and never writes again; a lost answer is reconciled through `GET /api/policy-proposals/:turnId/:requestId`. |
@@ -488,7 +488,7 @@ healthy does not certify upstream model or brain CLI availability.
 
 **GET /api/status** is protected, accepts no inputs, and returns
 `{ healthy: boolean, uptime, version, software, cronJobs, cronScheduleCheck?, activeSession, metrics,
-runtime?, subscription?, backendAvailability?, nativeRecovery? }`. `version` is the configured source commit (default
+runtime?, subscription?, backendAvailability?, nativeRecovery?, capabilityReport? }`. `version` is the configured source commit (default
 `"dev"`), not a release; `software` is `{ release, sourceCommit }`. `cronJobs`
 contains `{ name, lastRunAt, lastStatus, lastDurationMs, lastError, schedule? }`, nullable
 when a job has not run; it includes recorded jobs, configured in-process
@@ -525,6 +525,12 @@ false while that recovery restriction remains. A numeric zero means no stage
 storage can belong to the quarantined identities. The diagnostics
 path is host-private and appears only behind authentication, never on `/health`.
 Healthy identities remain usable within provably available staging capacity.
+
+`capabilityReport` (#3135) says what this server can do for this brain, how
+strongly each protection holds and how recent the evidence is, with the
+server-computed `limited` summary. Reading it never waits for a check and
+admits nothing; expired evidence is renewed in the background
+([contract](integration-contract/http.md#capability-report-additive-3135)).
 
 `runtime.workerHost` is whether this host can run agent workers (#1632):
 `{ ordinary?, restricted? }`, each `{ available, checkedAt, trigger }` plus
@@ -569,8 +575,8 @@ and strict turns run on their own turn egress proxy, which needs managed native
 storage ([contract](integration-contract/http.md#governed-profile-status-additive-0420-1649)).
 `workerHost.governed` (#1648) says whether the `governed` profile can run and
 where the server evaluates the brain's own code: `{ available, hostExecution }`,
-with `reason` (`server_cwd_in_brain`, `database_in_brain`, `private_state_in_brain` or
-`worker_host_unavailable`) and `detail` when unavailable. `hostExecution` is
+with `reason` (`server_cwd_in_brain`, `database_in_brain`, `private_state_in_brain`,
+`worker_host_unavailable` or `local_mode`) and `detail` when unavailable. `hostExecution` is
 `"worker"` while the brain's config, the `brain` CLI and git run only in
 maintenance workers, and `"host"` where no governed turn can have changed the
 brain. Boot records it and every check re-records it
@@ -973,7 +979,9 @@ path, absent means whole turn; `action` is `revert` (default) or `restore`.
 Unknown fields or malformed input are 400. The ID is bound to current principal,
 session, source turn and selection; reuse with exactly the same request returns
 the original receipt and never repeats the effect. Mismatched identity,
-unavailable source or no eligible paths are 409. Storage failure is 503; an
+unavailable source or no eligible paths are 409. Storage failure is 503, and so
+is native storage that does not answer before the operation starts
+(`error: "capability_unavailable"`, `capabilityId: "undo"`, #3135); an
 unconfirmed response must be reconciled by the original receipt before any
 further effect is considered. GET latest returns `{ receipt: TurnRevertReceipt
 | null }`; GET identity returns that receipt or 404. Another account's chat
@@ -1685,7 +1693,7 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 | 404 | `PHOTO_SHEET_NOT_FOUND` | no stored contact sheet has this number |
 | 409 | `PHOTO_SHEET_STALE` | the contact sheet shows photo `number`, which is not stored (any more) |
 | 404 | `ATTACHMENT_NOT_FOUND` | no such set for this caller |
-| 409 | `ATTACHMENT_CHANGED` | the bytes of the photo or contact sheet no longer match its record; none of them is served |
+| 409 | `ATTACHMENT_CHANGED` | the bytes of the photo or contact sheet no longer match its record; none of them is served. On an upload, in local mode only: another file has this place in the set and this server has no record of making it, so it stays (#3138) |
 | 400 | `ATTACHMENT_INVALID` | a malformed header, number, body, `capturedAt` or `photos`, bytes that are not a JPEG, or a contact sheet with too many pixels |
 | 503 | `busy` | three uploads are already running; retry |
 
@@ -1738,6 +1746,11 @@ adopted, charged, with a fresh seven days. A photo without a record, from an
 upload cut off by a stop, is adopted on its own in the same way; a contact
 sheet without a record is removed. Clocks are the
 server's stored wall clock, never file times.
+
+A server in [local mode](local-development.md#who-owns-which-files) does this only
+to files its own state directory's servers made (#3138, #3140). At boot it adopts,
+moves and removes nothing else, and it leaves a running server's uploads alone. An
+expired record of another file is forgotten and the file stays.
 
 <a id="markup-layer-upload-additive-0450-3975"></a>
 
@@ -3423,7 +3436,7 @@ non-JSON content type 415 and an oversized body 413. Refusals answer
 
 | Method | Path | Result |
 | --- | --- | --- |
-| GET | `/api/google/status` | `{ account, endpoints, checking, policy, voice }`: the credential's own check (never a request to Google), the scopes the grant holds against what the policy needs, the endpoints the policy turns on with their last check, the policy file's `google` block and the voice confirmation's binding. Once per change it sees since the owner's last read (a service newly turned on, the account newly available), it starts the endpoint check under the reader's authority without waiting for it, and answers `checking: true` (#6014). |
+| GET | `/api/google/status` | `{ account, endpoints, checking, policy, voice, refusal? }`: the credential's own check (never a request to Google), the scopes the grant holds against what the policy needs, the endpoints the policy turns on with their last check, the policy file's `google` block and the voice confirmation's binding. Once per change it sees since the owner's last read (a service newly turned on, the account newly available), it starts the endpoint check under the reader's authority without waiting for it, and answers `checking: true` (#6014). `refusal` is present only on a local server that does nothing the policy says ([contract](integration-contract/http.md#google-settings-additive-4218), #3136). |
 | POST | `/api/google/endpoints/check` | Strict `{}`. `{ endpoints }`, one per endpoint, each `answered`, `not_answered` or `refused` with the host's reason code, and for `answered` the allow-listed tools its catalog lacks (`missingTools`, #5599) and of those the ones it lists in a shape the host does not accept (`incompatibleTools`, #5604); one check per host at a time, a second request joining the running one; 409 `google_unavailable` with the credential's reason, sending nothing, while the credential is unavailable, and with `disconnected` or `shutting_down`, keeping nothing, when the disconnect fence or shutdown stopped it. |
 | POST | `/api/google/policy` | Strict `{ edit, baseHash }`. The pending review of the complete proposed policy: `{ turn_id, request_id, review }`. Writes nothing. |
 | POST | `/api/google/policy/:turnId/:requestId` | Strict `{ approve }`. The proposing owner's one answer: the review's `PolicyChangeReview`; a repeat reads the recorded outcome. |

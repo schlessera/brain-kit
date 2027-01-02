@@ -9,6 +9,7 @@ export { gmailToolPack } from "../src/components/chat/renderers/gmail-tools.js";
 export { apifyToolPack } from "../src/components/chat/renderers/apify-tools.js";
 export { claudeToolPack } from "../src/components/chat/renderers/claude-tools.js";
 export { piToolPack } from "../src/components/chat/renderers/pi-tools.js";
+export { referenceToolPack } from "../src/components/chat/renderers/reference-tools.js";
 export { useDictation } from "../src/voice/use-dictation.js";
 export { registerAsrClients } from "../src/voice/asr-clients.js";
 export { DeepgramClient } from "../src/voice/asr-deepgram.js";

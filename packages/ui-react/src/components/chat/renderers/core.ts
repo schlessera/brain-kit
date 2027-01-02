@@ -2,6 +2,7 @@ import type { ToolRendererRegistry } from "@schlessera/brain-ui-sdk/client";
 import { defaultToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
 import { claudeToolPack } from "./claude-tools.js";
 import { piToolPack } from "./pi-tools.js";
+import { referenceToolPack } from "./reference-tools.js";
 import { fallbackRenderer, genericToolPack, GENERIC_RENDERER } from "./generic.js";
 
 /**
@@ -14,6 +15,7 @@ export function registerCoreRenderers(
 ): void {
   registry.register(claudeToolPack);
   registry.register(piToolPack);
+  registry.register(referenceToolPack);
   registry.register(genericToolPack);
 }
 

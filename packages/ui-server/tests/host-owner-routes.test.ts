@@ -465,6 +465,72 @@ test("GET /api/status omits google when the owner rule stops naming the caller, 
     }
 });
 
+test("GET /api/status answers everyone with the capability report for its own caller, whatever the owner rule makes of google (#3135, #5972)", async () => {
+  const f = fixture("password");
+  const unreadable = (): boolean => {
+    throw Object.assign(new Error("disk I/O error at the suitors' ledger"), {
+      name: "SQLiteError",
+    });
+  };
+  const rule = hostOwnerRule(f.db, "password");
+  /** The caller, the owner rule as the request arrives, and what it becomes while Google is read. */
+  const CASES: [string, Principal, HostOwner, HostOwner, { google: boolean; read: number }][] = [
+    ["OWNER", f.odysseus, rule, rule, { google: true, read: 1 }],
+    ["NONOWNER", f.mentor, rule, rule, { google: false, read: 0 }],
+    ["LOST_ACCESS", f.odysseus, rule, () => false, { google: false, read: 1 }],
+    ["UNREADABLE_AFTER", f.odysseus, rule, unreadable, { google: false, read: 1 }],
+    ["UNREADABLE_BEFORE", f.odysseus, unreadable, rule, { google: false, read: 0 }],
+  ];
+  for (const [name, principal, before, after, expected] of CASES) {
+    let hostOwner = before;
+    let read = 0;
+    const asked: (string | undefined)[] = [];
+    const routes = new Hono<AppEnv>()
+      .use("*", async (c, next) => {
+        c.set("principal", principal);
+        await next();
+      })
+      .route(
+        "/api",
+        createStatusRoutes({
+          sourceCommit: "dev",
+          getCronStatus: () => [],
+          isTurnActive: () => false,
+          getCapabilityReport: (caller) => {
+            asked.push(caller?.id);
+            return {
+              mode: "local_trusted",
+              modeReason: caller?.label ?? "nobody",
+              generation: 1,
+              identity: { app: "ithaca", brain: "ithaca", account: "one", authEpoch: "1" },
+              limited: { active: false, capabilityIds: [], asOf: null },
+              capabilities: [],
+              limits: [],
+            };
+          },
+          getGoogle: async () => {
+            read++;
+            await Promise.resolve();
+            hostOwner = after;
+            return GOOGLE;
+          },
+          hostOwner: (caller) => hostOwner(caller),
+          log: f.logs.getLogger("auth"),
+        }),
+      );
+    const response = await routes.request("/api/status");
+    const status = await response.json();
+    expect(response.status, `${name}_STATUS_ANSWERS`).toBe(200);
+    expect(status.google, `${name}_GOOGLE`).toEqual(expected.google ? GOOGLE : undefined);
+    expect(read, `${name}_GOOGLE_READS`).toBe(expected.read);
+    expect(status.capabilityReport, `${name}_CAPABILITY_REPORT`).toMatchObject({
+      mode: "local_trusted",
+      modeReason: principal.label,
+    });
+    expect(asked, `${name}_REPORT_ASKED_FOR_ITS_CALLER`).toEqual([principal.id]);
+  }
+});
+
 test("a status router built without the host's owner rule has no owner: an owner login neither sees the recorder nor recovers it", async () => {
   const f = fixture("password");
   const recovered: string[] = [];

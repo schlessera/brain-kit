@@ -2337,6 +2337,7 @@ chat_message.handoff?: { handoffId, sourceSessionId, references: string[],
                          retryOfTurnId?: string }                       // #5692
 server_hello.capabilities.handoffAttachments?: true                       // #5708
 server_hello.capabilities.handoffRetry?: true                             // #5692
+server_hello.capabilities.handoffSummary?: false                          // #3135, 0.47.0
 HANDOFF_RETRIED_HEADING = "The message that failed in the earlier chat, sent again:"
 HANDOFF_RETRY_NOT_FIRST = "This message wasn't the chat's first. Review the handoff to retry it on another profile."
 SessionHistoryMessage.retried?: { offset: number, sentAt?: number }       // #5692
@@ -2474,7 +2475,10 @@ ContextSizeObservation = { promptTokens, baselineTokens, observedAt, cacheLifeti
   runs. Activity records it as a run named `handoff preparation` on the source
   session; its cost joins the source's `totalCostUsd` without adding a turn.
   `costUsd` is absent when unknown and never reported as zero for an unknown
-  price.
+  price. A server that drafts no summary for any chat (local mode, trusted or
+  not) reports `capabilities.handoffSummary: false` (additive, 0.47.0, #3135): a
+  client then sends no `handoff_prepare`, keeps its own draft and says why. Absent,
+  as on a hosted or an older server, says nothing and the client asks as before.
 - **Links.** `GET /api/sessions` sets `handoffFrom` on a destination:
   the source id, its title, its backend when known, and `afterTurns`, the
   number of source user messages (turns) when it was handed off (absent when
@@ -3236,7 +3240,8 @@ request's, or a frame for another ask kind is refused with
   ended, failed, timed out or was cancelled. `cancelled` means the question
   was dismissed. `answered_elsewhere` means another submission settled it.
   `not_recognized` means the host does not know the request, or the receipt
-  belongs to another principal. `refused` means the binding does not match.
+  belongs to another principal. `refused` means the binding does not match, or
+  that a local server takes no answer now (#3136).
 
 `ask_answer_status` settles nothing. It is how a client revalidates a
 queued or unconfirmed answer before replaying it. The host remembers each
@@ -4061,7 +4066,7 @@ client_hello.capabilities.followUpActions?: boolean
 client → { type: "follow_up_withdraw", sessionId, followUpId }
 server → { type: "session_queue", …, dropped: [{ id, requestId?, reason: "withdrawn" }] }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw",
-           code: "started" | "not_pending", message }
+           code: "started" | "not_pending" | "unavailable", message }
 ```
 
 `follow_up_withdraw` deletes one follow-up before the agent receives it.
@@ -4110,7 +4115,7 @@ server → { type: "follow_up_text", sessionId, followUpId, editId, text, textVe
 server → { type: "session_queue", …, edited?: { id, editId }, waiting?: { id, remainingMs } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "hold" | "replace",
            editId, code: "started" | "not_pending" | "not_editable" | "changed"
-                       | "empty" | "too_long" | "queue_full", message }
+                       | "empty" | "too_long" | "queue_full" | "unavailable", message }
 QueuedFollowUpView += { textVersion?, editable?: true }
 ```
 
@@ -4164,7 +4169,8 @@ client → { type: "follow_up_move", sessionId, followUpId, moveId,
            to: "first" | "last" | { before: string } }
 server → { type: "session_queue", …, moved?: { id, moveId } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
-           moveId, code: "started" | "not_pending" | "anchor_gone", message }
+           moveId, code: "started" | "not_pending" | "anchor_gone"
+                         | "unavailable", message }
 ```
 
 - **The place.** `first` is the next to run, `last` the last to run, and
@@ -5625,7 +5631,9 @@ instead offered as the additive boolean
 `server_hello.capabilities.sessionSafetyFutureRules`, which is true only when
 live owner review, host runtime origin/recipient enforcement, and protected
 Settings preparation are all available on the host (false, for example, on
-hosts where protected Settings preparation is unavailable). A refused combined
+hosts where protected Settings preparation is unavailable, and always in local
+mode, which cannot publish a policy edit: a Network card then offers no
+`recipientRule` either). A refused combined
 preparation leaves no prepared row in `safety_review_requests`. A new UI enables
 its local future source/recipient controls only when that offer and
 `safetyCapabilities.review` are both true. Old UIs ignore the boolean offer and
@@ -6569,3 +6577,60 @@ asked again for the same call with that input, the host lets it go on without
 a second card, and a different input for it is a different write, asked about
 on its own. A later write asks again. Nothing here enters provider history:
 the model sees only the call's result or its refusal.
+
+## Capability refusal (additive, 0.47.0, #3136)
+
+`error` with code `CAPABILITY_UNAVAILABLE` says that the server cannot do what
+was asked now, and that no agent was started for it. Both modes send it. `message`
+says why; the frame has no `failure` and no reason code. The
+[protected status](http.md#capability-report-additive-3135) gives the reason
+code and what helps.
+
+| Refused | Server | Sent to | Fields besides `type`, `code` and `message` |
+| --- | --- | --- | --- |
+| A client message that has no typed answer below, before it has any effect | Local only | The connection that sent it | The message's own `requestId` and `sessionId`, each only if it had one |
+| A chat turn or voice host task, before its backend starts | Hosted and local | The turn's audience | `turnId`; the request's `requestId` if it had one; `sessionId` once the chat has one |
+
+**A message (local).** While the repository is not trusted, or its directory was
+replaced, every message is refused except those that only read, subscribe or stop
+something. A message whose sender waits for a typed answer gets that answer in its
+refused form, with its own ids, and no `error`:
+
+| Message | Answer |
+| --- | --- |
+| `draft_save_and_send` | `draft_save_receipt` with the draft and request ids, `status: 503` and the HTTP refusal body as `error`. Neither the draft nor the message was stored. |
+| `local_exchange` | `local_exchange_result` with `saved: false` |
+| `retry_turn` | `retry_receipt` with `state: "refused"` |
+| `scope_decision` | `scope_decision_receipt` with `state: "refused"` |
+| `follow_up_withdraw`, `follow_up_hold`, `follow_up_replace`, `follow_up_move` | `follow_up_refused` with the code `unavailable`, for a client that declares `followUpActions` |
+| `network_rule_prepare` | `network_rule_review` with `refused: { code: "unavailable" }` |
+| An `ask_user*_response` with a `submissionId` | `ask_answer_receipt` with `state: "closed"` and `reason: "refused"`. The receipt has no text for the reason. |
+| `conversation_commit` | `conversation_work` with `state: "refused"` and `delivery: "discarded"`; `submitted` has the words (#3137) |
+| `conversation_audio`, `conversation_endpoint`, `conversation_playback` | If this connection holds that conversation it is stopped, resumable, as `conversation_stop` does (#3137) |
+
+Every other refused message, and one of these without what its answer needs, gets
+the `error`. It echoes no other correlation field: `sourceSessionId` and
+`conversationId` are not in it. After the `error` for a `tool_approval`,
+`tool_denial` or `ask_user_cancel` that is still pending, the server sends that
+card or question to the connection again, because a client may have removed it.
+An `error` whose `requestId` is that of a `conversation_start` ends the start. When the repository
+is trusted, chat turns and voice host tasks run (#3137). An `error` with this code
+and neither `requestId` nor `turnId` ends no reply that is running: the message
+it answers had no effect, and nothing else changed. `handoff_prepare` is refused
+in local mode, trusted or not, but never with this `error`: see below.
+
+**A turn (hosted and local, #3135).** After the turn's own live checks the server
+asks for `agent_turns`, or `voice_tasks` for a voice host task, and ends the turn
+with this `error` when that is not available. A live check that itself fails on a
+hosted server keeps its earlier code: a machine that cannot isolate an agent is
+`BACKEND_REQUEST_ERROR` with `failure.errorClass` `worker_host_unsupported`. In
+local mode a turn also ends this way when its policy or session asks for more
+than the machine can enforce, and `message` then names the rule, or when an
+isolated turn's protected files cannot be checked, and `message` then names the
+file (#3140).
+
+**A handoff summary (hosted and local).** It is not a turn. When a hosted server
+has no `agent_turns`, and always in local mode, `handoff_prepare` is answered like
+any other failed summary: a `handoff_draft` with its `handoffId`,
+`state: "failed"` and the reason's `message`, and no `error`. A local server also
+says so beforehand, with `server_hello.capabilities.handoffSummary: false`.

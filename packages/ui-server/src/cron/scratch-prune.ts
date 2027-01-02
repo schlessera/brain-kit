@@ -20,6 +20,10 @@ import type { BrainClient, MaintenanceRequest } from "../brain/client.js";
  * Every pass has a deadline: a CLI that hangs is killed, so it cannot pin
  * `inFlight` and switch pruning off for good. `close()` kills a pass still
  * running and resolves once its child has exited.
+ *
+ * In local mode (`keep`) the brain is a developer's own, so no pass that
+ * nobody asked for removes anything (#3140): boot, the timer and `tick` only
+ * refresh the pins, which `run` and a prune typed in a terminal need.
  */
 export class ScratchPruneSuspended extends Error {}
 
@@ -46,6 +50,8 @@ export function startScratchPrune(options: {
   /** Where a scratch overage is recorded, in preference to `db`: the hosted server's write worker (#2850). */
   governance?: Pick<GovernanceWrites, "record">;
   pins?: { file: string; refresh(signal: AbortSignal): Promise<void> };
+  /** Only `run`, the owner's explicit pass, removes files; every other pass refreshes the pins. */
+  keep?: boolean;
   every?: Every;
   intervalMs?: number;
   deadlineMs?: number;
@@ -86,6 +92,7 @@ export function startScratchPrune(options: {
         }
       }
       controller.signal.throwIfAborted();
+      if (options.keep && !request) return "";
       request?.assertAuthorized?.();
       return brain.scratchPrune({
         ...(request ?? {}),
@@ -160,7 +167,9 @@ export function startScratchPrune(options: {
       .catch((error: unknown) => {
         log?.emit({
           severityText: "WARN",
-          body: "scratch prune failed; the next pass is in an hour",
+          body: options.keep
+            ? "scratch pins could not be refreshed; the next try is in an hour"
+            : "scratch prune failed; the next pass is in an hour",
           attributes: { error: error instanceof Error ? error.message : String(error) },
         });
       })

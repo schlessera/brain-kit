@@ -1,6 +1,6 @@
 import type { Logger } from "@opentelemetry/api-logs";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import {
@@ -10,10 +10,11 @@ import {
 import type { AppEnv } from "../app-env.js";
 import type { Principal } from "../db/principals.js";
 import { DraftAuthError, DraftError, type AwaitableDraftStore } from "../drafts/store.js";
+import type { LocalOwnership } from "../local/ownership.js";
 import { sanitizeFileName } from "../share/staging.js";
 import { detectKind, SVG_MEDIA } from "./detect.js";
 import { createExtractor, type Extractor, type SvgResult } from "./extract.js";
-import { attachmentRoot, readVerified } from "./files.js";
+import { attachmentRoot, discard, readVerified } from "./files.js";
 import {
   attachmentNotFound,
   declaredLength,
@@ -22,6 +23,7 @@ import {
   invalid,
   originalChanged,
   originalResponse,
+  PlaceTaken,
   receiveFile,
 } from "./http.js";
 import { createPhotoSetRoutes } from "./photo-routes.js";
@@ -104,6 +106,8 @@ interface AttachmentRoutesDeps {
   store: AwaitableDraftStore;
   /** This server process, for reservations. */
   instanceId: string;
+  /** What this server made, in local mode: it removes and replaces nothing else (#3138). */
+  own?: LocalOwnership;
   /** Settles after this instance's startup reconciliation and initial sweep. */
   waitForBoot(): Promise<unknown>;
   /**
@@ -142,7 +146,7 @@ function noPreview(result: Exclude<SvgResult, { outcome: "image" }>): string {
 }
 
 export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv> {
-  const { brainRoot, store } = deps;
+  const { brainRoot, store, own } = deps;
   const app = new Hono<AppEnv>();
   const intake = { inFlight: 0 };
   const extractor = deps.extractor ?? createExtractor();
@@ -159,6 +163,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         if (error instanceof DraftError) response = c.json(error.body, error.status);
         else if (error instanceof DraftAuthError)
           response = c.json({ error: "Authentication required", authRequired: true }, 401);
+        else if (error instanceof PlaceTaken) response = originalChanged(c, error.message);
         else throw error;
       }
       response.headers.set("Cache-Control", "no-store");
@@ -203,8 +208,9 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         }));
         root = await attachmentRoot(brainRoot);
         await mkdir(partialDir(), { mode: 0o755 });
+        await own?.claim(partialDir());
         const temp = join(partialDir(), "upload");
-        const { bytes: size, sha256 } = await receiveFile(c, declared, temp);
+        const { bytes: size, sha256 } = await receiveFile(c, declared, temp, undefined, own);
         // Detection reads the stored bytes back, bounded by the cap above.
         const bytes = await readFile(temp);
         const incoming = truncateBytes(
@@ -249,6 +255,8 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         await chmod(join(partialDir(), storedName), 0o444);
         // The original becomes visible here, whole, in one operation.
         await rename(partialDir(), finalDir());
+        await own?.claim(finalDir());
+        await own?.claim(join(finalDir(), storedName));
         const file: NewAttachment = {
           fileId,
           sha256,
@@ -279,8 +287,8 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         if (reservationId)
           await Promise.resolve(store.releaseReservation(reservationId)).catch(() => {});
         if (root && !committed) {
-          await rm(partialDir(), { recursive: true, force: true }).catch(() => {});
-          await rm(finalDir(), { recursive: true, force: true }).catch(() => {});
+          await discard(partialDir(), own).catch(() => {});
+          await discard(finalDir(), own).catch(() => {});
         }
       }
     }),
@@ -370,6 +378,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       brainRoot,
       store,
       instanceId: deps.instanceId,
+      ...(own ? { own } : {}),
       waitForBoot: deps.waitForBoot,
       ...(deps.log ? { log: deps.log } : {}),
       intake,

@@ -26,6 +26,12 @@ import {
   ReferenceWorktreeError,
   referenceWorktreeDependents,
 } from "../src/brain/reference-worktrees";
+import { hostedCapabilityProbes } from "../src/capabilities/hosted";
+import {
+  CapabilityUnavailableError,
+  createCapabilityResolver,
+  type RequireCapability,
+} from "../src/capabilities/resolver";
 import { referencePoolDouble } from "./helpers/reference-pool-double";
 
 const BRAIN = "ithaca-brain",
@@ -100,7 +106,18 @@ function host() {
     async checkout() {},
   };
   const pool = referencePoolDouble(join(root, "pool"));
+  /** What managed storage's capability check refuses (#3135), unless a test asks a real one. */
+  const refused = new Set<string>(),
+    asked: string[] = [],
+    check: { require?: RequireCapability } = {};
+  const requireCapability: RequireCapability = async (id, signal) => {
+    asked.push(id);
+    if (refused.has(id))
+      throw new CapabilityUnavailableError(id, "worktree_allocation_unavailable");
+    return check.require?.(id, signal);
+  };
   const sources = createReferenceSources({
+    requireCapability,
     db,
     pool,
     transport,
@@ -111,6 +128,7 @@ function host() {
     dependents: (rootId) => referenceWorktreeDependents(db, rootId),
   });
   const worktrees = createReferenceWorktrees({
+    requireCapability,
     db,
     pool,
     sources,
@@ -131,7 +149,19 @@ function host() {
       };
     },
   };
-  const tools = createReferenceTools({ sources: counted, worktrees });
+  const reads: string[] = [];
+  const tools = createReferenceTools({
+    sources: counted,
+    worktrees,
+    reads: {
+      read: async ({ request }) => {
+        reads.push(request.repository);
+        return { ok: false, code: "unavailable", message: "This fixture serves no reads." };
+      },
+      end() {},
+      async observeResult() {},
+    },
+  });
   const views = () =>
     readdirSync(join(root, "pool", "views")).flatMap((view) =>
       readdirSync(join(root, "pool", "views", view)),
@@ -155,7 +185,21 @@ function host() {
       tools.call(turnId, caller, input);
     return { turnId, generation, views, call };
   }
-  return { pool, sources, worktrees, tools, turn, state, tips, released, views };
+  return {
+    pool,
+    sources,
+    worktrees,
+    tools,
+    turn,
+    state,
+    tips,
+    released,
+    views,
+    refused,
+    asked,
+    reads,
+    check,
+  };
 }
 const ok = <T extends ReferenceToolResult>(result: ReferenceToolResult) => {
   expect(result.ok, JSON.stringify(result)).toBe(true);
@@ -165,9 +209,161 @@ const source = (repository: string, revision = "main"): ReferenceToolCall => ({
   tool: "reference_source",
   input: { repository, revision },
 });
+const read: ReferenceToolCall = {
+  tool: "reference_read",
+  toolCallId: "odysseus-read",
+  input: { repository: PUBLIC, revision: "main", path: "odyssey.md", offset: 0, maximum: 64 },
+};
 const worktree = (input: Record<string, unknown>): ReferenceToolCall => ({
   tool: "reference_worktree",
   input: input as never,
+});
+
+test("new managed copies ask for their capability before they are staged; existing ones do not (#3135)", async () => {
+  const { turn, refused, asked, reads, state, pool } = host();
+  const { call } = await turn(principal().id);
+  const held = ok<Extract<ReferenceToolResult, { worktree: unknown }>>(
+    await call(worktree({ action: "request", repository: PUBLIC, revision: "main" })),
+  ).worktree.id;
+  expect(asked.splice(0)).toEqual(["managed_worktrees", "managed_sources"]);
+  const fetches = state.fetches,
+    records = pool.records.size,
+    staged = () => db.query("SELECT COUNT(*) AS n FROM reference_roots").get(),
+    roots = staged();
+  refused.add("managed_sources").add("managed_worktrees");
+  for (const attempt of [
+    source(`${PUBLIC}-oar`),
+    worktree({ action: "request", repository: `${PUBLIC}-oar`, revision: "main" }),
+  ])
+    expect(await call(attempt), "MANAGED_WORK_REFUSED_BY_CAPABILITY").toEqual({
+      ok: false,
+      code: "unavailable",
+      message: new CapabilityUnavailableError(
+        "managed_worktrees",
+        "worktree_allocation_unavailable",
+      ).message,
+    });
+  expect([state.fetches, pool.records.size, staged()]).toEqual([fetches, records, roots]);
+  expect(asked.splice(0)).toEqual(["managed_sources", "managed_worktrees"]);
+  // What exists keeps its own live checks alone.
+  ok(await call(source(PUBLIC)));
+  await call(read);
+  expect(reads).toEqual([PUBLIC]);
+  ok(await call(worktree({ action: "access", worktreeId: held })));
+  ok(await call(worktree({ action: "list" })));
+  ok(await call(worktree({ action: "renew", worktreeId: held })));
+  ok(await call(worktree({ action: "release", worktreeId: held })));
+  expect(asked, "EXISTING_COPIES_NEED_NO_NEW_STORAGE").toEqual([]);
+});
+
+describe("the real capability check over the pool's own status (#3135)", () => {
+  /** The host's sources and worktrees behind the resolver a hosted server uses. */
+  function checked() {
+    const at = host(),
+      time = { now: 0 };
+    const resolver = createCapabilityResolver({
+      mode: () => ({ mode: "hosted", reason: "fixture" }),
+      generation: () => ({ brain: BRAIN, configuration: "one" }),
+      now: () => time.now,
+      probes: hostedCapabilityProbes({
+        workerHost: () => undefined,
+        nativeReady: async () => {},
+        referencePool: () => at.pool.poolStatus(),
+        worktrees: true,
+        unattended: () => false,
+      }),
+    });
+    at.check.require = resolver.require;
+    const shown = (id: string) =>
+      resolver.report().capabilities.find((entry) => entry.id === id)!.availability;
+    return { ...at, resolver, time, shown };
+  }
+  const full = { code: "capacity", message: "The pool is over its allowance." } as const;
+
+  test.each([true, false])(
+    "a full pool serves what it has and evicts for a new copy (measured: %p)",
+    async (measured) => {
+      const { turn, tools, pool, resolver } = checked();
+      const first = await turn(principal().id);
+      ok(await first.call(source(PUBLIC)));
+      ok(await first.call(source(`${PUBLIC}-sail`)));
+      tools.end(first.turnId);
+      const { call } = await turn(principal().id);
+      ok(await call(source(PUBLIC)));
+      pool.capacityRoots = 2;
+      pool.refusal = full;
+      pool.measured = measured;
+      await resolver.refresh({ force: true });
+      // An allowance nobody has measured is not claimed as held by the kernel.
+      const entry = (id: string) =>
+        resolver.report().capabilities.find((candidate) => candidate.id === id)!;
+      expect(
+        [
+          entry("managed_sources").availability,
+          entry("managed_sources").guarantee.strength,
+          entry("storage_limits").availability,
+        ],
+        "A_FULL_POOL_WORKS_AS_FAR_AS_MEASURED",
+      ).toEqual(
+        measured ? ["available", "kernel", "available"] : ["available", "unknown", "unknown"],
+      );
+      ok(await call(source(PUBLIC)));
+      expect(await call(source(`${PUBLIC}-oar`)), "A_FULL_POOL_MAKES_ROOM").toMatchObject({
+        ok: true,
+      });
+      const kept = db
+        .query("SELECT repository FROM reference_sources WHERE root_id IS NOT NULL")
+        .all() as { repository: string }[];
+      expect(kept.map((row) => row.repository).sort()).toEqual([PUBLIC, `${PUBLIC}-oar`]);
+      // With every copy in use there is nothing to evict, and the pool's own refusal stands.
+      expect(await call(source(`${PUBLIC}-mast`))).toMatchObject({ ok: false, code: "capacity" });
+      await resolver.close();
+    },
+  );
+
+  test("a broken pool takes no new copy, still serves an existing one, and is used again at once after it recovers", async () => {
+    const { turn, pool, resolver, time, shown, state } = checked();
+    const { call } = await turn(principal().id);
+    ok(await call(source(PUBLIC)));
+    pool.refusal = { code: "unknown", message: "A pool root has no recorded identity." };
+    await resolver.refresh({ force: true });
+    const before = [state.fetches, pool.records.size];
+    for (const attempt of [
+      source(`${PUBLIC}-oar`),
+      worktree({ action: "request", repository: PUBLIC, revision: "main" }),
+    ])
+      expect(await call(attempt), "A_BROKEN_POOL_TAKES_NOTHING_NEW").toMatchObject({
+        ok: false,
+        code: "unavailable",
+      });
+    expect([state.fetches, pool.records.size]).toEqual(before);
+    ok(await call(source(PUBLIC)));
+    pool.refusal = null;
+    time.now += 1_000;
+    ok(await call(source(`${PUBLIC}-oar`)));
+    // What one operation found, the rest of the report says too.
+    await resolver.check("managed_worktrees");
+    await resolver.check("storage_limits");
+    expect(
+      ["managed_sources", "managed_worktrees", "storage_limits"].map(shown),
+      "REPORT_FOLLOWS_THE_RECOVERED_POOL",
+    ).toEqual(["available", "available", "available"]);
+    ok(await call(worktree({ action: "request", repository: PUBLIC, revision: "main" })));
+    await resolver.close();
+  });
+
+  test("a pool that was changing while it was read blocks only the request that met it", async () => {
+    const { turn, pool, resolver, shown } = checked();
+    const { call } = await turn(principal().id);
+    pool.refusal = { code: "changing", message: "Retry once writers settle." };
+    await resolver.refresh({ force: true });
+    expect(shown("managed_sources"), "CHANGING_ESTABLISHES_NOTHING").toBe("unknown");
+    expect(resolver.report().limited.capabilityIds).not.toContain("managed_sources");
+    expect(await call(source(PUBLIC))).toMatchObject({ ok: false, code: "unavailable" });
+    pool.refusal = null;
+    ok(await call(source(PUBLIC)));
+    await resolver.close();
+  });
 });
 
 describe("shared reference source", () => {

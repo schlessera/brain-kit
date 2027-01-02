@@ -99,6 +99,11 @@ export interface BackendModuleContext {
   /** Trusted host maintenance admission for startup helpers; never worker authority. */
   maintenance?: import("./host-types.js").MaintenanceHost;
   brainPath: string;
+  /**
+   * The host has not been told to trust the brain (#3136): read recorded
+   * sessions as files and run nothing in it, not even Git. No turn starts.
+   */
+  dataOnly?: true;
   /** Resolved host configuration. Backend modules own the keys they consume. */
   config: Readonly<Record<string, unknown>>;
   profiles: readonly BackendProfileDeclaration[];

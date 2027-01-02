@@ -96,6 +96,10 @@ const noVerdict = (result: DraftCallResult<unknown>) =>
   !result.ok &&
   (result.status === 0 || (result.status >= 500 && result.status !== 503 && result.status !== 507));
 
+/** The server does not do this now, whatever the draft holds (#3136): said before anything was stored. */
+const unavailable = (result: DraftCallResult<unknown>) =>
+  !result.ok && result.body.error === "capability_unavailable";
+
 /** What a 400 was recovered as: each kind of recovery is tried once per edit. */
 type RefusalKind = "image" | "file" | "list" | "other";
 
@@ -914,6 +918,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       d.draftId,
       command ?? api.save(d.draftId, ifMatch, idempotencyKey, body),
     );
+    // The whole command was refused, not this save, and nothing was stored (#3136): what is owed
+    // goes next, without the message.
+    if (command && unavailable(result)) {
+      unanswered.delete(d.draftId);
+      return;
+    }
     if (!current(result, body.sessionId)) return;
     if (!noVerdict(result)) unanswered.delete(d.draftId);
     if (result.ok) {
@@ -1049,7 +1059,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         revision,
         answer: (result) => {
           commands.delete(s.requestId);
-          if (current()) {
+          // Refused for what this server does not do now (#3136): the same frame would be refused
+          // again, so the message comes back with the reason and the draft is saved on its own.
+          if (!result.ok && unavailable(result)) {
+            const send = drafts.getState().sends[s.requestId];
+            if (!hostState(d, s))
+              drafts.getState().patchSnapshot(d.draftId, s.snapshotId, { unstored: true }, true);
+            drafts.getState().refused(s.requestId, result.body.message);
+            if (send) notSent(send);
+          } else if (current()) {
             if (result.ok) saveAcknowledged(d.draftId, save, result.value);
             // Refused, so not sent: the message is due again, and the refusal says what becomes of it.
             else if (result.status !== 0) takeBack(d.draftId, s);

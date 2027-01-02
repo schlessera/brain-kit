@@ -43,7 +43,11 @@ bun run typecheck                 # strict tsrs checks with fresh package declar
 bun run lint                      # oxlint, oxfmt, leakage, citations and repo AST gates
 bun run build                     # incremental package build (needed for node_modules/.bin/brain)
 bun run check:pr --base origin/main  # local preflight + affected fast tests
+bun run dev:local --sample --state <directory>  # the interface, on a fictional brain
 ```
+
+[Local development](docs/local-development.md) explains the last command: your
+own brain, trust, accounts and what each platform provides.
 
 The frozen install supplies both compilers. Package builds, strict checks and
 packed type probes run the workspace **tsrs** CLI in standard mode. Keep

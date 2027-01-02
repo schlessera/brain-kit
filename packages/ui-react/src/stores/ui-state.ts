@@ -17,7 +17,7 @@ function isThemePreference(value: unknown): value is ThemePreference {
 }
 
 /**
- * Which section the Settings surface shows. The same eight sections appear
+ * Which section the Settings surface shows. The same sections appear
  * in the desktop column and compact strip; Models remains the default.
  */
 export type SettingsTab =
@@ -29,7 +29,23 @@ export type SettingsTab =
   | "security"
   | "devices"
   | "modules"
-  | "storage";
+  | "storage"
+  | "system";
+
+/** @internal What a link into Settings › System lands on: its heading, the limits or one capability. */
+export type SystemFocus = "heading" | "limits" | `capability:${string}`;
+
+/**
+ * @internal Where System was opened from (#3139), so Back returns there and
+ * focuses the link again: a panel to reopen, a Settings section, or neither
+ * when the link sits in the view under Settings. `key` names the link
+ * (`useSystemLink`, `packages/ui-react/src/hooks/use-system-link.ts`).
+ */
+interface SystemEntry {
+  key: string;
+  panel?: "sessions" | "files";
+  tab?: SettingsTab;
+}
 
 /** Full-screen surface currently shown inside the AppShell. */
 export type ActiveView = "chat" | "graph" | "activity";
@@ -101,6 +117,16 @@ export interface UIState {
   settingsPanelOpen: boolean;
   settingsTab: SettingsTab;
   settingsTarget: "trust" | null;
+  /** @internal How System was entered from a link, while it is open. */
+  systemEntry: SystemEntry | null;
+  /** @internal One-shot: what System focuses once it is drawn. */
+  systemFocus: SystemFocus | null;
+  /** @internal One-shot: the link Back returned to, and when. */
+  systemReturn: { key: string; at: number } | null;
+  /** @internal Opens Settings › System from the link `key`. It grants and changes nothing. */
+  openSystem: (focus: SystemFocus, key: string) => void;
+  /** @internal Back out of System to where `openSystem` was pressed. */
+  backFromSystem: () => void;
   /**
    * @internal The desktop command palette, open or not. Kept in the root's
    * store so the rail's `All commands` button opens this application's
@@ -201,7 +227,15 @@ const CLOSED = {
   filePanelOpen: false,
   settingsPanelOpen: false,
   settingsTarget: null,
+  systemEntry: null,
+  systemFocus: null,
+  systemReturn: null,
 };
+
+/** The part of `CLOSED` that is a surface on screen. */
+const PANEL_FLAGS = (Object.keys(CLOSED) as Array<keyof typeof CLOSED>).filter((key) =>
+  key.endsWith("PanelOpen"),
+);
 
 /**
  * Whether `destination` is what the screen shows: a panel that is open over a
@@ -210,10 +244,7 @@ const CLOSED = {
  */
 function isShown(s: UIState, destination: Destination): boolean {
   if (destination === "chat" || destination === "activity") {
-    return (
-      s.activeView === destination &&
-      (Object.keys(CLOSED) as Array<keyof typeof CLOSED>).every((k) => !s[k])
-    );
+    return s.activeView === destination && PANEL_FLAGS.every((k) => !s[k]);
   }
   return s[PANEL_FLAG[destination]] && PANEL_VIEWS[destination].includes(s.activeView);
 }
@@ -328,7 +359,23 @@ export function createUIStore(env?: Pick<StoreEnvironment, "storage" | "storageK
     setSettingsPanelOpen: (open) =>
       open
         ? set({ settingsPanelOpen: true })
-        : leaveSettings(() => set({ settingsPanelOpen: false, settingsTarget: null })),
+        : leaveSettings(() => {
+            // System opened from a drawer closes back onto that drawer.
+            const entry = get().systemEntry;
+            set({
+              settingsPanelOpen: false,
+              settingsTarget: null,
+              systemEntry: null,
+              systemFocus: null,
+              systemReturn: null,
+              ...(entry?.panel
+                ? {
+                    [PANEL_FLAG[entry.panel]]: true,
+                    systemReturn: { key: entry.key, at: Date.now() },
+                  }
+                : {}),
+            });
+          }),
     openSettings: (tab, target) =>
       leaveSettings(() =>
         set({
@@ -338,6 +385,52 @@ export function createUIStore(env?: Pick<StoreEnvironment, "storage" | "storageK
           settingsTarget: target ?? null,
         }),
       ),
-    setSettingsTab: (tab) => leaveSettings(() => set({ settingsTab: tab, settingsTarget: null })),
+    setSettingsTab: (tab) =>
+      leaveSettings(() =>
+        set({
+          settingsTab: tab,
+          settingsTarget: null,
+          systemEntry: null,
+          systemFocus: null,
+          systemReturn: null,
+        }),
+      ),
+    openSystem: (focus, key) =>
+      leaveSettings(() => {
+        const s = get();
+        const within = s.settingsPanelOpen;
+        const entry: SystemEntry | null =
+          within && s.settingsTab === "system"
+            ? s.systemEntry
+            : {
+                key,
+                ...(within ? { tab: s.settingsTab } : {}),
+                ...(s.sessionPanelOpen ? { panel: "sessions" as const } : {}),
+                ...(s.filePanelOpen ? { panel: "files" as const } : {}),
+              };
+        set({
+          ...CLOSED,
+          settingsPanelOpen: true,
+          settingsTab: "system",
+          systemEntry: entry,
+          systemFocus: focus,
+        });
+      }),
+    backFromSystem: () => {
+      const { systemEntry: entry } = get();
+      if (!entry?.tab) {
+        get().setSettingsPanelOpen(false);
+        return;
+      }
+      const { key, tab } = entry;
+      leaveSettings(() =>
+        set({
+          settingsTab: tab,
+          systemEntry: null,
+          systemFocus: null,
+          systemReturn: { key, at: Date.now() },
+        }),
+      );
+    },
   }));
 }

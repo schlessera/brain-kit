@@ -48,6 +48,7 @@ signatures (every public export and the types it is made of)
         maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
         versionRequirements?: BackendVersionRequirements;
         brainPath: string;
+        dataOnly?: true;
         claudeCodePath?: string;
         profiles?: InferenceProfile[] | (() => InferenceProfile[]);
         defaultTimeoutMs?: number;

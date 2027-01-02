@@ -6,17 +6,29 @@ import type {
   ApifyPolicyChange,
   ApifyPolicyMode,
   ApifySettingsRead,
+  CapabilityRefusal,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { PolicyChangeReview } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
 import { rememberFileEntry } from "../../lib/file-entry-focus.js";
+import { explanation } from "../../lib/capability-copy.js";
 import { MODE_LABELS, providerCard } from "../../lib/apify.js";
 import { takeApifyFocus } from "../../lib/apify-focus.js";
 import { ApifyView, type ApifyEdit, type ApifyFocusTarget } from "./apify-view.js";
 
 /** How often an open section re-reads the host, so a change made on another device shows up. */
 const APIFY_SETTINGS_REFRESH_MS = 30_000;
+
+/** Why a local server does nothing the policy says (#3136), or null for any other failure. */
+function refusalText(err: unknown): string | null {
+  const body = err instanceof ApiRequestError ? (err.body as Partial<CapabilityRefusal>) : null;
+  if (body?.error !== "capability_unavailable") return null;
+  const known = explanation(body);
+  return ["Brain doesn't use Apify here.", known.reason ?? body.message, known.remedy]
+    .filter(Boolean)
+    .join(" ");
+}
 
 /**
  * The Apify section's container (S6): the load, the owner/root lifetime
@@ -27,6 +39,10 @@ const APIFY_SETTINGS_REFRESH_MS = 30_000;
  * value until the host reports the approved write, and a refused review
  * leaves it where it was. A lost answer is unconfirmed: "Check again" reads
  * the same request and never sends the answer twice.
+ *
+ * A local server refuses the read while the repository is not trusted or was
+ * replaced (#3136). The section then says why and what helps, and takes away
+ * the facts it showed, a background read's refusal included.
  *
  * `layout="row"` renders only the phone drill-in row; `inline` and `detail`
  * render the whole section.
@@ -46,6 +62,7 @@ export function ApifySection({
   const api = root.api;
   const [read, setRead] = useState<ApifySettingsRead | null>(null);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState("");
   const [edit, setEdit] = useState<ApifyEdit | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [stale, setStale] = useState(false);
@@ -97,6 +114,7 @@ export function ApifySection({
         announce("Changed on another device.");
       setRead(next);
       setError("");
+      setRefused("");
       setStale(false);
       onPresence?.(true);
     },
@@ -111,10 +129,21 @@ export function ApifySection({
         onPresence?.(false);
         return;
       }
+      const refusal = refusalText(err);
+      if (refusal) {
+        editRef.current = null;
+        setEdit(null);
+        setRead(null);
+        setError("");
+        setRefused(refusal);
+        onPresence?.(true);
+        return;
+      }
       if (quiet) {
         setStale(true);
         return;
       }
+      setRefused("");
       setError("Apify settings didn't load. Nothing has changed.");
       onPresence?.(true);
     },
@@ -145,6 +174,7 @@ export function ApifySection({
     setScope({ active, root, load, layout, onPresence });
     setRead(null);
     setError("");
+    setRefused("");
     setEdit(null);
     setAnnouncement("");
     setStale(false);
@@ -332,7 +362,7 @@ export function ApifySection({
           icon="wallet"
           title="Apify"
           subtitle="Paid web extraction"
-          value={card ? card.label : error ? "Couldn't load" : "Checking…"}
+          value={card ? card.label : refused ? "Not in use" : error ? "Couldn't load" : "Checking…"}
           chevron
           onClick={onOpen}
         />
@@ -340,6 +370,12 @@ export function ApifySection({
     );
   }
   if (!active) return null;
+  if (refused)
+    return (
+      <div data-apify-refusal>
+        <Callout tone="amber" variant="boxed" icon="attention" text={refused} />
+      </div>
+    );
   if (error && !read)
     return (
       <div role="alert" className="space-y-2">

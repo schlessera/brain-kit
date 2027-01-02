@@ -1,5 +1,11 @@
 # Decision — isolated agent writers and validated authoritative edits
 
+> **2026-12-30 — Amended for local mode only by
+> [local-development-mode.md](local-development-mode.md) (#3134).**
+> The isolation requirement stays in force for hosted mode. An explicitly
+> selected and trusted local mode may run interactive turns with reduced
+> isolation, disclosed.
+
 The maintainer's three 2026-10-02 rulings on
 [#674](https://github.com/schlessera/brain-kit/issues/674) select:
 

@@ -117,6 +117,12 @@ export interface ComposerSnapshot {
   /** Local: replaced by Send again; returned if the host holds it, then left out of the list. Never drawn. */
   retiring?: boolean;
   /**
+   * Local: returned before the host ever held it (#3136). A host creates no
+   * returned snapshot, so it is stored as held first and returned next. Gone
+   * once stored: a host that then lists it no more is not given it again.
+   */
+  unstored?: true;
+  /**
    * Local: the draft it was stored under, which the host no longer has, so the
    * host may have accepted it (#6771). It is kept for the reader to decide on,
    * and no save names it again.
@@ -153,7 +159,8 @@ export const holdsSnapshots = (d: Pick<ComposerDraft, "snapshots" | "host">): bo
  * The list the next save writes, and whether it is the whole local list.
  * Send again is two saves, because only a returned snapshot may be left out:
  * the replaced one is returned first, then dropped as its successor is
- * created, so the swap never needs a free slot.
+ * created, so the swap never needs a free slot. A message returned before it
+ * was stored is two as well, because only a held or dispatched one is created.
  */
 export function snapshotSaveList(d: Pick<ComposerDraft, "snapshots" | "host">): {
   writes: DraftSnapshotWrite[];
@@ -172,6 +179,12 @@ export function snapshotSaveList(d: Pick<ComposerDraft, "snapshots" | "host">): 
     }
     // Created in the same save that drops the returned one: the slot passes straight across.
     if (s.replaces && host.has(s.replaces) && host.get(s.replaces)!.state !== "returned") {
+      complete = false;
+      continue;
+    }
+    // Held never sends by itself, also when the page goes before the save that returns it.
+    if (s.unstored && s.state === "returned" && !host.has(s.snapshotId)) {
+      writes.push(snapshotWrite(s, "held"));
       complete = false;
       continue;
     }
@@ -2285,7 +2298,11 @@ export function createDraftStore(
         const fresher = copy.revision > (d.host?.revision ?? 0);
         // Snapshots replaced by Send again leave once the host no longer lists them.
         const listed2 = new Set((copy.snapshots ?? []).map((x) => x.snapshotId));
-        const snapshots = d.snapshots?.filter((x) => !x.retiring || listed2.has(x.snapshotId));
+        const snapshots = d.snapshots
+          ?.filter((x) => !x.retiring || listed2.has(x.snapshotId))
+          .map((x) =>
+            x.unstored && listed2.has(x.snapshotId) ? { ...x, unstored: undefined } : x,
+          );
         put(
           {
             ...d,

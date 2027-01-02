@@ -237,6 +237,8 @@ test("real original and variant boundary methods preserve owned operation order,
       },
       // A scratch prune is credential-free: no CLI provider relay (#1673).
       providerRelayFor: () => undefined,
+      // A hosted boundary has no local mode (#3136).
+      local: undefined,
       // No boot check was deferred (#4301): the run proceeds at once.
       preflight: async () => {},
       options: { log: logger, unreadableSubtrees },

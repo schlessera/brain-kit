@@ -19,10 +19,15 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend";
+import { createGovernancePolicyReader } from "../src/brain/governance-policy";
+import type { GovernedTurns } from "../src/brain/governed-turn";
 import { createTurnScope } from "../src/brain/turn-scope";
 import type { TurnJournal } from "../src/brain/turn-journal";
+import { CapabilityUnavailableError } from "../src/capabilities/resolver";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
+import { refuseFrame } from "../src/local/gate";
+import type { LocalMode } from "../src/local/mode";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
@@ -41,6 +46,31 @@ const MAIL_CARD = {
   payload: { message_ids: ["abcdef123"], add_label_ids: [], remove_label_ids: ["INBOX"] },
 };
 
+/**
+ * Admission as in local mode, where it decides what a failed worker check
+ * means. The backend here starts no worker, so there is none to check.
+ */
+const localAdmission = (brain: string) =>
+  ({
+    checksWorkerHost: true,
+    begin: async () => ({
+      sandbox: {
+        brain,
+        profile: "governed",
+        areas: [],
+        restricted: true,
+        scratchAliasesRemoved: [],
+      },
+      policy: createGovernancePolicyReader(brain).load(),
+      managedStorage: false,
+      end: async () => null,
+    }),
+    bindSession: async () => {},
+    exposures: async () => [],
+    unprovenHistory: async () => false,
+    refresh: () => {},
+  }) satisfies Partial<GovernedTurns> as unknown as GovernedTurns;
+
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -48,7 +78,9 @@ afterEach(async () => {
 
 type Frame = ServerMessage & Record<string, unknown>;
 
-async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
+async function fixture(
+  options: { followUp?: AgentBackend["followUp"]; local?: Pick<LocalMode, "codeRefusal"> } = {},
+) {
   const db = createUiDb(":memory:");
   const ship = createPrincipal(db, {
     authMethod: "password",
@@ -126,6 +158,12 @@ async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
     catalog: createSessionCatalog(() => db),
     googleOwner: (principal) => principal.kind === "owner",
     scope,
+    ...(options.local
+      ? {
+          refuseFrame: (type) => refuseFrame(options.local as LocalMode, type),
+          governedTurns: localAdmission(hostBrain()),
+        }
+      : {}),
   });
   cleanups.push(() => db.close());
   cleanups.push(() => scope.close());
@@ -627,6 +665,110 @@ test("a reconnect re-delivers a turn's pending cards to its account only", async
     home.of("tool_resolution").some((x) => x.toolUseId === "loom" && x.withheld !== undefined),
     "HOME_HELLO_RECEIVES_THE_WITHHELD_MARK",
   ).toBe(true);
+});
+
+test("a refused answer brings its card or question back to the turn's account only, still waiting (#3136)", async () => {
+  let replaced = false;
+  const f = await fixture({
+    local: {
+      codeRefusal: (capability = "repository_code") =>
+        replaced ? new CapabilityUnavailableError(capability, "identity_changed") : undefined,
+    },
+  });
+  const ship = await f.device(f.ship),
+    home = await f.device(f.home),
+    penelope = await f.device(f.penelope),
+    mentor = await f.device(f.mentor);
+  const { bridge, turnId } = await startVoyage(f, ship);
+  const settled: string[] = [];
+  const track = (what: string, answer: Promise<unknown>) =>
+    void answer.then(
+      () => settled.push(what),
+      () => settled.push(what),
+    );
+  const ask = (requestId: string, deferrable: boolean) =>
+    bridge.askUser!(
+      requestId,
+      [
+        {
+          question: "Who rows?",
+          header: "Crew",
+          multiSelect: false,
+          options: [
+            { label: "Elpenor", description: "He is here" },
+            { label: "Baius", description: "He steers" },
+          ],
+        },
+      ],
+      { deferrable },
+    );
+  const card = bridge.requestPermission({
+    toolUseId: "anchor",
+    toolName: "Bash",
+    input: { command: "drop anchor" },
+    kind: "command",
+  });
+  track("card", card);
+  track("question", ask("rowers", false));
+  // Its wait in the turn is over at once: the question itself still awaits its answer (#5691).
+  f.host.askGraceMs = 0;
+  void ask("steersman", true);
+  await until(
+    () => f.host.coordinator.awaitingAsk("steersman") !== undefined,
+    "the question left awaiting",
+  );
+  replaced = true;
+
+  const answers: Record<string, string>[] = [
+    { type: "tool_approval", toolUseId: "anchor", turnId },
+    { type: "tool_denial", toolUseId: "anchor", turnId, message: "Sail on" },
+    { type: "ask_user_cancel", requestId: "rowers", turnId },
+    { type: "ask_user_cancel", requestId: "steersman", turnId },
+  ];
+  /** What `device` is sent for `answer`, its own pong left out. */
+  const told = async (device: Device, answer: Record<string, unknown>) => {
+    await device.flush();
+    const before = device.frames.length;
+    device.send(answer);
+    await device.flush();
+    return device.frames.slice(before).filter((frame) => frame.type !== "pong");
+  };
+  for (const answer of answers) {
+    const { type, toolUseId, requestId } = answer;
+    const named = `${type}_${toolUseId ?? requestId}`;
+    const refused = {
+      type: "error",
+      code: "CAPABILITY_UNAVAILABLE",
+      message: "The brain directory was replaced after the server started.",
+      ...(requestId ? { requestId } : {}),
+    };
+    for (const [label, device] of [
+      ["PENELOPE", penelope],
+      ["MENTOR", mentor],
+    ] as const)
+      expect(await told(device, answer), `${label}_IS_ONLY_REFUSED_${named}`).toEqual([
+        refused as never,
+      ]);
+    for (const [label, device] of [
+      ["SHIP", ship],
+      ["HOME", home],
+    ] as const)
+      expect(await told(device, answer), `${label}_SEES_AGAIN_${named}`).toMatchObject([
+        refused,
+        toolUseId
+          ? { type: "tool_approval_request", toolUseId, turnId }
+          : { type: "ask_user_request", requestId, turnId },
+      ]);
+  }
+  expect(settled, "NOTHING_WAS_SETTLED").toEqual([]);
+  expect(f.host.coordinator.pendingApprovals.has("anchor"), "CARD_STILL_PENDING").toBe(true);
+  expect(f.host.coordinator.pendingAsk("rowers"), "QUESTION_STILL_PENDING").toBeDefined();
+  expect(f.host.coordinator.awaitingAsk("steersman"), "QUESTION_STILL_AWAITING").toBeDefined();
+
+  // The card that came back is the one that waits: answered once answers are taken, it settles.
+  replaced = false;
+  home.send({ type: "tool_approval", toolUseId: "anchor", turnId });
+  expect((await card).behavior, "THE_SAME_CARD_IS_ANSWERED").toBe("allow");
 });
 
 test("a turn's scope decision is answered only by its account", async () => {

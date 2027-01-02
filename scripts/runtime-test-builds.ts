@@ -21,6 +21,7 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "file-share",
     "html-preview",
     "live-service",
+    "local-development",
     "local-work",
     "parallel-sessions-approval-recovery",
     "parallel-sessions-drafts",
