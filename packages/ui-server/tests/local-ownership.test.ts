@@ -239,6 +239,77 @@ test("space reserved by a process that is gone is given back, and one that can't
   ).toEqual([{ name: "this process" }, { name: "another namespace" }, { name: "a hosted server" }]);
 });
 
+/** The errors a reader reported, and the log it reports them to. */
+function reports() {
+  const errors: string[] = [];
+  const log = {
+    emit: (record: LogRecord) => void errors.push(String(record.attributes?.error)),
+  } as unknown as Logger;
+  return { errors, log };
+}
+
+test("a file whose record is damaged stays; the others this state made still go (#1369)", async () => {
+  const { brain, db } = directory(),
+    hold = join(brain, "hold"),
+    files = ["oar.txt", "rope.txt", "sail.txt"].map((name) => join(hold, name)),
+    rope = files[1]!,
+    first = open(db);
+  mkdirSync(hold);
+  for (const path of files) writeFileSync(path, "ours");
+  for (const path of [hold, ...files]) await first.own.claim(path);
+  await first.close();
+  const { ino, birthtimeNs } = lstatSync(rope, { bigint: true }),
+    writable = new Database(db);
+  expect(
+    writable.run("UPDATE local_owned_files SET maker = CAST(maker AS BLOB) WHERE identity = ?", [
+      `${ino}:${birthtimeNs}`,
+    ]).changes,
+    "ONE_RECORD_DAMAGED",
+  ).toBe(1);
+  writable.close();
+
+  // The next start, so that no record of this process stands in for the stored one.
+  const { errors, log } = reports(),
+    { own } = open(db, { log });
+  expect(files.map(own.owns), "DAMAGED_IS_NOT_OWNED").toEqual([true, false, true]);
+  expect(own.settled(rope), "DAMAGED_IS_NOT_SETTLED").toBe(false);
+  expect(await own.remove(rope), "DAMAGED_IS_NOT_REMOVED").toBe(false);
+  expect(await own.remove(hold), "DIRECTORY_KEPT_WITH_IT").toBe(false);
+  expect(readdirSync(hold), "OTHERS_REMOVED").toEqual(["rope.txt"]);
+  expect(readFileSync(rope, "utf8")).toBe("ours");
+  expect(errors, "REPORTED_ONCE").toEqual([
+    'The local owned file row\'s column "maker" must be text, but it is a blob.',
+  ]);
+});
+
+test("a reservation whose holder is damaged keeps its space; a dead process's still goes (#1369)", async () => {
+  const { db } = directory(),
+    { errors, log } = reports(),
+    { own, db: rows } = open(db, { log });
+  const [, table] = own.instanceId.split(":") as [string, string],
+    dead = `local:${table}:${Bun.spawnSync(["true"]).pid}:1:x`;
+  const writable = new Database(db);
+  // The damaged one is read first, so the pass has to go on after it.
+  for (const [name, holder] of [
+    ["damaged", Buffer.from(dead)],
+    ["a dead process", dead],
+    ["this process", own.instanceId],
+  ] as const)
+    writable.run(
+      "INSERT INTO attachment_reservations (reservation_id, bytes, instance_id, draft_id, created_at) VALUES (?, 1, ?, 'draft-ithaca', 0)",
+      [name, holder],
+    );
+  writable.close();
+  await own.dropDeadReservations();
+  expect(
+    rows.query("SELECT reservation_id AS name FROM attachment_reservations ORDER BY rowid").all(),
+    "DAMAGED_HOLDER_KEEPS_ITS_SPACE",
+  ).toEqual([{ name: "damaged" }, { name: "this process" }]);
+  expect(errors, "REPORTED").toEqual([
+    'The attachment reservation holder row\'s column "id" must be text, but it is a blob.',
+  ]);
+});
+
 test("an arrival is removed by the state that staged it, never by a copy", async () => {
   const { root, brain, db } = directory(),
     inbox = join(brain, ".brain-ui/inbox"),

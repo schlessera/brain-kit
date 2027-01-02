@@ -1117,7 +1117,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     markAppPhase(db, "boot", { queryOnly: writer.offloop });
     // The files this state directory's own servers made in the opened repository (#3138): no
     // clean-up of a local server removes, moves or replaces any other. Undefined when hosted.
-    const localFiles = local && createLocalOwnership(db, writer, { dbPath: config.dbPath });
+    const localFiles =
+      local &&
+      createLocalOwnership(db, writer, {
+        dbPath: config.dbPath,
+        log: observability.logger("local-files"),
+      });
     // Authentication's per-request principal writes commit on it too (#2850).
     registerPrincipalWrites(db, writer);
     registerAccountWrites(db, writer);

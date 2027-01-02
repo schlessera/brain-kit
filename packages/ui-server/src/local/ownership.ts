@@ -13,14 +13,20 @@
  * A filesystem that reports no birth time gives no durable proof. What was
  * made there is known by inode and path, to the process that made it: it can
  * clear up after its own requests, and after a restart the files stay.
+ *
+ * A damaged record proves nothing either (docs/decisions/sqlite-row-reads.md):
+ * what it names stays, it is reported, and the other records still count.
  */
 import { readFileSync, readdirSync, statSync, lstatSync } from "node:fs";
 import { rmdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 import { ATTACHMENT_UNBOUND_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
 
 import { processLiveness, SELF } from "../brain/process-identity.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 
 export interface LocalOwnership {
@@ -71,6 +77,9 @@ export function setup(db: Database, { origin, maker }: { origin: string; maker: 
   };
 }
 
+const ownedFile = rowShape<{ maker: string }>("local owned file", { maker: text });
+const reservationHolder = rowShape<{ id: string }>("attachment reservation holder", { id: text });
+
 /** The process table a pid is read in: this boot, and this PID namespace. Empty where neither can be read. */
 function processTable(): string {
   try {
@@ -100,9 +109,12 @@ export function createLocalOwnership(
     now?: () => number;
     /** A path's birth time in nanoseconds, 0 when the filesystem has none; for a test. */
     birthtime?: (path: string) => bigint;
+    /** Where a damaged record is reported, once for each. */
+    log?: Pick<Logger, "emit">;
   },
 ): LocalOwnership {
   const now = options.now ?? Date.now;
+  const skipped = skippedRows(options.log);
   const table = processTable();
   const instanceId = `local:${table}:${SELF.pid}:${SELF.start}:${crypto.randomUUID()}`;
   const identityOf = (path: string) => {
@@ -126,7 +138,13 @@ export function createLocalOwnership(
       const { id, durable } = identityOf(path);
       if (mine.has(id)) return instanceId;
       if (!durable) return null;
-      return (recorded.get(origin, id) as { maker: string } | null)?.maker ?? null;
+      try {
+        return ownedFile.maybe(recorded.get(origin, id))?.maker ?? null;
+      } catch (error) {
+        // Not shown to be this server's, so every clean-up leaves it where it is.
+        leaveOut(error, skipped, { "file.identity": id });
+        return null;
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -187,9 +205,11 @@ export function createLocalOwnership(
       }
     },
     async dropDeadReservations() {
-      const held = db
-        .query("SELECT DISTINCT instance_id AS id FROM attachment_reservations")
-        .all() as { id: string }[];
+      // One whose holder can't be read keeps its space: nothing shows that the process is gone.
+      const held = reservationHolder.readable(
+        db.query("SELECT DISTINCT instance_id AS id FROM attachment_reservations").all(),
+        skipped,
+      );
       for (const { id } of held) {
         const alive = instanceAlive(id, table);
         // An upload whose process can't be told gets as long as an unused one is kept.
