@@ -2446,6 +2446,163 @@ describe("sending a restored message with its previews", () => {
     },
   );
 
+  /** Holds the next answer of `stage`, and starts the message's Send, which then waits for it. */
+  const sendHeld = async (
+    { host, net }: Pick<ReturnType<typeof restored>, "host" | "net">,
+    page: ReturnType<typeof boot>,
+    stage: "reads" | "sheets",
+  ) => {
+    const held = gate();
+    let asked = false;
+    net[stage].push(async () => {
+      asked = true;
+      await held.opened;
+      return stage === "sheets"
+        ? new Response("s1!")
+        : host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+    });
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => asked, `the ${stage} are asked for`);
+    expect(one(page), "the Send is under way").toMatchObject({ preparing: true, paused: true });
+    return held;
+  };
+  const UNSENT = {
+    state: "held",
+    paused: true,
+    preparing: false,
+    why: { kind: "failed", reason: expect.stringContaining("couldn't be read") },
+  };
+
+  test.each(["reads", "sheets"] as const)(
+    "its login returns while the %s of an earlier Send are still out: it can be sent at once, and goes once",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      let name = "odysseus";
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: `${name}-account` });
+        if (name === "circe" && pathname.endsWith("/drafts")) return Response.json({ drafts: [] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (next: string) => {
+        name = next;
+        page.socket.deliver({ ...HELLO, principalKey: next });
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      page.ui.stores.connection.getState().setVpnStatus("connected", "odysseus-account");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("circe");
+      expect(one(page), "kept from the next login").toBeUndefined();
+      await greet("odysseus");
+      // The earlier answer is still out: nothing else would end that Send here.
+      expect(one(page), "RETURNED_LOGIN_CAN_SEND").toMatchObject(UNSENT);
+      expect(page.socket.messages()).toHaveLength(0);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by the new Send");
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "the late answer sends nothing more").toHaveLength(1);
+      expect(page.socket.messages()[0]).toMatchObject({
+        requestId: "r1",
+        text: "Read the labels.",
+      });
+    },
+  );
+
+  // On a host that deletes chats, a chat's drafts stay in the page through a
+  // login change, and the chat is checked again for the next login.
+  test.each(["reads", "sheets"] as const)(
+    "a new sign-in that also has the chat: the late %s of the earlier login's Send send nothing",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: "odysseus-account" });
+        if (pathname.endsWith("/sessions")) return Response.json({ sessions: [{ id: SESSION }] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (principalKey: string) => {
+        page.socket.deliver({
+          ...HELLO,
+          principalKey,
+          capabilities: { ...HELLO.capabilities, chatDeletion: true },
+        });
+        await until(
+          () => !page.ui.stores.deletions.getState().validating.has(SESSION),
+          "the chat is this login's",
+        );
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("odysseus-again");
+      expect(one(page), "the chat's draft stays").toBeDefined();
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "EARLIER_LOGIN_SEND").toHaveLength(0);
+      expect(one(page)).toMatchObject(UNSENT);
+      expect(host.snapshotsOf(DRAFT).map((s) => s.state)).toEqual(["held"]);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by this login's own Send");
+      await settle();
+      expect(page.socket.messages()).toHaveLength(1);
+    },
+  );
+
+  test.each(["kept", "deleted", "another login"] as const)(
+    "a due message's preview is read again only while its draft is here: %s",
+    async (how) => {
+      vi.useFakeTimers();
+      const { host, net, open } = restored();
+      host.rows.clear();
+      const page = open();
+      page.socket.deliver({ ...HELLO, principalKey: "odysseus" });
+      await settle();
+      for (let i = 0; i < 50; i++) net.sheets.push(refused);
+      const id = page.id();
+      host.files.set(SET_ID, { ...set, draftId: id });
+      page
+        .drafts()
+        .createSnapshot(
+          id,
+          SESSION,
+          snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: SET_ID, file: set }] }),
+          "",
+        );
+      const reads = () => host.calls.filter((c) => c.includes("/sheets/")).length;
+      for (let i = 0; i < 10 && reads() === 0; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "the first read failed, and the next one is due in 2 s").toBe(1);
+      if (how === "deleted")
+        page.ui.stores.deletions.retire({ sessionId: SESSION, historyOwnerIds: [] });
+      else if (how === "another login") {
+        host.rows.clear();
+        page.socket.deliver({ ...HELLO, principalKey: "circe" });
+      }
+      await settle();
+      expect(!!page.drafts().drafts[id], "the draft is here").toBe(how === "kept");
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "FRAME_RETRY_ENDS_WITH_ITS_DRAFT").toBe(how === "kept" ? 2 : 1);
+      expect(page.socket.messages()).toHaveLength(0);
+    },
+  );
+
   test("a message due now whose preview can't be read tries a few times, then returns unsent", async () => {
     vi.useFakeTimers();
     const { host, net, crew, open } = restored();

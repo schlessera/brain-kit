@@ -820,6 +820,48 @@ for (const reason of ["storage", "lock"] as const)
     }
   });
 
+test("Try again during a check leaves the unsent answer on its card, to be sent after the check", async () => {
+  let full = true;
+  const answers = createMemoryAnswerStorage();
+  await answers.setPrincipalKey(owner);
+  const tab = createTabHub().tab();
+  const a = page({
+    answers: {
+      ...answers,
+      async put(item) {
+        if (full) throw new Error("storage full");
+        await answers.put(item);
+      },
+    },
+    clock: { t: T0 },
+    tabs: tab,
+  });
+  try {
+    await a.queue.start();
+    await settle();
+    expect(await a.submit()).toBe("refused");
+    a.open();
+    full = false;
+    const refused = a.card();
+    expect(refused).toMatchObject({ state: "notSaved", payload });
+    const finish = a.check();
+    await a.queue.retry("sail");
+    await settle();
+    expect(a.card(), "RETRY_DURING_CHECK_KEEPS_CARD").toEqual(refused);
+    expect(answers.records.size).toBe(0);
+    expect(answersIn(a.sent)).toBe(0);
+    await finish();
+    expect(a.card()).toMatchObject({ state: "notSaved", payload });
+    await a.queue.retry("sail");
+    await settle();
+    expect(a.card()?.state).toBe("awaiting");
+    expect(answersIn(a.sent)).toBe(1);
+  } finally {
+    a.dispose();
+    tab.dispose();
+  }
+});
+
 test("a page closed during the check leaves its stored answer for the next page", async () => {
   const t = await savedDuringCheck();
   let b: Awaited<ReturnType<typeof t.open>> | undefined;
