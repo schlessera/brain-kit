@@ -483,6 +483,7 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     turnId?: string;
     submissionId?: string;
     state?: string;
+    status?: string;
     startIndex?: number;
     roles?: string[];
     unchanged?: boolean;
@@ -497,6 +498,8 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     inHello?: boolean;
   }> = [];
   let accept: ((frame: (typeof down)[number]) => boolean) | undefined;
+  let holdFrom: typeof accept;
+  const held: Array<() => void> = [];
   let drop!: () => void;
   // The host reads the last assistant row during teardown, after result.
   // Wait for that turn's idle before editing the saved history. A new
@@ -560,10 +563,17 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       const receipt =
         type === "ask_answer_receipt"
           ? { submissionId: frame.submissionId, state: frame.state }
-          : {};
+          : type === "retry_receipt"
+            ? { state: frame.state }
+            : type === "status"
+              ? { status: frame.status }
+              : {};
       const scope = { type, sessionId, requestId, turnId };
       down.push({ ...scope, startIndex, roles, incremental, unchanged, ...receipt });
-      if (!accept || accept(down.at(-1)!)) route.send(message);
+      const seen = down.at(-1)!;
+      if (accept && !accept(seen)) return;
+      if (held.length || holdFrom?.(seen)) held.push(() => route.send(message));
+      else route.send(message);
     });
   });
   return {
@@ -576,7 +586,48 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     filter: (fn?: typeof accept) => {
       accept = fn;
     },
+    /** Keeps the first frame that matches, and every frame after it, from the page until `release`. */
+    hold: (from: NonNullable<typeof accept>) => {
+      holdFrom = from;
+    },
+    release: () => {
+      holdFrom = undefined;
+      for (const send of held.splice(0)) send();
+    },
   };
+}
+
+/** One Retry of `failed` was sent, the host took it, and its new turn has one reply in view. */
+async function expectOneRetry(
+  page: Page,
+  { up, down }: Pick<Awaited<ReturnType<typeof newContext>>, "up" | "down">,
+  sessionId: string,
+  failed: string,
+) {
+  const retries = up.filter((f) => f.type === "retry_turn");
+  expect(
+    retries.map((f) => [f.sessionId, f.failedTurnId]),
+    "ONE_RETRY",
+  ).toEqual([[sessionId, failed]]);
+  const { requestId } = retries[0]!;
+  expect(requestId).toBeTruthy();
+  const answers = (type: string) =>
+    down.filter((f) => f.type === type && f.requestId === requestId);
+  expect(
+    answers("retry_receipt").map((f) => [f.sessionId, f.state]),
+    "RETRY_ACCEPTED",
+  ).toEqual([[sessionId, "accepted"]]);
+  const [started] = answers("session_info");
+  expect(started?.sessionId, "RETRY_SESSION").toBe(sessionId);
+  expect(started!.turnId).toBeTruthy();
+  expect(started!.turnId, "RETRY_NEW_TURN").not.toBe(failed);
+  const replies = await page.evaluate<{ turn: string | null; failed: boolean }[]>(
+    "window.__answers.activeReplies()",
+  );
+  expect(
+    replies.filter((row) => row.turn === started!.turnId).map((row) => row.failed),
+    "RETRY_REPLY",
+  ).toEqual([false]);
 }
 
 async function openPage(context: BrowserContext, theme: "dark" | "light"): Promise<Page> {
@@ -1155,10 +1206,18 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         await page.locator("[data-turn-failure]").waitFor();
         for (const from of ["LIVE", "SAVED"]) {
           if (from === "SAVED") {
-            const loads = await page.evaluate<number>("window.__answers.historyLoads()");
+            // The host takes a Retry once the failed turn is idle, and the page
+            // sends one once it has the status that closes its history.
+            await until(
+              () =>
+                down.some((f) => f.type === "status" && f.status === "idle" && f.turnId === own),
+              "the failed turn to be idle",
+              30_000,
+            );
+            const settled = await page.evaluate<number>("window.__answers.historySettles()");
             filter();
             drop();
-            await page.waitForFunction(`window.__answers.historyLoads() > ${loads}`);
+            await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
           }
           const rows = await page.evaluate<
             {
@@ -1183,7 +1242,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         }
         await retry.press("Enter");
         await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
-        expect(up.filter((f) => f.type === "retry_turn").map((f) => f.failedTurnId)).toEqual([own]);
+        const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+        await expectOneRetry(page, { up, down }, sessionId, own);
       } finally {
         finishReply.resolve();
         await context.close();
@@ -1197,7 +1257,8 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
       deferOnly = false;
       const ask = Promise.withResolvers<void>();
       beforeAsking = ask.promise;
-      const { context, up, down, drop, filter } = await newContext(390);
+      const { context, up, down, drop, filter, hold, release, waitForQuestionTurn } =
+        await newContext(390);
       try {
         const page = await openPage(context, "light");
         await page.locator("textarea.bk-composer").fill(RUNS_ON);
@@ -1234,17 +1295,28 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
         const place = await card.boundingBox();
         const sent = await page.getByText(RUNS_ON, { exact: true }).first().boundingBox();
         expect(place!.y, "BELOW_ITS_PROMPT").toBeGreaterThan(sent!.y);
-        filter((frame) => frame.type !== "session_history");
+        // The prompt is saved by the time the turn ends, as the host names the
+        // saved answer's turn by what stands before it. The page reads the chat
+        // again then. Hold that, to see first what the frames alone drew.
+        if (!saved) histories.get(sessionId)!.unshift(prompt);
+        const settles = () => page.evaluate<number>("window.__answers.historySettles()");
+        const settled = await settles();
+        hold((frame) => frame.type === "session_history" && frame.sessionId === sessionId);
         finishReply.resolve();
         await page.locator("[data-turn-failure]").waitFor();
-        expect(await replies(), "OWN_CALL_AND_RETRY").toMatchObject([
-          { turn: own, tools: ["Refused."], asks: 1, failed: true, retry: own },
-        ]);
-        filter();
-        histories.get(sessionId)!.unshift(...(saved ? [] : [prompt]));
+        const failed = [{ turn: own, tools: ["Refused."], asks: 1, failed: true, retry: own }];
+        expect(await replies(), "OWN_CALL_AND_RETRY").toMatchObject(failed);
+        expect(await settles(), "LIVE_ONLY").toBe(settled);
+        // That read marks the chat as running until its closing status, and
+        // the page sends no Retry before it. The host takes none before the
+        // turn is idle. Either can come first.
+        expect(await waitForQuestionTurn(page)).toMatchObject({ sessionId, turnId: own });
+        release();
+        await page.waitForFunction(`window.__answers.historySettles() > ${settled}`);
+        expect(await replies(), "SAVED_CALL_AND_RETRY").toMatchObject(failed);
         await page.getByRole("button", { name: "Retry", exact: true }).press("Enter");
         await page.getByText("The oars are stowed.", { exact: false }).first().waitFor();
-        expect(up.filter((f) => f.type === "retry_turn").map((f) => f.failedTurnId)).toEqual([own]);
+        await expectOneRetry(page, { up, down }, sessionId, own);
       } finally {
         beforeAsking = undefined;
         ask.resolve();
@@ -1486,7 +1558,12 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           await page.getByRole("button", { name: "Send", exact: true }).click();
           const option = page.getByRole("radio", { name: /Ithaca/ });
           await option.waitFor();
-          const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+          // A new socket also gets the questions that other chats still hold.
+          const sessionId = await page.evaluate<string>("window.__answers.activeSession()");
+          const asks = () =>
+            down.filter((f) => f.type === "ask_user_request" && f.sessionId === sessionId);
+          expect(asks(), "ASKED_ONCE").toHaveLength(1);
+          const { requestId, turnId } = asks()[0]!;
           if (!sessionId || !requestId || !turnId) throw new Error("Unbound question");
           expect(settlements.get(requestId)).toEqual([]);
           if (other) {
@@ -1653,7 +1730,7 @@ describe.skipIf(!executablePath)("a pending question after a full reload (#6786)
           }
           if (prompt === WITH_APPROVAL)
             await page.getByRole("button", { name: "Deny", exact: true }).first().press("Enter");
-          const replays = down.filter((f) => f.type === "ask_user_request");
+          const replays = asks();
           expect(replays.length).toBeGreaterThanOrEqual(2);
           for (const frame of replays)
             expect(frame).toMatchObject({ sessionId, requestId, turnId });
