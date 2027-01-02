@@ -5357,6 +5357,11 @@ describe("a page opened during a turn whose reply is saved late", () => {
       expect(page.contents().filter(Boolean)).toEqual(asRows(expected));
     });
 
+  const previous = [
+    { ...PROMPT, content: "Where are we bound?" },
+    reply("Ithaca.", { turnId: "harbour-turn" }),
+  ];
+
   /** A page whose turn is cancelled while the host still reads history for it. `way` is why
    * it reads: it lost its socket in the turn, it opens the chat, or it asks for it again.
    * `failed`: an earlier message of the page failed before the host had it. */
@@ -5397,7 +5402,7 @@ describe("a page opened during a turn whose reply is saved late", () => {
       socket.deliver({ type: "error", sessionId: "s1", message: "No crew", ...more });
     announce();
     if (failed) {
-      history([]);
+      history(previous);
       loaded();
       sends(LAUNCH.content);
       fails({ code: "WORKER_HOST_UNAVAILABLE", turnId: "launch-turn" });
@@ -5534,18 +5539,19 @@ describe("a page opened during a turn whose reply is saved late", () => {
       const page = cancelledInRead("reconnects", [HALL, BEACH], { failed: true });
       const shown = () => buffer(page.root).messages.map((m) => [m.content, m.failure?.message]);
       const expected = [
+        ...previous.map((m) => [m.content, undefined]),
         [LAUNCH.content, undefined],
         ["", "No crew"],
         [PROMPT.content, undefined],
         [HALL + BEACH, undefined],
       ];
       expect(shown(), "before the reads").toEqual(expected);
-      page.history([PROMPT, reply(HALL, OWN)]);
+      page.history([...previous, PROMPT, reply(HALL, OWN)]);
       page.loaded();
       expect(shown(), "between the reads").toEqual(expected);
       page.announce();
       if (answered) {
-        page.history([PROMPT, reply(HALL, OWN)]);
+        page.history([...previous, PROMPT, reply(HALL, OWN)]);
         page.loaded();
       } else page.unread();
       expect(shown(), "after the reads").toEqual(expected);
