@@ -2116,6 +2116,9 @@ function belowEarlier(drawn: Drawn, history: CutMessage[]): Drawn {
   if (first <= above.length) return drawn;
   if (end < 0) {
     if (history[first - 1]!.role !== "user") return drawn;
+    // A follow-up already drawn here may arrive in the next chunk. Wait for
+    // the turn id before inserting anything above it in the replay base.
+    if (rows.slice(at + 1).some((m) => m.role === "user")) return drawn;
     // A later message can already be in history. Until each earlier message has
     // a reply with its own turn id, the cancelled reply could belong above it.
     for (let i = 0; i < first - 1; i++) {

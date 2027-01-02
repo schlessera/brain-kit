@@ -5638,35 +5638,40 @@ describe("a page opened during a turn whose reply is saved late", () => {
       expect(shown(), "when its read fails").toEqual([...earlier, ...asRows([HALL + BEACH])]);
     });
 
-  for (const prior of [[], previous])
-    for (const cancel of [false, true])
-      test(`an unnamed cancelled reply stays off a later message${prior.length ? " below an earlier exchange" : ""} ${cancel ? "also cancelled" : "in progress"}`, () => {
-        const page = cancelledInRead("opens the chat", [HALL, BEACH]);
-        page.follow(cancel);
-        expect(page.contents()).toEqual([HALL + BEACH, LAUNCH.content, SHIP]);
-        page.history([...prior, PROMPT, LAUNCH]);
-        if (cancel) page.loaded();
-        const rows = page.contents();
-        const later = rows.indexOf(LAUNCH.content);
-        expect(rows.slice(later + 1), "the first reply belongs above the follow-up").not.toContain(
-          HALL + BEACH,
-        );
-        expect(rows.filter((text) => text === LAUNCH.content)).toHaveLength(1);
-        if (!cancel) return;
-        page.announce();
-        page.history([
-          ...prior,
-          PROMPT,
-          reply(HALL, OWN),
-          LAUNCH,
-          reply(SHIP, { turnId: "launch-turn" }),
-        ]);
-        page.loaded();
-        expect(page.contents(), "a named read restores both turns").toEqual([
-          ...prior.map((m) => m.content),
-          ...asRows([HALL + BEACH, LAUNCH.content, SHIP]),
-        ]);
-      });
+  for (const split of [false, true])
+    for (const prior of [[], previous])
+      for (const cancel of [false, true])
+        test(`an unnamed cancelled reply stays off a later message${prior.length ? " below an earlier exchange" : ""} ${cancel ? "also cancelled" : "in progress"}${split ? ", in two chunks" : ""}`, () => {
+          const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+          page.follow(cancel);
+          expect(page.contents()).toEqual([HALL + BEACH, LAUNCH.content, SHIP]);
+          if (split) {
+            page.history([...prior, PROMPT]);
+            page.history([LAUNCH], true);
+          } else page.history([...prior, PROMPT, LAUNCH]);
+          if (cancel) page.loaded();
+          const rows = page.contents();
+          const later = rows.indexOf(LAUNCH.content);
+          expect(
+            rows.slice(later + 1),
+            "the first reply belongs above the follow-up",
+          ).not.toContain(HALL + BEACH);
+          expect(rows.filter((text) => text === LAUNCH.content)).toHaveLength(1);
+          if (!cancel) return;
+          page.announce();
+          page.history([
+            ...prior,
+            PROMPT,
+            reply(HALL, OWN),
+            LAUNCH,
+            reply(SHIP, { turnId: "launch-turn" }),
+          ]);
+          page.loaded();
+          expect(page.contents(), "a named read restores both turns").toEqual([
+            ...prior.map((m) => m.content),
+            ...asRows([HALL + BEACH, LAUNCH.content, SHIP]),
+          ]);
+        });
 
   test("keeps a second cancelled turn when the host has only the start of the first", () => {
     const page = cancelledInRead("reconnects", [HALL, BEACH]);
