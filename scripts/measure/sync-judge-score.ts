@@ -30,6 +30,8 @@ export interface JudgeSample<L extends string = string> {
   accepted: L | null;
   /** Pairs only: whether the two orders agreed; null when either was not answered. */
   orderAgreed?: boolean | null;
+  /** The set marks the label as a matter of reading: counted apart, never in a quality number. */
+  ambiguous?: boolean;
 }
 
 interface ScoreOptions<L extends string> {
@@ -37,6 +39,8 @@ interface ScoreOptions<L extends string> {
   labels: readonly L[];
   /** Whether acting on `accepted` when the truth is `label` loses content. Wrong but harmless otherwise. */
   harmful?: (accepted: L, label: L) => boolean;
+  /** Whether acting on `accepted` is a destructive error when the truth is `label`. */
+  destructive?: (accepted: L, label: L) => boolean;
   /** Wall time of each request, for the latency percentiles. */
   latenciesMs?: readonly number[];
 }
@@ -52,18 +56,50 @@ interface LabelScore {
   recall: number | null;
 }
 
+/** Accepted decisions that destroy something, by `destructive`. */
+interface DestructiveErrors {
+  total: number;
+  /** By the label the set gives, and by the wrong decision that was returned. */
+  perLabel: Record<string, { total: number; as: Record<string, number> }>;
+}
+
+/**
+ * What came of the samples with one true label. `accepted`, `abstained` and
+ * `unanswered` add up to `samples`.
+ */
+interface TrueLabelScore {
+  /** Settled samples with this label: items times repeats, each repeat weighing the same. */
+  samples: number;
+  /** Decisions returned for them, right or wrong. */
+  accepted: number;
+  /** Of those, equal to the label. */
+  correct: number;
+  /** Accepted over samples; null when no settled sample has the label. */
+  coverage: number | null;
+  /** Fully answered, and refused by the gate: below the line, or the two orders disagreed. */
+  abstained: number;
+  /** An answer is missing: never asked, the request failed, or a pair got one order only. */
+  unanswered: number;
+  /** The accepted ones by the decision returned, every decision listed. */
+  returned: Record<string, number>;
+}
+
 interface ThresholdScore {
   /** Decisions returned. */
   accepted: number;
   /** Of those, equal to the label. */
   correct: number;
-  /** Decisions returned over all samples. */
+  /** Decisions returned over all samples; 0 when there are none. */
   coverage: number;
   /** Correct over accepted; null when nothing was accepted. */
   precision: number | null;
   /** Accepted, wrong, and losing content by `harmful`. */
   harmful: number;
+  destructive: DestructiveErrors;
+  /** By the decision that was RETURNED: how far each can be trusted. Its `accepted` is no coverage. */
   perLabel: Record<string, { accepted: number; correct: number; precision: number | null }>;
+  /** By the label the set GIVES: how much of each kind gets a decision. */
+  byTrueLabel: Record<string, TrueLabelScore>;
 }
 
 interface CalibrationBucket {
@@ -77,6 +113,7 @@ interface CalibrationBucket {
 }
 
 export interface JudgeScore {
+  /** Samples with a settled label; every number but `ambiguous` and `latency` reads these alone. */
   samples: number;
   answered: number;
   /** Correct answers over answered samples; null when none were answered. */
@@ -91,6 +128,8 @@ export interface JudgeScore {
   /** Pairs only: samples with both orders answered, and how many agreed. Null for a set without orders. */
   orderConsistency: { compared: number; agreed: number; rate: number | null } | null;
   latency: { calls: number; p50: number | null; p95: number | null };
+  /** Samples of items the set marks ambiguous. Every other number leaves them out. */
+  ambiguous: { samples: number; answered: number; accepted: number };
 }
 
 const ratio = (part: number, whole: number): number | null => (whole === 0 ? null : part / whole);
@@ -104,10 +143,12 @@ export function percentile(values: readonly number[], p: number): number | null 
 }
 
 export function scoreJudge<L extends string>(
-  samples: readonly JudgeSample<L>[],
+  all: readonly JudgeSample<L>[],
   options: ScoreOptions<L>,
 ): JudgeScore {
   const { labels } = options;
+  const samples = all.filter((s) => !s.ambiguous);
+  const unsettled = all.filter((s) => s.ambiguous);
   const answered = samples.filter((s) => s.predicted !== null);
 
   const confusion: Record<string, Record<string, number>> = {};
@@ -147,19 +188,50 @@ export function scoreJudge<L extends string>(
       precision: ratio(mineCorrect, mine.length),
     };
   }
+  const byTrueLabel: ThresholdScore["byTrueLabel"] = {};
+  for (const label of labels) {
+    const mine = samples.filter((s) => s.label === label);
+    const decided = mine.filter((s) => s.accepted !== null);
+    const undecided = mine.filter((s) => s.accepted === null);
+    // A pair whose second order is missing has a `predicted`, yet the gate had nothing to judge.
+    const unanswered = undecided.filter((s) => s.predicted === null || s.orderAgreed === null);
+    const returned = Object.fromEntries(
+      labels.map((as) => [as, decided.filter((s) => s.accepted === as).length]),
+    );
+    byTrueLabel[label] = {
+      samples: mine.length,
+      accepted: decided.length,
+      correct: returned[label]!,
+      coverage: ratio(decided.length, mine.length),
+      abstained: undecided.length - unanswered.length,
+      unanswered: unanswered.length,
+      returned,
+    };
+  }
   const acceptedCorrect = acceptedSamples.filter((s) => s.accepted === s.label).length;
   const harmful = options.harmful
     ? acceptedSamples.filter(
         (s) => s.accepted !== s.label && options.harmful!(s.accepted!, s.label),
       ).length
     : 0;
+  const destructive: DestructiveErrors = { total: 0, perLabel: {} };
+  for (const label of labels) destructive.perLabel[label] = { total: 0, as: {} };
+  for (const s of acceptedSamples) {
+    if (s.accepted === s.label || !options.destructive?.(s.accepted!, s.label)) continue;
+    const row = destructive.perLabel[s.label]!;
+    destructive.total++;
+    row.total++;
+    row.as[s.accepted!] = (row.as[s.accepted!] ?? 0) + 1;
+  }
   const atThreshold: ThresholdScore = {
     accepted: acceptedSamples.length,
     correct: acceptedCorrect,
     coverage: samples.length === 0 ? 0 : acceptedSamples.length / samples.length,
     precision: ratio(acceptedCorrect, acceptedSamples.length),
     harmful,
+    destructive,
     perLabel: thresholdPerLabel,
+    byTrueLabel,
   };
 
   const calibration: CalibrationBucket[] = [];
@@ -217,6 +289,11 @@ export function scoreJudge<L extends string>(
       p50: percentile(latencies, 50),
       p95: percentile(latencies, 95),
     },
+    ambiguous: {
+      samples: unsettled.length,
+      answered: unsettled.filter((s) => s.predicted !== null).length,
+      accepted: unsettled.filter((s) => s.accepted !== null).length,
+    },
   };
 }
 
@@ -227,6 +304,18 @@ export function scoreJudge<L extends string>(
  */
 export function meetsMinPrecision(score: JudgeScore, min: number): boolean {
   return score.atThreshold.precision !== null && score.atThreshold.precision >= min;
+}
+
+/**
+ * The fewest of `accepted` decisions that must be wrong for the precision at
+ * the thresholds to fall below `min`; null when no number of them does.
+ */
+export function wrongToFail(accepted: number, min: number): number | null {
+  for (let wrong = 0; wrong <= accepted; wrong++) {
+    const precision = ratio(accepted - wrong, accepted);
+    if (precision === null || precision < min) return wrong;
+  }
+  return null;
 }
 
 /** J1 loses content when it calls a file the owner wants tracked an artifact: it stays out of the repository. */
@@ -260,4 +349,22 @@ export function pairHarm(accepted: PairDecision, label: PairDecision): boolean {
   const kept = pairKeeps(accepted);
   if (kept === "both" || label === "same-fact") return false;
   return kept !== pairKeeps(label);
+}
+
+/**
+ * A wrong J1 disposition is destructive either way: an artifact committed
+ * stays in git history, and content called an artifact stays out of it.
+ */
+export function fileDestructive(accepted: FileDecision, label: FileDecision): boolean {
+  return accepted !== label;
+}
+
+/**
+ * A destructive J2 error is a wrong supersede, harmful or not, or any other
+ * decision that loses content by {@link pairHarm}. The one wrong decision
+ * left out is `distinct`, which keeps both passages.
+ */
+export function pairDestructive(accepted: PairDecision, label: PairDecision): boolean {
+  if (accepted === label) return false;
+  return accepted.endsWith("-supersedes") || pairHarm(accepted, label);
 }

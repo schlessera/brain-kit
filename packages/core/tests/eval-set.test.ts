@@ -47,6 +47,16 @@ describe("parseEvalSet", () => {
     expect(set.queries[1].lang).toBe("en");
   });
 
+  test("split is tuning or held-out; anything else is refused", () => {
+    const set = parseEvalSet(
+      [line({ ...query, split: "tuning" }), line({ ...query, id: "q2", split: "held-out" })].join(
+        "\n",
+      ),
+    );
+    expect(set.queries.map((q) => q.split)).toEqual(["tuning", "held-out"]);
+    expect(() => parseEvalSet(line({ ...query, split: "test" }))).toThrow(/^line 1: split: /);
+  });
+
   test("a first line with neither id nor q is the header", () => {
     const set = parseEvalSet([line({}), line(query)].join("\n"));
     expect(set.header).toEqual({});
@@ -202,6 +212,31 @@ describe("scoreQuery and aggregate", () => {
       oracle: null,
       top1_score_median: 10,
     });
+  });
+
+  test("declared splits add their own rows after the whole-set rows", () => {
+    const hit = results("studies/star-bearings.md");
+    const outcomes = [
+      scoreQuery("fts", { ...query, split: "held-out" }, hit, ks),
+      scoreQuery("fts", { ...query, id: "q2", split: "tuning" }, results("x.md"), ks),
+      scoreQuery("fts", { ...query, id: "q3", class: "alias", split: "tuning" }, hit, ks),
+      scoreQuery("fts", { ...query, id: "q4", class: "alias" }, results("x.md"), ks),
+    ];
+    expect(outcomes.map((o) => o.split)).toEqual(["held-out", "tuning", "tuning", undefined]);
+    const rows = aggregate("fts", outcomes, ks);
+    expect(rows.map((r) => [r.split, r.class, r.n, r.hit_at!["1"]])).toEqual([
+      [undefined, null, 4, 0.5],
+      [undefined, "exact", 2, 0.5],
+      [undefined, "alias", 2, 0.5],
+      ["tuning", null, 2, 0.5],
+      ["tuning", "exact", 1, 0],
+      ["tuning", "alias", 1, 1],
+      ["held-out", null, 1, 1],
+      ["held-out", "exact", 1, 1],
+    ]);
+    // Absent, not undefined: a set without splits keeps its exact output.
+    expect("split" in rows[0]).toBe(false);
+    expect("split" in outcomes[3]).toBe(false);
   });
 
   test("a set of only no-answer queries has no overall row", () => {

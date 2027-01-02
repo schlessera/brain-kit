@@ -95,6 +95,46 @@ describe("scores", () => {
     expect(overall.mrr_at_10).toBe(1);
   });
 
+  test("splits add rows and a column, and change nothing else", async () => {
+    const plain = writeSet("no-split.jsonl", TOP1);
+    const splits = ["tuning", "held-out", "held-out"];
+    const split = writeSet(
+      "split.jsonl",
+      TOP1.map((q, i) => ({ ...q, split: splits[i] })),
+    );
+    const without = (await evalJson(["--set", plain], runCliInProcess)).out;
+    const withSplit = (await evalJson(["--set", split], runCliInProcess)).out;
+
+    const added = withSplit.rows.filter((r: { split?: string }) => r.split !== undefined);
+    expect(
+      added.map((r: { split: string; class: string | null; n: number }) => [r.split, r.class, r.n]),
+    ).toEqual([
+      ["tuning", null, 1],
+      ["tuning", "exact", 1],
+      ["held-out", null, 2],
+      ["held-out", "exact", 1],
+      ["held-out", "paraphrase", 1],
+    ]);
+    // Take the splits out again and the two runs are the same bytes.
+    const stripped = {
+      ...withSplit,
+      meta: { ...withSplit.meta, set: without.meta.set, set_sha256: without.meta.set_sha256 },
+      rows: withSplit.rows.filter((r: { split?: string }) => r.split === undefined),
+      per_query: withSplit.per_query.map((o: object) => ({ ...o, split: undefined })),
+    };
+    expect(JSON.stringify(stripped)).toBe(JSON.stringify(without));
+
+    const human = async (set: string) =>
+      (await runCli(root, ["eval", "--mode", "fts", "--human", "--set", set])).stdout;
+    const table = (text: string) => text.split("\n").filter((l) => /^(mode|fts) /.test(l));
+    expect(table(await human(plain))[0]).toMatch(/^mode +class +n /);
+    expect(table(await human(plain)).join("\n")).not.toMatch(/split|held-out|\(both\)/);
+    const shown = table(await human(split));
+    expect(shown[0]).toMatch(/^mode +split +class +n /);
+    expect(shown[1]).toMatch(/^fts +\(both\) +\(all answerable\) +3 /);
+    expect(shown.some((l) => /^fts +held-out +\(all answerable\) +2 /.test(l))).toBe(true);
+  });
+
   test("one expected path on an irrelevant document scores hit@1 = 2/3", async () => {
     const set = writeSet("two-of-three.jsonl", [
       TOP1[0],

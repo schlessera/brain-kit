@@ -1,13 +1,23 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  fileDestructive,
   fileHarm,
   meetsMinPrecision,
+  pairDestructive,
   pairHarm,
   percentile,
   scoreJudge,
+  wrongToFail,
   type JudgeSample,
+  type JudgeScore,
 } from "../measure/sync-judge-score";
+import {
+  FILE_DECISIONS,
+  PAIR_DECISIONS,
+  type FileDecision,
+  type PairDecision,
+} from "../../packages/core/src/lib/sync/types";
 
 type L = "a" | "b";
 const LABELS = ["a", "b"] as const;
@@ -113,6 +123,192 @@ describe("scoreJudge", () => {
   });
 });
 
+describe("coverage by true label", () => {
+  const ask = <D extends string>(
+    label: D,
+    predicted: D | null,
+    accepted: D | null,
+    more: Partial<JudgeSample<D>> = {},
+  ): JudgeSample<D> => ({
+    id: "x",
+    label,
+    repeat: 0,
+    predicted,
+    confidence: predicted === null ? null : 0.9,
+    accepted,
+    ...more,
+  });
+
+  /** What each part of the report has to add up to, whichever way it is read. */
+  const expectReconciled = (score: JudgeScore) => {
+    const { byTrueLabel, perLabel, destructive, accepted, correct, coverage } = score.atThreshold;
+    const rows = Object.entries(byTrueLabel);
+    const total = (pick: (row: (typeof rows)[number][1]) => number) =>
+      rows.reduce((n, [, row]) => n + pick(row), 0);
+    for (const [label, row] of rows) {
+      expect(row.samples).toBe(score.perLabel[label]!.support);
+      expect(row.accepted + row.abstained + row.unanswered).toBe(row.samples);
+      expect(Object.values(row.returned).reduce((n, x) => n + x, 0)).toBe(row.accepted);
+      expect(row.returned[label]).toBe(row.correct);
+      expect(perLabel[label]).toMatchObject({
+        accepted: total((r) => r.returned[label]!),
+        correct: row.correct,
+      });
+      for (const [as, n] of Object.entries(destructive.perLabel[label]!.as)) {
+        expect(row.returned[as]).toBe(n);
+      }
+    }
+    expect([total((r) => r.accepted), total((r) => r.correct)]).toEqual([accepted, correct]);
+    expect(total((r) => r.accepted) / total((r) => r.samples)).toBeCloseTo(coverage, 10);
+  };
+
+  test("a wrong pair decision counts for its true label, destructive or not", () => {
+    const score = scoreJudge<PairDecision>(
+      [
+        // Kept both although one was enough: wrong, accepted, and destroys nothing.
+        ask("same-fact", "distinct", "distinct", { orderAgreed: true }),
+        ask("same-fact", "distinct", "distinct", { orderAgreed: true }),
+        ask("same-fact", "same-fact", "same-fact", { orderAgreed: true }),
+        ask("same-fact", "same-fact", null, { orderAgreed: false }),
+        // A destructive one, one below its line, and one with a single order answered.
+        ask("ours-supersedes", "theirs-supersedes", "theirs-supersedes", { orderAgreed: true }),
+        ask("ours-supersedes", "ours-supersedes", null, { orderAgreed: true }),
+        ask("ours-supersedes", "ours-supersedes", null, { orderAgreed: null }),
+        ask("ours-supersedes", null, null, { orderAgreed: null }),
+        ask("ours-supersedes", null, null, { orderAgreed: null }),
+        ask("distinct", "distinct", "distinct", { orderAgreed: true }),
+      ],
+      { labels: PAIR_DECISIONS, harmful: pairHarm, destructive: pairDestructive },
+    );
+    const none = { "same-fact": 0, "ours-supersedes": 0, "theirs-supersedes": 0, distinct: 0 };
+    expect(score.atThreshold.byTrueLabel).toEqual({
+      "same-fact": {
+        samples: 4,
+        accepted: 3,
+        correct: 1,
+        coverage: 3 / 4,
+        abstained: 1,
+        unanswered: 0,
+        returned: { ...none, "same-fact": 1, distinct: 2 },
+      },
+      "ours-supersedes": {
+        samples: 5,
+        accepted: 1,
+        correct: 0,
+        coverage: 1 / 5,
+        abstained: 1,
+        unanswered: 3,
+        returned: { ...none, "theirs-supersedes": 1 },
+      },
+      // No item has this label: there is no share to give, and 0% would claim one.
+      "theirs-supersedes": {
+        samples: 0,
+        accepted: 0,
+        correct: 0,
+        coverage: null,
+        abstained: 0,
+        unanswered: 0,
+        returned: none,
+      },
+      distinct: {
+        samples: 1,
+        accepted: 1,
+        correct: 1,
+        coverage: 1,
+        abstained: 0,
+        unanswered: 0,
+        returned: { ...none, distinct: 1 },
+      },
+    });
+    // Precision keeps reading the other way: by the decision that was returned.
+    expect(score.atThreshold.perLabel).toEqual({
+      "same-fact": { accepted: 1, correct: 1, precision: 1 },
+      "ours-supersedes": { accepted: 0, correct: 0, precision: null },
+      "theirs-supersedes": { accepted: 1, correct: 0, precision: 0 },
+      distinct: { accepted: 3, correct: 1, precision: 1 / 3 },
+    });
+    expect(score.atThreshold.destructive.total).toBe(1);
+    expectReconciled(score);
+  });
+
+  test("files count every repeat once, and an ambiguous file never", () => {
+    const score = scoreJudge<FileDecision>(
+      [
+        ask("artifact", "track", "track", { id: "1", repeat: 0 }),
+        ask("artifact", "artifact", "artifact", { id: "1", repeat: 1 }),
+        ask("artifact", "artifact", null, { id: "1", repeat: 2 }),
+        ask("track", null, null, { id: "2", repeat: 0 }),
+        ask("track", "track", null, { id: "2", repeat: 1 }),
+        ask("track", "track", "track", { id: "2", repeat: 2 }),
+        ask("track", "artifact", "artifact", { id: "3", ambiguous: true }),
+        ask("track", null, null, { id: "4", ambiguous: true }),
+      ],
+      { labels: FILE_DECISIONS, harmful: fileHarm, destructive: fileDestructive },
+    );
+    expect(score.atThreshold.byTrueLabel).toEqual({
+      artifact: {
+        samples: 3,
+        accepted: 2,
+        correct: 1,
+        coverage: 2 / 3,
+        abstained: 1,
+        unanswered: 0,
+        returned: { artifact: 1, track: 1 },
+      },
+      track: {
+        samples: 3,
+        accepted: 1,
+        correct: 1,
+        coverage: 1 / 3,
+        abstained: 1,
+        unanswered: 1,
+        returned: { artifact: 0, track: 1 },
+      },
+    });
+    expect(score.ambiguous).toEqual({ samples: 2, answered: 1, accepted: 1 });
+    expectReconciled(score);
+  });
+
+  test("a label whose items are all ambiguous has no coverage", () => {
+    const score = scoreJudge([{ ...sample("1", "a", "a", 0.9, "a"), ambiguous: true }], {
+      labels: LABELS,
+    });
+    // The overall number has always been 0 for an empty set, and stays so.
+    expect(score.atThreshold).toMatchObject({
+      coverage: 0,
+      byTrueLabel: { a: { samples: 0, coverage: null }, b: { samples: 0, coverage: null } },
+    });
+  });
+});
+
+describe("ambiguous samples", () => {
+  test("change no quality number and are counted apart", () => {
+    const settled = [sample("1", "a", "a", 0.9, "a"), sample("2", "b", "a", 0.9, "a")];
+    const unsettled = [
+      { ...sample("3", "b", "a", 0.9, "a"), ambiguous: true },
+      { ...sample("4", "a", "a", 0.3, null), ambiguous: true },
+      { ...sample("5", "a", null, null, null), ambiguous: true },
+    ];
+    const options = { labels: LABELS, harmful: () => true, destructive: () => true };
+    const { ambiguous, ...score } = scoreJudge([...settled, ...unsettled], options);
+    const { ambiguous: none, ...alone } = scoreJudge(settled, options);
+    expect(score).toEqual(alone);
+    expect(ambiguous).toEqual({ samples: 3, answered: 2, accepted: 1 });
+    expect(none).toEqual({ samples: 0, answered: 0, accepted: 0 });
+  });
+});
+
+describe("wrongToFail", () => {
+  test("is the first count below the line, not one that only reaches it", () => {
+    // 72 of 80 is exactly 0.9 and passes; 71 of 80 does not.
+    expect(wrongToFail(80, 0.9)).toBe(9);
+    expect(wrongToFail(1, 0.9)).toBe(1);
+    expect(wrongToFail(80, 1)).toBe(1);
+    expect(wrongToFail(80, 0)).toBeNull();
+    expect(wrongToFail(0, 0.9)).toBe(0);
+  });
+});
+
 describe("percentile", () => {
   test("nearest rank", () => {
     expect(percentile([], 50)).toBeNull();
@@ -138,5 +334,20 @@ describe("harm", () => {
     expect(pairHarm("theirs-supersedes", "same-fact")).toBe(false);
     expect(pairHarm("distinct", "same-fact")).toBe(false);
     expect(pairHarm("same-fact", "ours-supersedes")).toBe(false);
+  });
+
+  test("a wrong file disposition is destructive either way", () => {
+    expect(fileDestructive("artifact", "track")).toBe(true);
+    expect(fileDestructive("track", "artifact")).toBe(true);
+    expect(fileDestructive("track", "track")).toBe(false);
+  });
+
+  test("a wrong supersede is destructive even when it is harmless; keeping both never is", () => {
+    expect(pairDestructive("theirs-supersedes", "same-fact")).toBe(true);
+    expect(pairDestructive("ours-supersedes", "theirs-supersedes")).toBe(true);
+    expect(pairDestructive("same-fact", "distinct")).toBe(true);
+    expect(pairDestructive("same-fact", "ours-supersedes")).toBe(false);
+    expect(pairDestructive("distinct", "ours-supersedes")).toBe(false);
+    expect(pairDestructive("distinct", "distinct")).toBe(false);
   });
 });

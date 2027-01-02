@@ -198,6 +198,8 @@ target gets the same recorded observations, even if it requests another
 model. The report says `scenario-stub` and keeps the actual answering
 model. Request counts and durations in this mode describe local calls to
 the stub. Never cite this as provider compatibility, latency or cost proof.
+For `922` no model has answered yet, so its dry run answers from the labels
+as `label-stub` ([answer blocks](922-answer-blocks/README.md)).
 
 With separate approval, `--live-scenario` takes the same arguments and
 uses the configured provider for each held-out request. For #3452 it

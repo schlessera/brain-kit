@@ -33,6 +33,16 @@ export function makeTempBrain(opts: { empty?: boolean } = {}): string {
   return dir;
 }
 
+/** The documents the committed query set needs beyond the compact corpus. */
+export const EVAL_DOCUMENTS = join(CORE_ROOT, "fixtures/retrieval-eval");
+
+/** A temp brain with everything `evals/retrieval.jsonl` judges against. */
+export function makeEvalBrain(): string {
+  const dir = makeTempBrain();
+  cpSync(EVAL_DOCUMENTS, dir, { recursive: true });
+  return dir;
+}
+
 export function cleanup(dir: string): void {
   try {
     rmSync(dir, { recursive: true, force: true });

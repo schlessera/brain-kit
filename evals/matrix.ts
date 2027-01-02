@@ -99,6 +99,13 @@ export function expand(input: Plan, external: string | null = null) {
     "evals/3445-propagation-triage/score.ts",
     "evals/3445-propagation-triage/changes.ts",
   ];
+  if (plan.issue === 922)
+    sources.push(
+      "evals/922-answer-blocks/score.ts",
+      ...Array.from(
+        new Bun.Glob("packages/ui-sdk/src/classification/*.ts").scanSync({ cwd: repo }),
+      ).sort(),
+    );
   if ([3434, 4090].includes(plan.issue)) {
     const corpus = "packages/core/fixtures/corpus/";
     sources.push(

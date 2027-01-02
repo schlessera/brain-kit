@@ -52,6 +52,8 @@ import type { IndexedResult } from "../../packages/core/src/lib/types.js";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const CORPUS = join(ROOT, "packages/core/fixtures/corpus");
+/** The query set's further documents, staged over the corpus (fixtures/README.md). */
+const EVAL_DOCUMENTS = join(ROOT, "packages/core/fixtures/retrieval-eval");
 const BRAIN_BIN = join(ROOT, "packages/core/src/cli/brain.ts");
 const FACTORS = [1.1, 1.25, 1.5, 2];
 const KS = [1, 3, 10];
@@ -106,6 +108,7 @@ async function main(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "brain-graph-boost-"));
   try {
     cpSync(CORPUS, root, { recursive: true });
+    cpSync(EVAL_DOCUMENTS, root, { recursive: true });
     symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
     const index = Bun.spawnSync(["bun", BRAIN_BIN, "index", "--json"], {
       env: { ...process.env, BRAIN_ROOT: root },
@@ -178,7 +181,8 @@ async function main(): Promise<void> {
     if (drift.length > 0)
       throw new Error(`the baseline does not reproduce the goldens: ${drift.join("; ")}`);
 
-    const rows = (outcomes: QueryOutcome[]) => aggregate("fts", outcomes, KS);
+    const rows = (outcomes: QueryOutcome[]) =>
+      aggregate("fts", outcomes, KS).filter((r) => r.split === undefined);
     const report = {
       now: header!.now,
       focus,

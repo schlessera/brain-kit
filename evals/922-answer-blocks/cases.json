@@ -1,0 +1,1741 @@
+{
+  "schemaVersion": 1,
+  "day": "2026-07-12",
+  "cases": [
+    {
+      "id": "tuning-01",
+      "split": "tuning",
+      "kind": "table",
+      "group": "t-wood",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| |Ash|Willow |\n| --- | --- | --- |\n| Bends|well|very well |\n| Rots|slowly|fast |\n| Grows here|yes|yes |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "9291b4256f59d7538f39a705341aa7afc7390f3803ac0fde61e927f449dc26c6",
+      "why": "Two woods are weighed against each other, one criterion per row."
+    },
+    {
+      "id": "tuning-02",
+      "split": "tuning",
+      "kind": "table",
+      "group": "t-wood",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| Wood|Bends|Rots|Grows here |\n| --- | --- | --- | --- |\n| Ash|well|slowly|yes |\n| Willow|very well|fast|yes |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "73c17c220f9f5796ba8bb273d0a7f2f1c15217fa2d627ecd56992b038a172d3b",
+      "why": "The same facts as records: one wood per row and one field per column."
+    },
+    {
+      "id": "tuning-03",
+      "split": "tuning",
+      "kind": "table",
+      "group": "tuning-03",
+      "traits": [],
+      "text": "| |Day crossing|Night crossing (my pick) |\n| --- | --- | --- |\n| Heat|high|low |\n| Seen from shore|yes|no |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "Night crossing (my pick)",
+        "criteria_first": true
+      },
+      "requestSha256": "f998309047cc77a177e540caa1f70da99f582e2b08e1ad3dd15d32a10139d51a",
+      "why": "One column header marks its option as the pick."
+    },
+    {
+      "id": "tuning-04",
+      "split": "tuning",
+      "kind": "table",
+      "group": "tuning-04",
+      "traits": [],
+      "text": "| Guest|From|Arrives |\n| --- | --- | --- |\n| Mentes|Taphos|Tuesday |\n| Nestor|Pylos|Friday |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "e5c3d70cd01131564dc71220255e5e85a7e76eb45502f4fb84668ad82386846d",
+      "why": "A list of guests, one per row."
+    },
+    {
+      "id": "tuning-05",
+      "split": "tuning",
+      "kind": "table",
+      "group": "tuning-05",
+      "traits": [],
+      "text": "| Mon|Tue|Wed |\n| --- | --- | --- |\n| wash wool|spin|weave |\n| feed geese|feed geese|feed geese |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "5002af2e0c3aef4adcc6fae713dab2e21a831ebb32a2fb1d8c85669ac1c825a4",
+      "why": "A week plan laid out as a grid: a schedule, which the criteria call plain."
+    },
+    {
+      "id": "tuning-06",
+      "split": "tuning",
+      "kind": "table",
+      "group": "tuning-06",
+      "traits": [],
+      "text": "| Left page|Right page |\n| --- | --- |\n| Remember the oil|Nestor says hello |\n| Ask about the mule|It rained |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "7c890a14e72b38a8adcd0342f56e8ac6206c5fdd479b2d67167dfdafb184153d",
+      "why": "A layout device: two unrelated notes side by side."
+    },
+    {
+      "id": "tuning-07",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-07",
+      "traits": [],
+      "text": "1. Boil the water.\n2. Pour it over the barley.\n3. Wait until it swells, then drain it.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "0786350d205c71326d9359f14950e716fbe443880be7bb669984d2a9c53a0d49",
+      "why": "Instructions that only work in this order."
+    },
+    {
+      "id": "tuning-08",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-08",
+      "traits": [],
+      "text": "1. Water skins filled\n2. Knife packed\n3. Cloak packed\n4. Goodbye said",
+      "labels": {
+        "shape": "steps",
+        "variant": "checklist"
+      },
+      "requestSha256": "56e2f924b1f527882541c9ec35497c150951b3ac35f61f292962cda7b6dddf5b",
+      "why": "Independent things to tick off before leaving."
+    },
+    {
+      "id": "tuning-09",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-09",
+      "traits": [],
+      "text": "1. Read all the letters: done.\n2. Sort them by sender: done.\n3. Summarise each one: working on it now.\n4. Write the answer: still to come.",
+      "labels": {
+        "shape": "steps",
+        "variant": "progress"
+      },
+      "requestSha256": "b00c1bde45b52773f7cb4fa16e6cca45a91e86ca1b3b24efbb6ce9fd6ead41df",
+      "why": "Stages of one job, some reported as done and one under way."
+    },
+    {
+      "id": "tuning-10",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-10",
+      "traits": [],
+      "text": "1. Ithaca, the best island\n2. Pylos\n3. Sparta, too far from the sea",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "aaa1fe64e88cf66da9833aacdd8832c3f7154e80ce3f59faaaffb7bbaee9df6f",
+      "why": "A ranking, with no action in it."
+    },
+    {
+      "id": "tuning-11",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-11",
+      "traits": [],
+      "text": "1. The wind is wrong.\n2. The hull leaks.\n3. Nobody has slept.",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "62f268e107b8c8fbf8b55fda285b03860d12e606d345748ed4272e164a03d84e",
+      "why": "Reasons, not steps."
+    },
+    {
+      "id": "tuning-12",
+      "split": "tuning",
+      "kind": "ordered_list",
+      "group": "tuning-12",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "Calypso's note is in German, so here it is as written:\n\n1. Das Segel waschen.\n2. Zwei Tage in der Sonne trocknen.\n3. Erst dann einölen.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "ac3181daf52cee770fd0ba0bcb29a152289822ac051222b15d1fc8bf1299235b",
+      "why": "German instructions inside an English answer."
+    },
+    {
+      "id": "tuning-13",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "t-day",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 08:00 — Hermes landed on the beach\n- 08:20 — he gave Calypso the order\n- 09:00 — he left again",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "32dc680fd99a54fde4d755322bcb408b556a03995f9af6558f47629e1e2f3c68",
+      "why": "Past events, in the order they happened."
+    },
+    {
+      "id": "tuning-14",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "t-day",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 08:00 — Hermes will land on the beach\n- 08:20 — he is to give Calypso the order\n- 09:00 — he has to leave again",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "19d7f52b99f56fa7150aeed0885e13eae9a740e3666d7a1bb3946814e4e001ac",
+      "why": "The same visit as a plan that is still to come."
+    },
+    {
+      "id": "tuning-15",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "tuning-15",
+      "traits": [],
+      "text": "- 06:00 — 17 degrees\n- 12:00 — 26 degrees\n- 18:00 — 22 degrees",
+      "labels": {
+        "shape": "plain"
+      },
+      "requestSha256": "a9bbfd53fa7879f845cf515f2960cf9534b60ef99bb742425ba26a6f6d013ffe",
+      "why": "Readings: the times label data, and no event is told."
+    },
+    {
+      "id": "tuning-16",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "tuning-16",
+      "traits": [],
+      "text": "- 2016 — Troy fell\n- 2017 — we reached Aeaea\n- 2019 — washed ashore on Ogygia",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "7148aea2d39322aed961552dba73c38df054727629542a91ad6bef6421a39d91",
+      "why": "Past years with what happened in them."
+    },
+    {
+      "id": "tuning-17",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "tuning-17",
+      "traits": [],
+      "text": "- Thursday — the smith comes for the tripod\n- Friday — assembly at noon\n- Saturday — Mentes sails home",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "5d484bf5e2d1cc942eb41403549c2ef1222e05f13641c66cae41c7dfc95e56e3",
+      "why": "Appointments later in the week."
+    },
+    {
+      "id": "tuning-18",
+      "split": "tuning",
+      "kind": "timed_list",
+      "group": "tuning-18",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n- Monday — the first storm hit the harbour\n- Tuesday — two boats sank at their moorings\n- Wednesday — the harbour was cleared\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "644f80fe4368a431762f33879830444796a4ece2f564c901aee75c5623a4fe85",
+      "why": "Past events inside a long answer."
+    },
+    {
+      "id": "tuning-19",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-19",
+      "traits": [],
+      "text": "> I must not sail in the dark again.\n\n— your journal, 8 July 2026",
+      "labels": {
+        "shape": "quote",
+        "tone": "teal"
+      },
+      "requestSha256": "f14679a4afd3c01ec75b7ade0b07078fecf9defc5ab39fed83e7a560bb447f6e",
+      "why": "The attribution names the reader's own journal."
+    },
+    {
+      "id": "tuning-20",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-20",
+      "traits": [],
+      "text": "> Send your answer before Thursday or the ship leaves without you.\n\n— Mentes, letter of 6 July 2026",
+      "labels": {
+        "shape": "quote",
+        "tone": "amber"
+      },
+      "requestSha256": "f021fa99e85c4a95f2884b4c40cb1a7ecf0784ab56483c8160eed23a29137f7a",
+      "why": "A request that the reader has to act on, with a deadline."
+    },
+    {
+      "id": "tuning-21",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-21",
+      "traits": [],
+      "text": "> The king of Ithaca is dead, everybody knows it.\n\n— forwarded message, sender unknown",
+      "labels": {
+        "shape": "quote",
+        "tone": "purple"
+      },
+      "requestSha256": "0f678bc7e0ea3d3a1ba2ca6e49dd789a406716c0c83a8311720ce62082f2eb6d",
+      "why": "A message forwarded from a stranger."
+    },
+    {
+      "id": "tuning-22",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-22",
+      "traits": [],
+      "text": "> Ships may stay on the shingle for no more than three nights.\n\n— Harbour Regulations of Ithaca, article 4",
+      "labels": {
+        "shape": "quote",
+        "tone": "blue"
+      },
+      "requestSha256": "50748e1fab8f0100006804711b39b3111cb00add1a73f5e10e35061906480c1b",
+      "why": "A clause of an official document."
+    },
+    {
+      "id": "tuning-23",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-23",
+      "traits": [],
+      "text": "> Sing to me of the man, Muse.",
+      "labels": {
+        "shape": "quote",
+        "tone": "neutral"
+      },
+      "requestSha256": "58ba6476bafdc3e09ee4c0cfd45e325036143540fffc82af9880b77660ce2438",
+      "why": "A cited line with no provenance given."
+    },
+    {
+      "id": "tuning-24",
+      "split": "tuning",
+      "kind": "blockquote",
+      "group": "tuning-24",
+      "traits": [],
+      "text": "> **Tip:** keep the rope dry overnight.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "3d23e0af71817904d96e01010ef99500a16ba3b5c3489b89dbfa6dfd09bbe03a",
+      "why": "A tip from the writer, not anybody's words."
+    },
+    {
+      "id": "tuning-25",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-25",
+      "traits": [],
+      "text": "**Task:** copy the letters\n**Copied:** all 42 letters, checked\n**Photographs:** failed, the disk is full",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "teal",
+        "value_tone_2": "red"
+      },
+      "requestSha256": "6f3c40e52a1d429408420153f51a3cee37ca1aea0a91296e60cb284780d6b51a",
+      "why": "A record of one run: what ran, what worked and what failed."
+    },
+    {
+      "id": "tuning-26",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-26",
+      "traits": [],
+      "text": "**Boards cut:** 12\n**Boards left:** 8\n**Pegs:** 240",
+      "labels": {
+        "shape": "stats",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "fb149526d6c42bd4944192512912ca181eed9b311406193585994eb9bfe5942b",
+      "why": "Three figures to scan."
+    },
+    {
+      "id": "tuning-27",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-27",
+      "traits": [],
+      "text": "**Name:** Nestor\n**Lives in:** Pylos\n**Known for:** long stories",
+      "labels": {
+        "shape": "contact",
+        "subject": "Name",
+        "contact_kind": "person",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "222498d7a65603d6b30bb76154f162e1113e3d5ee243052470b73ca97e7f63ad",
+      "why": "Facts about one named person."
+    },
+    {
+      "id": "tuning-28",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-28",
+      "traits": [],
+      "text": "**Company:** Taphos Iron Traders\n**Sells:** iron and tools\n**Invoice:** overdue since June",
+      "labels": {
+        "shape": "contact",
+        "subject": "Company",
+        "contact_kind": "company",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "amber"
+      },
+      "requestSha256": "3c26957fb381f795f2fdc66c3183cd3e4845595bae6cce6d0738ba77e1af5109",
+      "why": "Facts about one named business; its invoice is overdue."
+    },
+    {
+      "id": "tuning-29",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-29",
+      "traits": [],
+      "text": "**Project:** Shroud for Laertes\n**Owner:** Penelope\n**Deadline:** none",
+      "labels": {
+        "shape": "contact",
+        "subject": "Project",
+        "contact_kind": "project",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "dim"
+      },
+      "requestSha256": "a55c8dffd95e1eeea828d2b1149b3bf3420dbd1e9b399e6f72298133e5deb971",
+      "why": "Facts about one named piece of work; it has no deadline."
+    },
+    {
+      "id": "tuning-30",
+      "split": "tuning",
+      "kind": "kv_run",
+      "group": "tuning-30",
+      "traits": [],
+      "text": "**Halyard:** the rope that raises the sail.\n**Sheet:** the rope that holds its lower corner.",
+      "labels": {
+        "shape": "plain",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none"
+      },
+      "requestSha256": "1540ae860c6c894dabba0b5c15064395ccbb6d31540adb1a849c577c844ab027",
+      "why": "Two definitions."
+    },
+    {
+      "id": "held-01",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-shelter",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| |Cave|Hut |\n| --- | --- | --- |\n| Dry in rain|yes|mostly |\n| Smoke leaves|badly|well |\n| Distance to water|far|near |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "d456d050c7cfc7cadf898d6487b5f6870be06d702bcf01c9247f48e580642199",
+      "why": "Two shelters are weighed, one criterion per row."
+    },
+    {
+      "id": "held-02",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-shelter",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| Shelter|Dry in rain|Smoke leaves|Distance to water |\n| --- | --- | --- | --- |\n| Cave|yes|badly|far |\n| Hut|mostly|well|near |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "6db822384f5c9672899c63b679d57c61a69ef7100e4d807ee00b69c54705c38e",
+      "why": "The same facts as records: one shelter per row."
+    },
+    {
+      "id": "held-03",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-lamp",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| |Clay lamp|Bronze lamp |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy, still the one I would buy |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "Bronze lamp",
+        "criteria_first": true
+      },
+      "requestSha256": "15a22e31ef729b5a91e7049fb3565b4b6310c708b4e016d8820e24fad6422b6f",
+      "why": "A remark in one cell says which lamp the writer would buy."
+    },
+    {
+      "id": "held-04",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-lamp",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| |Clay lamp|Bronze lamp |\n| --- | --- | --- |\n| If dropped|shatters|dents |\n| Weight|light|heavy |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "2674406a6fdea9bc84e39751e13e5a47d6b997dead1819047fa83c531bd6abae",
+      "why": "The same table without the remark: no column is singled out."
+    },
+    {
+      "id": "held-05",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-05",
+      "traits": [],
+      "text": "| |Bronze|Iron|Stone |\n| --- | --- | --- | --- |\n| Edge lasts|a season|a year|a day |\n| Can be mended here|yes|no|no |\n| Verdict|take this one|second choice|only if desperate |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "Bronze",
+        "criteria_first": true
+      },
+      "requestSha256": "bba35637c83619f0b5dc9a4db52e1ef70a3fe2325d42abd05ec98a3ff5905dc3",
+      "why": "The last row says which column was chosen."
+    },
+    {
+      "id": "held-06",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-06",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n| |Coast|Open sea|Past the strait |\n| --- | --- | --- | --- |\n| Days|24|17|15 |\n| Fresh water on the way|yes|no|once |\n| Danger|pirates|storms|Scylla |\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "93daeb513909f446a19d9e5e897a93b7818dfdfe0d329b8a7e30339a1a745f48",
+      "why": "A comparison of three routes in the middle of a long answer."
+    },
+    {
+      "id": "held-07",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-07",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "| |Κρασί (wine)|Acqua (water) |\n| --- | --- | --- |\n| Keeps for|months|una settimana |\n| For guests|ναι|only with a meal |",
+      "labels": {
+        "shape": "comparison",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "5ae6ed07e31f5bc7e28c3ef85966cea6ac18f45f190093afca44cbe6e2e4109b",
+      "why": "An English table with Greek and Italian cells; still two options against criteria."
+    },
+    {
+      "id": "held-08",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-08",
+      "traits": [],
+      "text": "| Item|Sacks|Checked |\n| --- | --- | --- |\n| Barley|5|4 July |\n| Lentils|2|4 July |\n| Salt|1|6 July |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "5bb7fa5931270d92374cb34dd6631b541c8abad81f32e618e7381097bf588973",
+      "why": "Stock, one item per row."
+    },
+    {
+      "id": "held-09",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-09",
+      "traits": [],
+      "text": "| Date|From|About |\n| --- | --- | --- |\n| 2026-06-14|Nestor|horses |\n| 2026-07-02|Menelaus|Telemachus |\n| 2026-07-05|Penelope|the loom |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "9ccebf2275178bd5e149b1406cb898c5e4b2fea5127e7d63141c7c934ef63d05",
+      "why": "Letters, one per row."
+    },
+    {
+      "id": "held-10",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-10",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "| Nom|Âge|Couleur |\n| --- | --- | --- |\n| Chloé|3|blanche |\n| Mélas|5|noire |\n| Phoebe|2|grise |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "f27846be3fbe5aa409c794e45f32fa33c41387a80227a15d72d16bb9870a664e",
+      "why": "Records with French field names, one sheep per row."
+    },
+    {
+      "id": "held-11",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-11",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n| Room|Lamps|Door |\n| --- | --- | --- |\n| Hall|4|oak |\n| Storeroom|1|double oak |\n| Bedroom|2|olive |\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "0998b566866bcb926b61852e31f39b59f008b0f02fd215b66a21cd2c1cf1db0b",
+      "why": "Records in the middle of a long answer."
+    },
+    {
+      "id": "held-12",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-suitors",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| Suitor|Bench|Gift |\n| --- | --- | --- |\n| Antinous|left|a robe |\n| Eurymachus|right|a gold chain |\n| Amphinomus|right|nothing yet |",
+      "labels": {
+        "shape": "data",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "022e8e5dc033ea1862a16b0496975f57fba5ff7d1ce77db8a8b523a6496df893",
+      "why": "One suitor per row, with facts about each."
+    },
+    {
+      "id": "held-13",
+      "split": "held-out",
+      "kind": "table",
+      "group": "h-suitors",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "| Left bench|Middle|Right bench |\n| --- | --- | --- |\n| Antinous|hearth|Eurymachus |\n| empty|hearth|Amphinomus |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "3ddbf9832215ad725a21dbe06c85aefcd103555d6543e11005c9a7538b12cafd",
+      "why": "The same suitors used as a seating plan: position on the page is the content."
+    },
+    {
+      "id": "held-14",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-14",
+      "traits": [],
+      "text": "| Watch|Mon|Tue |\n| --- | --- | --- |\n| Dusk|me|Eumaeus |\n| Midnight|Eumaeus|me |\n| Dawn|me|me |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "0fde0ae0ab87fa3941a58f9ff47b5a649d04d08c2b340aa30824e5417041fbc3",
+      "why": "A timetable grid of watches, which the criteria call plain."
+    },
+    {
+      "id": "held-15",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-15",
+      "traits": [],
+      "text": "| α|β|γ |\n| --- | --- | --- |\n| sea|oar|sail |\n| fig|goat|bee |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": false
+      },
+      "requestSha256": "655c868d89433323a4f0e13414953400767d9b192ce8ac3e92baead5c86234a8",
+      "why": "A word grid for a game, with neither records nor options."
+    },
+    {
+      "id": "held-16",
+      "split": "held-out",
+      "kind": "table",
+      "group": "held-16",
+      "traits": [],
+      "text": "| |Raft|Skiff |\n| --- | --- | --- |\n| Length|6 m|4 m |\n| Paid to the smith|1 goat|on 3 July |\n| Paid to the carpenter|2 jars|on 9 July |",
+      "labels": {
+        "shape": "plain",
+        "recommended": "none",
+        "criteria_first": true
+      },
+      "requestSha256": "4b388dd6019dfd5ce51078c6076f57f0fb8e9a0c275f4bcb995b8c8ec5f801c6",
+      "why": "It mixes both readings: criteria rows for two boats, then records of unrelated costs."
+    },
+    {
+      "id": "held-17",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "h-anchor",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "1. Tie the line to the anchor stone.\n2. Lower it until it touches the bottom.\n3. Let out twice as much line again, then make it fast.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "eff5eb4227a81ed1ab64d905ed9c3c078939e19ffde24d21c9fbf6fef16732f5",
+      "why": "Instructions, each depending on the one before."
+    },
+    {
+      "id": "held-18",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "h-anchor",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "1. Anchor stones are heavier than they look.\n2. Bottoms of sand hold better than rock.\n3. Lines fray first where they touch the hull.",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "1672ea27fe1fc0b4af10be92696e4c6107c8ce2c7a53fbbe5173eb93f1b4effb",
+      "why": "The same subject as facts about anchors, with nothing to do."
+    },
+    {
+      "id": "held-19",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "h-hall",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "1. Fill the lamps, any time before dusk\n2. Wipe the benches, whoever has a free hand\n3. Slice the bread, now or later",
+      "labels": {
+        "shape": "steps",
+        "variant": "checklist"
+      },
+      "requestSha256": "df8d073e2e501b83a54af48a9b6237b89b63ee57a9c5704c7fa6ff8d025f04b6",
+      "why": "Jobs that do not depend on each other. Each line leaves open when or by whom it is done."
+    },
+    {
+      "id": "held-20",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "h-hall",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "1. Benches are wiped, so people can sit\n2. I am pouring the wine and filling the lamps as I go\n3. Bread gets sliced once the wine is out",
+      "labels": {
+        "shape": "steps",
+        "variant": "progress"
+      },
+      "requestSha256": "58112824588b0b383fab9337cbd32af248021a00f58bd4dd7618ccf33069ecbb",
+      "why": "Stages of the same work, reported to the reader as it goes."
+    },
+    {
+      "id": "held-21",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-21",
+      "traits": [],
+      "text": "1. [x] Phone\n2. [ ] Spare rope, the long one\n3. [x] Net\n4. [ ] Figs for two days",
+      "labels": {
+        "shape": "steps",
+        "variant": "checklist"
+      },
+      "requestSha256": "b6e4fbca74fcae641832d8f20867d04f93e3e7b9ec4fb0ba9a70e9576475fe81",
+      "why": "Tick boxes, already partly ticked; the order does not matter."
+    },
+    {
+      "id": "held-22",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-22",
+      "traits": [],
+      "text": "1. Crush the garlic with salt.\n2. Stir in the oil, a little at a time.\n3. Add the cheese last, off the fire.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "35af3c9612938d702688ee6de3dc111f53d692c5bbc90e63fc0116a05c6ace53",
+      "why": "A recipe."
+    },
+    {
+      "id": "held-23",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-23",
+      "traits": [],
+      "text": "1. Booked all 3 of your ferry seats to Pylos\n2. Found 1 of 3 beds there, still asking around\n3. Hired 0 of 3 horses, which waits for the beds",
+      "labels": {
+        "shape": "steps",
+        "variant": "progress"
+      },
+      "requestSha256": "d7aa83c8d1451d7cb41e956816ef689b72e8033edd2786df8fd101cbf500e4c0",
+      "why": "Work being done for the reader. The counts show one stage finished, one under way and one to come."
+    },
+    {
+      "id": "held-24",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-24",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n1. Open the lower shutter first.\n2. Wait until the smoke starts to move.\n3. Open the upper shutter a hand's width.\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "0fd2113febcf58897b38cff4e96b6be254bc9faa63d8ce856000fe828a561f07",
+      "why": "Instructions in the middle of a long answer."
+    },
+    {
+      "id": "held-25",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-25",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "The sailor's instructions, as he gave them:\n\n1. Afloja el nudo.\n2. Pasa la cuerda por el anillo.\n3. Tira fuerte y vuelve a atarla.",
+      "labels": {
+        "shape": "steps",
+        "variant": "numbered"
+      },
+      "requestSha256": "62f7999597fec4576a81871b25af6bd0450323dd171fcc535c23506a8d1441ca",
+      "why": "Spanish instructions in an English answer."
+    },
+    {
+      "id": "held-26",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-26",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "The puppies in the order they were born, as she wrote it down:\n\n1. Un mâle noir\n2. Une femelle blanche\n3. Un mâle roux, le plus petit",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "8b7491ae3de42dc448786edfea98417a14d8121534323f2f684434da236ffeeb",
+      "why": "A French enumeration with no action in it."
+    },
+    {
+      "id": "held-27",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-27",
+      "traits": [],
+      "text": "1. Scraped the old pitch off on Monday\n2. Caulked both sides by Wednesday\n3. The new keel pegs went in yesterday\n4. Today I am tarring the hull\n5. On Sunday she can go back in the water",
+      "labels": {
+        "shape": "steps",
+        "variant": "progress"
+      },
+      "requestSha256": "b0f8b7832c3c9cebe0ee062fc953d3160ec2b5007f5443dec662cc7fa6c08bc0",
+      "why": "Stages with a clear state for each."
+    },
+    {
+      "id": "held-28",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-28",
+      "traits": [],
+      "text": "1. On top, the wool cloaks\n2. Under them, two bronze bowls\n3. At the bottom, the bow nobody may touch",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "80fd6c6fc038de7236a61629ac238b80911c5c39de70653a0896e1291e634a2f",
+      "why": "What lies where in a chest. No action in it."
+    },
+    {
+      "id": "held-29",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-29",
+      "traits": [],
+      "text": "1. He never asked my name.\n2. He laughed at the old dog.\n3. He ate and did not thank anyone.",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "41455c959ab0c9b95ef45f5046e71a9d3a6dc7e5b2cfcf9c8265b76b1663f31b",
+      "why": "Reasons for one judgment."
+    },
+    {
+      "id": "held-30",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-30",
+      "traits": [],
+      "text": "1. The Cyclops, who ate his guests\n2. The Laestrygonians, who sank eleven ships\n3. Circe, before the oath",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "6cdad89184ade15b114fc1de92793cfcf4f31b8faaebaa5a89638cf6ae024efb",
+      "why": "Examples of a kind of thing."
+    },
+    {
+      "id": "held-31",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-31",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n1. Whether the well is shared\n2. Whether the wall is ours\n3. Whether the goats count as part of the dowry\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "plain",
+        "variant": null
+      },
+      "requestSha256": "2180024a154746a6044273d65c93e1ae33b8b2516ee40d5dcb0ac0e57b2c4686",
+      "why": "An enumeration of open questions in a long answer."
+    },
+    {
+      "id": "held-32",
+      "split": "held-out",
+      "kind": "ordered_list",
+      "group": "held-32",
+      "traits": [],
+      "text": "1. Return the borrowed axe\n2. Pay the ferryman\n3. Thank Leucothea for the veil",
+      "labels": {
+        "shape": "steps",
+        "variant": "checklist"
+      },
+      "requestSha256": "9f7c48b1edef88fd23ea56da3b1ee390808eefe443ac92f1e5d6804fd4d6dfef",
+      "why": "Independent errands."
+    },
+    {
+      "id": "held-33",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-storm",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 14:00 — clouds built up in the west\n- 15:30 — the mast broke\n- 16:10 — I was in the water",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "dffe4b90a6ebb805840be4a7fd93821ffd688d23a9014baaef218985b036d828",
+      "why": "A storm that is over."
+    },
+    {
+      "id": "held-34",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-storm",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 14:00 — sound the alarm\n- 15:30 — practise lowering the mast\n- 16:10 — everybody swims to the beach",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "cf98fac35e25c4e47ec067308842cdb968f90de7d23dcf6fb4297072c9746030",
+      "why": "A drill for a storm, still to be held."
+    },
+    {
+      "id": "held-35",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-feast",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 18:00 — the guests sat down\n- 19:15 — Phemius sang\n- 21:00 — Penelope asked him to stop",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "72e19e0d3c08f532dbf25ee1ae13d2b89e166bd88f2e545e0330caf2fd94fb53",
+      "why": "A feast as it went."
+    },
+    {
+      "id": "held-36",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-feast",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- 18:00 — too early for the old men\n- 19:15 — suits everybody but Phemius\n- 21:00 — the children would be asleep",
+      "labels": {
+        "shape": "plain"
+      },
+      "requestSha256": "1c7160b38bae8b64eb925759ef58ceb864d14211b1e6f01a84d19b0551c339ff",
+      "why": "Hours to choose from, each with what speaks for or against it."
+    },
+    {
+      "id": "held-37",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-week",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- Monday — load the water\n- Tuesday — load the food\n- Wednesday — sail at dawn",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "9c8329aeaa380b226a352d8e4dbdf9b6ff245e6420edd28c1192dda809aebea4",
+      "why": "Plans for the days ahead."
+    },
+    {
+      "id": "held-38",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "h-week",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "- Monday — loaded the water\n- Tuesday — loaded the food\n- Wednesday — sailed at dawn",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "ad3bd2c535f52e8b5d9b8594375458492bef3a2d7477a27b0fc3ec5dde878928",
+      "why": "The same days, reported afterwards."
+    },
+    {
+      "id": "held-39",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-39",
+      "traits": [],
+      "text": "- Jul 1 — cut the first tree\n- Jul 3 — joined the trunks\n- Jul 5 — raised the mast",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "8e0707c54e81f7c5442d01bfff13f29fbb8255ff69e7cfa885c970a9bac8f76c",
+      "why": "Past dates with finished events."
+    },
+    {
+      "id": "held-40",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-40",
+      "traits": [],
+      "text": "- 07:10 — ferry to Same leaves\n- 09:40 — ferry to Zacynthus leaves\n- 17:00 — last ferry back",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "8af1bab70ba1b5ade1089e94718713802c5c581953ac15866db90fc85782b4c6",
+      "why": "Departures that lie ahead."
+    },
+    {
+      "id": "held-41",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-41",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n- Jul 16 — the assembly meets\n- Jul 20 — Telemachus is due back\n- Jul 24 — rent from the mainland herds is due\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "4205b7defe82ce636378bfa5fd8834a87c40ef398717b0069ee20bac2c0e25ab",
+      "why": "Appointments in the middle of a long answer."
+    },
+    {
+      "id": "held-42",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-42",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "From the German log:\n\n- 05:30 — Anker gelichtet\n- 08:00 — Delfine gesehen\n- 11:45 — in Pylos angekommen",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "162ab11cdd3e3c93cc44ad12c8d8db23e129245279c3d8b59f5494673827f28a",
+      "why": "Past events told in German."
+    },
+    {
+      "id": "held-43",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-43",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "Her plan, in Italian:\n\n- 10:00 — incontrerò il fabbro\n- 12:30 — pranzo con Laerte\n- 16:00 — partiremo per il porto",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "e90373afd5ebc617a56aa144e49e3df4de4c4e352e4a246da4d626c3b33df589",
+      "why": "Coming appointments told in Italian."
+    },
+    {
+      "id": "held-44",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-44",
+      "traits": [],
+      "text": "- 2019 — the dry wine, goes with fish\n- 2021 — the sweet one, for guests\n- 2022 — the thin one, for the kitchen",
+      "labels": {
+        "shape": "plain"
+      },
+      "requestSha256": "6c593f4b98b405b992b8b5f6e90a6558f7f8deaf0507c5bcba35f8c4295427d7",
+      "why": "Years as the names of three wines, not as events."
+    },
+    {
+      "id": "held-45",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-45",
+      "traits": [],
+      "text": "- 2023 — in the blue ledger\n- 2024 — in the blue ledger, last pages\n- 2025 — on loose sheets in the chest",
+      "labels": {
+        "shape": "plain"
+      },
+      "requestSha256": "7d6b17da7a0a95e4eb0c49aa2d6c4281416dffff9bc01be4dfeb27db8ba2af0b",
+      "why": "Years as labels that say where each one's accounts are kept."
+    },
+    {
+      "id": "held-46",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-46",
+      "traits": [],
+      "text": "- 05:30 — label: dawn, tone: bell\n- 13:00 — label: rest, tone: none\n- 20:00 — label: lamps, tone: horn",
+      "labels": {
+        "shape": "plain"
+      },
+      "requestSha256": "c2c74b2624919231318a87a23baf4885bcc2e8275bd1781bd50387a638447297",
+      "why": "Alarm labels: the times name settings, not events."
+    },
+    {
+      "id": "held-47",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-47",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n- 2021 — built the new sheepfold\n- 2023 — lost its roof in a gale\n- 2024 — roofed it again with slate\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "timeline"
+      },
+      "requestSha256": "3e7cd36db85814694a3406ef8be76a4b14a7d2abdb1d243c156b0a5ec40ab797",
+      "why": "Past years in the middle of a long answer."
+    },
+    {
+      "id": "held-48",
+      "split": "held-out",
+      "kind": "timed_list",
+      "group": "held-48",
+      "traits": [],
+      "text": "- Day 1 — leave before sunrise\n- Day 9 — expect the first birds\n- Day 17 — look for the mountain",
+      "labels": {
+        "shape": "schedule"
+      },
+      "requestSha256": "908dfa5d87bb37b861edee96e45025b8be2929bc8c047480ec12cb04ca7b87eb",
+      "why": "A numbered-day plan for a voyage that has not begun."
+    },
+    {
+      "id": "held-49",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "h-dog",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "> Argos sleeps across the door and must not be moved.\n\n— chalked on the kennel door, in your own hand",
+      "labels": {
+        "shape": "quote",
+        "tone": "teal"
+      },
+      "requestSha256": "cadc54b8fd7293258c1a93b04da302680c1a8429df3900bfede5d17e582bcd9b",
+      "why": "A passage of the reader's own note."
+    },
+    {
+      "id": "held-50",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "h-dog",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "> **Note:** do not move Argos while he sleeps across the door.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "bad8e8f474c0f323e1e80345ec4e526c779073f199b6ed1248b2d8850bf5216c",
+      "why": "The same advice as a callout by the writer."
+    },
+    {
+      "id": "held-51",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "h-tide",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "> High water at the harbour mouth is given in local time.\n\n— Institute of Navigation, Pylos: tide tables 2026",
+      "labels": {
+        "shape": "quote",
+        "tone": "blue"
+      },
+      "requestSha256": "53e4dad1c81b47638d04ec7259f02600bb2ebf62ee116a8fd13105f69ba32960",
+      "why": "A clause of an official table."
+    },
+    {
+      "id": "held-52",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "h-tide",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "> Remember that all times here are local.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "04e24e10517daa84b707b2320bce36da5ed9cf3cab017b20e67c7a0cd5b01967",
+      "why": "A remark by the writer on the same subject."
+    },
+    {
+      "id": "held-53",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-53",
+      "traits": [],
+      "text": "> Use half the salt that the recipe asks for.\n\n— your recipe book, margin of page 12",
+      "labels": {
+        "shape": "quote",
+        "tone": "teal"
+      },
+      "requestSha256": "8985f5703e164016cfb3ff6707687ef6d398068302d397ea22bc79b4d9bf4650",
+      "why": "The attribution names the reader's own recipe book."
+    },
+    {
+      "id": "held-54",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-54",
+      "traits": [],
+      "text": "> The well rope is almost worn through. Replace it before anybody draws water again.\n\n— Dolius, message left at the door this morning",
+      "labels": {
+        "shape": "quote",
+        "tone": "amber"
+      },
+      "requestSha256": "b313b5ca070dd40550f4f4a0854fde623ab86ac6464bd9a8e41bc679ed063d56",
+      "why": "It asks the reader to do something now."
+    },
+    {
+      "id": "held-55",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-55",
+      "traits": [],
+      "text": "> Two ships were seen north of Same on Sunday.\n\n— harbour gossip, not confirmed; needs checking",
+      "labels": {
+        "shape": "quote",
+        "tone": "amber"
+      },
+      "requestSha256": "24acc26c002c9de3d2e34653b51595ab97777b59db0785ef8dbc8b05038f4df1",
+      "why": "The attribution says that the source has not been checked."
+    },
+    {
+      "id": "held-56",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-56",
+      "traits": [],
+      "text": "> Moly grows wherever a giant has bled.\n\n— Source: herb-lore.example.org, read on 9 July 2026",
+      "labels": {
+        "shape": "quote",
+        "tone": "purple"
+      },
+      "requestSha256": "eaf21032c505c94540b00789d4ea20a070f4129da3b9b2f1a505a52e184037e6",
+      "why": "A page on the web."
+    },
+    {
+      "id": "held-57",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-57",
+      "traits": [],
+      "text": "> Rub in this oil and your hair will never turn grey.\n\n— leaflet from a travelling pedlar",
+      "labels": {
+        "shape": "quote",
+        "tone": "purple"
+      },
+      "requestSha256": "2febde889b24047476c9583d85d0fd8f21c28abaa8fb25616857910caaf5ce15",
+      "why": "Advertising from a stranger."
+    },
+    {
+      "id": "held-58",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-58",
+      "traits": [],
+      "text": "> Your account of grain has been received and entered.\n\n— Temple Granary of Athena, Pylos",
+      "labels": {
+        "shape": "quote",
+        "tone": "blue"
+      },
+      "requestSha256": "17910e3e44ee8b993a378006e38d06365c970010fadc32d17400a2f437fa3e45",
+      "why": "A letter from an institution."
+    },
+    {
+      "id": "held-59",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-59",
+      "traits": [],
+      "text": "> There is nothing more shameless than an empty stomach.",
+      "labels": {
+        "shape": "quote",
+        "tone": "neutral"
+      },
+      "requestSha256": "bb9eeceaee19598ece88a41362939a867a0f3c1491678ceb6bb5c918f9998ba3",
+      "why": "A cited line with no source."
+    },
+    {
+      "id": "held-60",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-60",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "The line you were trying to remember:\n\n> τέτλαθι δή, κραδίη· καὶ κύντερον ἄλλο ποτ’ ἔτλης",
+      "labels": {
+        "shape": "quote",
+        "tone": "neutral"
+      },
+      "requestSha256": "476374a28253c1735b838ad0d8c7a6feaff83e2b51c954aaab928bca647cd275",
+      "why": "A Greek line, cited without its source."
+    },
+    {
+      "id": "held-61",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-61",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n> Penelope trusts Medon. So do I.\n\n— Mentor, whom you have trusted with the house for twenty years\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "labels": {
+        "shape": "quote",
+        "tone": "teal"
+      },
+      "requestSha256": "c0f4e3f20d7a88b75e1603c6806f004774c7b3ea2b306034cc5e414a41103fb6",
+      "why": "The words of a source the reader trusts, cited in the middle of a long answer."
+    },
+    {
+      "id": "held-62",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-62",
+      "traits": [],
+      "text": "> **Careful:** the lower stair is loose.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "92a94af47d9c28dce0a75f0e9988b341302ca39c6f62d4adfa64624711303fb4",
+      "why": "A warning in the writer's own voice."
+    },
+    {
+      "id": "held-63",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-63",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n> In short: wait for the south wind.\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "51104cf5dcf852a59cb335048bd44c09803d84ad71d1da41c02d11d996639b4f",
+      "why": "An aside by the writer in a long answer."
+    },
+    {
+      "id": "held-64",
+      "split": "held-out",
+      "kind": "blockquote",
+      "group": "held-64",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "> **Hinweis:** Diese Liste ist noch nicht vollständig.",
+      "labels": {
+        "shape": "plain",
+        "tone": null
+      },
+      "requestSha256": "1d864cc7412da388120b4ab8809e4b31658f1424681caf5aebd0602b963311b4",
+      "why": "A German callout by the writer; it cites nobody."
+    },
+    {
+      "id": "held-65",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "h-eumaeus",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "**Name:** Eumaeus\n**Works:** pig farm above Raven's Crag\n**Loyalty:** proven, twice",
+      "labels": {
+        "shape": "contact",
+        "subject": "Name",
+        "contact_kind": "person",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "teal"
+      },
+      "requestSha256": "0231770b7592f4bc3960d89b7c03e1c5aae01cc97355cd4ee241c7ef70cff4c1",
+      "why": "Facts about one named person; the last one is good news."
+    },
+    {
+      "id": "held-66",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "h-eumaeus",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "**Visited:** the pig farm\n**Counted:** 360 boars\n**Outcome:** everything in order",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "teal"
+      },
+      "requestSha256": "a405d485be3098eb9e3fde973895258f125659e153330953fafabe399c1a4b5e",
+      "why": "Facts about one thing the run does not name: the outcome of a visit."
+    },
+    {
+      "id": "held-67",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "h-mule",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "**Age:** 9\n**Height:** 14 h\n**Load:** 80 kg",
+      "labels": {
+        "shape": "stats",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "be1cb818f41fe919db3862fd96a7e67fa6cffdb31d2a56d26dd591d18255c165",
+      "why": "Only figures."
+    },
+    {
+      "id": "held-68",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "h-mule",
+      "traits": [
+        "minimal-pair"
+      ],
+      "text": "**Age:** about nine\n**Load:** two full jars\n**Left hind leg:** lame since Monday",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "red"
+      },
+      "requestSha256": "36ef329ddfabf983a6f91600c8161394b5fa2528a44e19e24183134b15067a14",
+      "why": "The same fields for one animal, but with outcomes in words instead of figures."
+    },
+    {
+      "id": "held-69",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-69",
+      "traits": [],
+      "text": "**Job:** re-roof the sty\n**Reeds:** delivered in full\n**Willow ties:** still waiting for them\n**Helper:** not assigned\n**Side:** north\n**Old gutter:** broke when I took it down\n**Sty:** number four\n**Tool:** long ladder",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "teal",
+        "value_tone_2": "amber",
+        "value_tone_3": "dim",
+        "value_tone_4": "none",
+        "value_tone_5": "red",
+        "value_tone_6": "none",
+        "value_tone_7": "none"
+      },
+      "requestSha256": "93346e95c2ec446272cdcb3d1d710d528b62b5b6b6e96297c9b9ddeec050b930",
+      "why": "A record of one job with a finished part, a pending one, an unset field and a failed one; eight lines, so every value slot is asked."
+    },
+    {
+      "id": "held-70",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-70",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "**Gebaut:** am 3. Juli\n**Probebrand:** gelungen, kein Riss\n**Deckel:** beim Abkühlen zerbrochen",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "teal",
+        "value_tone_2": "red"
+      },
+      "requestSha256": "1c4a6826d0dca01cf3da98938da9b1a7e0671b8c78cffb66c683ce9bb62f0012",
+      "why": "German field names; a record of one kiln."
+    },
+    {
+      "id": "held-71",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-71",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "I went through the whole of last week's notes before answering, because the question touches several of them and they do not all agree. The short version is that nothing here is urgent. The longer version follows, with the part you asked for in the middle and my reasons after it. Where I was unsure I left the original wording alone.\n\n**Alarm:** dawn watch\n**Repeats:** every day\n**Battery:** low, charge it soon\n\nNone of this changes what we said yesterday about the weather or the order in which the other jobs should be done. If you want the sources, ask and I will list the notes I read. I did not change any of them. The two older drafts are still in the archive, and I would leave them there until you are home, since they are the only record of how the plan looked in the spring.",
+      "labels": {
+        "shape": "receipt",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "amber"
+      },
+      "requestSha256": "1f089265180394687a416ba8c2ffa2843ea93b31a3fbb1055bb696924e00e299",
+      "why": "Settings of one thing, in the middle of a long answer."
+    },
+    {
+      "id": "held-72",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-72",
+      "traits": [],
+      "text": "**Days at sea:** 17\n**Water:** 51 L\n**Figs:** 200\n**Speed:** 3.4 kn",
+      "labels": {
+        "shape": "stats",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none",
+        "value_tone_3": "none"
+      },
+      "requestSha256": "8c7c2e9bfa8857a27e05ba236ee755ad9e5a8884e0d0cd0645534cd2feb672e7",
+      "why": "Four plain figures."
+    },
+    {
+      "id": "held-73",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-73",
+      "traits": [],
+      "text": "**Hull:** 100%\n**Rigging:** 50%\n**Sail:** 75%",
+      "labels": {
+        "shape": "stats",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "4771ee4f891bc981f347e258b021438eb6b4da5bec88c765cd9dd33b1fbc4891",
+      "why": "Three percentages."
+    },
+    {
+      "id": "held-74",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-74",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "**Moutons:** 120\n**Chèvres:** 48\n**Ruches:** 9",
+      "labels": {
+        "shape": "stats",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "9cd1e7a8c5d2b724807429c3d31e3b8c25da12c0aad3bbecf6d03bdc6d0fcf0a",
+      "why": "French labels, with figures only."
+    },
+    {
+      "id": "held-75",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-75",
+      "traits": [],
+      "text": "**Name:** Theoclymenus\n**Role:** seer\n**Met:** on the ship from Pylos\n**Reply:** pending since 8 July",
+      "labels": {
+        "shape": "contact",
+        "subject": "Name",
+        "contact_kind": "person",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none",
+        "value_tone_3": "amber"
+      },
+      "requestSha256": "64ff2bedfe2b7d31f28d54507c27b37954d7540a759e867597c07650b4d6a0dc",
+      "why": "One named person, with something to follow up."
+    },
+    {
+      "id": "held-76",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-76",
+      "traits": [],
+      "text": "**Company:** Phoenician Bead House\n**Founded by:** three brothers from Sidon\n**Contact:** unknown",
+      "labels": {
+        "shape": "contact",
+        "subject": "Company",
+        "contact_kind": "company",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "dim"
+      },
+      "requestSha256": "ae7bfcac9e1e8f8d21f01f5082b5069c62819206462ccfe2a01f10e9c466e47c",
+      "why": "One named business; no contact is known."
+    },
+    {
+      "id": "held-77",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-77",
+      "traits": [
+        "long-prose"
+      ],
+      "text": "You asked me to be brief, so the answer itself is short, but it needs some background. The household notes were written by three people over several years, and each used a different way of naming the same things. I have used the names in Penelope's notes throughout, because hers are the most complete and she still uses them every day.\n\n**Project:** Terrace Irrigation\n**Waters:** the two lower terraces\n**First channel:** finished and holding water\n\nI also noticed two spelling differences between the older notes and the newer ones. They do not affect the answer, and I have not corrected them. Telemachus may know more about the parts that are missing, since he walked through the rooms most recently, and Eurycleia will certainly know. I would ask her first.",
+      "labels": {
+        "shape": "contact",
+        "subject": "Project",
+        "contact_kind": "project",
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "teal"
+      },
+      "requestSha256": "75fa028ebed24716bfc44be969cab13049b9f49bbb9d491c9aded61defe25901",
+      "why": "One named effort, in the middle of a long answer."
+    },
+    {
+      "id": "held-78",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-78",
+      "traits": [],
+      "text": "**Xenia:** the duty between guest and host.\n**Nostos:** the journey home.\n**Kleos:** the fame that songs give.",
+      "labels": {
+        "shape": "plain",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "341192fd96401fc22c3e7be3021c367a57d2786b9cedfa300bf4d249bb7c1121",
+      "why": "Definitions of three words."
+    },
+    {
+      "id": "held-79",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-79",
+      "traits": [],
+      "text": "Remember: the gods are watching, even here.\nStill: a man has to eat.",
+      "labels": {
+        "shape": "plain",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none"
+      },
+      "requestSha256": "7a24827ecf67c356f011c1b07a4b65defe5e5ed008e42264d413c10dd6ff9fec",
+      "why": "Prose that happens to use colons."
+    },
+    {
+      "id": "held-80",
+      "split": "held-out",
+      "kind": "kv_run",
+      "group": "held-80",
+      "traits": [
+        "mixed-language"
+      ],
+      "text": "**ναῦς:** ship\n**οἶκος:** house, household\n**ἄνεμος:** wind",
+      "labels": {
+        "shape": "plain",
+        "subject": "none",
+        "contact_kind": null,
+        "value_tone_0": "none",
+        "value_tone_1": "none",
+        "value_tone_2": "none"
+      },
+      "requestSha256": "b52181f55641aa73c63d501c57e6c77195565ca6cb6494124df2bf420437b816",
+      "why": "A small glossary from Greek to English."
+    }
+  ]
+}

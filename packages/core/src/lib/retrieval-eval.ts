@@ -78,11 +78,17 @@ export function parseEvalDate(value: string): boolean {
   return isoDateSchema.safeParse(value).success;
 }
 
+/** Which half of a set a query belongs to: `tuning` to adjust against, `held-out` to judge by. */
+const SPLITS = ["tuning", "held-out"] as const;
+
+type EvalSplit = (typeof SPLITS)[number];
+
 const querySchema = z
   .object({
     id: z.string().min(1),
     q: z.string().trim().min(1),
     class: z.string().min(1),
+    split: z.enum(SPLITS).optional(),
     expected: z.array(z.string().min(1)).optional(),
     expect: z.object({ select: selectSchema }).strict().optional(),
     stale: z.array(z.string().min(1)).min(1).optional(),
@@ -233,6 +239,8 @@ export interface QueryOutcome {
   mode: EvalMode;
   id: string;
   class: string;
+  /** The query's declared split; absent when the set gives it none. */
+  split?: EvalSplit;
   q: string;
   expected: string[];
   /** 1-based rank of the first expected path in the pool; null when absent. */
@@ -280,6 +288,7 @@ export function scoreQuery(
     mode,
     id: query.id,
     class: query.class,
+    ...(query.split === undefined ? {} : { split: query.split }),
     q: query.q,
     expected: query.expected,
     rank: answerable ? rank : null,
@@ -293,6 +302,8 @@ export function scoreQuery(
 
 export interface ScoreRow {
   mode: EvalMode;
+  /** The split this row is limited to; absent on a row over the whole set. */
+  split?: EvalSplit;
   /** The query class, or null for the overall row over every answerable query. */
   class: string | null;
   n: number;
@@ -351,9 +362,25 @@ function row(mode: EvalMode, cls: string | null, outcomes: QueryOutcome[], ks: n
 
 /**
  * Aggregate one mode's outcomes: an overall row over the answerable queries
- * (when there are any), then one row per class in first-seen order.
+ * (when there are any), then one row per class in first-seen order. When
+ * queries declare a split, the same rows follow for each split, marked with
+ * it; a set that declares none gets exactly the whole-set rows.
  */
 export function aggregate(mode: EvalMode, outcomes: QueryOutcome[], ks: number[]): ScoreRow[] {
+  const splits = SPLITS.filter((split) => outcomes.some((o) => o.split === split));
+  return [
+    ...aggregateRows(mode, outcomes, ks),
+    ...splits.flatMap((split) =>
+      aggregateRows(
+        mode,
+        outcomes.filter((o) => o.split === split),
+        ks,
+      ).map(({ mode: m, ...rest }) => ({ mode: m, split, ...rest })),
+    ),
+  ];
+}
+
+function aggregateRows(mode: EvalMode, outcomes: QueryOutcome[], ks: number[]): ScoreRow[] {
   const rows: ScoreRow[] = [];
   const answerable = outcomes.filter((o) => o.class !== NO_ANSWER_CLASS);
   if (answerable.length > 0) rows.push(row(mode, null, answerable, ks));
