@@ -6,6 +6,8 @@ export interface StoreEnvironment {
   apiBase: () => string;
   request: (url: string, init?: RequestInit) => Promise<Response>;
   storage: () => Storage | null;
+  /** A random, per-mount namespace cannot recover an unanswered deletion. */
+  stableStorage?: boolean;
   storageKey: (key: string) => string;
   /**
    * Start watching the root's sign-in (`watchSignIn`, `lib/auth-lock.ts`):

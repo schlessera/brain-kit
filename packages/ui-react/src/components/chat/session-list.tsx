@@ -8,6 +8,7 @@ import {
   type CSSProperties,
   type KeyboardEvent,
   type RefObject,
+  type ReactNode,
 } from "react";
 import { Button, IconButton, Callout, Label, ListRow, Placeholder } from "@schlessera/brain-ui-kit";
 import type { IconName, Tone } from "@schlessera/brain-ui-kit";
@@ -119,6 +120,12 @@ export interface SessionListProps {
   onOpenTracker?: (sessionId: string) => void;
   onRetry: () => void;
   onHandoff?: (sessionId: string) => void;
+  deletion?: {
+    open(sessionId: string, trigger: HTMLElement): void;
+    reason(sessionId: string): string | undefined;
+  };
+  /** The deletion status, beside New conversation. */
+  indicator?: ReactNode;
 }
 
 const ITEM =
@@ -194,21 +201,24 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="p-4" data-new-conversation="">
-        <Button
-          label="New conversation"
-          icon="compose"
-          tone="suggest"
-          size="md"
-          center
-          ariaDisabled={p.newWhy !== undefined}
-          // Reaches 44px past its paint under a coarse pointer (#951, #3252).
-          reach
-          subtitle={p.newWhy}
-          onClick={() => {
-            if (p.newWhy === undefined) p.onNew();
-          }}
-        />
+      <div className="flex items-center p-4" data-new-conversation="">
+        <div className="min-w-0 flex-1">
+          <Button
+            label="New conversation"
+            icon="compose"
+            tone="suggest"
+            size="md"
+            center
+            ariaDisabled={p.newWhy !== undefined}
+            // Reaches 44px past its paint under a coarse pointer (#951, #3252).
+            reach
+            subtitle={p.newWhy}
+            onClick={() => {
+              if (p.newWhy === undefined) p.onNew();
+            }}
+          />
+        </div>
+        {p.indicator}
       </div>
 
       <div
@@ -375,10 +385,16 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                           onClick={() => p.onResume(session.id)}
                         />
                       </span>
-                      {session.handoff && p.onHandoff ? (
+                      {(session.handoff && p.onHandoff) || p.deletion ? (
                         <SessionOverflow
                           title={session.title || "Untitled"}
-                          why={session.handoff.why}
+                          why={session.handoff?.why}
+                          deleteWhy={p.deletion?.reason(session.id)}
+                          onDelete={
+                            p.deletion
+                              ? (trigger) => p.deletion!.open(session.id, trigger)
+                              : undefined
+                          }
                           tabStop={session.id === tabStop}
                           open={isOverflowOpen}
                           onOpenChange={(next) =>
@@ -387,7 +403,11 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
                             )
                           }
                           onFocus={() => setStop(session.id)}
-                          onHandoff={() => p.onHandoff!(session.id)}
+                          onHandoff={
+                            session.handoff && p.onHandoff
+                              ? () => p.onHandoff!(session.id)
+                              : undefined
+                          }
                         />
                       ) : null}
                     </span>
@@ -403,8 +423,7 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
 });
 
 /**
- * A session row's overflow (#61 §1): its one action is Continue on another
- * backend. Without another backend the item stays, announced as dimmed,
+ * A history row can offer handoff, deletion or both. Without another backend the item stays, announced as dimmed,
  * with its reason printed.
  */
 function SessionOverflow({
@@ -415,6 +434,8 @@ function SessionOverflow({
   onOpenChange,
   onFocus,
   onHandoff,
+  onDelete,
+  deleteWhy,
 }: {
   title: string;
   why?: string;
@@ -422,12 +443,24 @@ function SessionOverflow({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onFocus: () => void;
-  onHandoff: () => void;
+  onHandoff?: () => void;
+  onDelete?: (trigger: HTMLElement) => void;
+  deleteWhy?: string;
 }) {
   const menuId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   return (
-    <span className="relative flex" onFocus={onFocus}>
+    <span
+      className="relative flex"
+      onFocus={onFocus}
+      onKeyDown={(e) => {
+        if (!open && e.key === "ArrowDown") {
+          e.preventDefault();
+          e.stopPropagation();
+          onOpenChange(true);
+        }
+      }}
+    >
       <IconButton
         ref={trigger}
         size="md"
@@ -449,10 +482,15 @@ function SessionOverflow({
             onOpenChange(false);
             if (refocus) trigger.current?.focus();
           }}
-          onHandoff={() => {
-            onOpenChange(false);
-            onHandoff();
-          }}
+          onDelete={onDelete}
+          deleteWhy={deleteWhy}
+          onHandoff={
+            onHandoff &&
+            (() => {
+              onOpenChange(false);
+              onHandoff();
+            })
+          }
         />
       ) : null}
     </span>
@@ -466,25 +504,39 @@ function SessionOverflowMenu({
   trigger,
   onClose,
   onHandoff,
+  onDelete,
+  deleteWhy,
 }: {
   menuId: string;
   title: string;
   why?: string;
   trigger: RefObject<HTMLButtonElement | null>;
   onClose: (refocus: boolean) => void;
-  onHandoff: () => void;
+  onHandoff?: () => void;
+  onDelete?: (trigger: HTMLElement) => void;
+  deleteWhy?: string;
 }) {
-  const item = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    item.current?.focus();
+    const items = menu.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+    if (items) ([...items].find((el) => !el.ariaDisabled) ?? items[0])?.focus();
   }, []);
   return (
     <div
+      ref={menu}
       id={menuId}
       role="menu"
       aria-label={`Actions for ${title}`}
       onKeyDown={(e) => {
         e.stopPropagation();
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const items = [
+            ...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+          ];
+          const index = items.indexOf(e.target as HTMLButtonElement);
+          items[(index + items.length + (e.key === "ArrowDown" ? 1 : -1)) % items.length]?.focus();
+        }
         if (e.key === "Escape" || e.key === "Tab") {
           e.preventDefault();
           onClose(true);
@@ -499,22 +551,54 @@ function SessionOverflowMenu({
       }}
       className="bk-focus-clip absolute right-0 top-full z-popover mt-1 w-64 overflow-hidden rounded-xl border border-border bg-surface-raised shadow-2xl"
     >
-      <button
-        // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
-        ref={item}
-        type="button"
-        role="menuitem"
-        aria-disabled={why ? true : undefined}
-        onClick={() => {
-          if (why) return;
-          onHandoff();
-        }}
-        className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
-        style={{ "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties}
-      >
-        <span>Continue on another backend…</span>
-        {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
-      </button>
+      {onHandoff && (
+        <button
+          // raw-button: row — menu item with a reason line; ListRow cannot draw its menu role
+          type="button"
+          role="menuitem"
+          aria-disabled={why ? true : undefined}
+          onClick={() => {
+            if (why) return;
+            onHandoff();
+          }}
+          className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm text-foreground aria-disabled:text-muted-foreground"
+          style={
+            { "--hv-bg": why ? "transparent" : "var(--bk-hover-veil-strong)" } as CSSProperties
+          }
+        >
+          <span>Continue on another backend…</span>
+          {why ? <span className="font-mono text-[11px] text-muted-foreground">{why}</span> : null}
+        </button>
+      )}
+      {onDelete && (
+        <>
+          {onHandoff && <div role="separator" className="border-t border-border" />}
+          <button
+            // raw-button: row — menu item with its own disabled reason
+            type="button"
+            role="menuitem"
+            aria-disabled={deleteWhy ? true : undefined}
+            className="bk-row flex min-h-11 w-full flex-col items-start justify-center px-3 py-2 text-left text-sm aria-disabled:text-muted-foreground"
+            style={
+              {
+                color: deleteWhy ? undefined : "var(--bk-color-red)",
+                "--hv-bg": deleteWhy ? "transparent" : "var(--bk-hover-veil-strong)",
+              } as CSSProperties
+            }
+            onClick={() => {
+              if (!deleteWhy && trigger.current) {
+                onClose(false);
+                onDelete(trigger.current);
+              }
+            }}
+          >
+            <span>Delete chat…</span>
+            {deleteWhy && (
+              <span className="font-mono text-[11px] text-muted-foreground">{deleteWhy}</span>
+            )}
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   composer,
   confirmations,
   device,
+  dropConnections,
   executablePath,
   gates,
   hostDrafts,
@@ -38,6 +39,7 @@ import {
   withTrackOnline,
   type Device,
   type Run,
+  type SignedIn,
 } from "./parallel-sessions-harness";
 
 // The parallel-sessions proof (#953, harness in parallel-sessions-harness.ts),
@@ -498,7 +500,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
 });
 
 describe.skipIf(!executablePath)(
-  "on a host without composer files, a staged track guards the tab it lives in",
+  "a staged track, or a file still uploading, guards the tab it lives in",
   () => {
     const name = "ithaca-to-pylos-coastal-route-day-3.geojson";
     const route = Buffer.from(
@@ -591,6 +593,65 @@ describe.skipIf(!executablePath)(
           `Note: Which harbour on this route? ${tag}\n\n<brain-track-files>`,
         );
       }
+    }
+
+    // One run each: a track staged on a host without composer files, and a file on one with them.
+    for (const [index, run] of leaveRuns.entries()) {
+      const legacyHost = index === 0;
+      test(`${run.name}: a new chat's ${legacyHost ? "staged track" : "file that is still uploading"} keeps the tab after a login change, until its login is back`, async () => {
+        const signedIn: SignedIn = { login: "odysseus", account: "account-ithaca" };
+        const a = await device(run, { update: true, legacyHost, signedIn });
+        try {
+          // The file's upload has no answer, so it stays in this page only.
+          await a.context.route("**/api/drafts/*/files", () => {});
+          await withTrackOnline(a.page, async () => {
+            await a.page
+              .locator(`input[type="file"]${legacyHost ? '[accept*=".gpx"]' : ":not([accept])"}`)
+              .setInputFiles({ name, mimeType: "application/geo+json", buffer: route });
+            await remove(a.page).waitFor();
+          });
+          // Another login, and no answer yet about whose account that is.
+          Object.assign(signedIn, { login: "odysseus-again", account: null });
+          await dropConnections();
+          await remove(a.page).waitFor({ state: "detached" });
+          await until(a.page, "p.connected()");
+          const before = await loads(a.page);
+          if (legacyHost) {
+            await a.page.evaluate(() =>
+              (window as unknown as { __worker: { takeover(): unknown } }).__worker.takeover(),
+            );
+            await a.page.waitForTimeout(500);
+            expect(await loads(a.page), "the update waits for it").toBe(before);
+            expect(a.dialogs, "and does not try").toEqual([]);
+          }
+          await press(run, composer(a.page));
+          expect(await reload(a), "Chromium asks, and the refusal keeps the page").toEqual({
+            asked: true,
+            reloaded: false,
+          });
+          expect(await remove(a.page).count(), "it is still in no view").toBe(0);
+
+          signedIn.login = "odysseus";
+          await dropConnections();
+          await remove(a.page).waitFor();
+          await press(run, remove(a.page));
+          if (legacyHost) {
+            await a.page.waitForFunction(
+              (n) => (window as unknown as { __loads: number }).__loads === n,
+              before + 1,
+            );
+            await until(a.page, "p?.connected()");
+          } else
+            expect(await reload(a), "nothing is left to ask for").toEqual({
+              asked: false,
+              reloaded: true,
+            });
+          expect(a.dialogs, "one confirmation").toEqual(["beforeunload"]);
+        } finally {
+          await a.context.close();
+          await clearHostDrafts();
+        }
+      }, 120_000);
     }
 
     for (const run of leaveRuns)

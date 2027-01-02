@@ -82,6 +82,7 @@ export interface TrackerStoreState {
   ): void;
   /** The session was left with nothing in flight: a seen tracker goes, an unseen one stays. */
   leftIdle(sessionId: string): void;
+  retire(sessionId: string): void;
   /** Apply one frame's events, or hold them while a read is in flight. */
   live(sessionId: string, events: readonly TrackerLiveEvent[]): void;
   /** A chat request was refused: it is no longer unconfirmed, and it was never accepted. */
@@ -184,7 +185,13 @@ export function trackerRow(views: readonly TrackerView[]): {
 /** Refusals remembered per page: far more than the sends one page makes between reads. */
 const REFUSALS_KEPT = 256;
 
-export function createTrackerStore(env: StoreEnvironment) {
+export function createTrackerStore(
+  env: StoreEnvironment,
+  blocked: (id: string) => boolean = () => false,
+  // An unanswered deletion pauses activity, but its Working identity
+  // must survive writes and adoptions by every tab until retirement.
+  retired: (id: string) => boolean = blocked,
+) {
   const key = env.storageKey(TRACKER_STORAGE_KEY);
 
   /** The stored set, or null when there is no storage or it cannot be read. */
@@ -270,6 +277,7 @@ export function createTrackerStore(env: StoreEnvironment) {
             merged[sessionId] = mine;
           }
         }
+        for (const id of Object.keys(merged)) if (retired(id)) delete merged[id];
         records = merged;
       }
       // An empty set keeps its principal, so a tab still on the previous
@@ -292,6 +300,7 @@ export function createTrackerStore(env: StoreEnvironment) {
   }
 
   const stored = readStored() ?? parseTrackerSet(null);
+  for (const id of Object.keys(stored.records)) if (retired(id)) delete stored.records[id];
 
   return createStore<TrackerStoreState>((set, get) => {
     function commit(
@@ -326,6 +335,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       const records: Record<string, TrackerRecord> = {};
       const moved: string[] = [];
       for (const record of Object.values(incoming)) {
+        if (retired(record.sessionId)) continue;
         const mine = state.records[record.sessionId];
         if (mine && ahead(mine, record)) {
           records[record.sessionId] = mine;
@@ -429,7 +439,24 @@ export function createTrackerStore(env: StoreEnvironment) {
         set({ announcements: [...kept, { ...announcement, seq }].slice(-ANNOUNCEMENTS_KEPT) });
       },
 
+      retire(sessionId) {
+        const s = get();
+        const without = <T>(map: Record<string, T>) => {
+          const { [sessionId]: _old, ...rest } = map;
+          return rest;
+        };
+        commit({
+          records: without(s.records),
+          evidence: without(s.evidence),
+          reading: without(s.reading),
+          unconfirmed: without(s.unconfirmed),
+          createdFor: without(s.createdFor),
+          pendingReads: s.pendingReads.filter((id) => id !== sessionId),
+          announcements: s.announcements.filter((a) => a.sessionId !== sessionId),
+        });
+      },
       track(sessionId, options = {}) {
+        if (blocked(sessionId)) return;
         const state = get();
         if (state.suspended) return;
         const existing = state.records[sessionId];
@@ -463,6 +490,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       },
 
       leftIdle(sessionId) {
+        if (blocked(sessionId)) return;
         const state = get();
         const record = state.records[sessionId];
         if (record) {
@@ -479,6 +507,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       },
 
       live(sessionId, events) {
+        if (blocked(sessionId)) return;
         const state = get();
         if (events.length === 0 || state.suspended) return;
         const held = state.reading[sessionId];
@@ -541,6 +570,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       },
 
       beginRead(sessionId) {
+        if (blocked(sessionId)) return false;
         const state = get();
         if (state.reading[sessionId]) return false;
         set({ reading: { ...state.reading, [sessionId]: [] } });
@@ -557,6 +587,7 @@ export function createTrackerStore(env: StoreEnvironment) {
         const reading = { ...state.reading };
         delete reading[sessionId];
         set({ reading });
+        if (blocked(sessionId)) return false;
         let evidence = state.evidence[sessionId] ?? evidenceFromRecord(state.records[sessionId]);
         evidence = result.ok
           ? applySnapshot(evidence, result.recovery)
@@ -630,6 +661,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       },
 
       observeSeen({ sessionId, turnId, revision }) {
+        if (blocked(sessionId)) return false;
         const state = get();
         const record = state.records[sessionId];
         // A newer send without acceptance proof is not on screen yet: the
@@ -654,6 +686,7 @@ export function createTrackerStore(env: StoreEnvironment) {
       },
 
       acknowledge(sessionId) {
+        if (blocked(sessionId)) return;
         const state = get();
         const record = state.records[sessionId];
         if (!record) return;

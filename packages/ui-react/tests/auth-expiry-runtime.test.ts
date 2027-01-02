@@ -70,6 +70,9 @@ let rewrite: ((path: string, res: Response) => Response | Promise<Response>) | u
 /** What the host answered to each session list read, before any rewrite. */
 const listReads: {
   status: number;
+  /** The validator the browser held, and the one this answer carries. */
+  condition: string | null;
+  validator: string | null;
   startup: boolean;
   login: boolean;
   cache: string | null;
@@ -108,6 +111,8 @@ async function startHost(db: string) {
       if (path === "/api/sessions")
         listReads.push({
           status: res.status,
+          condition: req.headers.get("if-none-match"),
+          validator: res.headers.get("etag"),
           startup: req.headers.get("x-brain-startup") === "1",
           login: req.headers.get("x-brain-login") === "1",
           cache: res.headers.get("cache-control"),
@@ -1304,8 +1309,11 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         release = r;
       });
       let catalog = 0;
+      let opening = 0;
       page.on("request", (r) => {
-        if (r.url().includes("/api/sessions?")) catalog++;
+        if (!r.url().includes("/api/sessions?")) return;
+        catalog++;
+        if (r.headers()["x-brain-startup"]) opening++;
       });
       await page.route("**/api/vpn-check", async (route) => {
         const response = await route.fetch();
@@ -1329,7 +1337,11 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         expect(
           await page.evaluate<unknown>("[__wire.opened,__local.opens(),__local.observed()]"),
         ).toEqual([1, 1, ["ITHACA_ONE", "ITHACA_TWO"]]);
-        expect(catalog).toBe(1);
+        expect(opening, "ONE_OPENING_READ").toBe(1);
+        // A chat listed before the hello may be deleted by the time deletions
+        // are announced here, so one more read checks every chat shown (#3231).
+        if (order === "probe") expect(catalog, "ONE_CHECK_AFTER_THE_HELLO").toBe(2);
+        else expect(catalog).toBeLessThanOrEqual(2);
       } finally {
         release();
         await page.close();
@@ -1409,6 +1421,15 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
     });
 });
 
+// The opening read is never repeated as one, and its loss costs one retry. A
+// hello that finds that retry on its way asks for one more list, because the
+// retry can predate the socket on which deletions are announced (#3231).
+function expectOneRetry(opening: number, all: number) {
+  expect(opening, "ONE_OPENING_READ").toBe(1);
+  expect(all, "THE_LOST_READ_IS_RETRIED").toBeGreaterThanOrEqual(2);
+  expect(all, "AT_MOST_ONE_LIST_AFTER_THE_HELLO").toBeLessThanOrEqual(3);
+}
+
 describe.skipIf(!executablePath)("provisional startup isolation", () => {
   for (const reason of [
     "401",
@@ -1428,8 +1449,10 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
       const page = await startupPage("reject");
       const barrier = Promise.withResolvers<void>();
       let catalog = 0;
+      let opening = 0;
       await page.route("**/api/sessions?**", async (route) => {
         catalog++;
+        if (route.request().headers()["x-brain-startup"]) opening++;
         if (reason !== "catalogue" || catalog > 1) return route.continue();
         const response = await route.fetch();
         await route.fulfill({
@@ -1470,7 +1493,7 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
           expect(await page.evaluate<unknown>("__local.observed()")).toEqual(
             reason === "catalogue" ? ["ITHACA_ONE", "ITHACA_TWO"] : [],
           );
-          expect(catalog).toBe(2);
+          expectOneRetry(opening, catalog);
           if (reason === "missing") expect(await fixture(page, (f) => f.accountKey())).toBeNull();
         } else {
           if (reason === "401") await until(page, "f.vpn()==='unauthorized'");
@@ -1607,7 +1630,9 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       const page = await startupPage("claimed");
       const release = Promise.withResolvers<void>();
       let reads = 0;
+      let opening = 0;
       await page.route("**/api/sessions?**", async (route) => {
+        if (route.request().headers()["x-brain-startup"]) opening++;
         if (++reads === 1) await release.promise;
         if (!page.isClosed()) await route.continue().catch(() => {});
       });
@@ -1628,7 +1653,7 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
           ["Winds of Aeolus"],
           null,
         ]);
-        expect(reads).toBe(2);
+        expectOneRetry(opening, reads);
       } finally {
         release.resolve();
         await page.close();
@@ -2140,7 +2165,9 @@ function altered(
   for (const [name, value] of Object.entries(headers))
     if (value === null) next.delete(name);
     else next.set(name, value);
-  return new Response(body, { status: res.status, headers: next });
+  // The page may revalidate a list it holds. A 304 carries no body, so the
+  // browser would show its stored list in place of this one.
+  return new Response(body, { status: res.status === 304 ? 200 : res.status, headers: next });
 }
 const TRUNCATED = '{"vpn":true,"accountKey":"tru';
 const stalled = () =>
@@ -2477,48 +2504,83 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
 
 describe.skipIf(!executablePath)("session list revalidation in the mounted app", () => {
   // No page.route here: routing a request turns the browser's cache off.
-  test("refreshes reuse the unchanged list, see a changed one, and never cross a login", async () => {
-    const page = await startupPage("revalidate");
-    try {
-      await page.goto(origin);
-      await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
-      // Startup stays outside the cache.
-      expect(listReads.length).toBeGreaterThan(0);
-      expect(listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store")).toBe(
-        true,
-      );
-      listReads.length = 0;
-      const refresh = async () => {
+  // The first hello asks for the list once more (#3231): for the chats already
+  // shown, or again because the opening read may be older than the hello.
+  for (const first of ["list", "hello"] as const)
+    test(`refreshes reuse the unchanged list, see a changed one, and never cross a login, ${first} first`, async () => {
+      const page = await startupPage("revalidate");
+      let release = () => {};
+      try {
+        if (first === "hello") {
+          const held = new Promise<void>((resolve) => (release = resolve));
+          rewrite = async (path, res) => {
+            if (path === "/api/sessions") await held;
+            return res;
+          };
+        }
+        await page.goto(first === "list" ? origin + "/?hold" : origin);
+        if (first === "list") {
+          await until(page, "f.listed()===1 && !f.listLoading() && window.__wire.pending.length>0");
+          expect(
+            listReads.map((r) => r.startup),
+            "ONLY_THE_OPENING_READ",
+          ).toEqual([true]);
+          await page.evaluate<unknown>("__wire.release()");
+        } else {
+          await until(page, "f.connected() && f.observed().includes('ITHACA_TWO')");
+          expect(await page.evaluate<unknown>("__local.listed()")).toBe(0);
+          release();
+          rewrite = undefined;
+        }
+        const later = () => listReads.filter((r) => !r.startup);
+        const answers = () => later().map((r) => r.status);
+        await until(page, "f.connected() && f.listed()===1 && !f.listLoading() && !f.checking()");
+        // Startup stays outside the cache.
+        expect(listReads.length).toBeGreaterThan(0);
+        expect(
+          listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store"),
+        ).toBe(true);
+        expect(answers(), "ONE_LIST_AFTER_THE_HELLO").toEqual([200]);
+        const refresh = async () => {
+          await page.evaluate<unknown>("__local.refresh()");
+          return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
+        };
+        const current = (title: string) => [[title], null, "active"];
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        expect(await refresh()).toEqual(current("Winds of Aeolus"));
+        sessionTitle = "Sails of Ithaca";
+        expect(await refresh()).toEqual(current("Sails of Ithaca"));
+        expect(await refresh()).toEqual(current("Sails of Ithaca"));
+        expect(answers()).toEqual([200, 304, 304, 304, 200, 304]);
+        expect(new Set(later().map((r) => r.cache))).toEqual(new Set(["private, no-cache"]));
+        // Each read proves the login, and offers the validator of the one before it.
+        expect(later().every((r) => r.login)).toBe(true);
+        expect(later().map((r) => r.condition)).toEqual([
+          null,
+          ...later()
+            .slice(0, -1)
+            .map((r) => r.validator),
+        ]);
+        // The same owner signs in again: same bytes, another login. The stored
+        // list still names the first one. The host must not confirm it, or the
+        // browser would reuse that name when the answer's own marker is lost.
+        listReads.length = 0;
+        await signIn(page);
+        rewrite = (path, res) => {
+          if (path === "/api/sessions") res.headers.delete("x-brain-principal");
+          return res;
+        };
         await page.evaluate<unknown>("__local.refresh()");
-        return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
-      };
-      const current = (title: string) => [[title], null, "active"];
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      expect(await refresh()).toEqual(current("Winds of Aeolus"));
-      sessionTitle = "Sails of Ithaca";
-      expect(await refresh()).toEqual(current("Sails of Ithaca"));
-      expect(await refresh()).toEqual(current("Sails of Ithaca"));
-      expect(listReads.map((r) => r.status)).toEqual([200, 304, 304, 200, 304]);
-      expect(new Set(listReads.map((r) => r.cache))).toEqual(new Set(["private, no-cache"]));
-      // The same owner signs in again: same bytes, another login. The stored
-      // list still names the first one. The host must not confirm it, or the
-      // browser would reuse that name when the answer's own marker is lost.
-      listReads.length = 0;
-      await signIn(page);
-      rewrite = (path, res) => {
-        if (path === "/api/sessions") res.headers.delete("x-brain-principal");
-        return res;
-      };
-      await page.evaluate<unknown>("__local.refresh()");
-      await until(page, "f.phase()==='locked'");
-      expect(listReads.map((r) => r.status)).toEqual([200]);
-      expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
-    } finally {
-      sessionTitle = "Winds of Aeolus";
-      await page.close();
-    }
-  });
+        await until(page, "f.phase()==='locked'");
+        expect(listReads.map((r) => r.status)).toEqual([200]);
+        expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+      } finally {
+        release();
+        sessionTitle = "Winds of Aeolus";
+        await page.close();
+      }
+    });
 
   for (const status of [401, 403, 503])
     test(`a stored list is not shown for a ${status}`, async () => {
@@ -2864,11 +2926,16 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     );
   };
 
+  /** Enter does nothing while the chat is checked or Send is not available yet. */
+  async function sendText(page: Page, words: string) {
+    await until(page, "!f.checking()");
+    await field(page).fill(words);
+    await pressSend(page);
+  }
   /** A chat this host started, so that it takes the next message too. */
   async function started(page: Page) {
     await page.evaluate("__local.newChat()");
-    await field(page).fill("Mentor rigs the ship");
-    await pressSend(page);
+    await sendText(page, "Mentor rigs the ship");
     await until(
       page,
       "f.activeSessionId() === 'odysseus-new' && !f.streaming() && f.sends().every(([, state]) => state === 'accepted')",
@@ -2879,7 +2946,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     await untilHost(
       () => turns.length >= count,
       () => turns,
-      15_000,
+      watchdogMs(30_000),
     );
     expect(turns).toHaveLength(count);
   }
@@ -2900,8 +2967,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     try {
       await started(page);
       armed = true;
-      await field(page).fill(text);
-      await pressSend(page);
+      await sendText(page, text);
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(commands).toBe(1);
       expect(turns).toHaveLength(1);
@@ -2914,8 +2980,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       // Signing in sends nothing by itself: the next turn is the next message's.
       // The text does not come back, because no device record keeps a message on
       // its way (#6776).
-      await field(page).fill("Eumaeus keeps the gate");
-      await pressSend(page);
+      await sendText(page, "Eumaeus keeps the gate");
       await untilTurns(2);
       expect(turns).toEqual(["Mentor rigs the ship", "Eumaeus keeps the gate"]);
     } finally {
@@ -2949,36 +3014,58 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
 
   /** The page signs in once its login has ended, reads the host's drafts, and has nothing left to send or ask about. */
   async function asksNothingAfterSignIn(page: Page, hear: () => void) {
-    const listed = Promise.withResolvers<void>();
+    // Both reads the new login starts with come back late: the one that says
+    // whether the open chat still exists (#3231), and the host's drafts (#6830).
+    const late = {
+      "/api/sessions": Promise.withResolvers<void>(),
+      "/api/drafts": Promise.withResolvers<void>(),
+    };
+    const held = new Set<string>();
+    const answered = new Set<string>();
     try {
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(await page.locator("body").textContent()).not.toContain(text);
       hear();
-      // The page's first read of the host's drafts comes back late (#6830).
       rewrite = async (path, res) => {
-        if (path === "/api/drafts") await listed.promise;
+        if (path !== "/api/sessions" && path !== "/api/drafts") return res;
+        held.add(path);
+        await late[path].promise;
+        answered.add(path);
         return res;
       };
       await page.waitForTimeout(400); // login entrance settled
       await loginForm(page);
-      await until(page, "f.phase() === 'active' && f.connected()");
+      // The chat's cover has a "Check again" of its own, about the chat and no message.
+      const buttons = page.getByRole("button", { name: /^(Check|Send again)/ });
+      await until(page, "f.phase() === 'active' && f.connected() && f.checking()");
+      await page.getByText("Checking whether this chat is still available…").waitFor();
+      expect(await buttons.allTextContents(), "ASKS_ABOUT_THE_CHAT").toEqual(["Check again"]);
+      await untilHost(() => held.has("/api/sessions"), "the chat's check to be held", 15_000);
+      expect([...answered], "BOTH_ANSWERS_ARE_STILL_LATE").toEqual([]);
+      expect(await page.evaluate<boolean>("__local.checking()"), "STILL_CHECKING").toBe(true);
+      late["/api/sessions"].resolve();
+      // The chat's check does not wait for the drafts.
+      await until(page, "f.connected() && !f.checking()");
       await field(page).waitFor();
+      await untilHost(() => held.has("/api/drafts"), "the host's drafts to be held", 15_000);
+      expect([...answered], "ONLY_THE_CHAT_CHECK_IS_ANSWERED").toEqual(["/api/sessions"]);
       const { revision } = host!.app.db
         .query("SELECT revision FROM session_drafts WHERE draft_id = ?")
         .get(LAST_LISTED) as { revision: number };
-      expect(await page.evaluate<number>(`__local.hostRevision("${LAST_LISTED}")`)).toBeLessThan(
-        revision,
-      );
-      listed.resolve();
+      expect(
+        await page.evaluate<number>(`__local.hostRevision("${LAST_LISTED}")`),
+        "THE_DRAFTS_ARE_STILL_LATE",
+      ).toBeLessThan(revision);
+      late["/api/drafts"].resolve();
       await until(page, `f.hostRevision("${LAST_LISTED}") === ${revision}`);
       // The host says the message was accepted, so nothing is left to send or to ask about.
       await until(page, "f.connected() && f.sends().every(([, state]) => state === 'accepted')");
       expect(await field(page).inputValue()).toBe("");
-      expect(await page.getByRole("button", { name: /^(Check|Send again)/ }).count()).toBe(0);
+      expect(await buttons.count(), "NOTHING_LEFT_TO_ASK").toBe(0);
       expect(savedDrafts()).toBe(false);
     } finally {
       rewrite = undefined;
-      listed.resolve();
+      for (const { resolve } of Object.values(late)) resolve();
     }
   }
 
@@ -3014,8 +3101,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
             return gate.promise;
           };
           if (queued) {
-            await field(page).fill(earlier);
-            await pressSend(page);
+            await sendText(page, earlier);
             await untilTurns(2);
             // The page hands over one message at a time: the next leaves once this one is accepted.
             await until(page, "f.sends().every(([, state]) => state === 'accepted')");
@@ -3029,14 +3115,14 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
             return accept(input);
           };
           armed = true;
-          await field(page).fill(text);
           if (queued) {
+            await field(page).fill(text);
             // A running turn has Stop in Send's place; Enter queues the message.
             await page.getByRole("button", { name: "Stop generating" }).waitFor();
             await field(page).press("Enter");
             await untilHost(() => accepted === 1, "the host to queue the message", 15_000);
             releases.get(earlier)!();
-          } else await pressSend(page);
+          } else await sendText(page, text);
           await untilTurns(before.length + 1);
           if (order === orders[2]) {
             expect(savedDrafts()).toBe(true);
@@ -3050,8 +3136,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
             drafts.accept = accept;
           });
           // A turn after it: one started by signing in would precede it.
-          await field(page).fill("Eumaeus keeps the gate");
-          await pressSend(page);
+          await sendText(page, "Eumaeus keeps the gate");
           await untilTurns(before.length + 2);
           expect(turns).toEqual([...before, text, "Eumaeus keeps the gate"]);
         } finally {
@@ -3156,8 +3241,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       // A turn after it, from a new chat: the late list leaves the old one's empty
       // composer to choose a version, whether or not a login ended.
       await page.evaluate("__local.newChat()");
-      await field(page).fill("Eumaeus keeps the gate");
-      await pressSend(page);
+      await sendText(page, "Eumaeus keeps the gate");
       await untilTurns(3);
       expect(
         [first, text, "Eumaeus keeps the gate"].map((words, i) => turns[i]!.includes(words)),

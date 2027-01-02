@@ -686,6 +686,31 @@ test("a combined send into a running chat is queued, and its draft is consumed w
   expect(h.held.starts[2]!.prompt).toContain("Then the Sirens");
 });
 
+test("a combined send for a deleted chat is refused whole, new or repeated, and starts nothing", async () => {
+  const h = await harness();
+  await runningVoyage(h);
+  h.held.release();
+  await h.until(() => h.frames.filter((f) => f.type === "result").length === 2, "the chat to rest");
+  seedServingDb(h.t.app.db, (seeding) => {
+    seeding.run(
+      "INSERT INTO chat_lifecycles (id, kind, principal_id, generation, operation_id, retired_at) SELECT 'gone', 'session', id, 2, 'delete-1', 1 FROM principals LIMIT 1",
+    );
+    seeding.run(
+      "INSERT INTO chat_retired_identities (kind, id, lifecycle_id) VALUES ('session', 'voyage-1', 'gone')",
+    );
+  });
+  const frame = combined({ sessionId: "voyage-1", requestId: "r-late", text: "Row on" });
+  for (const count of [1, 2]) {
+    h.send(frame);
+    await h.until(() => receipts(h.frames, "r-late").length === count, "the refusal");
+  }
+  for (const receipt of receipts(h.frames, "r-late"))
+    expect(receipt).toMatchObject({ status: 410, error: { error: "DRAFT_CHAT_RETIRED" } });
+  await settled(h);
+  expect(h.held.starts).toHaveLength(2);
+  expect(rowOf(h, "draft-ithaca")).toBeNull();
+});
+
 test("a saved combined send whose message is refused keeps the message in its snapshot", async () => {
   const h = await harness();
   const stored = await h.call("/api/drafts/draft-ithaca/files", {

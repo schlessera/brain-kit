@@ -202,6 +202,18 @@ test("a 20,001-character composer answer never leaves the client or enters the q
   expect(h.answers()).toHaveLength(1);
 });
 
+test("a login change ends the card of an answer that was over the limit (#3231)", async () => {
+  const h = await harness();
+  h.connect();
+  const payload = { kind: "ask_user", answers: { harbour: "x".repeat(20_001) } } as const;
+  expect(await h.submit("ask_user", { payload })).toBe("refused");
+  expect(h.delivery()?.state).toBe("tooLong");
+  await h.queue.logout();
+  expect(h.delivery()?.state).toBe("signedOut");
+  await h.queue.retry("req-1");
+  expect(h.sent).toEqual([]);
+});
+
 test("#1051 malformed JavaScript answers are refused without throwing, saving or sending", async () => {
   const h = await harness();
   h.connect();
@@ -1354,6 +1366,81 @@ describe("third review pass (#910)", () => {
 });
 
 describe("principals and peers", () => {
+  for (const stage of ["load", "put", "failed write", "removed card", "return"] as const) {
+    test("a login switch settles an admission held at " + stage, async () => {
+      const storage = createMemoryAnswerStorage();
+      const h = await harness({ storage });
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const hold = () => {
+        entered.resolve();
+        return resume.promise;
+      };
+      const { load, put } = storage;
+      if (stage === "load")
+        storage.load = async () => {
+          await hold();
+          return load();
+        };
+      else
+        storage.put = async (item) => {
+          await hold();
+          if (stage === "failed write") throw new Error("No room on the ship");
+          return put(item);
+        };
+      try {
+        const pending = h.submit();
+        await entered.promise;
+        expect(h.delivery()?.state).toBe("saving");
+        h.net.principal = "principal-penelope";
+        h.connect();
+        if (stage === "return") {
+          h.net.principal = "principal-odysseus";
+          h.connect();
+        }
+        if (stage === "removed card") h.root.stores.chat.getState().setDelivery("req-1", null);
+        resume.resolve();
+        await pending;
+        if (stage === "removed card") expect(h.delivery()).toBeUndefined();
+        else
+          expect(h.delivery()?.state, "a late admission must settle only the original card").toBe(
+            "signedOut",
+          );
+        await h.queue.retry("req-1");
+        expect(h.sent).toEqual([]);
+        expect(storage.records.size).toBe(0);
+        expect(h.queue.held()).toEqual([]);
+      } finally {
+        resume.resolve();
+        h.queue.dispose();
+        h.root.dispose();
+      }
+    });
+  }
+
+  test("an earlier refusal cannot retry an answer under a replacement login", async () => {
+    const storage = createMemoryAnswerStorage();
+    const h = await harness({ storage });
+    const { put } = storage;
+    try {
+      storage.put = async () => {
+        throw new Error("No room on the ship");
+      };
+      expect(await h.submit()).toBe("refused");
+      expect(h.delivery()?.state).toBe("notSaved");
+      storage.put = put;
+      h.net.principal = "principal-penelope";
+      h.connect();
+      await h.queue.retry("req-1");
+      expect(h.sent, "a refusal cannot transfer retry authority to the new login").toEqual([]);
+      expect(h.delivery()?.state).toBe("signedOut");
+      expect(storage.records.size).toBe(0);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+    }
+  });
+
   test("a connection with another principal signs the queued answer out, unsent", async () => {
     const h = await harness();
     await h.submit();
@@ -1399,6 +1486,46 @@ describe("verified queue admission", () => {
       await h.queue.retry("req-1");
       expect(h.delivery()?.state).toBe("queued");
       expect(h.queue.held()).toMatchObject([{ principalKey: login, requestId: "req-1" }]);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+    }
+  });
+
+  test("an answer being written when the page locks is kept for its login", async () => {
+    const storage = createMemoryAnswerStorage();
+    let active: string | null = "principal-odysseus";
+    const h = await harness({
+      activePrincipal: () => active,
+      storage: {
+        ...storage,
+        async put(item) {
+          await storage.put(item);
+          active = null;
+        },
+      },
+    });
+    try {
+      expect(await h.submit()).toBe("admitted");
+      expect([...storage.records.values()]).toMatchObject([
+        { principalKey: "principal-odysseus", requestId: "req-1" },
+      ]);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+    }
+  });
+
+  test("a full queue makes room for a new answer from its own expired ones", async () => {
+    const storage = createMemoryAnswerStorage();
+    const clock = { t: T0 };
+    const h = await harness({ storage, now: clock, activePrincipal: () => ODYSSEUS });
+    try {
+      for (let i = 0; i < 16; i++) await storage.put(saved(ODYSSEUS, `voyage-${i}`));
+      expect(await h.submit()).toBe("refused");
+      clock.t += REPLAY_AGE;
+      expect(await h.submit()).toBe("admitted");
+      expect(storage.records.size).toBe(1);
     } finally {
       h.queue.dispose();
       h.root.dispose();

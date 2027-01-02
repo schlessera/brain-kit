@@ -24,6 +24,11 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { installFaultNetwork } from "./offline/fault-network.js";
 import { mount, sizeViewport } from "./harness.js";
 
+/** The scene's login. */
+const PRINCIPAL = "odysseus-principal";
+/** A frame of the real conversation server, as this page's own login: another one in its hello is another sign-in (#3231). */
+export const asSceneLogin = (frame: ServerMessage): ServerMessage =>
+  frame.type === "server_hello" ? { ...frame, principalKey: PRINCIPAL } : frame;
 export { installConsumerStyles } from "./harness.js";
 
 export const SESSION = "odysseus-ithaca";
@@ -89,7 +94,7 @@ export async function scene(
           disclosure: PROFILE.disclosure,
         },
         protocolRev: 5,
-        principalKey: "odysseus-principal",
+        principalKey: PRINCIPAL,
         capabilities: {
           askReceipts: true,
           liveConversation: true,
@@ -187,7 +192,7 @@ export async function scene(
       socket.deliver({
         type: "server_hello",
         protocolRev: 5,
-        principalKey: "odysseus-principal",
+        principalKey: PRINCIPAL,
         capabilities: {
           liveConversation: true,
           conversationPause: true,

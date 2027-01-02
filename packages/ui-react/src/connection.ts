@@ -1,3 +1,6 @@
+import { draftSessionIds, spokenChats } from "./stores/draft-state.js";
+import { purgeChat } from "./lib/chat-retirement.js";
+import { photoChats } from "./lib/draft-photos.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
@@ -56,6 +59,9 @@ export function createWebSocketClient(root: BrainUiServices) {
   const turnClock = createTurnClock(send);
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
 
+  // An open transport alone cannot validate a login. Once one is known, wait
+  // for the first frame before exposing a connected socket to stores.
+  let waitingForLogin = false;
   const lease = createSocketLease({
     url: () => socketUrl(root, bootstrap.resumes() !== null),
     bootstrap: () => bootstrap.offer(),
@@ -74,9 +80,22 @@ export function createWebSocketClient(root: BrainUiServices) {
         disconnect();
         return;
       }
+      // The first legacy frame may itself target a held chat. Release
+      // its handshake gate before routing that frame.
+      if (lease.client()?.hello === "absent") root.stores.deletions.legacy();
       if (waitingForLogin) {
         waitingForLogin = false;
-        handleStatusChange("connected", true);
+        // Connected is when due work leaves: the earlier login's goes first.
+        services.drafts.login(message);
+        const principal = root.stores.deletions.getState().principal;
+        const running =
+          message.type === "server_hello" &&
+          message.principalKey === principal &&
+          message.capabilities?.chatDeletion
+            ? message.runningSessionIds
+            : undefined;
+        const same = message.type === "server_hello" && message.principalKey === principal;
+        handleStatusChange("connected", { running, same });
       }
       receive(message);
       services.frameSeen();
@@ -176,18 +195,21 @@ export function createWebSocketClient(root: BrainUiServices) {
     socket: lease.client,
     noteTurnSend: (requestId) => turnClock.started(requestId),
   });
-  const conversation = createConversationClient(root, send, (sessionId, text) =>
-    takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
-      const draftId = root.stores.drafts.getState().idFor(sessionId);
-      const giveBack = holdAnswerDraft(root, draftId, sessionId);
-      void services.answers.submit(answer).then((result) => {
-        giveBack(
-          result === "admitted"
-            ? undefined
-            : (current) => [current, text].filter(Boolean).join("\n\n"),
-        );
-      });
-    }),
+  const { readOwner, adoption, ...conversation } = createConversationClient(
+    root,
+    send,
+    (sessionId, text) =>
+      takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+        const draftId = root.stores.drafts.getState().idFor(sessionId);
+        const giveBack = holdAnswerDraft(root, draftId, answer);
+        void services.answers.submit(answer).then((result) => {
+          giveBack(
+            result === "admitted"
+              ? undefined
+              : (current) => [current, text].filter(Boolean).join("\n\n"),
+          );
+        });
+      }),
   );
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 
@@ -207,9 +229,108 @@ export function createWebSocketClient(root: BrainUiServices) {
     drafts: () => services.drafts,
     healing,
   });
+  // Clear a pending take synchronously. A switch away and back can occur
+  // before React commits the effect that inserts it into the draft.
+  let insertDraft: string | undefined;
+  const stopClosedView = root.stores.chat.subscribe((chat, old) => {
+    if (chat.composerInsert !== old.composerInsert)
+      insertDraft = chat.composerInsert
+        ? root.stores.drafts.getState().idFor(chat.activeSessionId)
+        : undefined;
+    if (chat.composerInsert && chat.activeSessionId !== old.activeSessionId)
+      chat.clearComposerInsert(chat.composerInsert.seq);
+    if (
+      root.stores.deletions.getState().closedView &&
+      (chat.activeSessionId || chat.draft !== old.draft)
+    )
+      root.stores.deletions.setState({ closedView: null, closedKey: null });
+  });
+  const stopClosedDraft = root.stores.drafts.subscribe((drafts, old) => {
+    if (insertDraft) {
+      const chat = root.stores.chat.getState();
+      if (chat.composerInsert && drafts.idFor(chat.activeSessionId) !== insertDraft)
+        chat.clearComposerInsert(chat.composerInsert.seq);
+    }
+    if (drafts.fresh !== old.fresh && root.stores.deletions.getState().closedView)
+      root.stores.deletions.setState({ closedView: null, closedKey: null });
+  });
+  const retainedKeys = () => {
+    const { chat, drafts, trackers, deletions } = root.stores;
+    const { sessionId, profile } = conversation.state.getState();
+    const voice =
+      sessionId ?? (profile?.historyOwnerId ? `dialogue:${profile.historyOwnerId}` : null);
+    return [
+      ...(chat.getState().activeSessionId ? [chat.getState().activeSessionId!] : []),
+      ...root.stores.sessions
+        .getState()
+        .sessions.flatMap((row) =>
+          row.handoffFrom ? [row.id, row.handoffFrom.sessionId] : [row.id],
+        ),
+      ...Object.keys(chat.getState().buffers),
+      ...Object.keys(chat.getState().turnRetries),
+      ...Object.keys(trackers.getState().records),
+      ...Object.values(drafts.getState().drafts).flatMap(draftSessionIds),
+      ...services.answers.held().flatMap((a) => (a.sessionId ? [a.sessionId] : [])),
+      ...(voice ? [voice] : []),
+      ...photoChats(root),
+      ...deletions.getState().validating,
+    ];
+  };
+  const detachDeletions = root.stores.deletions.attach({
+    retainedKeys,
+    readOwner,
+    purge(key, local, confirmed) {
+      deltas.discard(key);
+      history.forget(key);
+      const { chat, drafts } = root.stores;
+      const view = chat.getState().activeSessionId;
+      const { fresh, drafts: held } = drafts.getState();
+      const active =
+        view === key ||
+        // A voice-only chat has no session: read its owner before its profile goes.
+        (view === null &&
+          (conversation.ownsNewChat(key) ||
+            (!confirmed && !!held[fresh] && spokenChats(held[fresh]).includes(key))));
+      conversation.retire(key, confirmed);
+      if (!confirmed) return purgeChat(root, key, local, false, active);
+      retries.retire(key);
+      services.answers.retire(key);
+      const { closedKey, closedView } = root.stores.deletions.getState();
+      const gone = services.drafts.retire(key);
+      // The new-chat view can get another id here, but nobody left the closed chat's.
+      if (closedView) root.stores.deletions.setState({ closedKey, closedView });
+      purgeChat(root, key, local, true, active, gone);
+      root.localWork?.retire?.(key, gone);
+    },
+    refresh(switched, same) {
+      const { sessions, handoff } = root.stores;
+      if (switched) root.stores.chat.setState({ composerInsert: null });
+      if (same) sessions.supersede();
+      else if (switched) {
+        sessions.reset();
+        handoff.getState().setLinks([]);
+      }
+      void sessions.getState().refresh();
+    },
+    relist() {
+      // A list still on its way may predate this socket, and so name a chat
+      // whose deletion no frame will report. The rows already here are checked.
+      const { sessions } = root.stores;
+      if (sessions.getState().loading) void sessions.getState().refresh();
+    },
+    resume(key) {
+      if (!isActive()) return;
+      conversation.restored(key);
+      restoration.validated(key);
+      services.drafts.validated(key);
+      services.answers.validated(key);
+      retries.checkDelivery(key);
+    },
+  });
   const inbound = createInbound(root, {
     disposed: () => disposed,
     conversation,
+    adoption,
     deltas,
     pages,
     healing,
@@ -235,22 +356,57 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
   });
 
-  let waitingForLogin = false;
-  function handleStatusChange(status: ConnectionStatus, verified = false): void {
+  /** `first` is what a deferred connection's first frame said. */
+  function handleStatusChange(
+    status: ConnectionStatus,
+    first?: { running?: string[]; same?: boolean },
+  ): void {
     // An open transport cannot authorize replay of a prior login's session.
     // Count it for stale network polls, but defer the connected callbacks.
-    waitingForLogin = status === "connected" && !verified && !!verifiedLogin(root);
+    waitingForLogin =
+      status === "connected" && !first && (services.drafts.named() || !!verifiedLogin(root));
     if (waitingForLogin) {
       root.stores.connection.setState({ awaitingFirstFrame: true });
       root.stores.connection.getState().noteSocketOpen();
       return;
     }
+    // Install each gate before the socket-open subscribers can resume a
+    // held send. Other sessions are independently released as reads return.
+    if (status === "connected") {
+      const { deletions, chat } = root.stores;
+      const active = chat.getState().activeSessionId;
+      // Revalidating a live editor makes the browser blur it and commit
+      // an IME composition. A fresh same-login running turn is already
+      // positive evidence. It never clears an earlier fence or lost POST.
+      const live =
+        active && first?.running?.includes(active) && !deletions.getState().validating.has(active)
+          ? active
+          : null;
+      void deletions.validate(retainedKeys().filter((key) => key !== live));
+      // The desktop list can stay mounted throughout a disconnect. Supersede
+      // the previous connection's page walk after capturing its retained keys.
+      // The same login keeps its rows until the new read answers. Each of them
+      // is checked above, and one whose chat is gone leaves with its chat.
+      const { sessions, handoff } = root.stores;
+      if (
+        deletions.getState().principal &&
+        (sessions.getState().loaded || sessions.getState().loading)
+      ) {
+        if (first?.same) sessions.supersede();
+        else {
+          sessions.reset();
+          handoff.getState().setLinks([]);
+        }
+        void sessions.getState().refresh();
+      }
+    }
     root.stores.connection.setState({
       wsStatus: status,
       awaitingFirstFrame:
-        status === "connected" && (verified || lease.client()?.hello === "pending"),
+        status === "connected" && (!!first || lease.client()?.hello === "pending"),
     });
     if (status !== "connected") {
+      root.stores.deletions.socketDown();
       history.connectionChanged();
       pages.clear();
       services.socketDown();
@@ -258,7 +414,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     }
     if (status === "connected") {
       inbound.resetTurns();
-      if (!verified) root.stores.connection.getState().noteSocketOpen();
+      if (!first) root.stores.connection.getState().noteSocketOpen();
       retries.connected();
     }
     // A status change can be followed by a history replay that rewrites the
@@ -355,6 +511,9 @@ export function createWebSocketClient(root: BrainUiServices) {
       inbound.resetTurns();
       if (disposed) return;
       disposed = true;
+      stopClosedView();
+      stopClosedDraft();
+      detachDeletions();
       unbindTurnClock();
       pages.dispose();
       timeline.dispose();
@@ -372,6 +531,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const stopRestoration = restoration.start();
   registerAuthLifecycle(root, {
     drop() {
+      root.stores.deletions.drop();
       disconnect();
       services.dispose();
       retries.clearTimers();

@@ -584,11 +584,18 @@ for (const operation of ["accept", "snapshot"] as const) {
       watchTracks: () => () => {},
     });
     await c.root.localWork.restoring();
+    // A chat's draft waits for the host's first frame (#3231); this host deletes no chats.
+    c.root.stores.deletions.legacy();
     await c.root.localWork.snapshotNow();
-    expect(
-      c.root.stores.drafts.getState().drafts[c.root.stores.drafts.getState().idFor("ithaca")]?.text,
-      "reload retains the accepted transcript after its audio was deleted",
-    ).toBe(TEXT);
+    await expect
+      .poll(
+        () => {
+          const drafts = c.root.stores.drafts.getState();
+          return drafts.drafts[drafts.idFor("ithaca")]?.text;
+        },
+        { message: "reload retains the accepted transcript after its audio was deleted" },
+      )
+      .toBe(TEXT);
     if (operation === "accept")
       expect(await b.root.recordings!.get(second.partition, second.id)).toBeUndefined();
     else

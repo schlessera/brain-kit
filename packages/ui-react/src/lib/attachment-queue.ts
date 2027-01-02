@@ -439,6 +439,10 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
       pump();
       return notices;
     },
+    /** Another queue of the same view came back: its items go first. `setOnline` starts them. */
+    adopt(back: readonly QueuedFile[]) {
+      items = [...back, ...items];
+    },
     /** Send moved these items into a held snapshot: their results are its. */
     assign(ids: readonly string[], snapshotId: string) {
       items = items.map((item) => (ids.includes(item.id) ? { ...item, snapshotId } : item));

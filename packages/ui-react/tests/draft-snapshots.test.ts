@@ -1435,6 +1435,72 @@ describe("one Send in one frame (#6281)", () => {
         },
       );
 
+      // The next login is another account's, or a new sign-in to the same one.
+      test.each([
+        ["another account", "typed here"],
+        ["another account", "taken from the device"],
+        ["the same account", "typed here"],
+        ["the same account", "taken from the device"],
+      ])(
+        "text whose save was lost before a login of %s is no conflict when it is back, %s",
+        async (kind, from) => {
+          const { host, lose, isLost, find } = losing();
+          const same = kind === "the same account";
+          let name = "odysseus";
+          let probes = 0;
+          const request = host.request;
+          host.request = async (url, init) => {
+            const { pathname } = new URL(url, "http://fixture.invalid");
+            if (pathname.endsWith("/vpn-check")) {
+              probes++;
+              return Response.json({ ok: true, accountKey: `${same ? "odysseus" : name}-account` });
+            }
+            if (name === "circe" && !same && pathname.endsWith("/drafts"))
+              return Response.json({ drafts: [] });
+            return request(url, init);
+          };
+          const greet = (next: string) => {
+            name = next;
+            page.socket.deliver({ ...hello, principalKey: next });
+          };
+          const page = boot(host, { ...hello, principalKey: name });
+          page.ui.stores.connection.getState().setVpnStatus("connected", "odysseus-account");
+          await until(() => page.drafts().snapshotsOn, "the host's hello");
+          // Such a draft counts as a new version each time it comes into view.
+          if (from === "taken from the device")
+            page.drafts().adoptDeviceRecord({
+              draftId: page.id(),
+              sessionId: null,
+              text: "",
+              editedAt: 1,
+              attachments: [],
+              host: null,
+            });
+          lose(true, 0);
+          page.drafts().edit(page.id(), null, { text: "Row" });
+          await isLost();
+          const draftId = page.id();
+          // Typed after the save the host kept, so its copy is not all of it.
+          page.drafts().edit(draftId, null, { text: "Row home" });
+          greet("circe");
+          await until(() => probes > 0, "circe's account is asked for");
+          find();
+          if (!same) {
+            await quiet();
+            expect(page.drafts().drafts[draftId], "kept from another account").toBeUndefined();
+            greet("odysseus");
+          }
+          await until(
+            () => host.rows.get(draftId)?.text === "Row home",
+            "the edit is saved over the lost one",
+          );
+          await quiet();
+          expect(page.drafts().drafts[draftId]).toMatchObject({ text: "Row home", conflict: null });
+          expect(Object.values(page.drafts().drafts).map((d) => d.text)).toEqual(["Row home"]);
+          expect(host.saves.map((save) => save.status)).toEqual([200, 200]);
+        },
+      );
+
       test("a message sent after an unanswered save of the text goes once", async () => {
         const { host, lose, isLost, find } = losing();
         const page = boot(host, hello);
@@ -2336,13 +2402,17 @@ describe("sending a restored message with its previews", () => {
     },
   );
 
-  test.each(["cancel", "disconnect", "lock", "dispose"] as const)(
+  test.each(["cancel", "disconnect", "lock", "login", "dispose"] as const)(
     "%s while its files are read: the late answer sends nothing",
     async (how) => {
       for (const stage of ["reads", "sheets"] as const) {
         const { host, net, open } = restored();
         const page = open();
         await paused(page);
+        if (how === "login") {
+          page.socket.deliver({ ...HELLO, principalKey: "odysseus" });
+          await settle();
+        }
         const held = gate();
         let asked = false;
         net[stage].push(async () => {
@@ -2365,6 +2435,7 @@ describe("sending a restored message with its previews", () => {
           });
           page.ui.stores.connection.setState({ wsStatus: "connected" });
         } else if (how === "lock") await page.ui.authLock.expire("Login changed");
+        else if (how === "login") page.socket.deliver({ ...HELLO, principalKey: "circe" });
         else page.ui.dispose();
         held.open();
         await settle();
@@ -2372,6 +2443,163 @@ describe("sending a restored message with its previews", () => {
         const states = host.snapshotsOf(DRAFT).map((s) => s.state);
         expect(states, "the host was told of no send").not.toContain("dispatched");
       }
+    },
+  );
+
+  /** Holds the next answer of `stage`, and starts the message's Send, which then waits for it. */
+  const sendHeld = async (
+    { host, net }: Pick<ReturnType<typeof restored>, "host" | "net">,
+    page: ReturnType<typeof boot>,
+    stage: "reads" | "sheets",
+  ) => {
+    const held = gate();
+    let asked = false;
+    net[stage].push(async () => {
+      asked = true;
+      await held.opened;
+      return stage === "sheets"
+        ? new Response("s1!")
+        : host.request(`https://ithaca-harbour.example/api/drafts/${DRAFT}`);
+    });
+    page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+    await until(() => asked, `the ${stage} are asked for`);
+    expect(one(page), "the Send is under way").toMatchObject({ preparing: true, paused: true });
+    return held;
+  };
+  const UNSENT = {
+    state: "held",
+    paused: true,
+    preparing: false,
+    why: { kind: "failed", reason: expect.stringContaining("couldn't be read") },
+  };
+
+  test.each(["reads", "sheets"] as const)(
+    "its login returns while the %s of an earlier Send are still out: it can be sent at once, and goes once",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      let name = "odysseus";
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: `${name}-account` });
+        if (name === "circe" && pathname.endsWith("/drafts")) return Response.json({ drafts: [] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (next: string) => {
+        name = next;
+        page.socket.deliver({ ...HELLO, principalKey: next });
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      page.ui.stores.connection.getState().setVpnStatus("connected", "odysseus-account");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("circe");
+      expect(one(page), "kept from the next login").toBeUndefined();
+      await greet("odysseus");
+      // The earlier answer is still out: nothing else would end that Send here.
+      expect(one(page), "RETURNED_LOGIN_CAN_SEND").toMatchObject(UNSENT);
+      expect(page.socket.messages()).toHaveLength(0);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by the new Send");
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "the late answer sends nothing more").toHaveLength(1);
+      expect(page.socket.messages()[0]).toMatchObject({
+        requestId: "r1",
+        text: "Read the labels.",
+      });
+    },
+  );
+
+  // On a host that deletes chats, a chat's drafts stay in the page through a
+  // login change, and the chat is checked again for the next login.
+  test.each(["reads", "sheets"] as const)(
+    "a new sign-in that also has the chat: the late %s of the earlier login's Send send nothing",
+    async (stage) => {
+      const fixture = restored();
+      const { host, open } = fixture;
+      const { request } = host;
+      host.request = async (url, init) => {
+        const { pathname } = new URL(url, "http://fixture.invalid");
+        if (pathname.endsWith("/vpn-check"))
+          return Response.json({ ok: true, accountKey: "odysseus-account" });
+        if (pathname.endsWith("/sessions")) return Response.json({ sessions: [{ id: SESSION }] });
+        return request(url, init);
+      };
+      const page = open();
+      const greet = async (principalKey: string) => {
+        page.socket.deliver({
+          ...HELLO,
+          principalKey,
+          capabilities: { ...HELLO.capabilities, chatDeletion: true },
+        });
+        await until(
+          () => !page.ui.stores.deletions.getState().validating.has(SESSION),
+          "the chat is this login's",
+        );
+        await settle();
+      };
+      await paused(page);
+      await greet("odysseus");
+      const held = await sendHeld(fixture, page, stage);
+      await greet("odysseus-again");
+      expect(one(page), "the chat's draft stays").toBeDefined();
+      held.open();
+      await settle();
+      expect(page.socket.messages(), "EARLIER_LOGIN_SEND").toHaveLength(0);
+      expect(one(page)).toMatchObject(UNSENT);
+      expect(host.snapshotsOf(DRAFT).map((s) => s.state)).toEqual(["held"]);
+      page.ui.connection.drafts.sendPaused(DRAFT, "s1");
+      await until(() => page.socket.messages().length > 0, "sent by this login's own Send");
+      await settle();
+      expect(page.socket.messages()).toHaveLength(1);
+    },
+  );
+
+  test.each(["kept", "deleted", "another login"] as const)(
+    "a due message's preview is read again only while its draft is here: %s",
+    async (how) => {
+      vi.useFakeTimers();
+      const { host, net, open } = restored();
+      host.rows.clear();
+      const page = open();
+      page.socket.deliver({ ...HELLO, principalKey: "odysseus" });
+      await settle();
+      for (let i = 0; i < 50; i++) net.sheets.push(refused);
+      const id = page.id();
+      host.files.set(SET_ID, { ...set, draftId: id });
+      page
+        .drafts()
+        .createSnapshot(
+          id,
+          SESSION,
+          snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: SET_ID, file: set }] }),
+          "",
+        );
+      const reads = () => host.calls.filter((c) => c.includes("/sheets/")).length;
+      for (let i = 0; i < 10 && reads() === 0; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "the first read failed, and the next one is due in 2 s").toBe(1);
+      if (how === "deleted")
+        page.ui.stores.deletions.retire({ sessionId: SESSION, historyOwnerIds: [] });
+      else if (how === "another login") {
+        host.rows.clear();
+        page.socket.deliver({ ...HELLO, principalKey: "circe" });
+      }
+      await settle();
+      expect(!!page.drafts().drafts[id], "the draft is here").toBe(how === "kept");
+      for (let i = 0; i < 3; i++) {
+        vi.advanceTimersByTime(1_000);
+        await settle();
+      }
+      expect(reads(), "FRAME_RETRY_ENDS_WITH_ITS_DRAFT").toBe(how === "kept" ? 2 : 1);
+      expect(page.socket.messages()).toHaveLength(0);
     },
   );
 

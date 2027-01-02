@@ -48,10 +48,25 @@ export function createOutbound(
 ) {
   return function send(msg: ClientMessage): boolean {
     if (root.authLock.state.getState().phase !== "active") return false;
+    // A combined send names its chat in the message it carries.
+    const combined = msg.type === "draft_save_and_send" ? msg.message : null;
+    const scope = (combined ?? msg) as { sessionId?: string; historyOwnerId?: string };
+    const owner = scope.sessionId ? deps.historyOwnerFor(scope.sessionId) : undefined;
+    const target = owner ? { ...scope, historyOwnerId: owner } : scope;
+    const deletions = root.stores.deletions;
+    if (
+      deletions.fencedFrame(target) ||
+      (msg.type !== "session_resume" &&
+        msg.type !== "dialogue_read" &&
+        deletions.validatingFrame(target))
+    )
+      return false;
     const socket = deps.socket();
     if (!socket) return false;
-    const combined = msg.type === "draft_save_and_send" ? msg.message : null;
-    if (msg.type === "chat_message" && root.stores.connection.getState().awaitingFirstFrame)
+    if (
+      (combined || msg.type === "chat_message") &&
+      root.stores.connection.getState().awaitingFirstFrame
+    )
       return false;
     if (root.stores.connection.getState().wsStatus !== "connected") return false;
     // Nothing goes into a selected session whose history the reader has not

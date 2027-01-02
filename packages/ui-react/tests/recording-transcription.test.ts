@@ -80,7 +80,7 @@ function fixture() {
   }));
   const root = {
     apiBase: () => "/api",
-    stores: { connection },
+    stores: { connection, drafts: createStore(() => ({ unverified: false })) },
     authLock: { epoch: () => 0, state: createStore(() => ({ phase: "active" })) },
     request: async () => new Response("{}", { status: 404 }),
   } as unknown as BrainUiServices;

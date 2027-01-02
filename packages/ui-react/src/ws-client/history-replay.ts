@@ -318,7 +318,10 @@ export function createHistoryReplay(
       socket.hello === "absent" ||
       // Before the hello the host is unknown: one without this ignores the
       // proof, and one that greets another account drops the snapshot.
-      (socket.hello === "received" && socket.capabilities[INCREMENTAL_HISTORY_CAPABILITY] !== true)
+      (socket.hello === "received" &&
+        (socket.capabilities[INCREMENTAL_HISTORY_CAPABILITY] !== true ||
+          // This page can ask before `receive` has seen who greeted it.
+          (snapshots.get(sessionId)?.principal ?? socket.principalKey) !== socket.principalKey))
     )
       return null;
     const made = offers.get(sessionId);
@@ -351,6 +354,8 @@ export function createHistoryReplay(
   return {
     connectionChanged,
     clear,
+    /** The chat was deleted here: none of its rows are kept. */
+    forget,
     dispose(): void {
       disposed = true;
       stop();
@@ -382,6 +387,11 @@ export function createHistoryReplay(
       }
       const { sessionId, turnId } = msg as { sessionId?: string; turnId?: string };
       if (!sessionId) return msg;
+      // A deleted chat's late rows are neither kept nor asked for again; nothing after this shows them.
+      if (root.stores.deletions.blocked(sessionId)) {
+        forget(sessionId);
+        return msg;
+      }
       if (msg.type === "session_history") return history(msg, sessionId);
       if (msg.type === "chat_retired" || (msg.type === "error" && msg.code === "SESSION_NOT_FOUND"))
         forget(sessionId);

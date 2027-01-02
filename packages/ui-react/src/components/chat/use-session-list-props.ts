@@ -12,6 +12,7 @@ import {
   draftTitle,
   trackStateWord,
 } from "../../lib/drafts.js";
+import { draftSessionIds, spokenChats } from "../../stores/draft-state.js";
 import { useStagedTracks } from "../../hooks/use-staged-tracks.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
 import { useProviderStore } from "../../stores/provider-store.js";
@@ -71,12 +72,15 @@ export function useSessionListProps({
   const staged = useStagedTracks();
   const localFailed = useLocalWorkStatus((s) => s.failed);
 
+  const validating = useRootStore("deletions", (s) => s.validating);
   const draftWords = useRootStore(
     "drafts",
     useShallow((s) =>
       !visible
         ? NO_WORDS
         : draftEntries(s.drafts, staged, s.originOf).flatMap(({ id, draft: d, tracks }) => {
+            if (d && draftSessionIds(d).some((key) => validating.has(key))) return [];
+            if (d && spokenChats(d).some(root.stores.deletions.blocked)) return [];
             const trackWord = tracks ? trackStateWord(tracks) : null;
             if (!d) {
               const title = draftTitle({ text: "", attachments: [], tracks: tracks!.count });

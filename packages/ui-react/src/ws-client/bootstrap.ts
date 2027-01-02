@@ -37,7 +37,9 @@ export function createBootstrap(
   function resumes(): string | null {
     const sessionId =
       restorationOf(root.stores.chat.getState())?.sessionId ?? deps.healing.resumes();
-    return sessionId && !deps.historyOwnerFor(sessionId) ? sessionId : null;
+    return sessionId && !deps.historyOwnerFor(sessionId) && !root.stores.deletions.hidden(sessionId)
+      ? sessionId
+      : null;
   }
 
   /** The login this connection must have, once the account is settled. */
@@ -79,10 +81,14 @@ export function createBootstrap(
       // Subscriptions only as this login's last host offered them.
       if (greeting?.principalKey === principalKey) {
         const active = root.stores.chat.getState().activeSessionId;
-        if (greeting.capabilities?.activity === true && active)
+        // As the outbound path: while a chat is checked for deletion, only its history is asked for.
+        const { deletions } = root.stores;
+        const open =
+          active && !deletions.hidden(active) && !deletions.getState().validating.has(active);
+        if (greeting.capabilities?.activity === true && open)
           requests.push(sessionActivity(active));
         requests.push(...inbox(greeting));
-        const safety = deps.services.safety.inHello(greeting);
+        const safety = open ? deps.services.safety.inHello(greeting) : null;
         if (safety) requests.push(safety);
       }
       return requests.length > 0 ? { principalKey, requests } : null;

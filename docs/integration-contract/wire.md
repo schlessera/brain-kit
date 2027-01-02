@@ -732,7 +732,9 @@ Subsequent chunks carry `append: true` without observations. The same
 request, socket, account and session, contiguous offsets and exact end
 before applying any page. A changed or interrupted read cannot advance a
 cursor. The PWA retries invalid page assembly once without proof and
-retains a visible retry for failed earlier reads.
+retains a visible retry for failed earlier reads. While it checks
+whether a chat was deleted, it keeps an arriving page with the read that
+asked for it, and drops the page if the chat is gone (#3231).
 
 `startIndex` and `totalMessages` have the same absolute meaning in every
 replay extension. A page is distinguished by its mode and id. The extensions
@@ -3844,6 +3846,14 @@ unaffected.
 
 A host that answers `POST /api/chat-deletions` ([HTTP API](../http-api.md#explicit-chat-deletion-additive-3230))
 sends `server_hello.capabilities.chatDeletion: true` (`CHAT_DELETION_CAPABILITY`).
+On reconnect, `server_hello.runningSessionIds?: string[]` can identify
+currently running native turns of this exact login (#3231). The host checks
+ownership and retirement before including a session. A same-login client
+can keep that active editor focused without interrupting text composition.
+The list cannot clear any outstanding restriction. Missing, malformed or
+omitted evidence proves nothing. Other retained work waits for a fresh
+owned listing or history before it can resume.
+
 When an owner's chat is retired, the host ends that chat's live conversation
 epochs (`conversation_closed`, reason `stopped`; nothing earlier sent to a
 provider is rewritten, and a later conversation needs a new identity and an
@@ -3858,6 +3868,32 @@ ServerChatRetired = {
   generation: number;          // the retired chat's terminal history generation
 };
 ```
+
+A connection that is open but has not sent its `client_hello` yet gets the
+frame as it declares the flag, and none if it leaves the flag out. A
+connection that declares nothing while more than 100 deletions wait for it is
+closed with code 1013. A list read before `client_hello` can therefore miss
+only what was deleted before the connection opened, so a client lists its
+chats again once the host has named the login on it.
+
+The close frame precedes `chat_retired`. A host that shuts down closes its
+epochs with the same reason, and loses the socket next. So a capable client
+must not automatically start another epoch on `stopped` while that socket
+lasts, and need not send `conversation_stop` for it. `chat_retired` ends the
+conversation. After a reconnect the client can resume it, as after any
+lost connection, once the host has answered that the chat still exists.
+Retirement also releases a pending opening for that chat, even if its refusal
+never arrives. If a retained dialogue has become a native session while
+offline, a matching owner snapshot response can establish the new binding.
+Unsolicited history cannot do so.
+
+The SDK opts into this capability when `BrainUiClient` has a named
+`chat_retired` handler. A general `onAny` callback alone leaves the
+declaration absent, so existing consumers that cannot invalidate a chat
+keep their previous handshake. The Sessions client uses the authenticated
+`principalKey` as a restrictive HTTP precondition on both deletion routes.
+See [review, recovery and local retirement](../decisions/chat-deletion-interaction.md)
+for the scope of a lost reply and the distinction between checking and retrying.
 
 A client clears every local projection of that chat, stops resending,
 autosaving and retrying for it, and treats a later history response for it as
@@ -4657,7 +4693,9 @@ or handoff. Existing native ID/epoch/admission guards remain unchanged.
 UI-only `dialogue:` key; that key is never submitted as a backend session ID.
 Opening retained history alone runs no task. Changed engine/destination still
 requires the ordinary disclosure and Start. Operational restore advances history
-generations; old cursors fail and generation changes invalidate capture consent.
+generations. Old cursors fail and generation changes invalidate capture consent.
+The opted-in list can report the current `generation` for both kinds of chat
+([HTTP contract](http.md#current-generation-in-the-opted-in-session-list-additive-3231)).
 
 Migration `071_session_dialogue.sql` adds operational owners, source mappings,
 records and aliases, independent of `brain.db` and native provider history.

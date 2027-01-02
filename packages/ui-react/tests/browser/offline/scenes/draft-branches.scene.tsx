@@ -48,6 +48,8 @@ root.connection.send = (message) => {
 };
 root.stores.connection.getState().setVpnStatus("connected", "odysseus");
 root.stores.connection.setState({ wsStatus: "connected" });
+// Its first frame came from a host that deletes no chats, so a saved chat needs no check (#3231).
+root.stores.deletions.legacy();
 root.stores.drafts.getState().setSupport(false);
 root.stores.chat
   .getState()
