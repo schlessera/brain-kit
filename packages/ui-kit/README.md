@@ -390,10 +390,11 @@ cover fine-only, coarse-only and mixed pointers in both themes.
 equal negative margin — and that one is exact: padding is not measured against
 anything, so a border costs it nothing. The neighbour constraint still applies
 and here it has a number. With `justify-content: space-around` the clear gap
-between two slots is the bar's free space divided by the slot count, so for the
-five default slots it reaches the required 28px at a bar width of **276px**.
-Below that a five-slot tab bar steals its own clicks, and
-`NarrowBarStealsTheClick` reproduces it at 240px.
+between two slots is the bar's free space divided by the slot count. For the
+five slots in the `Default` story in `TabBar.stories.tsx`, the gap reaches the
+required 28px at a bar width of **276px**. The threshold depends on the labels
+and slot count supplied by the caller. `NarrowBarStealsTheClick` reproduces
+the overlap at 240px.
 
 **Container-requiring roles get their container.** A `tab` needs a `tablist`, an
 `option` needs a `listbox`, a `radio` needs a `radiogroup`. Where the container

@@ -23,9 +23,9 @@ import type { ViewState } from "../types.js";
  * one: a component that took HTML would be a component that could be made to
  * render anything the corpus contains.
  *
- * `view` swaps the card for a `Placeholder` with this component's own copy —
- * "No matches / Searched 4,812 docs · try fewer words", "Search index offline"
- * with a "Re-index" affordance.
+ * The empty view shows “No matches” and “Try fewer words.” Supply
+ * `stateDetail` to show a document count. The error view shows “Search
+ * index offline” with a “Re-index” action.
  *
  * Loading is the card itself in ghost text (#1116): the frame and the teal
  * file icon are final from the first frame, the path and score are mono

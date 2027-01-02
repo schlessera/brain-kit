@@ -5,10 +5,10 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 
 /**
- * Bottom navigation, five slots.
+ * Bottom navigation. The caller supplies the slots through `items`.
  *
- * Actions owns its own slot, because "decide this" and "something broke" must
- * never share a badge. Only one item is amber at a time.
+ * In the five-slot story, Actions owns its own slot because "decide this" and
+ * "something broke" must never share a badge. Only one item is amber at a time.
  *
  * ## The hit target, and this is the design's OTHER sanctioned method
  *
@@ -34,7 +34,7 @@ import { accent, color, font, token } from "../var-tokens.js";
  * hit test.
  *
  * With `justify-content: space-around` the clear gap is the bar's free space
- * divided by the slot count, so for the five default slots — 135px of content —
+ * divided by the slot count, so for the story’s five slots — 135px of content —
  * the gap is `(width - 135) / 5` and it reaches 28px at a bar width of **276px**.
  * Measured, not derived: at 275px the two expanded boxes touch (-0.02px), at
  * 276px they separate (+0.19px). At the design's 390px the clear gap is 50.98px

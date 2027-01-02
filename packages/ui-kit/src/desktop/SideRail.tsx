@@ -10,9 +10,9 @@ import { accent, color, font, token } from "../var-tokens.js";
 /**
  * Desktop navigation: the mobile {@link TabBar} unrolled into a vertical rail.
  *
- * Same five destinations, same amber-means-here rule. What a rail can afford
- * that a tab bar cannot is a keyboard shortcut per destination and the day's
- * spend in the footer, both always visible rather than behind a tap.
+ * The caller supplies the destinations through `items`. Amber marks the
+ * current one. The expanded rail can also show a keyboard shortcut for each
+ * destination and the day's spend in the footer when supplied.
  *
  * Per D22 it is the nav for every width above phone: `expanded={false}`
  * collapses it to a **60px** icon rail for 480-899px, and expanded it is
