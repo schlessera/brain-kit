@@ -259,18 +259,33 @@ describe("grep mode", () => {
 
   test("a note swapped for a link into workspaces/ after its path was checked is not read", async () => {
     const path = join(root, "notes/loose-idea.md");
+    const canonical = fs.realpathSync(path);
     const before = readFileSync(path, "utf-8");
     const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    const send = Worker.prototype.postMessage;
+    const descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "postMessage")!;
+    let swapped = false;
+    const postMessage = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+      this: Worker,
+      ...args: [message: unknown, options?: StructuredSerializeOptions | Transferable[]]
+    ) {
+      const message = args[0] as { files?: string[] } | undefined;
+      if (!swapped && Array.isArray(message?.files) && message.files.includes(canonical)) {
+        swapped = true;
+        rmSync(path);
+        symlinkSync(join(root, "workspaces/ithaca/notes/suitors.md"), path);
+      }
+      return Reflect.apply(send, this, args);
+    });
     try {
-      // The paths are checked before the regex worker starts; the swap lands before it reads.
-      const run = lineSearch(
+      // The paths are checked before the regex worker starts; swap right before its message lands
+      // so the link is always in place before the worker reads.
+      const found = await lineSearch(
         db,
         { query: MARKER, mode: "grep", regex: true, limit: 50 },
         { root, regexTimeoutMs: 5_000 },
       );
-      rmSync(path);
-      symlinkSync(join(root, "workspaces/ithaca/notes/suitors.md"), path);
-      const found = await run;
+      expect(swapped).toBe(true);
       expect(found).toEqual({
         mode: "grep",
         matches: [],
@@ -279,6 +294,8 @@ describe("grep mode", () => {
         ],
       });
     } finally {
+      postMessage.mockRestore();
+      Object.defineProperty(Worker.prototype, "postMessage", descriptor);
       db.close();
       rmSync(path, { force: true });
       writeFileSync(path, before);
