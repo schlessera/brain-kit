@@ -13,6 +13,7 @@ import { afterAll, beforeAll, afterEach, expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { ModelPicker, type ModelPickerProps } from "../../../ui-kit/src/chrome/ModelPicker.js";
 import "../../../ui-kit/src/styles.css";
+import { requestFrame } from "../ask-request-fixtures.js";
 
 let ui: BrainUiRoot | undefined;
 let consumerStyles: HTMLStyleElement;
@@ -1261,4 +1262,150 @@ test("a request this page sent keeps its own time when an older host's replay br
   await expect
     .poll(() => offers()[0]?.dataset.readOnlyNotice, { message: "OWN_REQUEST_KEEPS_ITS_TIME" })
     .toBe("offered");
+});
+
+const LOOM = "turn-loom";
+const WINDS = "turn-winds";
+/** The timeline row that holds an element, as the page draws it. */
+const timelineRow = (el: Element | null | undefined) => el?.closest("[data-arrival-key]");
+const turnPhases = () => [...host!.querySelectorAll<HTMLElement>("[data-turn-phase]")];
+const drawnTurns = () =>
+  activeChat(ui!.stores.chat.getState()).messages.map((m) =>
+    m.role === "user" ? "prompt" : m.turnId,
+  );
+/** What the host sends for the loom's turn in `ithaca-chat`. */
+function loomTurn(f: Awaited<ReturnType<typeof mountComposer>>) {
+  const receive = (frame: object) =>
+    f.socket.receive({ sessionId: "ithaca-chat", turnId: LOOM, ...frame });
+  return {
+    receive,
+    refused: () =>
+      receive({
+        type: "tool_result",
+        toolUseId: "loom-edit",
+        output: "EROFS: read-only file system",
+        isError: true,
+      }),
+    /** The answer is complete, and the backend with it. */
+    answer: () => {
+      receive({ type: "text_delta", text: "I could not." });
+      receive({ type: "status", status: "idle" });
+    },
+    finishing: () => receive({ type: "status", status: "thinking", phase: "finishing" }),
+    /** An earlier turn's question, sent again because it still awaits its answer. */
+    earlierQuestion: () =>
+      f.socket.receive({
+        ...requestFrame("ask_user", "ask-winds", WINDS, "ithaca-chat"),
+        awaiting: true,
+      }),
+  };
+}
+const EDIT = { toolName: "Edit", input: { file_path: "workspaces/loom/tension.ts" } };
+
+/** A later prompt takes the notice and the host's last work off the reply before it. */
+async function promptAgain() {
+  flushSync(() => ui!.stores.chat.getState().addUserMessage("ithaca-chat", "And the sail?"));
+  await expect.poll(() => offers().length, { message: "LATER_PROMPT_ENDS_THE_NOTICE" }).toBe(0);
+  expect(turnPhases(), "LATER_PROMPT_ENDS_THE_LAST_WORK").toHaveLength(0);
+}
+
+for (const asked of [false, true])
+  test(`a refused write keeps its notice and its access ${asked ? "above an earlier turn's waiting question" : "as the latest reply"} (#4311, #6762)`, async () => {
+    const f = await mountComposer();
+    await expect.poll(() => access("read")?.checked).toBe(true);
+    await userEvent.keyboard("{Escape}");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const loom = loomTurn(f);
+    flushSync(() => {
+      const chat = ui!.stores.chat.getState();
+      chat.addUserMessage("ithaca-chat", "Mend the loom.", undefined, undefined, {
+        requestId: "req-loom",
+      });
+      chat.startAssistantMessage("ithaca-chat", undefined, "req-loom");
+    });
+    loom.receive({ type: "status", status: "thinking", requestId: "req-loom" });
+    loom.receive({ type: "tool_use_start", toolUseId: "loom-edit", toolName: "Edit" });
+    loom.receive({ type: "tool_use_complete", toolUseId: "loom-edit", ...EDIT });
+    loom.refused();
+    await expect.poll(() => offers()[0]?.dataset.readOnlyNotice).toBe("offered");
+    // Allowed now, for the next message: only the turn's own start still says that it was read only.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    allowButton()!.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => offers()[0]?.dataset.readOnlyNotice).toBe("allowed");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    loom.answer();
+    if (asked) loom.earlierQuestion();
+    expect(drawnTurns(), "TRAILING_ROWS_AS_ARRANGED").toEqual([
+      "prompt",
+      LOOM,
+      ...(asked ? [WINDS] : []),
+    ]);
+    loom.finishing();
+    await expect
+      .poll(() => turnPhases().map((row) => row.dataset.turnPhase), {
+        message: "FINISHING_IS_DRAWN_ONCE",
+      })
+      .toEqual(["finishing"]);
+    expect(
+      offers().map((notice) => notice.dataset.readOnlyNotice),
+      "TRAILING_QUESTION_KEEPS_THE_NOTICE_AND_THE_ACCESS",
+    ).toEqual(["allowed"]);
+    expect(timelineRow(turnPhases()[0]), "FINISHING_STANDS_WITH_THE_REFUSED_TURN").toBe(
+      timelineRow(offers()[0]),
+    );
+    await promptAgain();
+  });
+
+test("a refused write keeps its notice across an earlier turn's waiting question between its rows (#4311, #6762)", async () => {
+  const f = await mountComposer();
+  await userEvent.keyboard("{Escape}");
+  const loom = loomTurn(f);
+  // A page that opens the chat while the turn waits for an approval: approvals, then questions, then the status.
+  f.socket.receive({
+    type: "session_history",
+    sessionId: "ithaca-chat",
+    messages: [{ role: "user", content: "Mend the loom.", toolCalls: [] }],
+  });
+  loom.receive({ type: "tool_approval_request", toolUseId: "loom-edit", ...EDIT });
+  loom.earlierQuestion();
+  loom.receive({ type: "status", status: "thinking" });
+  // The page did not see the turn start, so only the host's record can name its access.
+  loom.receive({
+    type: "turn_journal",
+    journal: {
+      state: "recording",
+      changedFiles: 0,
+      steeringFiles: 0,
+      costUsd: null,
+      costIsEstimate: null,
+      profile: "governed",
+      actor: "interactive",
+      model: null,
+      policyHash: null,
+      sharedAttribution: false,
+      observedAt: 1,
+      ...READ,
+    },
+  });
+  loom.refused();
+  loom.answer();
+  expect(drawnTurns(), "INTERPOSED_ROWS_AS_ARRANGED").toEqual(["prompt", LOOM, WINDS, LOOM]);
+  loom.finishing();
+  await expect
+    .poll(() => offers().map((notice) => notice.dataset.readOnlyNotice), {
+      message: "INTERPOSED_QUESTION_KEEPS_THE_NOTICE",
+    })
+    .toEqual(["offered"]);
+  await expect
+    .poll(() => turnPhases().map((row) => row.dataset.turnPhase), {
+      message: "FINISHING_IS_DRAWN_ONCE",
+    })
+    .toEqual(["finishing"]);
+  const [refusedRow, phaseRow] = [timelineRow(offers()[0])!, timelineRow(turnPhases()[0])!];
+  expect(refusedRow.textContent, "NOTICE_STANDS_WITH_THE_REFUSED_TOOL").not.toContain(
+    "I could not.",
+  );
+  expect(phaseRow.textContent, "FINISHING_STANDS_WITH_THE_ANSWER").toContain("I could not.");
+  await promptAgain();
 });

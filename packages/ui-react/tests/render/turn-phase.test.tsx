@@ -7,14 +7,16 @@ import { registerDom, unregisterDom } from "./dom.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_DEFERRED_PAYLOAD } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 import { PhaseRow, TurnPhaseAnnouncer } from "../../src/components/chat/turn-phase.js";
 import { TurnStatus } from "../../src/components/chat/turn-status.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { useChatStore } from "../../src/stores/chat-store.js";
+import { activeChat, useChatStore } from "../../src/stores/chat-store.js";
 import { hostFinishing } from "../../src/stores/chat-state.js";
 import { handleSocketClose } from "../../src/ws-client/account.js";
+import { requestFrame } from "../ask-request-fixtures.js";
 
 beforeAll(registerDom);
 afterAll(unregisterDom);
@@ -83,8 +85,24 @@ function Turn() {
   );
 }
 
-/** A chat whose person just sent a message, as the composer leaves it. */
-function open(session: string | null = SESSION) {
+/** The host's work under every reply, so a test sees which one it is drawn on. */
+function Replies() {
+  const messages = useChatStore((s) => activeChat(s).messages);
+  return (
+    <>
+      {messages
+        .filter((message) => message.role === "assistant")
+        .map((message) => (
+          <div key={message.id} data-reply={message.id}>
+            <PhaseRow message={message} />
+          </div>
+        ))}
+    </>
+  );
+}
+
+/** A chat whose person just sent a message, as the composer leaves it, or one this page opened later. */
+function open(session: string | null = SESSION, sent = true) {
   const root = createBrainUiRoot({ storage: null });
   roots.push(root);
   const chat = () => root.stores.chat.getState();
@@ -95,15 +113,16 @@ function open(session: string | null = SESSION) {
       <div data-turn="">
         <Turn />
       </div>
+      <Replies />
       <TurnPhaseAnnouncer />
     </BrainUiProvider>,
   );
-  act(() => {
-    chat().addUserMessage(session, "Check the raft lashings.", undefined, undefined, {
-      requestId: REQUEST,
+  const send = (text: string, requestId: string) =>
+    act(() => {
+      chat().addUserMessage(session, text, undefined, undefined, { requestId });
+      chat().startAssistantMessage(session, undefined, requestId);
     });
-    chat().startAssistantMessage(session, undefined, REQUEST);
-  });
+  if (sent) send("Check the raft lashings.", REQUEST);
   const deliver = (frame: object) =>
     act(() => {
       root.connection.handleServerMessage({
@@ -121,6 +140,13 @@ function open(session: string | null = SESSION) {
     chat,
     deliver,
     phase,
+    send,
+    rows: () => (session ? chat().buffers[session] : chat().draft)!.messages,
+    /** The replies the host's last work is drawn under. */
+    finishingUnder: () =>
+      [...view.container.querySelectorAll<HTMLElement>("[data-reply]")]
+        .filter((row) => row.textContent?.includes("finishing up"))
+        .map((row) => row.dataset.reply),
     reply: () =>
       (session ? chat().buffers[session] : chat().draft)!.messages.findLast(
         (message) => message.role === "assistant",
@@ -342,3 +368,162 @@ test("a cancelled or failed turn is not announced as complete, nor is a chat mer
   act(() => t.chat().setActiveSession(SESSION));
   expect(t.said()).toBe("");
 });
+
+const EARLIER = "turn-winds";
+const FOLLOW_UP = { turnId: "turn-sail", requestId: "req-sail" };
+type Chat = ReturnType<typeof open>;
+
+/** What the host sends first to a page that opens the chat while `TURN` runs: nothing of its answer is saved. */
+function reopened(): Chat {
+  const t = open(SESSION, false);
+  t.deliver({
+    type: "session_history",
+    requestId: undefined,
+    turnId: undefined,
+    messages: [{ role: "user", content: "Check the raft lashings.", toolCalls: [] }],
+  });
+  return t;
+}
+/** The host sends an earlier turn's question again: it still awaits its answer. */
+function earlierQuestion(t: Chat) {
+  t.deliver({ ...requestFrame("ask_user", "ask-winds", EARLIER, SESSION), awaiting: true });
+  const row = t.rows().find((m) => m.turnId === EARLIER);
+  expect(row?.askUserExchanges?.[0]?.awaiting, "EARLIER_QUESTION_HAS_ITS_OWN_ROW").toBe(true);
+}
+const turnsOf = (t: Chat) => t.rows().map((m) => (m.role === "user" ? "prompt" : m.turnId));
+const answerOf = (t: Chat) => t.rows().find((m) => m.content === "The lashings hold.")!;
+
+test("a follow-up sent while the host finishes the turn before takes neither its turn nor its question", () => {
+  const t = reopened();
+  t.deliver(requestFrame("ask_user", "ask-knots", TURN, SESSION));
+  t.phase("model");
+  // The question's grace window passed: the turn ends, and its card still waits.
+  t.deliver({
+    type: "tool_result",
+    toolUseId: "ask-knots",
+    output: JSON.stringify(ASK_DEFERRED_PAYLOAD),
+    isError: false,
+  });
+  t.deliver({ type: "status", status: "idle", requestId: undefined });
+  expect(turnsOf(t), "the turn is a question alone").toEqual(["prompt", TURN]);
+
+  // Sent before the host says that it is finishing.
+  t.send("Then set the sail.", FOLLOW_UP.requestId);
+  const own = t.reply();
+  t.phase("finishing");
+  expect(turnsOf(t), "FOLLOW_UP_KEEPS_ITS_OWN_REPLY").toEqual([
+    "prompt",
+    TURN,
+    "prompt",
+    undefined,
+  ]);
+  expect(t.reply(), "FOLLOW_UP_STILL_WAITS").toMatchObject({ id: own.id, isStreaming: true });
+  expect(t.reply().askUserExchanges, "FOLLOW_UP_TAKES_NO_QUESTION").toBeUndefined();
+  expect(t.rows()[1]!.askUserExchanges, "QUESTION_STAYS_WITH_ITS_TURN").toMatchObject([
+    { requestId: "ask-knots", turnId: TURN, awaiting: true },
+  ]);
+  advance(1000);
+  expect(t.shown()).toContain("thinking");
+  expect(t.finishingUnder(), "no finished answer to stand under").toEqual([]);
+
+  // Its own turn then starts on that same reply.
+  t.phase("preparing", FOLLOW_UP);
+  advance(600);
+  expect(t.shown(), "FOLLOW_UP_SHOWS_ITS_OWN_PHASE").toContain("getting ready");
+  t.deliver({ type: "text_delta", text: "The sail is set.", ...FOLLOW_UP });
+  expect(t.reply(), "FOLLOW_UP_IS_NAMED_BY_ITS_OWN_TEXT").toMatchObject({
+    id: own.id,
+    turnId: FOLLOW_UP.turnId,
+    content: "The sail is set.",
+  });
+});
+
+/** Where an earlier turn's question can stand beside the reply the host still works on. */
+const PLACES: [string, () => Chat, (string | undefined)[]][] = [
+  [
+    "alone",
+    () => {
+      const t = open();
+      t.phase("model");
+      t.answer();
+      return t;
+    },
+    ["prompt", TURN],
+  ],
+  [
+    "above an earlier turn's question",
+    () => {
+      const t = open();
+      t.phase("model");
+      t.answer();
+      earlierQuestion(t);
+      return t;
+    },
+    ["prompt", TURN, EARLIER],
+  ],
+  [
+    "in two rows around an earlier turn's question",
+    () => {
+      const t = reopened();
+      // Sent again in the host's order: approvals, then questions, then the running status.
+      t.deliver({
+        type: "tool_approval_request",
+        toolUseId: "tool-knots",
+        toolName: "Edit",
+        input: { file_path: "workspaces/raft/knots.ts" },
+      });
+      earlierQuestion(t);
+      t.phase("model");
+      t.deliver({ type: "tool_result", toolUseId: "tool-knots", output: "ok", isError: false });
+      t.answer();
+      return t;
+    },
+    ["prompt", TURN, EARLIER, TURN],
+  ],
+];
+
+for (const [place, arrange, order] of PLACES) {
+  test(`the host's last work stays with its reply, ${place}`, () => {
+    const t = arrange();
+    expect(turnsOf(t), "ROWS_AS_ARRANGED").toEqual(order);
+    const { id } = answerOf(t);
+    expect(t.said()).toBe("Brain is working");
+    t.phase("finishing");
+    expect(hostFinishing(t.chat().buffers[SESSION]), "HOST_IS_FINISHING").toBe(true);
+    advance(150);
+    expect(t.finishingUnder(), "FINISHING_STANDS_UNDER_THE_ANSWER").toEqual([id]);
+    t.result();
+    expect(
+      t.rows().flatMap((m) => (m.answered ? [m.id] : [])),
+      "ONLY_THE_ANSWER_IS_ANSWERED",
+    ).toEqual([id]);
+    expect(t.said(), "not before the host is done").toBe("Brain is working");
+    t.idle();
+    expect(hostFinishing(t.chat().buffers[SESSION])).toBe(false);
+    expect(t.said(), "ANSWER_IS_ANNOUNCED").toBe("Answer complete");
+    advance(600);
+    expect(t.finishingUnder(), "the word goes after its dwell").toEqual([]);
+    expect(t.said(), "nothing is announced again").toBe("Answer complete");
+  });
+
+  test(`a cancelled turn is not announced as complete, ${place}`, () => {
+    const t = arrange();
+    t.phase("finishing");
+    t.result({ outcome: "cancelled" });
+    t.idle();
+    advance(600);
+    expect(t.said()).toBe("Brain is working");
+    expect(t.rows().some((m) => m.answered)).toBe(false);
+  });
+
+  test(`a later prompt is no longer the finished reply's, ${place}`, () => {
+    const t = arrange();
+    t.phase("finishing");
+    t.send("Then set the sail.", FOLLOW_UP.requestId);
+    expect(hostFinishing(t.chat().buffers[SESSION]), "LATER_REPLY_IS_NOT_FINISHING").toBe(false);
+    t.phase("preparing", FOLLOW_UP);
+    advance(150);
+    expect(t.shown()).toContain("getting ready");
+    expect(t.reply().hostPhase?.name, "LATER_REPLY_HAS_ITS_OWN_PHASE").toBe("preparing");
+  });
+}
