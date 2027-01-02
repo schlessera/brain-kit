@@ -5386,8 +5386,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
     socket.deliver(ECHO_HOST_HELLO);
     root.stores.chat.getState().setActiveSession("s1");
     const announce = () => socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
-    const history = (messages: readonly unknown[]) =>
-      socket.deliver({ type: "session_history", sessionId: "s1", messages });
+    const history = (messages: readonly unknown[], append?: true) =>
+      socket.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages,
+        ...(append ? { append } : {}),
+      });
     const loaded = () =>
       socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
     const draws = () => {
@@ -5454,7 +5459,8 @@ describe("a page opened during a turn whose reply is saved late", () => {
     const contents = () => buffer(root).messages.map((m) => m.content);
     const asks = () =>
       socket.deliver({ ...requestFrame("ask_user", "mast", "mast-turn"), awaiting: true });
-    return { root, announce, history, loaded, contents, asks, unread, cancelsNext };
+    const drops = () => void (socket = reconnect(root, socket, true));
+    return { root, announce, history, loaded, contents, asks, unread, cancelsNext, drops };
   }
 
   // The host answers the read it had begun, and then the one that the turn's end asked for.
@@ -5576,6 +5582,61 @@ describe("a page opened during a turn whose reply is saved late", () => {
         page.loaded();
         expect(page.contents()).toEqual(asRows(expected));
       });
+
+  const earlier = previous.map((m) => m.content);
+
+  for (const split of [false, true])
+    for (const [name, first, last, expected] of [
+      ["only its start", [reply(HALL, OWN)], [reply(HALL, OWN)], [HALL + BEACH]],
+      ["only its start, unnamed at first", [reply(HALL)], [reply(HALL, OWN)], [HALL + BEACH]],
+      ["nothing of it", [], [], [HALL + BEACH]],
+      ["other words", [reply(OTHER, OWN)], [reply(OTHER, OWN)], [OTHER, HALL + BEACH]],
+    ] as const)
+      test(`a page that opens a chat with an earlier exchange keeps its cancelled reply when the host has ${name}${split ? ", in two chunks" : ""}`, () => {
+        const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+        for (const [again, saved] of [first, last].entries()) {
+          if (again) page.announce();
+          const rows = [...previous, PROMPT, ...saved];
+          page.history(split ? rows.slice(0, 1) : rows);
+          if (split) page.history(rows.slice(1), true);
+          page.loaded();
+          expect(page.contents(), again ? "after the reads" : "between the reads").toEqual([
+            ...earlier,
+            ...asRows(expected),
+          ]);
+        }
+        const ids = buffer(page.root).messages.map((m) => m.id);
+        expect(new Set(ids).size, "each row is its own").toBe(ids.length);
+      });
+
+  for (const asks of [false, true])
+    test(`keeps the earlier exchange when the socket closes between two reads${asks ? " below a question" : ""}`, () => {
+      const page = cancelledInRead("opens the chat", [HALL, BEACH]);
+      page.history([...previous, PROMPT, reply(HALL, OWN)]);
+      if (asks) page.asks();
+      page.loaded();
+      page.drops();
+      // The question stands in a row without text.
+      const shown = () => page.contents().filter(Boolean);
+      expect(shown(), "on the next socket").toEqual([...earlier, ...asRows([HALL + BEACH])]);
+      page.announce();
+      page.unread();
+      expect(shown(), "when its read fails").toEqual([...earlier, ...asRows([HALL + BEACH])]);
+    });
+
+  test("keeps a second cancelled turn when the host has only the start of the first", () => {
+    const page = cancelledInRead("reconnects", [HALL, BEACH]);
+    page.cancelsNext(LAUNCH.content, SHIP, "launch-turn");
+    const expected = asRows([HALL + BEACH, LAUNCH.content, SHIP]);
+    page.history([PROMPT, reply(HALL, OWN)]);
+    page.loaded();
+    expect(page.contents(), "between the reads").toEqual(expected);
+    for (let due = 2; due > 0; due--) {
+      page.announce();
+      page.unread();
+    }
+    expect(page.contents(), "when the others fail").toEqual(expected);
+  });
 
   test("takes the host's other words for a turn that ended in a read and was not cancelled", () => {
     const page = cancelledInRead("reconnects", [HALL, BEACH], { outcome: "success" });
