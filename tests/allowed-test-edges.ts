@@ -141,6 +141,12 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/host-runtime/tests/fixtures/worker-var-sockets.ts": ["scripts/test-deadlines.ts"],
       "packages/host-runtime/tests/maintenance-start-gate.test.ts": ["scripts/test-deadlines.ts"],
+      "packages/host-runtime/tests/maintenance-temp-ledger-protocol.test.ts": [
+        "scripts/test-deadlines.ts",
+      ],
+      "packages/host-runtime/tests/maintenance-temp-ledger-protocol.ts": [
+        "scripts/test-deadlines.ts",
+      ],
       "packages/host-runtime/tests/maintenance-worker-kill.test.ts": [
         "scripts/test-invocation-child.ts",
       ],
@@ -2170,6 +2176,10 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-server/src/activity/stream.ts",
         "packages/ui-server/src/db/client.ts",
       ],
+      "packages/ui-react/tests/render/approval-effect.test.tsx": [
+        "packages/ui-server/src/schedules/tools.ts",
+        "packages/ui-server/tests/helpers/schedule-fixture.ts",
+      ],
       "packages/ui-react/tests/render/google-approval.test.tsx": [
         "packages/ui-server/src/activity/store.ts",
         "packages/ui-server/src/activity/stream.ts",
@@ -2933,6 +2943,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-server/tests/helpers/pending-sibling-evidence.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/helpers/private-maintenance-test.ts": [
+        "scripts/test-deadlines.ts",
         "scripts/test-invocation-child.ts",
       ],
       "packages/ui-server/tests/helpers/safety-history-fixture.ts": ["scripts/test-deadlines.ts"],
@@ -2984,6 +2995,7 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       ],
       "packages/ui-server/tests/relay-billing.test.ts": ["scripts/captures/core-fixture.ts"],
       "packages/ui-server/tests/relay-session-binding.test.ts": ["scripts/test-deadlines.ts"],
+      "packages/ui-server/tests/schedule-tools-app.test.ts": ["scripts/test-deadlines.ts"],
       "packages/ui-server/tests/secret-capture-app.test.ts": [
         "scripts/captures/core-fixture.ts",
         "scripts/test-deadlines.ts",
@@ -3439,6 +3451,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
       "packages/ui-server/tests/helpers/google-note-native-host.ts": [
         "packages/ui-backend-claude/src/permission-hooks.ts",
       ],
+      "packages/ui-server/tests/helpers/schedule-tool-callers.ts": [
+        "packages/ui-backend-claude/src/ask-user-tool.ts",
+      ],
       "packages/ui-server/tests/helpers/ws-google-fixture.ts": [
         "packages/ui-backend-claude/src/ask-user-tool.ts",
       ],
@@ -3596,6 +3611,9 @@ export const ALLOWED_TEST_EDGES: TestEdgeTable = {
         "packages/ui-backend-pi/src/event-adapter.ts",
         "packages/ui-backend-pi/src/tools.ts",
         "packages/ui-backend-pi/src/turn-context.ts",
+      ],
+      "packages/ui-server/tests/helpers/schedule-tool-callers.ts": [
+        "packages/ui-backend-pi/src/bridge-tools.ts",
       ],
       "packages/ui-server/tests/helpers/ws-google-fixture.ts": [
         "packages/ui-backend-pi/src/bridge-tools.ts",
