@@ -18,7 +18,10 @@
  * an owner login in every auth mode, and the operator under `none` and
  * `tailscale`; never a proxy user, a delegated agent or a system principal.
  */
+import type { Logger } from "@opentelemetry/api-logs";
+
 import type { Principal, PrincipalKind } from "../db/principals.js";
+import { leaveOut, type SkippedRow } from "../db/skipped-rows.js";
 import { durableAccount, type AccountRecord } from "../middleware/account-partition.js";
 
 /** Whose run it is: the principal that started it, and that principal's kind. */
@@ -112,6 +115,54 @@ export function runPrincipalOf(
 }
 
 /**
+ * Whether a list may show `viewer` the run `runId`. A run whose own records
+ * cannot say whose it is reaches nobody, not even the host's owner; it is
+ * reported, and the list goes on with the others.
+ */
+export function listedTo(
+  viewer: ActivityViewer,
+  store: { runPrincipal?(runId: string): RunPrincipal },
+  runId: string,
+  skipped: SkippedRow,
+): boolean {
+  try {
+    return viewer.sees(runPrincipalOf(store, runId));
+  } catch (error) {
+    leaveOut(error, skipped, { "run.id": runId });
+    return false;
+  }
+}
+
+/**
+ * Whether `viewer` may be answered about the one run it named by its id. While
+ * nothing establishes that it may, whatever the reason, the caller answers as
+ * for a run that never existed (#5933), the host's owner included: any other
+ * answer would tell a reader of another account that the run is there. The
+ * host log says which run and why, never the stored value.
+ */
+export function answeredTo(
+  viewer: ActivityViewer,
+  store: { runPrincipal?(runId: string): RunPrincipal },
+  runId: string,
+  skipped: SkippedRow,
+  log?: Pick<Logger, "emit">,
+): boolean {
+  try {
+    return listedTo(viewer, store, runId, skipped);
+  } catch (error) {
+    log?.emit({
+      severityText: "WARN",
+      body: "run visibility unreadable; the run was answered as unknown",
+      attributes: {
+        "run.id": runId,
+        "error.class": error instanceof Error ? error.name : "unknown",
+      },
+    });
+    return false;
+  }
+}
+
+/**
  * What a list may name for one reader, as data a SQL filter reads: a list
  * query takes a row only when its principal, with the kind the row's own
  * record gives it, is one of `principals`; a row of no principal only when
@@ -126,17 +177,25 @@ export interface VisiblePrincipals {
   every?: boolean;
 }
 
-/** What `viewer` may list of the rows `store` records. */
+/**
+ * What `viewer` may list of the rows `store` records. A row whose principal
+ * cannot be read is in no reader's list. A total passes `totalSince`, the start
+ * of its window: such a row in there may be the reader's own, so the total
+ * refuses rather than miss it.
+ */
 export function visiblePrincipals(
   viewer: ActivityViewer,
-  store: { recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[] },
+  store: {
+    recordedPrincipals?(rows: "rollups" | "lifecycles", totalSince?: number): RunPrincipal[];
+  },
   rows: "rollups" | "lifecycles",
+  totalSince?: number,
 ): VisiblePrincipals {
   const host = viewer.sees(UNPLACED_RUN);
   if (!store.recordedPrincipals) return { principals: [], host, every: host };
   return {
     principals: store
-      .recordedPrincipals(rows)
+      .recordedPrincipals(rows, totalSince)
       .filter(
         (run): run is RunPrincipal & { principalId: string } =>
           run.principalId !== null && viewer.sees(run),
@@ -147,8 +206,8 @@ export function visiblePrincipals(
 
 /**
  * Whose a list's row is, as SQL over that row: its principal, and the kind
- * its own record gives that principal, read exactly as `recordedPrincipals`
- * reads it.
+ * its own record gives that principal. `recordedPrincipals` holds every such
+ * pair a row can have.
  */
 export interface RowPrincipal {
   id: string;

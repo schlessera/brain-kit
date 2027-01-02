@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from "react";
 
 import { guardApprovalActivation } from "../internal/approval-activation.js";
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
 import { accent, color, font } from "../var-tokens.js";
@@ -326,7 +326,7 @@ export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
         data-google-training-choices=""
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <Button
+          <OptionalActionButton
             label="Proceed"
             ariaLabel={`Proceed: ${name} does not train on my data`}
             ariaDescribedBy={proceedNote}
@@ -340,7 +340,7 @@ export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
             withdraw it.
           </p>
         </div>
-        <Button
+        <OptionalActionButton
           label="Don't send"
           ariaLabel="Don't send, nothing reaches Google"
           tone="danger"

@@ -19,6 +19,29 @@ import type { Severity, Taxonomy } from "./taxonomy.js";
 import type { BrainConfig } from "./config.js";
 import type { PropagationConfig } from "./propagation-policy.js";
 import { acknowledgedPropagation } from "./propagation-state.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const auditDocRow = rowShape<AuditDoc>("audit doc", {
+  id: number,
+  path: text,
+  title: text,
+  type: text,
+  // The table allows NULL, which a writer other than the indexer can leave.
+  status: nullable(text),
+  relevance: nullable(text),
+  updated: text,
+  next_review: nullable(text),
+  content: text,
+  generated_from: nullable(text),
+  verification: nullable(text),
+});
+const idRow = rowShape("id", { id: number });
+const linkRow = rowShape("link", {
+  source_id: number,
+  target_id: nullable(number),
+});
+const brokenLinkRow = rowShape("broken link", { source_id: number, target: text });
+const tagUseRow = rowShape("tag use", { id: number, name: text, doc: number });
 
 /** Milliseconds per day. */
 const MS_PER_DAY = 86_400_000;
@@ -70,8 +93,8 @@ export interface AuditDoc {
   path: string;
   title: string;
   type: string;
-  status: string;
-  relevance: string;
+  status: string | null;
+  relevance: string | null;
   updated: string;
   /** `next_review` from the frontmatter as `YYYY-MM-DD`, or null. */
   next_review: string | null;
@@ -88,18 +111,20 @@ export interface AuditDoc {
  * (orphan and type-mismatch findings for every asset).
  */
 export function loadAuditDocs(db: Database): AuditDoc[] {
-  return db
-    .prepare(
-      // A read-only connection on an older index has no generated_from
-      // (schema 10) or verification (schema 14) yet.
-      `SELECT id, path, title, type, status, relevance, updated, next_review, content,
+  return auditDocRow.all(
+    db
+      .prepare(
+        // A read-only connection on an older index has no generated_from
+        // (schema 10) or verification (schema 14) yet.
+        `SELECT id, path, title, type, status, relevance, updated, next_review, content,
          ${hasDocumentsColumn(db, "generated_from") ? "generated_from" : "NULL AS generated_from"},
          ${hasDocumentsColumn(db, "verification") ? "verification" : "NULL AS verification"}
        FROM documents
        WHERE asset_type = 'markdown'
        ORDER BY path`,
-    )
-    .all() as AuditDoc[];
+      )
+      .all(),
+  );
 }
 
 interface StaleDoc {
@@ -195,18 +220,14 @@ export function findOrphans(
   // links). A document is linked iff its id appears, which is the same
   // question `COUNT(*) = 0` asked — a NULL target_id never matched `= ?`
   // either, so dropping the broken links here changes nothing.
-  const ids = (sql: string) =>
-    new Set((db.prepare(sql).all() as { id: number }[]).map((r) => r.id));
+  const ids = (sql: string) => new Set(idRow.all(db.prepare(sql).all()).map((r) => r.id));
   let hasOutgoing: Set<number>;
   let hasIncoming: Set<number>;
   if (opts.linksAmongDocs) {
     // Only links between the given documents count: a link from a document
     // left out of `docs` makes nothing un-orphaned, and one to it is broken.
     const among = new Set(docs.map((d) => d.id));
-    const rows = db.prepare("SELECT source_id, target_id FROM links").all() as {
-      source_id: number;
-      target_id: number | null;
-    }[];
+    const rows = linkRow.all(db.prepare("SELECT source_id, target_id FROM links").all());
     hasOutgoing = new Set();
     hasIncoming = new Set();
     for (const { source_id, target_id } of rows) {
@@ -652,10 +673,9 @@ interface BrokenLink {
  */
 function findBrokenLinks(db: Database, docs: AuditDoc[]): BrokenLink[] {
   const byId = new Map(docs.map((d) => [d.id, d]));
-  const rows = db.prepare("SELECT source_id, target FROM links WHERE target_id IS NULL").all() as {
-    source_id: number;
-    target: string;
-  }[];
+  const rows = brokenLinkRow.all(
+    db.prepare("SELECT source_id, target FROM links WHERE target_id IS NULL").all(),
+  );
   const broken: BrokenLink[] = [];
   for (const { source_id, target } of rows) {
     const doc = byId.get(source_id);
@@ -888,12 +908,14 @@ export function audit(db: Database, taxonomy: Taxonomy, opts: AuditOptions = {})
   try {
     // Without `exclude`, every tagged document counts, as it always has.
     const counted = exclude ? new Set(docs.map((d) => d.id)) : null;
-    const tagUses = db
-      .prepare(
-        `SELECT t.id, t.name, dt.document_id AS doc
+    const tagUses = tagUseRow.all(
+      db
+        .prepare(
+          `SELECT t.id, t.name, dt.document_id AS doc
          FROM tags t JOIN document_tags dt ON dt.tag_id = t.id`,
-      )
-      .all() as { id: number; name: string; doc: number }[];
+        )
+        .all(),
+    );
     const byTag = new Map<number, { name: string; n: number }>();
     for (const use of tagUses) {
       if (counted && !counted.has(use.doc)) continue;

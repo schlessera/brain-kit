@@ -107,6 +107,8 @@ function page(options: {
     sent,
     hello,
     card: () => chat.getState().deliveries.sail,
+    /** A card's own actions work on the question in view, so open its chat. */
+    open: () => chat.getState().setActiveSession(target),
     checking: () => deletions.getState().validating.has(target),
     disconnect() {
       ready = false;
@@ -214,7 +216,10 @@ const OUTCOMES = {
   },
   cancelled: {
     online: false,
-    run: (t: Tabs) => t.a.queue.cancel("sail"),
+    run: (t: Tabs) => {
+      t.a.open();
+      return t.a.queue.cancel("sail");
+    },
     card: { state: "cancelled", settledAt: T0 },
   },
   expired: {
@@ -358,6 +363,7 @@ for (const state of ["expired", "cancelled"] as const)
           await gate;
           await remove(id);
         };
+        t.a.open();
         cancelling = t.a.queue.cancel("sail");
       }
       const finish = t.a.check();
@@ -803,6 +809,7 @@ for (const reason of ["storage", "lock"] as const)
       expect(a.card()).toMatchObject({ state: "notSaved", payload });
       expect(a.sent).toEqual([]);
       fail = false;
+      a.open();
       await a.queue.retry("sail");
       await settle();
       expect(a.card()?.state).toBe("awaiting");

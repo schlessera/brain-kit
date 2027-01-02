@@ -214,7 +214,7 @@ function DictationSettingsView(p: ViewProps) {
               icon="retry"
               tone="ghost"
               size="sm"
-              block={false}
+              center
               reach
               onClick={p.onReload}
             />
@@ -369,7 +369,7 @@ function DictationSettingsView(p: ViewProps) {
               icon="retry"
               tone="ghost"
               size="sm"
-              block={false}
+              center
               reach
               onClick={() => p.status?.kind === "failed" && p.onRetry(p.status.retry)}
             />

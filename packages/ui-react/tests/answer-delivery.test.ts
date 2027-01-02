@@ -10,11 +10,13 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 
+import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed";
 import { createBrainUiRoot } from "../src/root";
 import { createAnswerDelivery, type SubmitAnswer } from "../src/lib/answer-delivery/manager";
 import { createMemoryAnswerStorage, type AnswerStorage } from "../src/lib/answer-delivery/storage";
 import type { TabCoordinator, TabMessage } from "../src/lib/answer-delivery/tabs";
 import { createTabHub } from "./tab-hub.js";
+import { until } from "../../../tests/helpers/until.js";
 import {
   MAX_QUEUED_ANSWERS,
   type AnswerPayload,
@@ -172,6 +174,175 @@ async function harness(
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+test("a 20,001-character composer answer never leaves the client or enters the queue (#1051)", async () => {
+  const h = await harness();
+  h.connect();
+  const send = async (text: string) => {
+    let result: ReturnType<typeof h.queue.submit> | undefined;
+    expect(
+      takeComposerTextAsAnswer(h.root.stores.chat.getState(), "s1", text, (input) => {
+        result = h.queue.submit(input);
+      }),
+    ).toBe(true);
+    return await result;
+  };
+  const limit = "x".repeat(20_000);
+  const outcome = await send(limit + "!");
+  h.advance(RECEIPT_WAIT);
+  expect(h.sent).toHaveLength(0);
+  expect(await h.storage!.load()).toEqual([]);
+  expect(h.queue.held()).toEqual([]);
+  expect(outcome).toBe("refused");
+  expect(h.delivery()).toMatchObject({ state: "tooLong", submissionId: "", focus: false });
+  // The reviewed editor counts an emoji as two even when Zod counts one.
+  expect(await send("\u{1f30a}".repeat(10_000) + "!")).toBe("refused");
+  expect(h.delivery()).toMatchObject({ state: "tooLong", answerLength: 20_001 });
+  expect(await send(limit)).toBe("admitted");
+  expect(h.answers()).toHaveLength(1);
+});
+
+test("a login change ends the card of an answer that was over the limit (#3231)", async () => {
+  const h = await harness();
+  h.connect();
+  const payload = { kind: "ask_user", answers: { harbour: "x".repeat(20_001) } } as const;
+  expect(await h.submit("ask_user", { payload })).toBe("refused");
+  expect(h.delivery()?.state).toBe("tooLong");
+  await h.queue.logout();
+  expect(h.delivery()?.state).toBe("signedOut");
+  await h.queue.retry("req-1");
+  expect(h.sent).toEqual([]);
+});
+
+test("#1051 malformed JavaScript answers are refused without throwing, saving or sending", async () => {
+  const h = await harness();
+  h.connect();
+  const invalid = [
+    { kind: "ask_user", answers: { harbour: null } },
+    { kind: "ask_user", answers: null },
+    { kind: "ask_user" },
+    { kind: "ask_user", answers: { harbour: 7 } },
+    { kind: "ask_user", answers: { harbour: null, route: "x".repeat(20_001) } },
+    { kind: "ask_user_list", answers: { stores: null } },
+    { kind: "ask_user_rank", order: null },
+    { kind: "ask_user_form", answers: null },
+    { kind: "unknown" },
+    null,
+  ];
+  for (const payload of invalid) {
+    const result = await h
+      .submit("ask_user", { payload: payload as unknown as AnswerPayload })
+      .catch((error: Error) => error.name);
+    expect(result, "MALFORMED_ANSWER_REFUSED").toBe("refused");
+    expect(h.delivery()).toMatchObject({ state: "invalid", submissionId: "" });
+    await h.queue.retry("req-1");
+    expect(h.queue.held()).toEqual([]);
+    expect(await h.storage!.load()).toEqual([]);
+    expect(h.sent).toEqual([]);
+  }
+  expect(await h.submit()).toBe("admitted");
+  expect(h.answers()).toHaveLength(1);
+});
+
+for (const kind of Object.keys(PAYLOADS) as AnswerPayload["kind"][]) {
+  test(`#1051 a caller cannot change a validated ${kind} answer while it is saved, sent or retried`, async () => {
+    const memory = createMemoryAnswerStorage();
+    let gate = Promise.withResolvers<void>();
+    let fail = true;
+    const h = await harness({
+      storage: {
+        ...memory,
+        put: async (item) => {
+          await gate.promise;
+          if (fail) throw new Error("No room in the hold");
+          await memory.put(item);
+        },
+      },
+    });
+    h.connect();
+    const expected = structuredClone(PAYLOADS[kind]);
+    const payload = structuredClone(PAYLOADS[kind]);
+    const scribble = () => {
+      const target = payload as unknown as Record<string, unknown>;
+      for (const key of Object.keys(target)) {
+        const value = target[key];
+        if (Array.isArray(value)) value.splice(0, value.length, "x".repeat(20_001));
+        else if (value && typeof value === "object")
+          for (const inner of Object.keys(value))
+            (value as Record<string, unknown>)[inner] = "x".repeat(20_001);
+      }
+    };
+    const first = h.submit(kind, { payload });
+    scribble();
+    gate.resolve();
+    expect(await first).toBe("refused");
+    expect(h.delivery()?.state).toBe("notSaved");
+    expect(h.delivery()?.payload, "KEPT_SNAPSHOT").toEqual(expected);
+    // Try again resubmits what was validated, not what the caller holds now.
+    fail = false;
+    gate = Promise.withResolvers<void>();
+    const retry = h.queue.retry("req-1");
+    scribble();
+    gate.resolve();
+    await retry;
+    expect(
+      (await memory.load()).map((item) => (item as QueuedAnswer).payload),
+      "QUEUED_SNAPSHOT",
+    ).toEqual([expected]);
+    const { submissionId } = h.delivery()!;
+    h.receipt({ requestId: "req-1", submissionId, state: "pending" });
+    await until(() => h.answers().length > 0);
+    for (const frame of h.answers())
+      expect(frame, "SENT_SNAPSHOT").toMatchObject(
+        expected.kind === "ask_user_rank"
+          ? { order: expected.order }
+          : { answers: expected.answers },
+      );
+    // What the card reads back is the same record, and nobody can edit it.
+    const shown = h.delivery()!.payload as { answers?: object; order?: string[] };
+    expect(Object.isFrozen(shown.answers ?? shown.order), "FROZEN_SNAPSHOT").toBe(true);
+  });
+}
+
+test("#1051 an answer that cannot be copied is refused before it is queued", async () => {
+  const h = await harness();
+  const payload = {
+    kind: "ask_user",
+    answers: { "Which harbour first?": "Ithaca" },
+    annotations: { "Which harbour first?": { notes: "Hold the oar", extra: () => "rope" } },
+  } as unknown as AnswerPayload;
+  expect(await h.submit("ask_user", { payload })).toBe("refused");
+  expect(h.delivery()?.state, "UNCOPYABLE_REFUSED").toBe("invalid");
+  expect(h.answers()).toEqual([]);
+});
+
+test("every ask kind checks its frame before minting an ID, even offline (#1051)", async () => {
+  const h = await harness();
+  const invalid: AnswerPayload[] = [
+    {
+      kind: "ask_user",
+      answers: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [String(i), "Ithaca"])),
+    },
+    { kind: "ask_user_list", answers: {}, notes: { rope: "x".repeat(20_001) } },
+    { kind: "ask_user_rank", order: ["rope"], unchanged: true },
+    {
+      kind: "ask_user_form",
+      answers: { note: { value: "x".repeat(20_001) } },
+      visibleNodes: ["note"],
+    },
+  ];
+  for (const payload of invalid) {
+    expect(await h.submit(payload.kind, { payload, turnId: undefined })).toBe("refused");
+    expect(h.delivery()).toMatchObject({ state: "invalid", submissionId: "" });
+    await h.queue.retry("req-1");
+    expect(await h.storage!.load()).toEqual([]);
+  }
+  h.connect();
+  expect(h.sent).toEqual([]);
+  expect(await h.submit("ask_user_rank", { requestId: "req-2" })).toBe("admitted");
+  h.queue.dismissed("req-1");
+  expect(h.delivery()).toBeUndefined();
+});
 
 describe("a host hello overtakes the stored principal read", () => {
   test("logout during the principal read cannot restore an offline admission key", async () => {
@@ -2504,4 +2675,106 @@ describe("durable sent-flag and turnId persistence before transport.send (#5144)
     h2.root.dispose();
     h1.root.dispose();
   });
+});
+
+test("#6832 simultaneous saves and a repeat tap use the whole question binding", async () => {
+  const h = await harness();
+  const next = { turnId: "turn-2" };
+  const submit = () => h.submit("ask_user", next);
+  expect(
+    await Promise.all([h.submit(), submit(), submit(), h.submit("ask_user", { sessionId: "s2" })]),
+    "DISTINCT_SAVES",
+  ).toEqual(["admitted", "admitted", "ignored", "admitted"]);
+  const held = (await h.storage!.load()) as QueuedAnswer[];
+  expect(held.map((item) => [item.sessionId, item.turnId])).toEqual([
+    ["s1", "turn-1"],
+    ["s1", "turn-2"],
+    ["s2", "turn-1"],
+  ]);
+  // The card in view belongs to s1, turn-1. A cancellation or a late
+  // receipt must never settle or remove either of the other submissions.
+  await h.queue.cancel("req-1");
+  expect(await h.storage!.load()).toEqual(held.slice(1));
+  h.receipt({
+    requestId: "req-1",
+    submissionId: held[0]!.submissionId,
+    state: "pending",
+    turnId: "turn-1",
+    sessionId: "s1",
+  });
+  h.queue.edit("req-1");
+  expect(h.root.stores.chat.getState().buffers.s1?.askUser?.answers).toBeUndefined();
+  expect(Object.values(h.root.stores.chat.getState().deliveries).map((d) => d.state)).toEqual([
+    "queued",
+    "queued",
+  ]);
+  h.connect();
+  expect(h.statuses()).toHaveLength(2);
+});
+
+test("#6832 dismissing one refused answer leaves another session's retry intact", async () => {
+  const h = await harness({ storage: null });
+  h.connect();
+  await h.submit();
+  const chat = h.root.stores.chat.getState();
+  chat.startAssistantMessage("s2");
+  chat.setAskUserRequest("s2", "req-1", [], "turn-1");
+  await h.submit("ask_user", { sessionId: "s2" });
+  h.queue.dismissed("req-1");
+  expect(
+    Object.values(h.root.stores.chat.getState().deliveries),
+    "OTHER_CHAT_REFUSAL",
+  ).toMatchObject([{ sessionId: "s2", state: "notSaved" }]);
+  chat.setActiveSession("s2");
+  h.clock.t++;
+  await h.queue.retry("req-1");
+  expect(h.delivery()).toMatchObject({
+    sessionId: "s2",
+    state: "notSaved",
+    submittedAt: h.clock.t,
+  });
+});
+
+test("#6832 mirrored submissions sharing a request id settle in either order", async () => {
+  const hub = createTabHub();
+  const storage = createMemoryAnswerStorage();
+  const a = await harness({ storage, tabs: hub.tab() });
+  const b = await harness({ storage, tabs: hub.tab() });
+  a.connect();
+  b.connect();
+  await a.submit();
+  await flush();
+  expect(await b.submit()).toBe("ignored");
+  expect(await b.submit("ask_user", { turnId: "turn-2" })).toBe("admitted");
+  await flush();
+  const first = a.delivery()!;
+  const second = b.delivery()!;
+  expect(first).toMatchObject({ turnId: "turn-2", mirror: true });
+  expect(second).toMatchObject({ turnId: "turn-2", state: "awaiting" });
+  const one = Object.values(a.root.stores.chat.getState().deliveries).find(
+    (d) => d.turnId === "turn-1",
+  )!;
+  b.receipt({
+    requestId: "req-1",
+    sessionId: "s1",
+    turnId: "turn-2",
+    submissionId: second.submissionId,
+    state: "accepted",
+  });
+  a.receipt({
+    requestId: "req-1",
+    sessionId: "s1",
+    turnId: "turn-1",
+    submissionId: one.submissionId,
+    state: "closed",
+    reason: "ended",
+  });
+  await flush();
+  for (const tab of [a, b]) {
+    expect(tab.delivery()).toMatchObject({ turnId: "turn-2", state: "answered" });
+    expect(
+      Object.values(tab.root.stores.chat.getState().deliveries).find((d) => d.turnId === "turn-1"),
+    ).toMatchObject({ state: "closed", reason: "ended" });
+  }
+  expect(storage.records.size).toBe(0);
 });

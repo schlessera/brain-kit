@@ -71,9 +71,7 @@ async function scene(width: number) {
   const inspect = page.getByRole("button", { name: /^chart\.pdf, .*inspect$/ });
   await expect.poll(() => inspect.elements().length).toBe(1);
   await inspect.click();
-  await expect
-    .poll(() => button("Select file").element().getAttribute("aria-disabled"))
-    .not.toBe("true");
+  await expect.poll(() => button("Select file").element().hasAttribute("disabled")).toBe(false);
   await button("Select file").click();
   await button("Review removal").click();
   await expect.poll(() => button("Remove 1 file").elements().length).toBe(1);

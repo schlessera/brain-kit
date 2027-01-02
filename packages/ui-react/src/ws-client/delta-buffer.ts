@@ -4,14 +4,14 @@ import type { BrainUiServices } from "../root.js";
 type DeltaKind = "text" | "thinking";
 
 export interface DeltaBuffer {
-  /** Queue a delta for the next frame; consecutive same-kind deltas merge. */
-  enqueue(key: ChatKey, kind: DeltaKind, text: string): void;
+  /** Queue a delta for the next frame; consecutive deltas of one kind and turn merge. */
+  enqueue(key: ChatKey, kind: DeltaKind, text: string, turnId?: string): void;
   /** Apply every buffered delta, in arrival order, and clear the buffer. */
   flush(): void;
   discard(key: string): void;
 }
 
-type PendingDelta = { kind: DeltaKind; text: string };
+type PendingDelta = { kind: DeltaKind; text: string; turnId: string | undefined };
 
 /**
  * Text and thinking deltas waiting to be applied, per buffer.
@@ -42,20 +42,20 @@ export function createDeltaBuffer(chat: BrainUiServices["stores"]["chat"]): Delt
     const state = chat.getState();
     for (const [key, chunks] of batches) {
       for (const chunk of chunks) {
-        if (chunk.kind === "text") state.appendText(key, chunk.text);
-        else state.appendThinking(key, chunk.text);
+        if (chunk.kind === "text") state.appendText(key, chunk.text, chunk.turnId);
+        else state.appendThinking(key, chunk.text, chunk.turnId);
       }
     }
   }
 
-  function enqueue(key: ChatKey, kind: DeltaKind, text: string): void {
+  function enqueue(key: ChatKey, kind: DeltaKind, text: string, turnId?: string): void {
     const chunks = pending.get(key);
     if (!chunks) {
-      pending.set(key, [{ kind, text }]);
+      pending.set(key, [{ kind, text, turnId }]);
     } else {
       const last = chunks[chunks.length - 1];
-      if (last.kind === kind) last.text += text;
-      else chunks.push({ kind, text });
+      if (last.kind === kind && last.turnId === turnId) last.text += text;
+      else chunks.push({ kind, text, turnId });
     }
     // Outside a browser (unit tests, SSR) there is no frame to wait for, so apply
     // straight away and keep the handler's behaviour synchronous.

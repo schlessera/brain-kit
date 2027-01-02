@@ -1,5 +1,12 @@
 /** Private extraction profile copied from the existing voice reader, without retuning. */
 import type { Database } from "bun:sqlite";
+import { rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const tagRow = rowShape<TagRow>("tag", { name: text });
+const titleRow = rowShape("title", { title: text });
+const pathRow = rowShape("path", { path: text });
+const linkRow = rowShape<LinkRow>("link", { target: text });
+const contentRow = rowShape<ContentRow>("content", { title: text, content: text, type: text });
 interface Keyterm {
   term: string;
   score: number;
@@ -209,7 +216,7 @@ function normalize(s: string): string {
   return s.trim().replace(/\s+/g, " ");
 }
 function extractTags(db: Database): Keyterm[] {
-  const rows = db.query("SELECT name FROM tags").all() as TagRow[];
+  const rows = tagRow.all(db.query("SELECT name FROM tags").all());
   const out: Keyterm[] = [];
   for (const r of rows) {
     const t = normalize(r.name);
@@ -222,13 +229,13 @@ function extractTags(db: Database): Keyterm[] {
   return out;
 }
 function extractTitles(db: Database): Keyterm[] {
-  const rows = db
-    .query(
-      "SELECT title FROM documents WHERE type IN ('network','project','talk','note','expertise','context')",
-    )
-    .all() as {
-    title: string;
-  }[];
+  const rows = titleRow.all(
+    db
+      .query(
+        "SELECT title FROM documents WHERE type IN ('network','project','talk','note','expertise','context')",
+      )
+      .all(),
+  );
   const out: Keyterm[] = [];
   for (const { title } of rows) {
     const t = normalize(title);
@@ -286,11 +293,9 @@ function extractPaths(db: Database): Keyterm[] {
   const out: Keyterm[] = [];
   const seen = new Set<string>();
   for (const { prefix, score } of PATH_PREFIXES) {
-    const rows = db
-      .query("SELECT DISTINCT path FROM documents WHERE path LIKE ?")
-      .all(`${prefix}%`) as {
-      path: string;
-    }[];
+    const rows = pathRow.all(
+      db.query("SELECT DISTINCT path FROM documents WHERE path LIKE ?").all(`${prefix}%`),
+    );
     for (const { path } of rows) {
       const tail = path.slice(prefix.length);
       const segment = tail.split("/")[0];
@@ -308,7 +313,7 @@ function extractPaths(db: Database): Keyterm[] {
   return out;
 }
 function extractLinks(db: Database): Keyterm[] {
-  const rows = db.query("SELECT DISTINCT target FROM links").all() as LinkRow[];
+  const rows = linkRow.all(db.query("SELECT DISTINCT target FROM links").all());
   const out: Keyterm[] = [];
   for (const { target } of rows) {
     if (!target) continue;
@@ -336,9 +341,9 @@ interface ContentRow {
   type: string;
 }
 function extractFromContent(db: Database): Keyterm[] {
-  const rows = db
-    .query("SELECT title, content, type FROM documents WHERE asset_type = 'markdown'")
-    .all() as ContentRow[];
+  const rows = contentRow.all(
+    db.query("SELECT title, content, type FROM documents WHERE asset_type = 'markdown'").all(),
+  );
   // Collect bold matches separately by source role
   const networkNameCandidates = new Set<string>();
   const otherBoldCounts = new Map<string, number>();

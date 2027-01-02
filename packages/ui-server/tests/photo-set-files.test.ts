@@ -5,7 +5,9 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,6 +18,7 @@ import {
   ATTACHMENT_UNBOUND_TTL_MS,
 } from "@schlessera/brain-ui-sdk/protocol";
 
+import type { Logger } from "@opentelemetry/api-logs";
 import { reconcileAttachments, sweepAttachments } from "../src/attachments/sweep";
 import { mapBounded, photoNumbers, verifyOriginals } from "../src/attachments/verify";
 import { createUiDb } from "../src/db/client";
@@ -215,6 +218,39 @@ test("a set that boot can't reconcile is left as it is, and the next one still i
   await reconcileAttachments(brain, { ...store, photos }, "second");
   expect(readdirSync(dir(broken)).sort()).toEqual(["photo-001.jpg", "photo-002.jpg"]);
   expect(readdirSync(dir(other))).toEqual(["photo-002.jpg"]);
+});
+
+test("the periodic sweep removes a deleted photo's file, one set at a time, and touches no other (#6619)", async () => {
+  const { brain, store, owner, dir, setOf } = setup();
+  const broken = setOf(1, 2);
+  const other = openSet(store, owner, "draft-crew").file.fileId;
+  for (const number of [1, 2]) addPhoto(store, owner, other, number, { brain });
+  for (const id of [broken, other]) store.deletePhoto(owner, id, 1);
+  // Photo 3 is arriving: its file is there and its record is not yet.
+  writeFileSync(join(dir(other), "photo-003.jpg"), jpeg("photo 3"));
+  // A directory that is a link is not one the host cleans.
+  renameSync(dir(broken), `${dir(broken)}-moved`);
+  symlinkSync(`${dir(broken)}-moved`, dir(broken));
+  const warned: unknown[] = [];
+  const log = { emit: (record: unknown) => warned.push(record) } as unknown as Logger;
+  expect(await sweepAttachments(brain, store, log)).toEqual([]);
+  expect(readdirSync(dir(other)).sort(), "SWEEP_REMOVES_DELETED_PHOTO").toEqual([
+    "photo-002.jpg",
+    "photo-003.jpg",
+  ]);
+  expect(warned, "SWEEP_NAMES_FAILED_SET").toEqual([
+    expect.objectContaining({
+      severityText: "WARN",
+      attributes: expect.objectContaining({ "attachment.id": broken }),
+    }),
+  ]);
+  // Once the set's directory can be cleaned, the next sweep does, without a restart.
+  rmSync(dir(broken));
+  renameSync(`${dir(broken)}-moved`, dir(broken));
+  expect(readdirSync(dir(broken)).sort()).toEqual(["photo-001.jpg", "photo-002.jpg"]);
+  await sweepAttachments(brain, store, log);
+  expect(readdirSync(dir(broken))).toEqual(["photo-002.jpg"]);
+  expect(warned.length).toBe(1);
 });
 
 test("the check before a send names each missing or changed photo by number", async () => {

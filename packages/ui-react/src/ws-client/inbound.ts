@@ -1,3 +1,5 @@
+import { carryReplay } from "../stores/chat-slices/transcript.js";
+import { separateOpenApprovals } from "../stores/chat-slices/turn-reply.js";
 import type {
   ClientMessage,
   ConsumerServerMessage,
@@ -108,6 +110,8 @@ const CONVERSATION_OWNED = new Set<ServerMessage["type"]>([
 export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   // A connect snapshot may answer after its captured turn ended on this socket.
   const endedTurns = new Map<string, Set<string>>();
+  /** The turn each session is running, as this socket's own frames say. */
+  const runningTurns = new Map<string, string>();
 
   /**
    * Lazily open a session-scoped activity subscription (live subagent rows,
@@ -148,6 +152,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       state,
       frameSessionId,
       frameTurnId,
+      runningTurn: frameSessionId ? runningTurns.get(frameSessionId) : undefined,
       key,
       buffer,
       enqueueDelta: deps.deltas.enqueue,
@@ -162,7 +167,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         // An answer to a question whose turn ended starts the next turn in
         // its chat (#5691): the receipt names that chat, whichever is open.
         if (msg.state === "accepted" && msg.sessionId)
-          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId);
+          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId, msg.turnId);
         // Closed after it was accepted: lost before its turn, the question
         // ended meanwhile (#6497).
         else if (msg.state === "closed" && msg.sessionId)
@@ -173,6 +178,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
               msg.requestId,
               msg.submissionId,
               msg.reason ?? "not_recognized",
+              msg.turnId,
             );
         deps.services.answers.receipt(msg);
       },
@@ -267,6 +273,22 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
           .getState()
           .failRestore(sessionId, { reason: "error", message: msg.message });
       }
+      return false;
+    }
+    // A snapshot taken before the turn ended can arrive after its result.
+    // Only an explicitly deferred request still takes an answer then.
+    if (
+      sessionId &&
+      turnId &&
+      endedTurns.get(sessionId)?.has(turnId) &&
+      (msg.type === "tool_approval_request" ||
+        ((msg.type === "ask_user_request" ||
+          msg.type === "ask_user_list_request" ||
+          msg.type === "ask_user_rank_request" ||
+          msg.type === "ask_user_form_request") &&
+          !msg.awaiting))
+    ) {
+      if (msg.type === "tool_approval_request") separateApprovals(msg.toolUseId);
       return false;
     }
     if (msg.type === "status") {
@@ -380,7 +402,14 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     }
     if (deps.services.safety.frame(msg)) return;
     if (!prefilter(msg)) return;
+    noteRunningTurn(msg);
     handleFrame(msg);
+    // A lagging snapshot can also reconstruct an open tool without a
+    // request frame. Apply the same terminal evidence to its saved reply.
+    if (msg.type === "session_history" && msg.sessionId) {
+      const ended = endedTurns.get(msg.sessionId);
+      if (ended?.size) root.stores.chat.getState().endTurnQuestions(msg.sessionId, ended);
+    }
     // After the demux, so a draft that just became this session is already
     // the session in view and is not mistaken for unwatched work.
     if (msg.type === "server_hello") {
@@ -403,6 +432,50 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       deps.services.trackers.frame(msg);
       deps.services.attachmentReads.frame(msg);
     }
+  }
+
+  /**
+   * Which turn a session is running. The host resends a pending approval
+   * before the status that names its turn, so the first one says it too.
+   */
+  function noteRunningTurn(msg: ServerMessage): void {
+    const { sessionId, turnId } = msg as { sessionId?: string; turnId?: string };
+    if (!sessionId) return;
+    const running = runningTurns.get(sessionId);
+    if (
+      msg.type === "result" ||
+      (msg.type === "status" && (msg.status === "idle" || msg.status === "cancelled"))
+    ) {
+      if (!turnId || turnId === running) runningTurns.delete(sessionId);
+      return;
+    }
+    if (!turnId) return;
+    if (
+      msg.type === "session_info" ||
+      (msg.type === "status" && msg.status !== "queued") ||
+      (msg.type === "tool_approval_request" && !running)
+    )
+      runningTurns.set(sessionId, turnId);
+    // The host holds one request under an ID across its chats. An open card
+    // of another chat is not that request.
+    if (msg.type === "tool_approval_request") separateApprovals(msg.toolUseId, sessionId);
+  }
+
+  /** Keep the open cards under `toolUseId`, except those of the chat the
+   * request goes to, from being answered as a request they do not show. */
+  function separateApprovals(toolUseId: string, except?: string): void {
+    const chat = root.stores.chat;
+    const { buffers } = chat.getState();
+    const next = { ...buffers };
+    let changed = false;
+    for (const [id, buffer] of Object.entries(buffers)) {
+      if (id === except) continue;
+      const messages = separateOpenApprovals(buffer.messages, toolUseId);
+      if (messages === buffer.messages) continue;
+      next[id] = { ...buffer, messages };
+      changed = true;
+    }
+    if (changed) chat.setState({ buffers: next });
   }
 
   /** Request receipts: a send accepted, refused or failed after it ran. */
@@ -482,7 +555,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     ) {
       // Any resumed buffer may have missed an old turn ending, including a
       // background session reopened after reconnect. New turns get new answers.
-      const live = state.buffers[frameSessionId]?.messages.at(-1);
+      // The new turn's request can already stand below the old answer.
+      const live = state.buffers[frameSessionId]?.messages.findLast((m) => !m.turnShell);
       const oldTurn = live?.streamTurnId ?? live?.turnId;
       if (msg.turnId && live?.isStreaming && oldTurn && oldTurn !== msg.turnId)
         state.finishAssistantMessage(frameSessionId);
@@ -658,6 +732,19 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     /** A new socket: turns ended on the previous one no longer filter its frames. */
     resetTurns(): void {
       endedTurns.clear();
+      runningTurns.clear();
+      // A connect greeting may send status before re-announcing cards.
+      // It cannot settle an interrupted replay from the previous socket,
+      // whose drafts and closures the next one still has to give back.
+      const chat = root.stores.chat;
+      const buffers = { ...chat.getState().buffers };
+      let interrupted = false;
+      for (const [id, buffer] of Object.entries(buffers)) {
+        if (!buffer.replay) continue;
+        buffers[id] = { ...buffer, replay: undefined, carried: carryReplay(buffer) };
+        interrupted = true;
+      }
+      if (interrupted) chat.setState({ buffers });
     },
   };
 }

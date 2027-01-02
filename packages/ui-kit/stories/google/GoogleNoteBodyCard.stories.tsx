@@ -14,7 +14,7 @@ import {
 } from "../../fixtures/google-note-bodies.js";
 import { GoogleNoteBodyCard } from "../../src/google/GoogleNoteBodyCard.js";
 import { stage } from "../_stage.js";
-import { card, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
+import { card, desktop, expectHeldKeysBlocked, holdsTogether, narrow, widthOf } from "./_gmail.js";
 
 /**
  * Brain's note card (#5126; ruling 7, Nov 30 Q12). A write that would put a
@@ -237,7 +237,7 @@ export const Answers = meta.story({
  */
 export const HeldKeys = meta.story({
   ...desktop,
-  play: async ({ args, canvas }) => {
+  play: async ({ args, canvas, userEvent }) => {
     const answers = () =>
       (args.onAnswer as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
     const before = answers();
@@ -245,15 +245,11 @@ export const HeldKeys = meta.story({
       "Write it once with the copied text",
       "Don't write, nothing enters your brain",
     ]) {
-      const button = canvas.getByRole("button", { name });
-      for (const key of ["Enter", " "])
-        for (const init of [{ repeat: true }, { isComposing: true }])
-          button.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+      await expectHeldKeysBlocked(canvas.getByRole("button", { name }));
     }
     await expect(answers(), "NOTE_HELD_OR_COMPOSING_NOTHING").toBe(before);
-    canvas
-      .getByRole("button", { name: "Write it once with the copied text" })
-      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    canvas.getByRole("button", { name: "Write it once with the copied text" }).focus();
+    await userEvent.keyboard("{Enter}");
     await expect(answers(), "NOTE_FRESH_ENTER_ONCE").toBe(before + 1);
     await expect(args.onAnswer, "NOTE_FRESH_ENTER_WRITES").toHaveBeenLastCalledWith("write");
   },

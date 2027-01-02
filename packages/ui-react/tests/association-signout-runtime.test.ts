@@ -81,7 +81,7 @@ for (const [width, theme] of [
             await association(page).count(),
             "reload in the same sign-in never repeats the association sheet",
           ).toBe(0);
-          await act(page, page.locator("[data-recordings-tray] button"));
+          await act(page, page.locator("[data-recordings-tray] button[aria-expanded]"));
           await act(
             page,
             page.getByRole("button", { name: "Play recording from 09:00, 0 minutes 10 seconds" }),

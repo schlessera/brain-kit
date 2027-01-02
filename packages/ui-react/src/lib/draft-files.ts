@@ -23,7 +23,13 @@ import { disposeFrames, ensureFrame } from "./image-frames.js";
  * its queue survives the draft id rotating under it; the new-chat view by
  * its draft's first id.
  */
-type Entry = { queue: AttachmentQueue; listeners: Set<() => void>; sessionId?: string | null };
+type Entry = {
+  queue: AttachmentQueue;
+  listeners: Set<() => void>;
+  sessionId?: string | null;
+  /** Stops following the drafts. */
+  unfollow: () => void;
+};
 type Registry = {
   entries: Map<string, Entry>;
   /** Queues of an earlier login (`DraftStoreState.parked`): stopped, and in no view. */
@@ -46,6 +52,12 @@ function registry(root: BrainUiServices): Registry {
 /** Every queue a reload would lose: the parked ones come back with their login or its account. */
 const allQueues = (reg: Registry): Entry[] =>
   [reg.entries, ...reg.parked.values()].flatMap((entries) => [...entries.values()]);
+
+/** A queue that is gone for good: it stops, and no longer follows the drafts. */
+function end(entry: Entry) {
+  entry.unfollow();
+  entry.queue.dispose();
+}
 
 function guardLeaving(reg: Registry) {
   if (typeof window === "undefined") return;
@@ -91,33 +103,35 @@ export function filesFor(root: BrainUiServices, key: string, sessionId: string |
   let entry = reg.entries.get(key);
   if (!entry) {
     const listeners = new Set<() => void>();
-    const created: Entry = {
-      queue: createAttachmentQueue({
-        request: root.request,
-        apiBase: apiBaseFor(root.config),
-        resolveDraft: (draftId) => root.stores.drafts.getState().resolveId(draftId),
-        stored: (item, file) => storedInto(root, sessionId, item, file),
-        // A held snapshot's upload that was not stored returns that message (rev 5 §2).
-        settled: (item) => {
-          if (!item.snapshotId) return false;
-          const drafts = root.stores.drafts.getState();
-          drafts.snapshotUploadFailed(drafts.resolveId(item.draftId), item.snapshotId, item.id, {
-            kind: item.state === "refused" ? "refused" : "failed",
-            file: item.name,
-            reason: item.detail ?? item.status ?? "upload failed",
-          });
-          return true;
-        },
-        changed: () => {
-          for (const l of listeners) l();
-          guardLeaving(reg);
-          for (const w of reg.watchers) w();
-        },
-      }),
+    const queue = createAttachmentQueue({
+      request: root.request,
+      apiBase: apiBaseFor(root.config),
+      resolveDraft: (draftId) => root.stores.drafts.getState().resolveId(draftId),
+      mayBeConsumed: (draftId) => root.stores.drafts.getState().mayBeConsumed(draftId),
+      stored: (item, file) => storedInto(root, sessionId, item, file),
+      // A held snapshot's upload that was not stored returns that message (rev 5 §2).
+      settled: (item) => {
+        if (!item.snapshotId) return false;
+        const drafts = root.stores.drafts.getState();
+        drafts.snapshotUploadFailed(drafts.resolveId(item.draftId), item.snapshotId, item.id, {
+          kind: item.state === "refused" ? "refused" : "failed",
+          file: item.name,
+          reason: item.detail ?? item.status ?? "upload failed",
+        });
+        return true;
+      },
+      changed: () => {
+        for (const l of listeners) l();
+        guardLeaving(reg);
+        for (const w of reg.watchers) w();
+      },
+    });
+    entry = {
+      queue,
       listeners,
       sessionId,
+      unfollow: root.stores.drafts.subscribe(() => queue.recheck()),
     };
-    entry = created;
     reg.entries.set(key, entry);
   }
   return entry;
@@ -164,7 +178,7 @@ export function disposeFiles(root: BrainUiServices): void {
   disposeFrames(root);
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entry of allQueues(reg)) entry.queue.dispose();
+  for (const entry of allQueues(reg)) end(entry);
   reg.entries.clear();
   reg.parked.clear();
   guardLeaving(reg);
@@ -194,7 +208,7 @@ export function unparkFiles(root: BrainUiServices, login: string): void {
     const shown = reg.entries.get(key);
     if (shown) {
       shown.queue.adopt(entry.queue.files);
-      entry.queue.dispose();
+      end(entry);
     } else reg.entries.set(key, entry);
   }
   for (const key of back.keys()) reg.entries.get(key)?.queue.setOnline(true);
@@ -224,7 +238,7 @@ export function retireFiles(
         key === `session:${sessionId}` ||
         (key.startsWith("draft:") && gone.has(key.slice(6)))
       ) {
-        entry.queue.dispose();
+        end(entry);
         entries.delete(key);
       }
   guardLeaving(reg);

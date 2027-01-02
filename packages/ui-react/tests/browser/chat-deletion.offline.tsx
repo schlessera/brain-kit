@@ -3070,6 +3070,8 @@ for (const end of ["live", "retired", "login", "background"] as const)
         ).toBe("notSaved");
         expect(drafts.getState().drafts[original]?.text).toBe(marker);
         expect(field()?.value).toBe(end === "live" ? marker : "");
+        // Retry belongs to the question in view.
+        if (end === "background") chat.getState().setActiveSession(target);
         await s.ui.answers.retry("sail");
         await expect.poll(() => s.socket.frames("ask_user_response").length).toBe(1);
       } else {

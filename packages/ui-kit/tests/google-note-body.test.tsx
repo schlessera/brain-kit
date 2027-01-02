@@ -290,9 +290,13 @@ describe("Enter and Space answer once per press", () => {
 
   const press = (button: HTMLElement, init: Record<string, unknown>) =>
     act(() => {
-      button.dispatchEvent(
-        new win.KeyboardEvent("keydown", { bubbles: true, ...init }) as unknown as Event,
-      );
+      const ev = new win.KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      button.dispatchEvent(ev as unknown as Event);
+      if (!ev.defaultPrevented && button.tagName === "BUTTON") button.click();
     });
 
   test("Enter or Space held down, or pressed inside a composition, on Write it once or Don't write answers nothing; a fresh press answers once", () => {
@@ -305,7 +309,7 @@ describe("Enter and Space answer once per press", () => {
         <GoogleNoteBodyCard {...voyageNote} onAnswer={(answer) => answers.push(answer)} />,
       ),
     );
-    const buttons = [...host.querySelectorAll<HTMLElement>("[role='button']")];
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>("button")];
     expect(
       buttons.map((b) => b.getAttribute("aria-label")),
       "NOTE_HELD_KEYS_BUTTONS",

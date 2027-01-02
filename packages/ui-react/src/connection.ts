@@ -4,7 +4,8 @@ import { photoChats } from "./lib/draft-photos.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
-import { submitTypedAnswer } from "./lib/ask-user-typed.js";
+import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
+import { holdAnswerDraft } from "./lib/answer-draft.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
 import {
   APPROVAL_RESEND_CAPABILITY,
@@ -197,7 +198,18 @@ export function createWebSocketClient(root: BrainUiServices) {
   const { readOwner, adoption, ...conversation } = createConversationClient(
     root,
     send,
-    (sessionId, text) => submitTypedAnswer(root, services.answers, sessionId, text),
+    (sessionId, text) =>
+      takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+        const draftId = root.stores.drafts.getState().idFor(sessionId);
+        const giveBack = holdAnswerDraft(root, draftId, answer);
+        void services.answers.submit(answer).then((result) => {
+          giveBack(
+            result === "admitted"
+              ? undefined
+              : (current) => [current, text].filter(Boolean).join("\n\n"),
+          );
+        });
+      }),
   );
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 

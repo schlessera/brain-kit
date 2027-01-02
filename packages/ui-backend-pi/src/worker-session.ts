@@ -7,6 +7,7 @@ import {
 } from "@schlessera/brain-host-runtime";
 import {
   DEPLOYMENT_CAPABILITIES,
+  UNNAMED_DEPLOYMENT_CAPABILITIES,
   sessionPromptContext,
   describeClient,
   type DeploymentCapability,
@@ -41,7 +42,7 @@ import { ambientExecConfig } from "./config/env.js";
 import { readPiSession, readPiSessionWithBytes, piSessionDirectory } from "./session-storage.js";
 import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./worker-launch.js";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
-import { PI_WORKER_STATE } from "./worker-protocol.js";
+import { initLine, PI_WORKER_STATE } from "./worker-protocol.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
 import { createPiWorkerRpcDispatcher, type PiWorkerRpc } from "./worker-rpc.js";
 import { discoversPiExtensions } from "./extension-policy.js";
@@ -179,7 +180,7 @@ export async function openPiWorkerSession(
     capabilities = resumeId
       ? promptContext.capabilities()
       : DEPLOYMENT_CAPABILITIES.filter((capability) =>
-          (configuredCapabilities ?? DEPLOYMENT_CAPABILITIES).includes(capability),
+          (configuredCapabilities ?? UNNAMED_DEPLOYMENT_CAPABILITIES).includes(capability),
         );
     const kept = (caps: SessionCaps): SessionCaps => ({
       ...caps,
@@ -187,6 +188,8 @@ export async function openPiWorkerSession(
       apify: caps.apify === true && capabilities!.includes("apify"),
       github: caps.github === true && capabilities!.includes("github"),
       google: caps.google === true && capabilities!.includes("google"),
+      // Absent, not false, elsewhere: a session opened without them keeps its fact's bytes (#916).
+      schedules: capabilities!.includes("schedules") ? caps.schedules === true : undefined,
     });
     env = {
       ...env,
@@ -510,10 +513,7 @@ export async function openPiWorkerSession(
   workerSignal?.addEventListener("abort", abortInitialization, { once: true });
   try {
     workerSignal?.throwIfAborted();
-    sendLine(
-      `${admission.initJson.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`,
-      "init",
-    );
+    sendLine(initLine(admission.initJson, sandboxNote), "init");
     const timeout = initTimers.setTimeout(
       () => fail(new BackendRequestError("Pi worker initialization timed out")),
       30_000,

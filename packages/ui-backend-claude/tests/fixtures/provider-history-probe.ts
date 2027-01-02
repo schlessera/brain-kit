@@ -395,13 +395,13 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
                 },
               }
             : {}),
-          // #6503: the deployment configures GitHub alone when the session opens, all four
-          // capabilities before turn 1 and none before turn 2; the session keeps GitHub alone.
+          // #6503: the deployment configures GitHub and schedules (#916) when the session opens, all five
+          // capabilities before turn 1 and none before turn 2; the session keeps those two.
           ...(scenario === "configured"
             ? {
                 configuredCapabilities: [
-                  ["github"] as const,
-                  ["compute", "apify", "github", "google"] as const,
+                  ["github", "schedules"] as const,
+                  ["compute", "apify", "github", "google", "schedules"] as const,
                   [] as const,
                 ][turnIndex],
               }

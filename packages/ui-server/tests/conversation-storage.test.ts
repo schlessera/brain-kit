@@ -6,6 +6,7 @@ import type { ConversationWorkReceipt } from "@schlessera/brain-ui-sdk/protocol"
 import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import { MAX_RETAINED_RESULT_CHARS } from "../src/ws/conversation-storage";
 import { createUiDb } from "../src/db/client.js";
+import { saveConversationEpoch } from "../src/ws/conversation-storage.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 
 const task = (index: number): Extract<ConversationWorkReceipt, { provenance: "contextual" }> => ({
@@ -272,4 +273,45 @@ test("delivery-only writes cannot replace completed facts or reattach them to an
   } finally {
     db.close();
   }
+});
+
+test("a conversation start trims settled conversations past the newest 64, never one with work in hand (#6884)", () => {
+  const cases: Array<[string, object | null | undefined, boolean]> = [
+    ["queued", { state: "queued", delivery: "returned" }, true],
+    ["running", { state: "running", delivery: "returned" }, true],
+    ["pending", { state: "completed", delivery: "pending" }, true],
+    ["settled", { state: "completed", delivery: "returned" }, false],
+    ["tombstone", null, false],
+    ["no task", undefined, false],
+  ];
+  const outcomes = cases.map(([name, receipt]) => {
+    const db = createUiDb(":memory:");
+    try {
+      const epoch = db.query(
+        "INSERT INTO conversation_epochs (id, principal_id, epoch, updated_at) VALUES (?, 'odysseus', 1, ?)",
+      );
+      const task = db.query(
+        "INSERT INTO conversation_tasks (conversation_id, epoch, native_handle, task_id, request_id, receipt, updated_at) VALUES (?1, 1, 'loom', ?1, ?1, ?2, 1)",
+      );
+      for (let i = 0; i < 64; i++) epoch.run(`recent-${i}`, 1000 + i);
+      // Another conversation's running work says nothing about the old one.
+      task.run("recent-63", JSON.stringify({ state: "running", delivery: "pending" }));
+      epoch.run("old", 1);
+      if (receipt !== undefined) task.run("old", receipt && JSON.stringify(receipt));
+      // Saving a retained conversation adds none, so only "old" is past the newest 64.
+      let refused = false;
+      try {
+        saveConversationEpoch(db, { id: "recent-0", principalId: "odysseus", epoch: 2 });
+      } catch (error) {
+        refused = /retention is full/.test(String(error));
+      }
+      const kept = db.query("SELECT 1 FROM conversation_epochs WHERE id = 'old'").get() !== null;
+      return [name, { kept, refused }];
+    } finally {
+      db.close();
+    }
+  });
+  expect(outcomes, "TRIM_KEEPS_WORK_IN_HAND").toEqual(
+    cases.map(([name, , kept]) => [name, { kept, refused: kept }]),
+  );
 });

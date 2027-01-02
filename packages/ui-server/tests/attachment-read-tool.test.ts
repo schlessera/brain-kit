@@ -144,6 +144,19 @@ test("a real PDF page and an unknown-extension text file are read through the pr
   );
 });
 
+test("an SVG is an image whose source is still read as text (#3986)", async () => {
+  const h = setup();
+  const mast =
+    '<svg xmlns="http://www.w3.org/2000/svg"><title>Mast</title><path d="M0 0V9"/></svg>';
+  const [svg] = h.send("draft-ithaca", "voyage-1", [["mast.svg", mast]]);
+  expect(svg!.kind).toBe("image");
+  expect(await h.turn("voyage-1")({ id: svg!.fileId }), "READ_SVG_SOURCE").toMatchObject({
+    kind: "image",
+    outcome: "read",
+    text: mast,
+  });
+});
+
 test("only this conversation's sent originals are readable, and only while they match their record", async () => {
   const h = setup();
   const [mine] = h.send("draft-ithaca", "voyage-1", [["crew-list.txt", "Eurylochus\nPerimedes\n"]]);

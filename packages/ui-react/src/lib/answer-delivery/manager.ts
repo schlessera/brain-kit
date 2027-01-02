@@ -7,7 +7,8 @@
  * "awaiting", and a socket that is gone is "queued". Everything in between is
  * the approved state machine (docs/decisions/answer-delivery.md):
  *
- *   Submit ─► saving ─┬─► queued ──(host back, status: pending)──► awaiting
+ *   Submit ─► tooLong / invalid (edit before resubmitting)
+ *          └► saving ─┬─► queued ──(host back, status: pending)──► awaiting
  *                     ├─► awaiting ──(receipt: accepted)──► answered
  *                     ├─► full / notSaved (nothing admitted; card stays editable)
  *                     └─► update (a peer cannot do receipts)
@@ -23,12 +24,19 @@
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
+import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
+import { parseQueuedAnswer, validAnswerFrame } from "./parse.js";
+import { currentAsk } from "../ask-exchanges.js";
 import { visibleTimeout } from "../visible-timeout.js";
-import { parseQueuedAnswer } from "./parse.js";
 import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
 import {
   answerFrame,
+  deliveryFor,
+  deliveryKey,
+  sameRequest,
+  type BoundDelivery,
+  isRefusedAdmission,
   MAX_QUEUED_ANSWERS,
   MAX_QUEUED_BYTES,
   MAX_REPLAY_AGE_MS,
@@ -60,6 +68,24 @@ export interface SubmitAnswer {
   payload: AnswerPayload;
   /** Move focus to the card's status (design §6). Off for a composer answer. */
   focus?: boolean;
+}
+
+/** A private, frozen copy of an answer: what is checked is what is kept, stored
+ * and sent, whatever the caller does with its own object meanwhile. Undefined
+ * for a payload that cannot be copied, which could not be stored either. */
+function frozenPayload(payload: AnswerPayload): AnswerPayload | undefined {
+  const freeze = <T>(value: T): T => {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) {
+      Object.freeze(value);
+      Object.values(value).forEach(freeze);
+    }
+    return value;
+  };
+  try {
+    return freeze(structuredClone(payload));
+  } catch {
+    return undefined;
+  }
 }
 
 interface AnswerDeliveryOptions {
@@ -130,24 +156,29 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       });
   }
   const entries = new Map<string, Entry>();
-  const byRequest = new Map<string, string>();
   // The Web Lock may be granted before the owner's final broadcast. Keep
   // authority only for the exact mirror still on screen, never a new answer.
   const awaitingRemoval = new WeakMap<AnswerDelivery, { principalKey: string; epoch: number }>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
   const cancelled = new Map<string, QueuedAnswer>();
-  /** Answers refused admission, kept so `Try again` can resubmit them. */
+  /** Answers refused admission, by request: `Try again` resubmits them, and a login change ends them. */
   const refused = new Map<string, SubmitAnswer>();
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
-  const saving = new Map<string, SubmitAnswer>();
+  const saving = new Set<SubmitAnswer>();
+  const refusalKey = ({
+    requestId,
+    sessionId,
+    turnId,
+  }: Pick<BoundDelivery, "requestId" | "sessionId" | "turnId">) =>
+    JSON.stringify([sessionId, turnId, requestId]);
   // A failed admission has no queue row to recover. Keep its existing
   // saving card until a positive check can return the refusal to the
   // original caller, or retirement or a login change ends the attempt.
-  const waiting = new Map<string, () => void>();
+  const waiting = new Map<SubmitAnswer, () => void>();
   function releaseAdmissions(sessionId?: string) {
-    for (const [id, resume] of waiting)
-      if (!sessionId || saving.get(id)?.sessionId === sessionId) {
-        waiting.delete(id);
+    for (const [input, resume] of waiting)
+      if (!sessionId || input.sessionId === sessionId) {
+        waiting.delete(input);
         resume();
       }
   }
@@ -193,13 +224,19 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * already holds still learns how its own submission stands, because nothing
    * repeats an outcome later. That card keeps its own payload.
    */
-  function update(delivery: AnswerDelivery): void {
-    const card = chat.getState().deliveries[delivery.requestId];
-    if (card?.submissionId === delivery.submissionId && card.sessionId === delivery.sessionId)
-      chat.getState().setDelivery(delivery.requestId, { ...delivery, payload: card.payload });
+  function update(delivery: BoundDelivery): void {
+    const card = Object.values(chat.getState().deliveries).find(
+      (d) => d.submissionId === delivery.submissionId && sameRequest(d, delivery),
+    );
+    if (card)
+      chat.getState().setDelivery(delivery.requestId, {
+        ...delivery,
+        turnId: delivery.turnId ?? card.turnId,
+        payload: card.payload,
+      });
   }
 
-  function show(delivery: AnswerDelivery, broadcast: boolean): void {
+  function show(delivery: BoundDelivery, broadcast: boolean): void {
     if (disposed) return;
     if (blocked(delivery.sessionId)) return update(delivery);
     chat.getState().setDelivery(delivery.requestId, delivery);
@@ -207,13 +244,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
   }
 
-  function viewOf(entry: Entry, patch: Partial<AnswerDelivery> = {}): AnswerDelivery {
+  function viewOf(entry: Entry, patch: Partial<AnswerDelivery> = {}): BoundDelivery {
     const { item } = entry;
-    const current = chat.getState().deliveries[item.requestId];
+    const current = deliveryFor(chat.getState().deliveries, item);
     return {
       requestId: item.requestId,
       submissionId: item.submissionId,
       sessionId: item.sessionId,
+      turnId: item.turnId,
       state: item.sent ? "awaiting" : "queued",
       payload: item.payload,
       submittedAt: item.submittedAt,
@@ -228,6 +266,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (disposed) return;
     const state = chat.getState();
     const key = item.sessionId;
+    const buffer = key === null ? state.draft : state.buffers[key];
+    const turn = buffer && currentAsk(buffer, item.requestId).turnId;
+    if (item.turnId && turn && item.turnId !== turn) return;
     const p = item.payload;
     switch (p.kind) {
       case "ask_user":
@@ -250,7 +291,6 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   function track(item: QueuedAnswer, owned: boolean): Entry {
     const entry: Entry = { item, owned };
     entries.set(item.submissionId, entry);
-    byRequest.set(item.requestId, item.submissionId);
     const remaining = item.submittedAt + MAX_REPLAY_AGE_MS - now();
     entry.expiry = setTimer(() => expire(item.submissionId), Math.max(0, remaining));
     return entry;
@@ -291,7 +331,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // A newer entry with the same id does not authorize this continuation.
       if (entries.get(submissionId) !== entry) return;
       if (!fresh) {
-        const mirror = chat.getState().deliveries[entry.item.requestId];
+        const mirror = deliveryFor(chat.getState().deliveries, entry.item);
         if (
           mirror?.mirror &&
           mirror.submissionId === submissionId &&
@@ -305,8 +345,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (
         !admitted(fresh.principalKey) ||
         fresh.principalKey !== entry.item.principalKey ||
-        fresh.requestId !== entry.item.requestId ||
-        fresh.sessionId !== entry.item.sessionId
+        !sameRequest(fresh, entry.item)
       ) {
         forget(entry);
         return;
@@ -323,8 +362,6 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     entry.stopWatchdog?.();
     clearTimer(entry.expiry);
     entries.delete(entry.item.submissionId);
-    if (byRequest.get(entry.item.requestId) === entry.item.submissionId)
-      byRequest.delete(entry.item.requestId);
     entry.letGo?.();
   }
 
@@ -656,44 +693,77 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /**
    * Admit one explicitly submitted answer. Resolves `admitted` once it is
-   * stored and on its way, `refused` when it was not (Full, Not saved, or a
+   * stored and on its way, `refused` when it was not (invalid frame, Full, Not saved, or a
    * host without receipts and nowhere to keep it), and `ignored` for a repeat
    * of an answer already in flight.
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
     const admittedIn = admissionLogin;
+    const copied = frozenPayload(input.payload);
+    const copyable = !input.payload || !!copied;
+    input = { ...input, payload: copied ?? input.payload };
     // With no socket and no known login there is nothing to restore first. The
     // answer goes on to be refused in view, and is never stored or sent.
     const unknown = options.activePrincipal?.() === null && !transport.ready();
     if (!loaded && !unknown) await start();
     if (disposed || admittedIn !== admissionLogin) return "ignored";
     const { requestId } = input;
-    if (blocked(input.sessionId) || saving.has(requestId)) return "ignored";
-    const existing = chat.getState().deliveries[requestId];
+    if (blocked(input.sessionId)) return "ignored";
+    if ([...saving].some((candidate) => sameRequest(candidate, input))) return "ignored";
+    const existing = deliveryFor(chat.getState().deliveries, input);
     // One submission per request while one may still arrive. A refused
     // admission is not a submission, so it may be tried again.
-    if (existing && !["full", "notSaved", "cancelled", "update"].includes(existing.state))
+    if (
+      existing &&
+      !isRefusedAdmission(existing.state) &&
+      existing.state !== "cancelled" &&
+      existing.state !== "update"
+    )
       return "ignored";
-    if (byRequest.has(requestId)) return "ignored";
-    refused.delete(requestId);
+    if ([...entries.values()].some((entry) => sameRequest(entry.item, input))) return "ignored";
+    refused.delete(refusalKey(input));
     const focus = input.focus !== false;
-    const view = (state: "full" | "notSaved" | "update", full?: "count" | "bytes") => {
+    const view = (
+      state: "full" | "notSaved" | "update" | "invalid" | "tooLong",
+      details: Pick<AnswerDelivery, "full" | "answerLength"> = {},
+    ) => {
       if (blocked(input.sessionId)) return "ignored" as const;
       if (disposed || admissionLogin !== admittedIn) return "refused" as const;
-      refused.set(requestId, input);
+      // Each of them, so that a login change can end its card.
+      refused.set(refusalKey(input), input);
       chat.getState().setDelivery(requestId, {
         requestId,
         submissionId: "",
         sessionId: input.sessionId,
+        turnId: input.turnId,
         state,
         payload: input.payload,
         submittedAt: now(),
-        ...(full ? { full } : {}),
+        ...details,
         focus,
       });
       return "refused" as const;
     };
+    if (!copyable) return view("invalid");
+    // A parse error has no correlated receipt. Retrying such a frame
+    // while the request is pending could never deliver the answer.
+    const valid = validAnswerFrame(input);
+    // The reviewed editor counts UTF-16 units. Zod's string maximum
+    // counts code points, so an emoji can cross the editor limit first.
+    if (input.payload?.kind === "ask_user") {
+      const { answers } = input.payload;
+      // JavaScript callers may supply a malformed map even when the frame
+      // failed validation. Only strings have an editor length to report.
+      if (!answers || typeof answers !== "object" || Array.isArray(answers)) return view("invalid");
+      let length = 0;
+      for (const value of Object.values(answers)) {
+        if (typeof value !== "string") return view("invalid");
+        length = Math.max(length, value.length);
+      }
+      if (length > MAX_ANSWER_CHARS) return view("tooLong", { answerLength: length });
+    }
+    if (!valid) return view("invalid");
     const key = submitter();
     // A host known not to do receipts cannot take this answer now. Kept on
     // the device it survives `Reload app` (and replays, status first, once
@@ -711,11 +781,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // still the one that was submitted, and is saved like the rest of the work.
       return now === key || (now === null && !!options.activePrincipal);
     };
-    saving.set(requestId, input);
+    saving.add(input);
     chat.getState().setDelivery(requestId, {
       requestId,
       submissionId: "",
       sessionId: input.sessionId,
+      turnId: input.turnId,
       state: "saving",
       payload: input.payload,
       submittedAt: now(),
@@ -762,25 +833,25 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         return "notSaved" as const;
       }
       return "saved" as const;
-      // Without the lock nothing was stored.
+      // A lock that fails, say: whatever it was came before the write.
     }).catch(() => "notSaved" as const);
     if (outcome !== "saved" && outcome !== "changed") {
       const session = input.sessionId;
       while (current() && session && blocked(session) && !options.deletions?.known(session))
-        await new Promise<void>((resume) => waiting.set(requestId, resume));
+        await new Promise<void>((resume) => waiting.set(input, resume));
     }
-    if (admissionLogin === admittedIn) saving.delete(requestId);
+    saving.delete(input);
     if (outcome === "changed" || !current()) {
       if (outcome === "saved")
         await exclusive(() => store.remove(item!.submissionId)).catch(() => {});
       return "refused";
     }
     if (outcome !== "saved") {
-      const card = chat.getState().deliveries[requestId];
+      const card = deliveryFor(chat.getState().deliveries, input);
       if (card?.state !== "saving" || card.payload !== input.payload) return "ignored";
     }
     if (outcome === "notSaved") return view("notSaved");
-    if (outcome === "count" || outcome === "bytes") return view("full", outcome);
+    if (outcome === "count" || outcome === "bytes") return view("full", { full: outcome });
     const saved = item!;
     if (saved.sessionId && options.deletions?.known(saved.sessionId)) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
@@ -792,7 +863,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // shows something else keeps it, and gets this answer after the check.
     const checked = blocked(saved.sessionId);
     if (checked) {
-      const card = chat.getState().deliveries[requestId];
+      const card = deliveryFor(chat.getState().deliveries, input);
       if (card?.submissionId !== "" || card.payload !== input.payload) {
         defer(saved);
         return "admitted";
@@ -802,6 +873,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       requestId,
       submissionId: saved.submissionId,
       sessionId: saved.sessionId,
+      turnId: saved.turnId,
       state: "saving",
       payload: saved.payload,
       submittedAt: saved.submittedAt,
@@ -840,7 +912,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     const pendingCancel = cancelled.get(frame.submissionId);
     if (pendingCancel) {
       cancelled.delete(frame.submissionId);
-      const current = chat.getState().deliveries[pendingCancel.requestId];
+      const current = deliveryFor(chat.getState().deliveries, pendingCancel);
       if (!current || current.submissionId !== frame.submissionId) return;
       // Cancelling cannot undo an answer the host already took.
       if (frame.state === "accepted")
@@ -876,6 +948,15 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     void send(entry, learnedTurnId);
   }
 
+  // These actions come from the question in view. Another chat, or a
+  // previous use of its id, can still have an independent queue entry.
+  function displayed(requestId: string) {
+    const { activeSessionId: sessionId, buffers, draft, deliveries } = chat.getState();
+    const buffer = sessionId === null ? draft : buffers[sessionId];
+    const turnId = buffer && currentAsk(buffer, requestId).turnId;
+    return deliveryFor(deliveries, { requestId, sessionId, turnId });
+  }
+
   /**
    * `Cancel sending`: only for an answer that never left this device. The
    * card reads Cancelled only once the record is gone from storage; a
@@ -883,7 +964,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * replay an answer the user was told was stopped.
    */
   async function cancel(requestId: string): Promise<void> {
-    const id = byRequest.get(requestId);
+    const id = displayed(requestId)?.submissionId;
     const entry = id ? entries.get(id) : undefined;
     if (!entry || !entry.owned || entry.item.sent || entry.cancelling) return;
     const cancelledIn = epoch;
@@ -924,31 +1005,29 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** `Edit` on a cancelled answer the host confirmed is still wanted. */
   function edit(requestId: string): void {
-    const current = chat.getState().deliveries[requestId];
+    const current = displayed(requestId);
     if (current?.state !== "cancelled" || !current.editable) return;
     chat.getState().reopenAskExchange(current.sessionId, requestId);
-    chat.getState().setDelivery(requestId, null);
+    chat.getState().setDelivery(deliveryKey(chat.getState().deliveries, current), null);
   }
 
   /** The question was dismissed: an answer that was never admitted goes with it. */
   function dismissed(requestId: string): void {
-    const current = chat.getState().deliveries[requestId];
-    if (current && (current.state === "full" || current.state === "notSaved")) {
-      refused.delete(requestId);
-      chat.getState().setDelivery(requestId, null);
+    const current = displayed(requestId);
+    if (current && isRefusedAdmission(current.state)) {
+      refused.delete(refusalKey(current));
+      chat.getState().setDelivery(deliveryKey(chat.getState().deliveries, current), null);
     }
   }
 
   /** `Try again` after Full or Not saved. */
   async function retry(requestId: string): Promise<void> {
-    const input = refused.get(requestId);
-    if (
-      !input ||
-      blocked(input.sessionId) ||
-      chat.getState().deliveries[requestId]?.payload !== input.payload
-    )
-      return;
-    chat.getState().setDelivery(requestId, null);
+    const current = displayed(requestId);
+    // Only these two take the same answer again. The others need an edit or an update first.
+    if (!current || (current.state !== "full" && current.state !== "notSaved")) return;
+    const input = refused.get(refusalKey(current));
+    if (!input || blocked(input.sessionId) || current.payload !== input.payload) return;
+    chat.getState().setDelivery(deliveryKey(chat.getState().deliveries, current), null);
     await submit(input);
   }
 
@@ -961,13 +1040,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   function endAdmissions() {
     admissionLogin++;
     releaseAdmissions();
-    const pending = [...saving, ...refused];
+    const pending = [...saving, ...refused.values()];
     saving.clear();
     refused.clear();
-    for (const [id, input] of pending) {
-      const card = chat.getState().deliveries[id];
+    for (const input of pending) {
+      const card = deliveryFor(chat.getState().deliveries, input);
       if (card?.submissionId === "" && card.payload === input.payload)
-        chat.getState().setDelivery(id, { ...card, state: "signedOut", settledAt: now() });
+        chat.getState().setDelivery(input.requestId, {
+          ...card,
+          state: "signedOut",
+          settledAt: now(),
+        });
     }
   }
 
@@ -1064,7 +1147,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (message.type === "removed") deferred.delete(message.submissionId);
     // Before a hello, or during its chat's check, another tab may only update
     // a card this one already holds.
-    const mirror = (delivery: AnswerDelivery) => {
+    const mirror = (delivery: BoundDelivery) => {
       const card = { ...delivery, mirror: true, focus: false };
       if (delivery.sessionId && (options.deletions?.awaitingHello() || blocked(delivery.sessionId)))
         update(card);
@@ -1080,8 +1163,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (known) {
           if (
             !known.owned &&
-            known.item.requestId === item.requestId &&
-            known.item.sessionId === item.sessionId &&
+            sameRequest(known.item, item) &&
             known.item.principalKey === item.principalKey
           )
             known.item = item;
@@ -1107,9 +1189,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         const entry = entries.get(id);
         if (
           entry?.owned ||
-          (entry &&
-            (entry.item.requestId !== message.delivery.requestId ||
-              entry.item.sessionId !== message.delivery.sessionId)) ||
+          (entry && !sameRequest(entry.item, message.delivery)) ||
           ((options.activePrincipal || options.deletions) &&
             (!entry || !admitted(entry.item.principalKey)))
         )
@@ -1119,7 +1199,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "removed": {
         const entry = entries.get(message.submissionId);
-        const current = chat.getState().deliveries[message.requestId];
+        const current = Object.values(chat.getState().deliveries).find(
+          (d) => d.submissionId === message.submissionId && d.requestId === message.requestId,
+        );
         const proof = current && awaitingRemoval.get(current);
         if (
           entry?.owned ||
@@ -1132,7 +1214,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
           message.delivery &&
           (message.delivery.requestId !== message.requestId ||
             message.delivery.submissionId !== message.submissionId ||
-            message.delivery.sessionId !== current?.sessionId)
+            !current ||
+            !sameRequest(message.delivery, current))
         )
           return;
         if (entry) {
@@ -1329,7 +1412,6 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       for (const entry of [...entries.values()]) forget(entry);
       cancelled.clear();
       refused.clear();
-      byRequest.clear();
     },
   };
 }

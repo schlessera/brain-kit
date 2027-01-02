@@ -184,11 +184,14 @@ export interface ProposalRow {
   created_at: number;
   expires_at: number;
 }
+/** How an approval reached the host: its HTTP route, or an answer on the host's own card. */
+export type ScheduleApprovalChannel = "http" | "card";
 export interface ApprovalRow {
   id: string;
   proposal_id: string;
   approver_principal_id: string;
   approver_kind: string;
+  channel: ScheduleApprovalChannel;
   fingerprint: string;
   approved_at: number;
   consumed_at: number | null;
@@ -395,8 +398,13 @@ export function createScheduleService(
       throw new ScheduleError("unauthorized", "This credential is no longer usable.", 401);
     return current;
   }
+  /** The one creator whose tasks this principal sees, or null when it sees every task. */
+  function visibleCreator(principal: Principal): string | null {
+    return isHumanOwner(principal) ? null : principal.id;
+  }
   function canSee(principal: Principal, creatorId: string): boolean {
-    return isHumanOwner(principal) || principal.id === creatorId;
+    const only = visibleCreator(principal);
+    return only === null || only === creatorId;
   }
 
   async function currentPolicy(): Promise<ExecutionPolicy> {
@@ -735,9 +743,16 @@ export function createScheduleService(
   // Operations
   // -------------------------------------------------------------------------
 
+  /**
+   * `deviceTimeZone` is a chat turn's ambient zone, from the host and never the
+   * request: it is the fallback for a new proposal only. A retry keeps the zone
+   * its proposal first resolved, whatever device it comes from. A request's own
+   * `clientTimeZone` stays part of the request and binds its key.
+   */
   async function propose(
     principal: Principal,
     body: unknown,
+    ambient?: { deviceTimeZone: string | undefined },
   ): Promise<{ status: 200 | 201; proposal: ScheduleProposal }> {
     const actor = caller(principal);
     if (!body || typeof body !== "object" || Array.isArray(body))
@@ -745,14 +760,14 @@ export function createScheduleService(
     const {
       key,
       definition: rawDefinition,
-      clientTimeZone,
+      clientTimeZone: requestedTimeZone,
       ...extra
     } = body as Record<string, unknown>;
     if (Object.keys(extra).length > 0)
       throw new ScheduleError("invalid_request", "Unknown proposal field.");
     if (typeof key !== "string" || !SCHEDULE_ID.test(key))
       throw new ScheduleError("invalid_request", "key must be a 1–128 character key.");
-    if (clientTimeZone !== undefined && typeof clientTimeZone !== "string")
+    if (requestedTimeZone !== undefined && typeof requestedTimeZone !== "string")
       throw new ScheduleError("invalid_request", "clientTimeZone must be a string.");
     let input;
     try {
@@ -762,15 +777,28 @@ export function createScheduleService(
         throw new ScheduleError("invalid_request", error.message);
       throw error;
     }
-    const inputHash = sha256Hex(
-      canonicalJson({ definition: input, clientTimeZone: clientTimeZone ?? null }),
-    );
+    const hashWith = (zone: string | undefined) =>
+      sha256Hex(canonicalJson({ definition: input, clientTimeZone: zone ?? null }));
+    const clientTimeZone =
+      requestedTimeZone ??
+      (input.when.timeZone === undefined ? ambient?.deviceTimeZone : undefined);
+    const inputHash = hashWith(clientTimeZone);
+    /** Whether a stored proposal is this request: for an ambient zone, with the zone it first resolved. */
+    const sameRequest = (row: ProposalRow) =>
+      row.input_hash ===
+      (ambient && requestedTimeZone === undefined
+        ? hashWith(
+            row.zone_source === "client"
+              ? (JSON.parse(row.definition_json) as StoredDefinition).when.timeZone
+              : undefined,
+          )
+        : inputHash);
     // A matched receipt answers before any clock-dependent validation.
     const replay = db
       .query("SELECT * FROM schedule_proposals WHERE principal_id = ? AND request_key = ?")
       .get(actor.id, key) as ProposalRow | null;
     if (replay) {
-      if (replay.input_hash !== inputHash)
+      if (!sameRequest(replay))
         throw new ScheduleError(
           "key_conflict",
           "This key was already used for a different schedule.",
@@ -828,7 +856,7 @@ export function createScheduleService(
       expires_at: at + PROPOSAL_TTL_MS,
     } satisfies ProposalRow);
     if (created) {
-      if (created.input_hash !== inputHash)
+      if (!sameRequest(created))
         throw new ScheduleError(
           "key_conflict",
           "This key was already used for a different schedule.",
@@ -847,6 +875,8 @@ export function createScheduleService(
     principal: Principal,
     proposalId: string,
     body: unknown,
+    /** Set by the host path that verified the decision; a request body cannot name one. */
+    channel: ScheduleApprovalChannel = "http",
   ): Promise<{ approvalId: string }> {
     const actor = caller(principal);
     if (!body || typeof body !== "object" || Array.isArray(body))
@@ -879,7 +909,7 @@ export function createScheduleService(
         "The fingerprint does not match this proposal.",
       );
     const policy = await currentPolicy();
-    return write("approve", actor, proposal, fingerprint, policy);
+    return write("approve", actor, proposal, fingerprint, policy, channel);
   }
 
   async function publish(
@@ -979,28 +1009,37 @@ export function createScheduleService(
       cutoff = payload.cutoff as number;
       after = payload.after as [number, string];
     }
+    // Only the conditions in use, so that SQLite can seek by them: an ID by its
+    // primary key, a page in the index that starts with its creator and state.
+    // Visibility is one of them, and the one row past the page says whether
+    // more follow, so no row of another creator, state or page is read (#6971).
+    const conditions = ["created_at <= ?"];
+    const values: (string | number)[] = [cutoff];
+    const only = (condition: string, ...bound: (string | number)[]) => {
+      conditions.push(condition);
+      values.push(...bound);
+    };
+    const creator = visibleCreator(actor);
+    if (creator !== null) only("creator_principal_id = ?", creator);
+    if (filters.state !== null) only("state = ?", filters.state);
+    if (filters.id !== null) only("id = ?", filters.id);
+    if (after) only("(created_at, id) > (?, ?)", ...after);
+    // A page names its index. Between two that fit, SQLite rates the one
+    // without the state as cheap once there is a cursor, then reads every task
+    // of the creator's other states on the way to the page.
+    const filtered = `${creator === null ? "" : "_creator"}${filters.state === null ? "" : "_state"}`;
+    const index = filters.id === null ? `INDEXED BY schedule_tasks${filtered}_listing` : "";
     const rows = db
-      .query(`SELECT * FROM schedule_tasks WHERE created_at <= ?
-      AND (? IS NULL OR state = ?) AND (? IS NULL OR id = ?)
-      AND (? IS NULL OR created_at > ? OR (created_at = ? AND id > ?))
-      ORDER BY created_at, id`)
-      .all(
-        cutoff,
-        filters.state,
-        filters.state,
-        filters.id,
-        filters.id,
-        after?.[0] ?? null,
-        after?.[0] ?? null,
-        after?.[0] ?? null,
-        after?.[1] ?? null,
-      ) as TaskRow[];
-    const visible = rows.filter((row) => canSee(actor, row.creator_principal_id));
+      .query(
+        `SELECT * FROM schedule_tasks ${index} WHERE ${conditions.join(" AND ")}
+         ORDER BY created_at, id LIMIT ?`,
+      )
+      .all(...values, limit + 1) as TaskRow[];
     const views: ScheduleTask[] = [];
-    for (const row of visible.slice(0, limit + 1)) views.push(await taskView(row));
+    for (const row of rows) views.push(await taskView(row));
     const { items, more } = page(views, limit, ENVELOPE_RESERVE);
     const last = items.at(-1);
-    const lastRow = last ? visible.find((row) => row.id === last.id)! : null;
+    const lastRow = last ? rows.find((row) => row.id === last.id)! : null;
     const nextCursor =
       more && lastRow
         ? signCursor({
@@ -1245,19 +1284,39 @@ export function createScheduleService(
     }
     rootInfo();
   }
-  const ready = Promise.resolve().then(async () => {
-    await ensureRoot();
-    return reconcile();
-  });
+  // Every pass and operation this service starts, until it settles (#2479). They
+  // read files and then query the database, so their owner waits for them in
+  // `close` before it closes the database or removes the brain root.
+  const running = new Set<Promise<unknown>>();
+  let closed = false;
+  /** The caller gets the tracked promise, so a rejection nobody handles is still reported. */
+  function own<T>(work: Promise<T>): Promise<T> {
+    const owned: Promise<T> = work.finally(() => running.delete(owned));
+    running.add(owned);
+    return owned;
+  }
+  async function open(): Promise<void> {
+    if (closed) throw new ScheduleError("server_unavailable", "Schedule storage is closed.");
+  }
+  const ready = own(
+    Promise.resolve().then(async () => {
+      if (closed) return;
+      await ensureRoot();
+      return reconcile();
+    }),
+  );
   // Operations wait for boot reconciliation, so one instance never races its
   // own journal recovery. Other processes may still race; journals tolerate it.
   const gated =
     <A extends unknown[], R>(operation: (...args: A) => Promise<R>) =>
-    async (...args: A): Promise<R> => {
-      await ready.catch(() => {});
-      await ensureRoot();
-      return operation(...args);
-    };
+    (...args: A): Promise<R> =>
+      own(
+        open().then(async () => {
+          await ready.catch(() => {});
+          await ensureRoot();
+          return operation(...args);
+        }),
+      );
 
   return {
     ready,
@@ -1268,7 +1327,12 @@ export function createScheduleService(
     due: gated(due),
     cancel: gated(cancel),
     reopen: gated(reopen),
-    reconcile,
+    reconcile: () => own(open().then(reconcile)),
+    /** Refuse new work and wait for the running ones; each still reports its own failure. */
+    async close(): Promise<void> {
+      closed = true;
+      while (running.size > 0) await Promise.allSettled(running);
+    },
     internal,
   };
 }

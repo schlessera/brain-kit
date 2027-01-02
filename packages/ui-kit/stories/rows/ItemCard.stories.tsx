@@ -252,7 +252,7 @@ export const ListFocus = meta.story({
       if (!focusAfter) return;
       if (focusAfter.field !== undefined) firstField.current.get(focusAfter.field)?.focus();
       else if (focusAfter.id !== undefined) toggles.current.get(focusAfter.id)?.focus();
-      else add.current?.querySelector<HTMLElement>("[role=button]")?.focus();
+      else add.current?.querySelector<HTMLElement>("button, [role=button]")?.focus();
       setFocusAfter(null);
     }, [focusAfter]);
     const move = (at: number, by: number) =>

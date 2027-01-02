@@ -1,12 +1,13 @@
 import { readBatch } from "./read-batch.js";
 import type { Logger } from "@opentelemetry/api-logs";
 
-import { requireHostOwner } from "../middleware/require-owner.js";
+import { hostOwnerOfRequest, ownerRefusal, requireHostOwner } from "../middleware/require-owner.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import type { Principal } from "../db/principals.js";
 import {
   activityViewer,
-  runPrincipalOf,
+  answeredTo,
+  listedTo,
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
@@ -15,8 +16,9 @@ import {
 import { turnTimingSummary } from "../activity/turn-timing-summary.js";
 import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
 import { hostContext } from "../activity/host-context.js";
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
 import {
   ACTIVITY_COMPUTE_CAPABILITY,
   isFailureOutcome,
@@ -27,6 +29,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import {
+  readRollupPage,
   ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   type AwaitableActivityStore,
@@ -36,7 +39,9 @@ import { COMPUTE_RUN_PREFIX, toWireEvent, toWireRollup, toWireSpan } from "../ac
 import type { ActivityNotifier } from "../activity/notify.js";
 import { noticeClientId } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
+import { runRollupRow, spanOutcome } from "../activity/rollup-helpers.js";
 import type { AppEnv } from "../app-env.js";
+import { leaveOut, skippedRows } from "../db/skipped-rows.js";
 import { digestDismissedAt, latestActivityDigest } from "../activity/digest.js";
 import { createSettingsWrites, type SettingsWrites } from "../db/settings-writes.js";
 import { getSetting } from "../db/settings.js";
@@ -58,10 +63,12 @@ import {
  * cannot be filtered out of (the stored digest, runtime stats, the
  * notification inbox, the turn timing summary) answer the host's owner only.
  *
- * Resolution rules (origin R26): a run id that ever existed resolves — to
- * the full span tree while detail is retained, to its rollup ("detail
- * pruned") afterwards; only never-existed ids 404. Cost/token aggregates
- * read per-run rollups, which carry ROOT-span accounting only.
+ * Resolution rules (origin R26): a run id resolves to the full span tree
+ * while detail is retained, to its rollup ("detail pruned") afterwards, and
+ * without a rollup to its turn's lifecycle alone. An id with none of the
+ * three 404s: one that never existed, and a pruned run that never had a rollup
+ * or a lifecycle, such as a maintenance receipt of no turn (#5924). Cost/token
+ * aggregates read per-run rollups, which carry ROOT-span accounting only.
  */
 /**
  * A request that parses `compute`-origin runs (#3108) declares it as the live
@@ -98,19 +105,14 @@ export function createActivityRoutes(deps: {
    * The turn timing summary answers the host's owner only too (#5945).
    */
   hostOwner: HostOwner;
-  /** Where a host's owner rule the turn timing summary cannot read is logged, by class (#5945). */
+  /** Where a host's owner rule an aggregate cannot read is logged, by class (#5945, #5972). */
   log?: Logger;
 }): Hono<AppEnv> {
   const { db, store, notifier, actionNotices, hostOwner } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
-  /** Whether the request's principal is the host's owner; no principal is nobody. */
-  const isOwner = (principal: Principal | undefined) =>
-    principal !== undefined && hostOwner(principal);
-  /** `requireOwner`'s answer, over the host's owner rule rather than `principal.kind`. */
-  const ownerOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
-    if (!isOwner(c.get("principal"))) return c.json({ error: "Owner access required" }, 403);
-    await next();
-  };
+  const skipped = skippedRows(deps.log);
+  /** `requireOwner`'s answer, over the host's owner rule; one that cannot be read refuses too (#5972). */
+  const ownerOnly = requireHostOwner(hostOwner, deps.log);
 
   function readDetail(
     runId: string,
@@ -120,15 +122,15 @@ export function createActivityRoutes(deps: {
   ): ActivityRunDetail | undefined {
     // A run this reader does not see never existed for it (#5933). Its
     // rows are its root's principal's, its lifecycle its turn's.
-
-    const runShown = viewer.sees(runPrincipalOf(store, runId));
-    const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
+    const shown = (id: string) => answeredTo(viewer, store, id, skipped, deps.log);
+    const runShown = shown(runId);
+    const lifecycleShown = shown(`lifecycle:${runId}`);
     if (!runShown && !lifecycleShown) return undefined;
     const snapshot = runShown ? store.snapshotRun(runId) : null;
     const row = runShown
-      ? (db
-          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-          .get(runId) as RunRollupDbRow | null)
+      ? runRollupRow.maybe(
+          db.query("SELECT * FROM activity_run_rollups WHERE run_id = ?").get(runId),
+        )
       : null;
     const lifecycleSnapshot = lifecycleShown ? store.lifecycleSnapshot?.(runId) : undefined;
     const scoped =
@@ -205,7 +207,10 @@ export function createActivityRoutes(deps: {
         // The stored digest counts every run on the host: it is the host
         // owner's (#5933). The owner's authenticated fetch IS the app opening —
         // the marker the next digest window's framing leans on.
-        const owner = isOwner(principal);
+        const asked = hostOwnerOfRequest(c, hostOwner, deps.log);
+        // Unproven either way: refused, not answered as a host with no digest (#5972).
+        if (asked === "unreadable") return ownerRefusal(c);
+        const owner = asked === "owner";
         if (owner) await writes.setSetting("activity.lastVisitAt", Date.now());
         // A client return is also a generation opportunity for this context's
         // Actions/FYI summary: one current catch-up, never a replay of slots.
@@ -227,7 +232,10 @@ export function createActivityRoutes(deps: {
       try {
         const principal = c.get("principal");
         // Only the host's owner holds the stored digest, so only it dismisses it (#5933).
-        if (isOwner(principal)) await writes.dismissActivityDigest(Date.now());
+        // A rule that cannot be read refuses before anything is dismissed (#5972).
+        const asked = hostOwnerOfRequest(c, hostOwner, deps.log);
+        if (asked === "unreadable") return ownerRefusal(c);
+        if (asked === "owner") await writes.dismissActivityDigest(Date.now());
         // The Actions contribution is per client context: dismissing here
         // never hides another browser's unseen summary.
         const clientId = noticeClientId(c.req.query("client"));
@@ -257,6 +265,8 @@ export function createActivityRoutes(deps: {
     .get("/activity/inbox", ownerOnly, (c) => {
       // The inbox is the host's notification ledger: one acknowledgement per
       // intent, shared with push delivery. It is the host owner's (#5933).
+      // Newest first by creation or latest push; equal times list the newer
+      // row first (#6883).
       try {
         return c.json({ intents: notifier?.inbox() ?? [] });
       } catch (err) {
@@ -291,7 +301,7 @@ export function createActivityRoutes(deps: {
         return c.json({ error: err instanceof Error ? err.message : "Failed to acknowledge" }, 500);
       }
     })
-    .get("/activity/turn-timings/summary", requireHostOwner(hostOwner, deps.log), (c) => {
+    .get("/activity/turn-timings/summary", ownerOnly, (c) => {
       // A host-wide aggregate like the stats: the host's owner's, by the same rule (#5945).
       const limit = Number(c.req.query("limit") ?? 100),
         since = Number(c.req.query("since") ?? 0);
@@ -331,10 +341,16 @@ export function createActivityRoutes(deps: {
         // A summary's lifecycle is its turn's, shown only to whom that turn's
         // own principal allows, as the run read decides it (#5933): a run this
         // reader sees may carry another account's lifecycle.
-        const lifecycleOf = (runId: string) =>
-          viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`))
-            ? (store.lifecycle(runId) ?? undefined)
-            : undefined;
+        // A damaged one is reported and takes only itself from its summary.
+        const lifecycleOf = (runId: string) => {
+          if (!listedTo(viewer, store, `lifecycle:${runId}`, skipped)) return undefined;
+          try {
+            return store.lifecycle(runId) ?? undefined;
+          } catch (error) {
+            leaveOut(error, skipped, { "run.id": runId });
+            return undefined;
+          }
+        };
 
         // Live first (open roots), then history from rollups. Rollups exist
         // for every finished run (terminal writes upsert them), so one table
@@ -342,7 +358,7 @@ export function createActivityRoutes(deps: {
         // the runs this reader sees, before its limit (#5933).
         const live: ActivityRunSummary[] = store
           .openRootSpans()
-          .filter((s) => viewer.sees(runPrincipalOf(store, s.runId)))
+          .filter((s) => listedTo(viewer, store, s.runId, skipped))
           .filter((s) => !origin || s.origin === origin)
           .filter((s) => compute || s.origin !== "compute")
           .filter((s) => !job || s.jobName === job)
@@ -369,37 +385,20 @@ export function createActivityRoutes(deps: {
             detailPruned: false,
           }));
 
-        const rows = visibleRows(ROLLUP_ROW_PRINCIPAL, visiblePrincipals(viewer, store, "rollups"));
-        const filters: string[] = ["started_at < ?", rows.sql];
-        const params: unknown[] = [before, ...rows.params];
-        if (origin) {
-          filters.push("origin = ?");
-          params.push(origin);
-        }
-        if (!compute) filters.push("origin != 'compute'");
-        if (job) {
-          filters.push("job_name = ?");
-          params.push(job);
-        }
-        if (session) {
-          filters.push("session_id = ?");
-          params.push(session);
-        }
-        if (status) {
-          filters.push("outcome = ?");
-          params.push(status);
-        }
-        if (live.length > 0) {
-          filters.push(`run_id NOT IN (${live.map(() => "?").join(", ")})`);
-          params.push(...live.map((r) => r.runId));
-        }
-        const history: ActivityRunSummary[] = (
-          db
-            .query(
-              `SELECT * FROM activity_run_rollups WHERE ${filters.join(" AND ")}
-               ORDER BY started_at DESC LIMIT ?`,
-            )
-            .all(...(params as never[]), limit) as RunRollupDbRow[]
+        const history: ActivityRunSummary[] = readRollupPage(
+          db,
+          {
+            visible: visiblePrincipals(viewer, store, "rollups"),
+            before,
+            ...(origin ? { origin } : {}),
+            withoutCompute: !compute,
+            ...(job ? { job } : {}),
+            ...(session ? { session } : {}),
+            ...(status ? { outcome: status } : {}),
+            exclude: live.map((run) => run.runId),
+            limit,
+          },
+          skipped,
         )
           .map(rowToRunRollup)
           // The wire mapping (explicit-null vs omit) lives in toWireRollup;
@@ -416,7 +415,7 @@ export function createActivityRoutes(deps: {
         // Lifecycles are checked again, as a store that ignores `visible` returns them.
         const lifecycles = store
           .lifecycles(session, limit, visiblePrincipals(viewer, store, "lifecycles"))
-          .filter((record) => viewer.sees(runPrincipalOf(store, record.lifecycleId)));
+          .filter((record) => listedTo(viewer, store, record.lifecycleId, skipped));
         if (c.req.query("include") === "spans") {
           const ids = history.filter((run) => !run.detailPruned).map((run) => run.runId);
           const { values, omitted } = readBatch(ids, (runId) => {
@@ -475,18 +474,23 @@ export function createActivityRoutes(deps: {
         const viewer = viewerOf(db, c.get("principal"), hostOwner);
         const visible = visibleRows(
           ROLLUP_ROW_PRINCIPAL,
-          visiblePrincipals(viewer, store, "rollups"),
+          visiblePrincipals(viewer, store, "rollups", since),
         );
 
         // Job/session aggregates group SQL-side; the per-day fold stays in
         // JS because only Intl knows the configured timezone's day boundary.
-        const rows = db
-          .query(
-            `SELECT started_at, outcome, duration_ms, cost_usd, effective_cost_usd,
-                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
+        // These rows are the ones the groups below sum, so checking them here
+        // refuses a damaged figure for every aggregate.
+        const rows = rollupDayRow.all(
+          db
+            .query(
+              `SELECT started_at, outcome, duration_ms, cost_usd, effective_cost_usd,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    job_name, session_id
              FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`,
-          )
-          .all(since, ...visible.params) as RollupDayRow[];
+            )
+            .all(since, ...visible.params),
+        );
         const byDay = new Map<string, ActivityAggregate>();
         for (const r of rows) {
           add(byDay, dayOf(r.started_at), r);
@@ -583,7 +587,22 @@ type RollupDayRow = Pick<
   | "output_tokens"
   | "cache_read_tokens"
   | "cache_creation_tokens"
+  | "job_name"
+  | "session_id"
 >;
+const rollupDayRow = rowShape<RollupDayRow>("run rollup", {
+  started_at: number,
+  outcome: spanOutcome,
+  duration_ms: nullable(number),
+  cost_usd: nullable(number),
+  effective_cost_usd: nullable(number),
+  input_tokens: nullable(number),
+  output_tokens: nullable(number),
+  cache_read_tokens: nullable(number),
+  cache_creation_tokens: nullable(number),
+  job_name: nullable(text),
+  session_id: nullable(text),
+});
 
 function add(map: Map<string, ActivityAggregate>, key: string, r: RollupDayRow): void {
   const a =

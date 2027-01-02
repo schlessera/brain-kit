@@ -5,19 +5,17 @@ import { join } from "node:path";
 
 import { createUiDb } from "../src/db/client.js";
 import { exportInboxSnapshot, restoreInboxSnapshot } from "../src/inbox/snapshot.js";
-import { createScheduleService } from "../src/schedules/service.js";
 import {
   atDefinition,
   cronDefinition,
-  POLICY,
   scheduleFixture,
   type ScheduleFixture,
 } from "./helpers/schedule-fixture.js";
 
 let fixture: ScheduleFixture | undefined;
 const temporary: string[] = [];
-afterEach(() => {
-  fixture?.close();
+afterEach(async () => {
+  await fixture?.close();
   fixture = undefined;
   for (const dir of temporary.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -78,12 +76,10 @@ test("restore keeps every schedule relation but pauses enabled tasks until verif
         fixture.db.query(`SELECT * FROM ${table} ORDER BY rowid`).all(),
       );
     // Matching restored bytes do not reopen dispatch: the task stays paused for the operator.
-    const service = createScheduleService(restored, {
-      brainRoot: brain,
-      executionPolicy: () => POLICY,
-      gitIgnored: () => false,
-      now: () => at + 7 * 86_400_000,
-    });
+    const service = fixture.service(
+      { brainRoot: brain, now: () => at + 7 * 86_400_000 },
+      { db: restored },
+    );
     await service.ready;
     const view = (await service.list(fixture.owner, { id: active.id })).tasks[0]!;
     expect(view).toMatchObject({
@@ -107,6 +103,7 @@ test("restore keeps every schedule relation but pauses enabled tasks until verif
     });
     await expect(proposal).rejects.toMatchObject({ code: "unsupported_capability" });
   } finally {
+    await fixture.closeServices();
     restored.close();
   }
 });
@@ -186,18 +183,10 @@ test("only verified operator reconciliation reopens restored tasks, against the 
   await restoreInboxSnapshot(snapshot, join(target, "ui.db"), brain, at);
   const restored = createUiDb(join(target, "ui.db"));
   try {
-    const s = createScheduleService(restored, {
-      brainRoot: brain,
-      executionPolicy: () => POLICY,
-      gitIgnored: () => false,
-    });
+    const s = f.service({ brainRoot: brain, now: Date.now }, { db: restored });
     await s.ready;
     // A service still pointed at the original directory, started before reconciliation.
-    const stale = createScheduleService(restored, {
-      brainRoot: f.root,
-      executionPolicy: () => POLICY,
-      gitIgnored: () => false,
-    });
+    const stale = f.service({ now: Date.now }, { db: restored });
     await stale.ready;
     const state = async (id: string) => (await s.list(f.owner, { id })).tasks[0]!;
     const code = (promise: Promise<unknown>) =>
@@ -298,15 +287,15 @@ test("only verified operator reconciliation reopens restored tasks, against the 
       await code(stale.propose(f.owner, { key: "stale-root", definition: cronDefinition() })),
     ).toBe("unsupported_capability");
     // A no-op reconciliation records its receipt even when the host has no policy.
-    const unpoliced = createScheduleService(restored, {
-      brainRoot: brain,
-      executionPolicy: () => null,
-      gitIgnored: () => false,
-    });
+    const unpoliced = f.service(
+      { brainRoot: brain, executionPolicy: () => null, now: Date.now },
+      { db: restored },
+    );
     expect(
       await unpoliced.reopen(f.owner, cron.id, { key: "no-policy", decision: "reopen" }),
     ).toMatchObject({ changed: false });
   } finally {
+    await fixture.closeServices();
     restored.close();
   }
 });

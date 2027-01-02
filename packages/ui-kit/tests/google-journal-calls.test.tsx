@@ -162,7 +162,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       ),
       "JOURNAL_UNDO_ONLY_LIVE",
     ).toEqual(["available", "expired", null]);
-    const buttons = [...doc.querySelectorAll("[role='button']")];
+    const buttons = [...doc.querySelectorAll("button")];
     expect(
       buttons.map((el) => [el.textContent, el.getAttribute("aria-label")]),
       "JOURNAL_UNDO_BUTTON",
@@ -193,7 +193,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       doc.querySelector("[data-google-undo-state]")!.textContent,
       "JOURNAL_UNDO_REASON_WORDS",
     ).toBe(words);
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(0);
+    expect(doc.querySelectorAll("button, [role='button']")).toHaveLength(0);
   });
 
   test("a refusal the host passes is drawn under its row, as worded, with Undo still offered", () => {
@@ -212,7 +212,7 @@ describe("GoogleJournalCalls with undo (#4217)", () => {
       doc.querySelector("[data-google-undo-refusal]")!.textContent,
       "JOURNAL_UNDO_REFUSAL",
     ).toBe("The draft was edited after this change. Nothing was changed.");
-    expect(doc.querySelectorAll("[role='button']")).toHaveLength(1);
+    expect(doc.querySelectorAll("button")).toHaveLength(1);
   });
 });
 

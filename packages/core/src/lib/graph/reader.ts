@@ -50,6 +50,19 @@
 import type { Database } from "bun:sqlite";
 
 import type { GraphDirection, GraphEdgeRecord } from "./types.js";
+import {
+  number,
+  rowShape,
+  text,
+  type RowShape,
+} from "@schlessera/brain-common/internal/sqlite-rows";
+
+const graphEdgeRow = rowShape<GraphEdgeRecord>("graph edge", { source: number, target: number });
+const rootDistanceRow = rowShape("root distance", { id: number, distance: number });
+const idRow = rowShape("id", { id: number });
+const outNeighbourRow = rowShape("outgoing neighbour", { source: number, id: number });
+const inNeighbourRow = rowShape("incoming neighbour", { target: number, id: number });
+const brokenLinkRow = rowShape("broken link", { sourcePath: text, target: text });
 
 /** Depth beyond this stops being a neighbourhood and becomes the whole vault. */
 const MAX_NEIGHBORHOOD_DEPTH = 3;
@@ -210,7 +223,7 @@ export class GraphReader {
   /** Loaded once per reader, straight from `links`: no derived table needed. */
   links(): LinkStructure {
     if (this.structure) return this.structure;
-    const edges = this.db.query<GraphEdgeRecord, []>(this.edgeSql).all();
+    const edges = graphEdgeRow.all(this.db.query<unknown, []>(this.edgeSql).all());
     const out = new Map<number, number[]>();
     const inbound = new Map<number, number[]>();
     for (const edge of edges) {
@@ -224,11 +237,13 @@ export class GraphReader {
   /** The node id at `path`, or null when no graph node has it. */
   lookup(path: string): number | null {
     const key = this.profile.normalizePaths ? path.replace(/^\.?\//, "") : path;
-    const row = this.db
-      .query<{ id: number }, [string]>(
-        `SELECT d.id AS id FROM documents d WHERE ${this.scope} AND d.path = ?`,
-      )
-      .get(key);
+    const row = idRow.maybe(
+      this.db
+        .query<unknown, [string]>(
+          `SELECT d.id AS id FROM documents d WHERE ${this.scope} AND d.path = ?`,
+        )
+        .get(key),
+    );
     return row?.id ?? null;
   }
 
@@ -242,14 +257,16 @@ export class GraphReader {
     const edges: GraphEdgeRecord[] = [];
     for (let i = 0; i < sources.length; i += 500) {
       const chunk = sources.slice(i, i + 500);
-      const rows = this.db
-        .query<GraphEdgeRecord, number[]>(
-          `SELECT DISTINCT l.source_id AS source, l.target_id AS target
+      const rows = graphEdgeRow.all(
+        this.db
+          .query<unknown, number[]>(
+            `SELECT DISTINCT l.source_id AS source, l.target_id AS target
   FROM links l
    WHERE l.source_id IN (${chunk.map(() => "?").join(", ")}) AND l.target_id IS NOT NULL AND l.target_id <> l.source_id
    ORDER BY l.source_id, l.target_id`,
-        )
-        .all(...chunk);
+          )
+          .all(...chunk),
+      );
       for (const edge of rows) if (kept.has(edge.target)) edges.push(edge);
     }
     return edges;
@@ -330,9 +347,9 @@ export class GraphReader {
     const grouped = new Map<number, number[]>();
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
-      const rows = this.db
-        .query<{ source: number; id: number }, number[]>(this.outNeighborSql(chunk.length))
-        .all(...chunk);
+      const rows = outNeighbourRow.all(
+        this.db.query<unknown, number[]>(this.outNeighborSql(chunk.length)).all(...chunk),
+      );
       for (const row of rows) push(grouped, row.source, row.id);
     }
     return grouped;
@@ -342,9 +359,9 @@ export class GraphReader {
     const grouped = new Map<number, number[]>();
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
-      const rows = this.db
-        .query<{ target: number; id: number }, number[]>(this.inNeighborSql(chunk.length))
-        .all(...chunk);
+      const rows = inNeighbourRow.all(
+        this.db.query<unknown, number[]>(this.inNeighborSql(chunk.length)).all(...chunk),
+      );
       for (const row of rows) push(grouped, row.target, row.id);
     }
     return grouped;
@@ -387,10 +404,12 @@ export class GraphReader {
   rootDistances(maxDepth?: number): Map<number, number> {
     const rows =
       maxDepth === undefined
-        ? this.derived<{ id: number; distance: number }>(
+        ? this.derived(
+            rootDistanceRow,
             "SELECT document_id AS id, distance FROM graph_root_distances",
           )
-        : this.derived<{ id: number; distance: number }>(
+        : this.derived(
+            rootDistanceRow,
             "SELECT document_id AS id, distance FROM graph_root_distances WHERE distance <= ?",
             [maxDepth],
           );
@@ -419,8 +438,8 @@ export class GraphReader {
     WHERE l.target_id IS NULL
     ORDER BY d.path ASC, l.target ASC`;
     return Number.isFinite(limit)
-      ? this.db.query<{ sourcePath: string; target: string }, [number]>(`${sql} LIMIT ?`).all(limit)
-      : this.db.query<{ sourcePath: string; target: string }, []>(sql).all();
+      ? brokenLinkRow.all(this.db.query<unknown, [number]>(`${sql} LIMIT ?`).all(limit))
+      : brokenLinkRow.all(this.db.query<unknown, []>(sql).all());
   }
 
   /**
@@ -473,14 +492,15 @@ export class GraphReader {
    * on an older database the table is absent; a degrading profile reads that
    * as no rows.
    */
-  derived<T>(sql: string, params: (string | number)[] = []): T[] {
-    if (!this.profile.degradeDerived)
-      return this.db.query<T, (string | number)[]>(sql).all(...params);
+  derived<T>(shape: RowShape<T>, sql: string, params: (string | number)[] = []): T[] {
+    let rows: unknown[];
     try {
-      return this.db.prepare<T, (string | number)[]>(sql).all(...params);
-    } catch {
+      rows = this.db.prepare(sql).all(...params);
+    } catch (error) {
+      if (!this.profile.degradeDerived) throw error;
       return [];
     }
+    return shape.all(rows);
   }
 }
 

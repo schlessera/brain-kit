@@ -109,7 +109,7 @@ export const FirstRun = meta.story({
             label={installPrompt.label}
             tone="primary"
             size="sm"
-            block={false}
+            center
             onClick={on.install}
           />
         </Callout>

@@ -141,3 +141,35 @@ for (const mode of ["voice", "no-grant", "missing"])
     expect(decision, `PI_GATE_REFUSAL_${mode}_request_secret`).toMatchObject({ behavior: "deny" });
     expect(cards).toBe(0);
   });
+// #916: creating and cancelling a scheduled task need the operator's card, so
+// the same turns refuse them before the host. Listing needs only its handler here.
+for (const mode of ["voice", "no-grant", "missing"])
+  for (const name of ["schedule_task", "cancel_scheduled_task"])
+    test(`Pi ${mode} gate refuses ${name} without approval`, async () => {
+      const turn = createTurnContext();
+      let cards = 0;
+      turn.bridge = {
+        emit() {},
+        requestPermission: async () => {
+          cards++;
+          return { behavior: "allow" };
+        },
+        ...(mode === "missing"
+          ? {}
+          : {
+              schedules: async () => {
+                throw new Error("PRIVILEGED_HANDLER_EXECUTED");
+              },
+            }),
+      } as unknown as NonNullable<typeof turn.bridge>;
+      turn.posture = mode === "voice" ? "voice" : undefined;
+      turn.noGrantSurface = mode === "no-grant";
+      const decision = await decidePiToolPermission(
+        { turn, allowedTools: new Set([name]), confirmPatterns: [] },
+        name,
+        {},
+        "raft",
+      );
+      expect(decision, `PI_GATE_REFUSAL_${mode}_${name}`).toMatchObject({ behavior: "deny" });
+      expect(cards).toBe(0);
+    });

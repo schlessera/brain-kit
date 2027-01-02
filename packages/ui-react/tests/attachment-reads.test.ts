@@ -160,6 +160,21 @@ describe("attachmentRowProps", () => {
       meta({ ...PERMIT, kind: "image", reader: "image", mediaType: "image/jpeg" }, []),
     ).toMatch(/ · sent$/);
   });
+  // An SVG is an image whose source the agent can read (#3988).
+  test("an SVG says what was read of its source, and nothing while that is unknown", () => {
+    const mast: AttachmentFile = {
+      ...CREW,
+      name: "mast.svg",
+      mediaType: "image/svg+xml",
+      kind: "image",
+      reader: "image",
+    };
+    expect(meta(mast), "SVG_READS_UNKNOWN").toBe("Image · 2 KB · sent");
+    expect(meta(mast, []), "SVG_NOT_READ").toBe("Image · 2 KB · not read yet");
+    expect(meta(mast, [text("read", [0, 1_843])]), "SVG_READ").toBe("Image · 2 KB · read");
+    expect(meta(mast, [text("partial", [0, 1_024])])).toBe("Image · 2 KB · read stopped at 1 KB");
+    expect(meta(mast, [text("malformed")])).toBe("Image · 2 KB · couldn't read: damaged file");
+  });
 });
 
 describe("reads client", () => {

@@ -104,7 +104,7 @@ export const IdlePhone = meta.story({
   play: async ({ args }) => {
     const editor = await dialog();
     const send = within(editor).getByRole("button", { name: "Send markup" });
-    await expect(send.getAttribute("aria-disabled")).toBe("true");
+    await expect(send).toBeDisabled();
     await expect(within(editor).getByText("Draw at least one mark.")).toBeTruthy();
     await expect(
       within(editor).getByRole("button", { name: "Pen" }).getAttribute("aria-pressed"),
@@ -141,9 +141,7 @@ export const WithMarksPhone = meta.story({
     await expect(
       within(editor).getByRole("img", { name: "6 marks: 2 arrows, 1 ellipse, 1 stroke, 2 notes" }),
     ).toBeTruthy();
-    await expect(
-      within(editor).getByRole("button", { name: "Send markup" }).getAttribute("aria-disabled"),
-    ).toBeNull();
+    await expect(within(editor).getByRole("button", { name: "Send markup" })).toBeEnabled();
   },
 });
 

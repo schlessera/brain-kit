@@ -262,13 +262,13 @@ const PLAIN_INPUT_FIELDS = 12;
  */
 const PLAIN_INPUT_VALUE_CAP = 4_000;
 
-/** One key or value of a raw input, as text: at most `PLAIN_INPUT_VALUE_CAP` characters, then a count of the rest. */
-function PlainText({ text }: { text: string }) {
-  const left = text.length - PLAIN_INPUT_VALUE_CAP;
+/** One key or value of a raw input, as text: at most `cap` characters, then a count of the rest. */
+function PlainText({ text, cap }: { text: string; cap: number }) {
+  const left = text.length - cap;
   if (left <= 0) return <>{text}</>;
   return (
     <>
-      {text.slice(0, PLAIN_INPUT_VALUE_CAP)}
+      {text.slice(0, cap)}
       <span
         className="text-muted-foreground/50"
         data-plain-input-cut=""
@@ -286,24 +286,36 @@ function PlainText({ text }: { text: string }) {
  * `PLAIN_INPUT_FIELDS` fields and counts the rest, and each key and value up
  * to `PLAIN_INPUT_VALUE_CAP` characters with a count of the rest. The card's
  * input region bounds its height (`GoogleUnreadableApprovalCard`).
+ *
+ * `whole` draws every field and value to its end. It is for a request the host
+ * built and bounded itself, where allowing it approves exactly what is drawn.
  */
-export function PlainInputView({ input }: { input: Record<string, unknown> | undefined }) {
+export function PlainInputView({
+  input,
+  whole = false,
+}: {
+  input: Record<string, unknown> | undefined;
+  whole?: boolean;
+}) {
   const entries = Object.entries(input ?? {});
-  const more = entries.length - PLAIN_INPUT_FIELDS;
+  const fields = whole ? entries.length : PLAIN_INPUT_FIELDS;
+  const cap = whole ? Infinity : PLAIN_INPUT_VALUE_CAP;
+  const more = entries.length - fields;
   return (
     <div
       className="space-y-1 rounded-md bg-background/60 p-2 font-[family-name:var(--font-mono)] text-[11px] leading-relaxed"
       data-plain-input=""
     >
       {entries.length === 0 ? <span className="text-muted-foreground">{"{}"}</span> : null}
-      {entries.slice(0, PLAIN_INPUT_FIELDS).map(([key, value]) => (
+      {entries.slice(0, fields).map(([key, value]) => (
         <div key={key} className="flex gap-2" data-plain-input-field="">
           <span className="shrink-0 text-muted-foreground/50">
-            <PlainText text={key} />:
+            <PlainText text={key} cap={cap} />:
           </span>
           <span className="min-w-0 whitespace-pre-wrap break-words text-muted-foreground">
             <PlainText
               text={typeof value === "string" ? value : (JSON.stringify(value, null, 1) ?? "")}
+              cap={cap}
             />
           </span>
         </div>

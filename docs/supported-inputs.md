@@ -252,8 +252,8 @@ the turn as usual. Host bridge tools that run on the server, outside the
 worker's mounts, refuse every path at or below a masked root with the named
 refusal `provider_masked` and one `provider_mask_refusal` governance event per
 call: `brain_read_base`, the application tools, share completion, image masks,
-`inbox_add` and policy proposals (#2690). `query_activity`, `inbox_list` and
-`inbox_get` read the server's own records, which keep text from earlier runs;
+`inbox_add` and policy proposals (#2690). `query_activity`, `inbox_list`,
+`inbox_get` and the schedule tools (#916) read the server's own records, which keep text from earlier runs;
 such a turn is refused them whole with the same `provider_masked` refusal and
 no event (#2698). An autonomous (restricted) turn applies the same
 masks and private index to its envelope and reads the same last-valid policy.
@@ -721,8 +721,8 @@ Module-specific Markdown fields augment those rules; they do not replace them.
 ## Storage that is not a user input format
 
 `brain.db` is a disposable content index; rebuilding from canonical files may
-replace it. Its existing separately documented query/direct-SQL compatibility
-promises still bind their consumers. Committed context/asset sidecars and stats
+replace it. The [query results](content-index-queries.md) are supported.
+The database layout is internal. Committed context/asset sidecars and stats
 history retain their existing file-layer contracts even though they are
 machine-managed. Derived does not automatically mean uncontracted.
 

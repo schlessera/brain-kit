@@ -185,6 +185,7 @@ export function scheduleRuntime(
           await runtime.close();
         } finally {
           try {
+            await service.close();
             await native.close();
           } finally {
             restore();

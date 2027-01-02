@@ -91,6 +91,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
             resume:
               connection.capabilities?.[INCREMENTAL_HISTORY_CAPABILITY] === true ? msg : undefined,
             compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true,
+            bridgeToolPrefix: backend.bridgeToolPrefix,
           },
         );
         host.reportSessionResume(msg.sessionId, "loaded", { messages: messages.length });

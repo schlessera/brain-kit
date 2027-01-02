@@ -253,3 +253,36 @@ export type {
   RequestSecretPayload,
   RequestSecretPlacement,
 } from "./secret.js";
+
+export {
+  CANCEL_SCHEDULED_TASK_CONTRACT,
+  CANCEL_SCHEDULED_TASK_INPUT_SCHEMA,
+  CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA,
+  LIST_SCHEDULED_TASKS_CONTRACT,
+  LIST_SCHEDULED_TASKS_INPUT_SCHEMA,
+  LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA,
+  SCHEDULE_DEFINITION_INPUT_SCHEMA,
+  SCHEDULE_ERROR_CODES,
+  SCHEDULE_ERROR_SCHEMA,
+  SCHEDULE_ID_PATTERN,
+  SCHEDULE_MAX_LIMITS,
+  SCHEDULE_TASK_CONTRACT,
+  SCHEDULE_TASK_INPUT_SCHEMA,
+  SCHEDULE_TASK_PAYLOAD_SCHEMA,
+  SCHEDULE_TASK_STATES,
+  SCHEDULE_TOOL_CONTRACTS,
+  SCHEDULE_TOOL_NAMES,
+  SCHEDULED_TASK_SCHEMA,
+} from "./schedule.js";
+export type {
+  CancelScheduledTaskInput,
+  ListScheduledTasksInput,
+  ScheduleDefinitionInput,
+  ScheduledTask,
+  ScheduleTaskInput,
+  ScheduleToolCall,
+  ScheduleToolError,
+  ScheduleToolErrorCode,
+  ScheduleToolName,
+  ScheduleToolResult,
+} from "./schedule.js";

@@ -863,6 +863,9 @@ export "./client" (./src/client/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CANCEL_SCHEDULED_TASK_CONTRACT
+  CANCEL_SCHEDULED_TASK_INPUT_SCHEMA
+  CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA
   CHAT_DELETION_CAPABILITY
   COMPACT_ASK_USER_FORM_DESCRIPTION
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
@@ -898,6 +901,7 @@ export "./client" (./src/client/index.ts)
   type CalendarReadPayload
   type CalendarRoster
   type CalendarToolName
+  type CancelScheduledTaskInput
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -1364,6 +1368,9 @@ export "./client" (./src/client/index.ts)
   type JournalRecoveryStatus
   type JournalVersion
   type Keyterm
+  LIST_SCHEDULED_TASKS_CONTRACT
+  LIST_SCHEDULED_TASKS_INPUT_SCHEMA
+  LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA
   LIVENESS_CAPABILITY
   LIVENESS_IDLE_MS
   LIVENESS_RESPONSE_MS
@@ -1371,6 +1378,7 @@ export "./client" (./src/client/index.ts)
   LOCAL_ANSWER_CLOSE
   LOCATION_PAYLOAD_SCHEMA
   LONG_CHAT_STEP_TOKENS
+  type ListScheduledTasksInput
   type LiveDefault
   type LivePersona
   type LivePersonaCreateRequest
@@ -1530,6 +1538,18 @@ export "./client" (./src/client/index.ts)
   type RuntimeNotice
   SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
+  SCHEDULED_TASK_SCHEMA
+  SCHEDULE_DEFINITION_INPUT_SCHEMA
+  SCHEDULE_ERROR_CODES
+  SCHEDULE_ERROR_SCHEMA
+  SCHEDULE_ID_PATTERN
+  SCHEDULE_MAX_LIMITS
+  SCHEDULE_TASK_CONTRACT
+  SCHEDULE_TASK_INPUT_SCHEMA
+  SCHEDULE_TASK_PAYLOAD_SCHEMA
+  SCHEDULE_TASK_STATES
+  SCHEDULE_TOOL_CONTRACTS
+  SCHEDULE_TOOL_NAMES
   SECRET_CAPTURE_CAPABILITY
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
@@ -1599,6 +1619,14 @@ export "./client" (./src/client/index.ts)
   type SafetyTarget
   type SafetyUnavailable
   type SafetyUpdate
+  type ScheduleDefinitionInput
+  type ScheduleTaskInput
+  type ScheduleToolCall
+  type ScheduleToolError
+  type ScheduleToolErrorCode
+  type ScheduleToolName
+  type ScheduleToolResult
+  type ScheduledTask
   type ScopeCapReceipt
   type ScopeDimension
   type ServerActivityDelta
@@ -2043,6 +2071,7 @@ export "./internal/backend" (./src/server/backend.ts)
   type SubscriptionAuthAction
   type ToolDispatchAdmission
   type TurnTempPromotionRefusal
+  UNNAMED_DEPLOYMENT_CAPABILITIES
   type UnavailableProfile
   admitToolDispatch
   assertTurnPosture
@@ -2051,6 +2080,7 @@ export "./internal/backend" (./src/server/backend.ts)
 export "./internal/client" (./src/internal-client.ts)
   type FrontmatterBlock
   type LinkEdit
+  MAX_ANSWER_CHARS
   type NetworkTurnEntry
   askUserFormPayload
   askUserFormSpec
@@ -3342,6 +3372,9 @@ export "./server" (./src/server/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CANCEL_SCHEDULED_TASK_CONTRACT
+  CANCEL_SCHEDULED_TASK_INPUT_SCHEMA
+  CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA
   CHAT_DELETION_CAPABILITY
   COMPACT_ASK_USER_FORM_DESCRIPTION
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
@@ -3377,6 +3410,7 @@ export "./server" (./src/server/index.ts)
   type CalendarReadPayload
   type CalendarRoster
   type CalendarToolName
+  type CancelScheduledTaskInput
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -3876,11 +3910,15 @@ export "./server" (./src/server/index.ts)
   type KeyedLockAcquireOptions
   type Keyterm
   type KillableProcess
+  LIST_SCHEDULED_TASKS_CONTRACT
+  LIST_SCHEDULED_TASKS_INPUT_SCHEMA
+  LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA
   LIVENESS_CAPABILITY
   LIVE_PERSONA_LIMITS
   LOCAL_ANSWER_CLOSE
   LOCATION_PAYLOAD_SCHEMA
   LONG_CHAT_STEP_TOKENS
+  type ListScheduledTasksInput
   type LiveConversationAudioChunk
   type LiveConversationEvent
   type LiveConversationOpenOptions
@@ -4053,6 +4091,18 @@ export "./server" (./src/server/index.ts)
   SAFETY_ADMISSION_REFUSALS
   SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
+  SCHEDULED_TASK_SCHEMA
+  SCHEDULE_DEFINITION_INPUT_SCHEMA
+  SCHEDULE_ERROR_CODES
+  SCHEDULE_ERROR_SCHEMA
+  SCHEDULE_ID_PATTERN
+  SCHEDULE_MAX_LIMITS
+  SCHEDULE_TASK_CONTRACT
+  SCHEDULE_TASK_INPUT_SCHEMA
+  SCHEDULE_TASK_PAYLOAD_SCHEMA
+  SCHEDULE_TASK_STATES
+  SCHEDULE_TOOL_CONTRACTS
+  SCHEDULE_TOOL_NAMES
   SECRET_CAPTURE_CAPABILITY
   SEND_TIME_FACT
   SEND_TIME_GAP_MS
@@ -4126,6 +4176,14 @@ export "./server" (./src/server/index.ts)
   type SafetyUnavailable
   type SafetyUpdate
   type SavedAudioTranscription
+  type ScheduleDefinitionInput
+  type ScheduleTaskInput
+  type ScheduleToolCall
+  type ScheduleToolError
+  type ScheduleToolErrorCode
+  type ScheduleToolName
+  type ScheduleToolResult
+  type ScheduledTask
   type ScopeCapReceipt
   type ScopeDimension
   type SendTimeMark
@@ -4327,6 +4385,7 @@ export "./server" (./src/server/index.ts)
   type TurnTempPurgeRecord
   type TurnTempSpace
   type TurnUsage
+  UNNAMED_DEPLOYMENT_CAPABILITIES
   type UnavailableProfile
   type UnavailableProfileInfo
   type UnreadableGoogleApproval
@@ -4446,6 +4505,7 @@ export "./server" (./src/server/index.ts)
   handleReferenceTool
   handleRequestImageMarkup
   handleRequestSecret
+  handleScheduleTool
   handleShowBlock
   handleTurnTemp
   handleWebTool
@@ -4658,6 +4718,9 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   CALENDAR_RESPOND_CONTRACT
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
+  CANCEL_SCHEDULED_TASK_CONTRACT
+  CANCEL_SCHEDULED_TASK_INPUT_SCHEMA
+  CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA
   COMPACT_ASK_USER_FORM_DESCRIPTION
   COMPACT_ASK_USER_FORM_INPUT_SCHEMA
   COMPACT_ASK_USER_LIST_DESCRIPTION
@@ -4688,6 +4751,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type CalendarReadPayload
   type CalendarRoster
   type CalendarToolName
+  type CancelScheduledTaskInput
   type CompleteShareInput
   type CompleteShareResult
   type ComputeHealthToolInput
@@ -4925,7 +4989,11 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type InboxAddInput
   type InboxGetInput
   type InboxListInput
+  LIST_SCHEDULED_TASKS_CONTRACT
+  LIST_SCHEDULED_TASKS_INPUT_SCHEMA
+  LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA
   LOCATION_PAYLOAD_SCHEMA
+  type ListScheduledTasksInput
   type LocationPayload
   POLICY_CHANGE_REVIEW_SCHEMA
   PROPOSE_POLICY_CHANGE_CONTRACT
@@ -4993,12 +5061,32 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type RequestSecretPayload
   type RequestSecretPlacement
   type ResolveActionInput
+  SCHEDULED_TASK_SCHEMA
+  SCHEDULE_DEFINITION_INPUT_SCHEMA
+  SCHEDULE_ERROR_CODES
+  SCHEDULE_ERROR_SCHEMA
+  SCHEDULE_ID_PATTERN
+  SCHEDULE_MAX_LIMITS
+  SCHEDULE_TASK_CONTRACT
+  SCHEDULE_TASK_INPUT_SCHEMA
+  SCHEDULE_TASK_PAYLOAD_SCHEMA
+  SCHEDULE_TASK_STATES
+  SCHEDULE_TOOL_CONTRACTS
+  SCHEDULE_TOOL_NAMES
   SHOW_BLOCK_CONTRACT
   SHOW_BLOCK_DESCRIPTION
   SHOW_BLOCK_INPUT_SCHEMA
   SHOW_BLOCK_PAYLOAD_SCHEMA
   SHOW_BLOCK_TOOL_NAME
   SOURCE_CHECK_INPUT_SCHEMA
+  type ScheduleDefinitionInput
+  type ScheduleTaskInput
+  type ScheduleToolCall
+  type ScheduleToolError
+  type ScheduleToolErrorCode
+  type ScheduleToolName
+  type ScheduleToolResult
+  type ScheduledTask
   type ShowBlockInput
   type ShowBlockPayload
   type SourceCheckInput
@@ -6439,7 +6527,7 @@ signatures (every public export and the types it is made of)
         text: string;
     }
   AttachmentErrorCode (packages/ui-sdk/src/protocol.ts)
-    export type AttachmentErrorCode = "ATTACHMENT_TOO_LARGE" | "ATTACHMENT_CAPACITY" | "ATTACHMENT_INVALID" | "ATTACHMENT_KEY_REUSED" | "ATTACHMENT_NOT_FOUND";
+    export type AttachmentErrorCode = "ATTACHMENT_TOO_LARGE" | "ATTACHMENT_CAPACITY" | "ATTACHMENT_INVALID" | "ATTACHMENT_KEY_REUSED" | "ATTACHMENT_NOT_FOUND" | "ATTACHMENT_NO_PREVIEW";
   AttachmentErrorResponse (packages/ui-sdk/src/protocol.ts)
     export type AttachmentErrorResponse = {
         error: "ATTACHMENT_TOO_LARGE";
@@ -6459,6 +6547,9 @@ signatures (every public export and the types it is made of)
         message: string;
     } | {
         error: "ATTACHMENT_NOT_FOUND";
+        message: string;
+    } | {
+        error: "ATTACHMENT_NO_PREVIEW";
         message: string;
     };
   AttachmentFile (packages/ui-sdk/src/protocol.ts)
@@ -8157,6 +8248,7 @@ signatures (every public export and the types it is made of)
         compute?(call: import("../tool-contracts/compute.js").ComputeToolCall): Promise<import("../tool-contracts/compute.js").ComputeToolResult>;
         apify?(call: import("../tool-contracts/apify.js").ApifyToolCall): Promise<import("../tool-contracts/apify.js").ApifyToolResult>;
         github?(call: import("../tool-contracts/github.js").GithubToolCall): Promise<import("../tool-contracts/github.js").GithubToolResult>;
+        schedules?(call: import("../tool-contracts/schedule.js").ScheduleToolCall): Promise<import("../tool-contracts/schedule.js").ScheduleToolResult>;
         google?(call: import("../tool-contracts/google.js").GoogleToolCall, sourceToolUseId?: string): Promise<import("../tool-contracts/google.js").GoogleToolResult>;
         googleNoteRule?(write: {
             toolUseId: string;
@@ -8863,6 +8955,288 @@ signatures (every public export and the types it is made of)
         readonly read: "brain_google_calendar_read";
         readonly respond: "brain_google_calendar_respond";
     }>;
+  CANCEL_SCHEDULED_TASK_CONTRACT (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const CANCEL_SCHEDULED_TASK_CONTRACT: import("./contract.js").ToolComponentContract<"cancel_scheduled_task", z.ZodObject<{
+        id: z.ZodString;
+        key: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        changed: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        runningOccurrences: z.ZodArray<z.ZodObject<{
+            dueAt: z.ZodString;
+            expiresAt: z.ZodString;
+            id: z.ZodString;
+            maxOperations: z.ZodNumber;
+            operationsUsed: z.ZodNumber;
+            result: z.ZodObject<{
+                state: z.ZodEnum<{
+                    available: "available";
+                    pruned: "pruned";
+                    unavailable: "unavailable";
+                }>;
+                text: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            runIds: z.ZodArray<z.ZodString>;
+            state: z.ZodEnum<{
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                queued: "queued";
+                retrying: "retrying";
+                running: "running";
+                unknown: "unknown";
+                unwinding: "unwinding";
+                waiting_for_action: "waiting_for_action";
+            }>;
+            taskId: z.ZodString;
+        }, z.core.$strict>>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>>;
+  CANCEL_SCHEDULED_TASK_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const CANCEL_SCHEDULED_TASK_INPUT_SCHEMA: z.ZodObject<{
+        id: z.ZodString;
+        key: z.ZodString;
+    }, z.core.$strict>;
+  CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA: z.ZodObject<{
+        changed: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        runningOccurrences: z.ZodArray<z.ZodObject<{
+            dueAt: z.ZodString;
+            expiresAt: z.ZodString;
+            id: z.ZodString;
+            maxOperations: z.ZodNumber;
+            operationsUsed: z.ZodNumber;
+            result: z.ZodObject<{
+                state: z.ZodEnum<{
+                    available: "available";
+                    pruned: "pruned";
+                    unavailable: "unavailable";
+                }>;
+                text: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            runIds: z.ZodArray<z.ZodString>;
+            state: z.ZodEnum<{
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                queued: "queued";
+                retrying: "retrying";
+                running: "running";
+                unknown: "unknown";
+                unwinding: "unwinding";
+                waiting_for_action: "waiting_for_action";
+            }>;
+            taskId: z.ZodString;
+        }, z.core.$strict>>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
   CHAT_DELETION_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const CHAT_DELETION_CAPABILITY: "chatDeletion";
   COMPACT_ASK_USER_FORM_DESCRIPTION (packages/ui-sdk/src/tool-contracts/form.ts)
@@ -9512,6 +9886,8 @@ signatures (every public export and the types it is made of)
     export type CalendarRoster = boolean | "reads" | "no-guests" | "invitations" | "trash-asks";
   CalendarToolName (packages/common/src/google/calendar-constants.ts)
     export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
+  CancelScheduledTaskInput (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type CancelScheduledTaskInput = z.infer<typeof CANCEL_SCHEDULED_TASK_INPUT_SCHEMA>;
   ChatAttachmentReference (packages/ui-sdk/src/protocol.ts)
     export interface ChatAttachmentReference {
         kind: "attachment";
@@ -10469,7 +10845,7 @@ signatures (every public export and the types it is made of)
         result: AskUserFormResult;
     };
   DeploymentCapability (packages/ui-sdk/src/server/deployment-capabilities.ts)
-    export type DeploymentCapability = "compute" | "apify" | "github" | "google";
+    export type DeploymentCapability = "compute" | "apify" | "github" | "google" | "schedules";
   DialogueEvidence (packages/ui-sdk/src/protocol.ts)
     export type DialogueEvidence = {
         kind: "voice";
@@ -10663,13 +11039,14 @@ signatures (every public export and the types it is made of)
         requestId: string;
         text: string;
         fileIds: string[];
+        files?: AttachmentFile[];
         state: DraftSnapshotState;
         createdAt: number;
     }
   DraftSnapshotState (packages/ui-sdk/src/protocol.ts)
     export type DraftSnapshotState = "held" | "returned" | "dispatched";
   DraftSnapshotWrite (packages/ui-sdk/src/protocol.ts)
-    export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
+    export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
   DraftSummary (packages/ui-sdk/src/protocol.ts)
     export interface DraftSummary {
         draftId: string;
@@ -17051,6 +17428,7 @@ signatures (every public export and the types it is made of)
             count: number;
             changes: GoogleUndoUnknownChange[];
         };
+        withheld?: true;
     }
   GoogleUndoReason (packages/ui-sdk/src/turn-journal.ts)
     export type GoogleUndoReason = "separate_approval" | "undo_running" | "undone" | "undone_partly" | "outcome_unknown" | "undo_outcome_unknown" | "expired" | "write_in_progress" | "draft_cannot_be_deleted" | "undo_would_clear" | "snapshot_not_restorable" | "nothing_to_undo" | "record_unreadable";
@@ -17933,6 +18311,250 @@ signatures (every public export and the types it is made of)
         readonly pid: number;
         kill(signal?: number | NodeJS.Signals): void;
     }
+  LIST_SCHEDULED_TASKS_CONTRACT (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const LIST_SCHEDULED_TASKS_CONTRACT: import("./contract.js").ToolComponentContract<"list_scheduled_tasks", z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodString>;
+        id: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodNumber>;
+        state: z.ZodOptional<z.ZodEnum<{
+            active: "active";
+            cancelled: "cancelled";
+            completed: "completed";
+            expired: "expired";
+            failed: "failed";
+            paused: "paused";
+            publishing: "publishing";
+        }>>;
+    }, z.core.$strict>, z.ZodObject<{
+        nextCursor: z.ZodNullable<z.ZodString>;
+        ok: z.ZodLiteral<true>;
+        tasks: z.ZodArray<z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>;
+  LIST_SCHEDULED_TASKS_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const LIST_SCHEDULED_TASKS_INPUT_SCHEMA: z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodString>;
+        id: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodNumber>;
+        state: z.ZodOptional<z.ZodEnum<{
+            active: "active";
+            cancelled: "cancelled";
+            completed: "completed";
+            expired: "expired";
+            failed: "failed";
+            paused: "paused";
+            publishing: "publishing";
+        }>>;
+    }, z.core.$strict>;
+  LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA: z.ZodObject<{
+        nextCursor: z.ZodNullable<z.ZodString>;
+        ok: z.ZodLiteral<true>;
+        tasks: z.ZodArray<z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>;
   LIVENESS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const LIVENESS_CAPABILITY: "liveness";
   LIVENESS_IDLE_MS (packages/ui-sdk/src/client/ws-client.ts)
@@ -17963,6 +18585,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$loose>;
   LONG_CHAT_STEP_TOKENS (packages/ui-sdk/src/long-chat.ts)
     const LONG_CHAT_STEP_TOKENS: 100000;
+  ListScheduledTasksInput (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ListScheduledTasksInput = z.infer<typeof LIST_SCHEDULED_TASKS_INPUT_SCHEMA>;
   LiveConversationAudioChunk (packages/ui-sdk/src/server/conversation.ts)
     export interface LiveConversationAudioChunk {
         utteranceId: string;
@@ -19446,6 +20070,901 @@ signatures (every public export and the types it is made of)
     const SAFETY_HOST_REVIEW_MAX_INPUTS: 100;
   SAFETY_READ_CAPABILITIES (packages/ui-sdk/src/safety-capabilities.ts)
     const SAFETY_READ_CAPABILITIES: SafetyCapabilities;
+  SCHEDULED_TASK_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULED_TASK_SCHEMA: z.ZodObject<{
+        blockedReason: z.ZodNullable<z.ZodEnum<{
+            authority_unusable: "authority_unusable";
+            backend_unavailable: "backend_unavailable";
+            budget_disabled: "budget_disabled";
+            capacity: "capacity";
+            definition_drift: "definition_drift";
+            dispatch_disabled: "dispatch_disabled";
+            occurrence_limit: "occurrence_limit";
+            restore_pending: "restore_pending";
+            unknown_effect: "unknown_effect";
+        }>>;
+        compensationPending: z.ZodBoolean;
+        createdAt: z.ZodString;
+        creatorPrincipalId: z.ZodString;
+        definition: z.ZodObject<{
+            limits: z.ZodObject<{
+                attemptTimeoutMs: z.ZodNumber;
+                maxOperations: z.ZodNumber;
+            }, z.core.$strict>;
+            notifyOnSuccess: z.ZodBoolean;
+            prompt: z.ZodString;
+            scope: z.ZodObject<{
+                egress: z.ZodArray<z.ZodString>;
+                operation: z.ZodString;
+                targets: z.ZodArray<z.ZodString>;
+                tools: z.ZodArray<z.ZodObject<{
+                    inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                    name: z.ZodString;
+                }, z.core.$strict>>;
+                variableInputs: z.ZodArray<z.ZodObject<{
+                    bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                        kind: z.ZodLiteral<"enum">;
+                        values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"string">;
+                        maxBytes: z.ZodNumber;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"number">;
+                        max: z.ZodNumber;
+                        min: z.ZodNumber;
+                    }, z.core.$strict>], "kind">;
+                    pointer: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                at: z.ZodString;
+                kind: z.ZodLiteral<"at">;
+                timeZone: z.ZodString;
+            }, z.core.$strict>, z.ZodObject<{
+                cron: z.ZodString;
+                endAt: z.ZodNullable<z.ZodString>;
+                kind: z.ZodLiteral<"cron">;
+                timeZone: z.ZodString;
+            }, z.core.$strict>], "kind">;
+        }, z.core.$strict>;
+        executionAvailable: z.ZodBoolean;
+        id: z.ZodString;
+        lastOccurrence: z.ZodNullable<z.ZodObject<{
+            dueAt: z.ZodString;
+            expiresAt: z.ZodString;
+            id: z.ZodString;
+            maxOperations: z.ZodNumber;
+            operationsUsed: z.ZodNumber;
+            result: z.ZodObject<{
+                state: z.ZodEnum<{
+                    available: "available";
+                    pruned: "pruned";
+                    unavailable: "unavailable";
+                }>;
+                text: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            runIds: z.ZodArray<z.ZodString>;
+            state: z.ZodEnum<{
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                queued: "queued";
+                retrying: "retrying";
+                running: "running";
+                unknown: "unknown";
+                unwinding: "unwinding";
+                waiting_for_action: "waiting_for_action";
+            }>;
+            taskId: z.ZodString;
+        }, z.core.$strict>>;
+        nextDueAt: z.ZodNullable<z.ZodString>;
+        state: z.ZodEnum<{
+            active: "active";
+            cancelled: "cancelled";
+            completed: "completed";
+            expired: "expired";
+            failed: "failed";
+            paused: "paused";
+            publishing: "publishing";
+        }>;
+        zoneSource: z.ZodEnum<{
+            client: "client";
+            explicit: "explicit";
+            utc_fallback: "utc_fallback";
+        }>;
+    }, z.core.$strict>;
+  SCHEDULE_DEFINITION_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_DEFINITION_INPUT_SCHEMA: z.ZodObject<{
+        limits: z.ZodOptional<z.ZodObject<{
+            attemptTimeoutMs: z.ZodNumber;
+            maxOperations: z.ZodNumber;
+        }, z.core.$strict>>;
+        notifyOnSuccess: z.ZodOptional<z.ZodBoolean>;
+        prompt: z.ZodString;
+        scope: z.ZodObject<{
+            egress: z.ZodArray<z.ZodString>;
+            operation: z.ZodString;
+            targets: z.ZodArray<z.ZodString>;
+            tools: z.ZodArray<z.ZodObject<{
+                inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                name: z.ZodString;
+            }, z.core.$strict>>;
+            variableInputs: z.ZodArray<z.ZodObject<{
+                bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    kind: z.ZodLiteral<"enum">;
+                    values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                }, z.core.$strict>, z.ZodObject<{
+                    kind: z.ZodLiteral<"string">;
+                    maxBytes: z.ZodNumber;
+                }, z.core.$strict>, z.ZodObject<{
+                    kind: z.ZodLiteral<"number">;
+                    max: z.ZodNumber;
+                    min: z.ZodNumber;
+                }, z.core.$strict>], "kind">;
+                pointer: z.ZodString;
+            }, z.core.$strict>>;
+        }, z.core.$strict>;
+        when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+            at: z.ZodString;
+            kind: z.ZodLiteral<"at">;
+            timeZone: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>, z.ZodObject<{
+            cron: z.ZodString;
+            endAt: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+            kind: z.ZodLiteral<"cron">;
+            timeZone: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>], "kind">;
+    }, z.core.$strict>;
+  SCHEDULE_ERROR_CODES (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_ERROR_CODES: readonly ["invalid_request", "invalid_cursor", "unauthorized", "not_found", "key_conflict", "approval_required", "approval_expired", "definition_conflict", "server_unavailable", "unsupported_capability", "provider_masked"];
+  SCHEDULE_ERROR_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_ERROR_SCHEMA: z.ZodObject<{
+        error: z.ZodObject<{
+            code: z.ZodEnum<{
+                approval_expired: "approval_expired";
+                approval_required: "approval_required";
+                definition_conflict: "definition_conflict";
+                invalid_cursor: "invalid_cursor";
+                invalid_request: "invalid_request";
+                key_conflict: "key_conflict";
+                not_found: "not_found";
+                provider_masked: "provider_masked";
+                server_unavailable: "server_unavailable";
+                unauthorized: "unauthorized";
+                unsupported_capability: "unsupported_capability";
+            }>;
+            message: z.ZodString;
+        }, z.core.$strict>;
+        ok: z.ZodLiteral<false>;
+    }, z.core.$strict>;
+  SCHEDULE_ID_PATTERN (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_ID_PATTERN: RegExp;
+  SCHEDULE_MAX_LIMITS (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_MAX_LIMITS: Readonly<{
+        attemptTimeoutMs: 600000;
+        maxOperations: 3;
+    }>;
+  SCHEDULE_TASK_CONTRACT (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TASK_CONTRACT: import("./contract.js").ToolComponentContract<"schedule_task", z.ZodObject<{
+        definition: z.ZodObject<{
+            limits: z.ZodOptional<z.ZodObject<{
+                attemptTimeoutMs: z.ZodNumber;
+                maxOperations: z.ZodNumber;
+            }, z.core.$strict>>;
+            notifyOnSuccess: z.ZodOptional<z.ZodBoolean>;
+            prompt: z.ZodString;
+            scope: z.ZodObject<{
+                egress: z.ZodArray<z.ZodString>;
+                operation: z.ZodString;
+                targets: z.ZodArray<z.ZodString>;
+                tools: z.ZodArray<z.ZodObject<{
+                    inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                    name: z.ZodString;
+                }, z.core.$strict>>;
+                variableInputs: z.ZodArray<z.ZodObject<{
+                    bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                        kind: z.ZodLiteral<"enum">;
+                        values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"string">;
+                        maxBytes: z.ZodNumber;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"number">;
+                        max: z.ZodNumber;
+                        min: z.ZodNumber;
+                    }, z.core.$strict>], "kind">;
+                    pointer: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                at: z.ZodString;
+                kind: z.ZodLiteral<"at">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>, z.ZodObject<{
+                cron: z.ZodString;
+                endAt: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                kind: z.ZodLiteral<"cron">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>], "kind">;
+        }, z.core.$strict>;
+        key: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        created: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>>;
+  SCHEDULE_TASK_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TASK_INPUT_SCHEMA: z.ZodObject<{
+        definition: z.ZodObject<{
+            limits: z.ZodOptional<z.ZodObject<{
+                attemptTimeoutMs: z.ZodNumber;
+                maxOperations: z.ZodNumber;
+            }, z.core.$strict>>;
+            notifyOnSuccess: z.ZodOptional<z.ZodBoolean>;
+            prompt: z.ZodString;
+            scope: z.ZodObject<{
+                egress: z.ZodArray<z.ZodString>;
+                operation: z.ZodString;
+                targets: z.ZodArray<z.ZodString>;
+                tools: z.ZodArray<z.ZodObject<{
+                    inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                    name: z.ZodString;
+                }, z.core.$strict>>;
+                variableInputs: z.ZodArray<z.ZodObject<{
+                    bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                        kind: z.ZodLiteral<"enum">;
+                        values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"string">;
+                        maxBytes: z.ZodNumber;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"number">;
+                        max: z.ZodNumber;
+                        min: z.ZodNumber;
+                    }, z.core.$strict>], "kind">;
+                    pointer: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                at: z.ZodString;
+                kind: z.ZodLiteral<"at">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>, z.ZodObject<{
+                cron: z.ZodString;
+                endAt: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                kind: z.ZodLiteral<"cron">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>], "kind">;
+        }, z.core.$strict>;
+        key: z.ZodString;
+    }, z.core.$strict>;
+  SCHEDULE_TASK_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TASK_PAYLOAD_SCHEMA: z.ZodObject<{
+        created: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>;
+  SCHEDULE_TASK_STATES (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TASK_STATES: readonly ["publishing", "active", "paused", "cancelled", "completed", "failed", "expired"];
+  SCHEDULE_TOOL_CONTRACTS (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TOOL_CONTRACTS: readonly [import("./contract.js").ToolComponentContract<"schedule_task", z.ZodObject<{
+        definition: z.ZodObject<{
+            limits: z.ZodOptional<z.ZodObject<{
+                attemptTimeoutMs: z.ZodNumber;
+                maxOperations: z.ZodNumber;
+            }, z.core.$strict>>;
+            notifyOnSuccess: z.ZodOptional<z.ZodBoolean>;
+            prompt: z.ZodString;
+            scope: z.ZodObject<{
+                egress: z.ZodArray<z.ZodString>;
+                operation: z.ZodString;
+                targets: z.ZodArray<z.ZodString>;
+                tools: z.ZodArray<z.ZodObject<{
+                    inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                    name: z.ZodString;
+                }, z.core.$strict>>;
+                variableInputs: z.ZodArray<z.ZodObject<{
+                    bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                        kind: z.ZodLiteral<"enum">;
+                        values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"string">;
+                        maxBytes: z.ZodNumber;
+                    }, z.core.$strict>, z.ZodObject<{
+                        kind: z.ZodLiteral<"number">;
+                        max: z.ZodNumber;
+                        min: z.ZodNumber;
+                    }, z.core.$strict>], "kind">;
+                    pointer: z.ZodString;
+                }, z.core.$strict>>;
+            }, z.core.$strict>;
+            when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                at: z.ZodString;
+                kind: z.ZodLiteral<"at">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>, z.ZodObject<{
+                cron: z.ZodString;
+                endAt: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+                kind: z.ZodLiteral<"cron">;
+                timeZone: z.ZodOptional<z.ZodString>;
+            }, z.core.$strict>], "kind">;
+        }, z.core.$strict>;
+        key: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        created: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>>, import("./contract.js").ToolComponentContract<"list_scheduled_tasks", z.ZodObject<{
+        cursor: z.ZodOptional<z.ZodString>;
+        id: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodNumber>;
+        state: z.ZodOptional<z.ZodEnum<{
+            active: "active";
+            cancelled: "cancelled";
+            completed: "completed";
+            expired: "expired";
+            failed: "failed";
+            paused: "paused";
+            publishing: "publishing";
+        }>>;
+    }, z.core.$strict>, z.ZodObject<{
+        nextCursor: z.ZodNullable<z.ZodString>;
+        ok: z.ZodLiteral<true>;
+        tasks: z.ZodArray<z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>>;
+    }, z.core.$strict>>, import("./contract.js").ToolComponentContract<"cancel_scheduled_task", z.ZodObject<{
+        id: z.ZodString;
+        key: z.ZodString;
+    }, z.core.$strict>, z.ZodObject<{
+        changed: z.ZodBoolean;
+        ok: z.ZodLiteral<true>;
+        runningOccurrences: z.ZodArray<z.ZodObject<{
+            dueAt: z.ZodString;
+            expiresAt: z.ZodString;
+            id: z.ZodString;
+            maxOperations: z.ZodNumber;
+            operationsUsed: z.ZodNumber;
+            result: z.ZodObject<{
+                state: z.ZodEnum<{
+                    available: "available";
+                    pruned: "pruned";
+                    unavailable: "unavailable";
+                }>;
+                text: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            runIds: z.ZodArray<z.ZodString>;
+            state: z.ZodEnum<{
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                queued: "queued";
+                retrying: "retrying";
+                running: "running";
+                unknown: "unknown";
+                unwinding: "unwinding";
+                waiting_for_action: "waiting_for_action";
+            }>;
+            taskId: z.ZodString;
+        }, z.core.$strict>>;
+        task: z.ZodObject<{
+            blockedReason: z.ZodNullable<z.ZodEnum<{
+                authority_unusable: "authority_unusable";
+                backend_unavailable: "backend_unavailable";
+                budget_disabled: "budget_disabled";
+                capacity: "capacity";
+                definition_drift: "definition_drift";
+                dispatch_disabled: "dispatch_disabled";
+                occurrence_limit: "occurrence_limit";
+                restore_pending: "restore_pending";
+                unknown_effect: "unknown_effect";
+            }>>;
+            compensationPending: z.ZodBoolean;
+            createdAt: z.ZodString;
+            creatorPrincipalId: z.ZodString;
+            definition: z.ZodObject<{
+                limits: z.ZodObject<{
+                    attemptTimeoutMs: z.ZodNumber;
+                    maxOperations: z.ZodNumber;
+                }, z.core.$strict>;
+                notifyOnSuccess: z.ZodBoolean;
+                prompt: z.ZodString;
+                scope: z.ZodObject<{
+                    egress: z.ZodArray<z.ZodString>;
+                    operation: z.ZodString;
+                    targets: z.ZodArray<z.ZodString>;
+                    tools: z.ZodArray<z.ZodObject<{
+                        inputs: z.ZodRecord<z.ZodString, z.ZodUnknown>;
+                        name: z.ZodString;
+                    }, z.core.$strict>>;
+                    variableInputs: z.ZodArray<z.ZodObject<{
+                        bound: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                            kind: z.ZodLiteral<"enum">;
+                            values: z.ZodArray<z.ZodUnion<readonly [z.ZodNull, z.ZodBoolean, z.ZodString, z.ZodNumber]>>;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"string">;
+                            maxBytes: z.ZodNumber;
+                        }, z.core.$strict>, z.ZodObject<{
+                            kind: z.ZodLiteral<"number">;
+                            max: z.ZodNumber;
+                            min: z.ZodNumber;
+                        }, z.core.$strict>], "kind">;
+                        pointer: z.ZodString;
+                    }, z.core.$strict>>;
+                }, z.core.$strict>;
+                when: z.ZodDiscriminatedUnion<[z.ZodObject<{
+                    at: z.ZodString;
+                    kind: z.ZodLiteral<"at">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>, z.ZodObject<{
+                    cron: z.ZodString;
+                    endAt: z.ZodNullable<z.ZodString>;
+                    kind: z.ZodLiteral<"cron">;
+                    timeZone: z.ZodString;
+                }, z.core.$strict>], "kind">;
+            }, z.core.$strict>;
+            executionAvailable: z.ZodBoolean;
+            id: z.ZodString;
+            lastOccurrence: z.ZodNullable<z.ZodObject<{
+                dueAt: z.ZodString;
+                expiresAt: z.ZodString;
+                id: z.ZodString;
+                maxOperations: z.ZodNumber;
+                operationsUsed: z.ZodNumber;
+                result: z.ZodObject<{
+                    state: z.ZodEnum<{
+                        available: "available";
+                        pruned: "pruned";
+                        unavailable: "unavailable";
+                    }>;
+                    text: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>;
+                runIds: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    cancelled: "cancelled";
+                    completed: "completed";
+                    expired: "expired";
+                    failed: "failed";
+                    queued: "queued";
+                    retrying: "retrying";
+                    running: "running";
+                    unknown: "unknown";
+                    unwinding: "unwinding";
+                    waiting_for_action: "waiting_for_action";
+                }>;
+                taskId: z.ZodString;
+            }, z.core.$strict>>;
+            nextDueAt: z.ZodNullable<z.ZodString>;
+            state: z.ZodEnum<{
+                active: "active";
+                cancelled: "cancelled";
+                completed: "completed";
+                expired: "expired";
+                failed: "failed";
+                paused: "paused";
+                publishing: "publishing";
+            }>;
+            zoneSource: z.ZodEnum<{
+                client: "client";
+                explicit: "explicit";
+                utc_fallback: "utc_fallback";
+            }>;
+        }, z.core.$strict>;
+    }, z.core.$strict>>];
+  SCHEDULE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    const SCHEDULE_TOOL_NAMES: Readonly<{
+        readonly cancel: "cancel_scheduled_task";
+        readonly create: "schedule_task";
+        readonly list: "list_scheduled_tasks";
+    }>;
   SECRET_CAPTURE_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const SECRET_CAPTURE_CAPABILITY: "secretCapture";
   SEND_TIME_FACT (packages/ui-sdk/src/server/send-time.ts)
@@ -21020,6 +22539,31 @@ signatures (every public export and the types it is made of)
     export interface SavedAudioTranscription {
         text: string;
     }
+  ScheduleDefinitionInput (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleDefinitionInput = z.infer<typeof SCHEDULE_DEFINITION_INPUT_SCHEMA>;
+  ScheduleTaskInput (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleTaskInput = z.infer<typeof SCHEDULE_TASK_INPUT_SCHEMA>;
+  ScheduleToolCall (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleToolCall = {
+        tool: "schedule_task";
+        input: ScheduleTaskInput;
+    } | {
+        tool: "list_scheduled_tasks";
+        input: ListScheduledTasksInput;
+    } | {
+        tool: "cancel_scheduled_task";
+        input: CancelScheduledTaskInput;
+    };
+  ScheduleToolError (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleToolError = z.infer<typeof SCHEDULE_ERROR_SCHEMA>;
+  ScheduleToolErrorCode (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleToolErrorCode = (typeof SCHEDULE_ERROR_CODES)[number];
+  ScheduleToolName (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleToolName = (typeof SCHEDULE_TOOL_NAMES)[keyof typeof SCHEDULE_TOOL_NAMES];
+  ScheduleToolResult (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduleToolResult = z.infer<typeof SCHEDULE_TASK_PAYLOAD_SCHEMA> | z.infer<typeof LIST_SCHEDULED_TASKS_PAYLOAD_SCHEMA> | z.infer<typeof CANCEL_SCHEDULED_TASK_PAYLOAD_SCHEMA> | ScheduleToolError;
+  ScheduledTask (packages/ui-sdk/src/tool-contracts/schedule.ts)
+    export type ScheduledTask = z.infer<typeof SCHEDULED_TASK_SCHEMA>;
   ScopeCapReceipt (packages/ui-sdk/src/turn-journal.ts)
     export interface ScopeCapReceipt {
         measurement?: "unknown";
@@ -22980,6 +24524,8 @@ signatures (every public export and the types it is made of)
     export interface TurnUsage extends ModelUsage {
         perModel?: Record<string, ModelUsage>;
     }
+  UNNAMED_DEPLOYMENT_CAPABILITIES (packages/ui-sdk/src/server/deployment-capabilities.ts)
+    const UNNAMED_DEPLOYMENT_CAPABILITIES: readonly DeploymentCapability[];
   UnavailableProfile (packages/ui-sdk/src/server/backend.ts)
     export interface UnavailableProfile {
         id: string;
@@ -23502,6 +25048,7 @@ signatures (every public export and the types it is made of)
         githubTools?: GithubToolsBrief;
         googleTools?: GoogleToolsBrief;
         secretTool?: string;
+        scheduleTools?: (canonicalName: string) => string;
     }): string;
   canonicalModelId (packages/ui-sdk/src/protocol-helpers.ts)
     export function canonicalModelId(id: string): string;
@@ -23844,6 +25391,11 @@ signatures (every public export and the types it is made of)
     export function handleRequestImageMarkup(input: RequestImageMarkupInput, bridge: Pick<BackendBridge, "requestImageMarkup">): Promise<ImageMarkupPayload>;
   handleRequestSecret (packages/ui-sdk/src/server/bridge-tools/secret.ts)
     export function handleRequestSecret(input: unknown, bridge: Pick<BackendBridge, "requestSecret">): Promise<{
+        text: string;
+        isError: boolean;
+    }>;
+  handleScheduleTool (packages/ui-sdk/src/server/bridge-tools/schedule.ts)
+    export function handleScheduleTool(name: ScheduleToolName, input: unknown, bridge: Pick<BackendBridge, "schedules">): Promise<{
         text: string;
         isError: boolean;
     }>;

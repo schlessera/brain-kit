@@ -59,6 +59,8 @@ export interface RuntimeHostOptions {
   /** `/index.html`; a function is called once the app is up, for a page that embeds what the app seeded. */
   page: string | ((app: FixtureApp | undefined, paths: RuntimePaths) => Promise<string>);
   scratchPrefix: string;
+  /** Link the checkout's dependencies into the fixture brain; on by default. A governed turn refuses such a brain (#6216). */
+  linkDependencies?: boolean;
   /** Writes into the fixture brain or the served directory before the app opens them. */
   seed?: (paths: RuntimePaths) => Promise<void>;
   /** The app under test. Absent: the served directory alone, with `/index.html` for any other path. */
@@ -100,7 +102,7 @@ export async function startRuntimeHost(options: RuntimeHostOptions): Promise<Run
       const scratch = await mkdtemp(join(tmpdir(), options.scratchPrefix));
       releases.push(() => rm(scratch, { recursive: true, force: true }));
       const paths = { scratch, brain: resolve(scratch, "brain"), assets: resolve(scratch, "assets") };
-      if (options.app) await hook.phase("fixture-brain", () => createFixtureBrain(repo, paths.brain));
+      if (options.app) await hook.phase("fixture-brain", () => createFixtureBrain(repo, paths.brain, { linkDependencies: options.linkDependencies }));
       await mkdir(paths.assets);
       if (options.seed) await hook.phase("fixture-seed", () => options.seed!(paths));
       const bundle = Bun.spawn([process.execPath, "-e", 'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:{entry:"client.js",chunk:"[name]-[hash].js"},minify:process.argv[3]==="true",splitting:process.argv[4]==="true"}); if(!result.success){console.error(result.logs);process.exit(1);}', options.client, paths.assets, String(options.minify ?? false), String(options.splitting ?? false)],
