@@ -253,7 +253,9 @@ describe("ZoomableImage native button (#2764)", () => {
 
   test("in an external ProseLink, zoom cancels navigation while suffix follows it", async () => {
     const stage = mount(
-      <BrainMarkdown content={`[![Chart](${MARKDOWN_IMAGE_SRC})](https://ithaca.example/voyage)`} />,
+      <BrainMarkdown
+        content={`[![Chart](${MARKDOWN_IMAGE_SRC})](https://ithaca.example/voyage)`}
+      />,
     );
 
     const link = stage.querySelector<HTMLAnchorElement>("a.bk-plink");
