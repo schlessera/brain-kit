@@ -1042,8 +1042,10 @@ export const holdsCancelled = ({ messages, replay }: SessionChat): boolean =>
  * of a turn that it cancelled: the next one is compared with what was drawn.
  */
 export function beforeReplay(chat: SessionChat): ChatMessage[] {
-  // Once its history is settled, they are back in their places.
-  if (!chat.replay || chat.replay.requests) return chat.messages;
+  if (!chat.replay) return chat.messages;
+  // Once its history is settled, they are back in their places. What was drawn of a
+  // cancelled turn is not, if the host had not named that turn yet.
+  if (chat.replay.requests && !chat.replay.base.messages.some(isCancelled)) return chat.messages;
   const before = replaced(chat);
   if (!before.some((row) => failedHere(row) || isCancelled(row))) return chat.messages;
   const known = new Set(before.map((row) => row.id));

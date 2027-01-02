@@ -614,7 +614,8 @@ export interface SessionChat {
     base: Pick<SessionChat, "messages" | "isStreaming">;
     received: ChatMessage[];
     published?: ReadonlyMap<string, PublishedSteps>;
-    /** History is settled. Keep the prior drafts until all requests arrive. */
+    /** History is settled. Keep the prior drafts until all requests arrive, and what was
+     * drawn of a cancelled turn until the last read that is due. */
     requests?: true;
   };
   /**

@@ -649,17 +649,17 @@ export const chatFrameHandlers = {
     if (context.frameSessionId && msg.status !== "queued") {
       // A read that began before a turn was cancelled can lack what the next one has, so
       // what the page drew of that turn is compared with the last read that is due (#1717).
+      // Until then the rows are in their places, as below a request.
       const buffer = context.buffer();
       const waits =
         !!buffer && holdsCancelled(buffer) && context.readsAgain(context.frameSessionId);
       // The turn an end names is over, so only another status names the running one.
-      if (!waits)
-        context.state.finishHistoryReplay(
-          context.key,
-          !ended || unheard,
-          ended ? undefined : context.frameTurnId,
-          unreceipted(context),
-        );
+      context.state.finishHistoryReplay(
+        context.key,
+        waits ? "requests" : !ended || unheard,
+        ended ? undefined : context.frameTurnId,
+        unreceipted(context),
+      );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     if (!ended && msg.status !== "queued" && context.frameTurnId)

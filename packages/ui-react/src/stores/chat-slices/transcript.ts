@@ -1962,11 +1962,32 @@ interface Apart {
  * the place of the drawn one, and `apart` what was drawn. Only for the read that the
  * turn's end asked for, a reply of that turn, and rows the host names as its own.
  */
-function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Apart } {
+function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Apart[] } {
+  const turns = new Set(
+    drawn.messages.map((m) => (m.readAgain?.cancelled ? m.readAgain.turnId : undefined)),
+  );
+  let own = drawn;
+  const apart: Apart[] = [];
+  // More than one can be cancelled before a read has ended.
+  for (const turn of turns) {
+    if (!turn) continue;
+    const next = setTurnApart(own, history, turn);
+    own = next.own;
+    if (next.apart) apart.push(next.apart);
+  }
+  return apart.length ? { own, apart } : { own };
+}
+
+function setTurnApart(
+  drawn: Drawn,
+  history: CutMessage[],
+  turn: string,
+): { own: Drawn; apart?: Apart } {
   let rows = drawn.messages;
-  let to = rows.findLastIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
-  const turn = rows[to]?.readAgain?.turnId;
-  if (!turn || drawnTurnOf(rows[to]!) !== turn) return { own: drawn };
+  let to = rows.findLastIndex(
+    (m) => m.role === "assistant" && !!m.readAgain?.cancelled && m.readAgain.turnId === turn,
+  );
+  if (to < 0 || drawnTurnOf(rows[to]!) !== turn) return { own: drawn };
   const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
   if (end < 0) return { own: drawn };
   const isOther = (m: ChatMessage) =>
@@ -2041,11 +2062,14 @@ function setApart(drawn: Drawn, history: CutMessage[]): { own: Drawn; apart?: Ap
 }
 
 /** The reconciled `messages` with the rows that `setApart` took out. */
-function putApart(messages: ChatMessage[], apart?: Apart): ChatMessage[] {
+function putApart(messages: ChatMessage[], apart?: Apart[]): ChatMessage[] {
   if (!apart) return messages;
   const host = messages.filter((m) => !m.readAgain?.apart);
-  const at = host.findLastIndex((m) => m.id === apart.below);
-  return host.toSpliced(at < 0 ? host.length : at + 1, 0, ...showNotices(apart.rows, []));
+  for (const { below, rows } of apart) {
+    const at = host.findLastIndex((m) => m.id === below);
+    host.splice(at < 0 ? host.length : at + 1, 0, ...showNotices(rows, []));
+  }
+  return host;
 }
 
 /**
@@ -2451,7 +2475,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const shown = next === messages ? messages : showNotices(next, received);
           const kept = putApart(shown, apart);
           revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
-          // The read ends with the status below the requests.
+          // The read ends with the status below the requests, or with the next read.
           return requests ? kept : withoutReadAgain(kept);
         };
         // Running status cannot make a lagging replay authoritative over
