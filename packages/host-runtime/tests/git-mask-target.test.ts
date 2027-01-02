@@ -22,8 +22,10 @@ const umask = process.umask(0o022);
 process.umask(umask);
 const captured = new Error("fixture checkpoint captured");
 let acquire: { mockRestore(): void } | undefined;
+let managed: { mockRestore(): void } | undefined;
 afterEach(() => {
   acquire?.mockRestore();
+  managed?.mockRestore();
   process.umask(umask);
 });
 
@@ -33,9 +35,13 @@ function sharedBrain() {
   const brain = join(temporary("odysseus-git-mask-"), "brain");
   mkdirSync(join(brain, ".git/hooks"), { recursive: true });
   mkdirSync(join(brain, ".git/info"));
+  // Only a checkout with a config gets the Git adapter, and with it the target (#4466).
+  writeFileSync(join(brain, ".git/config"), "[core]\n\tbare = false\n\tsharedRepository = 1\n");
   chmodSync(join(brain, ".git"), 0o2775);
   const owner = lstatSync(join(brain, ".git"));
-  // Only the native checkpoint is a double: it runs after the target is prepared.
+  // Two doubles: the fixture is no Btrfs subvolume, so the managed-root check
+  // answers for one, and the native checkpoint runs after the target is prepared.
+  managed = spyOn(startup, "isManagedBrainRoot").mockReturnValue(true);
   acquire = spyOn(startup, "prepareNativeWorkerStartupView").mockRejectedValue(captured);
   const boundary = createHostBoundary({
     brainPath: brain,
@@ -55,7 +61,7 @@ function sharedBrain() {
   return {
     brain,
     modules: join(brain, ".git/modules"),
-    prepared: { uid: owner.uid, gid: owner.gid, mode: "2755" },
+    prepared: { uid: owner.uid, gid: owner.gid, mode: "755" },
     boundary,
     operation,
   };
@@ -104,13 +110,15 @@ const changes: Record<string, [string, (modules: string) => void, (modules: stri
   "another mode": [
     "GIT_MASK_TARGET_PREPARED",
     (modules) => chmodSync(modules, 0o2775),
-    (modules) => chmodSync(modules, 0o2755),
+    (modules) => chmodSync(modules, 0o755),
   ],
   "a replacement directory": [
     "TARGET_CHANGED",
     (modules) => {
       renameSync(modules, `${modules}-original`);
-      mkdirSync(modules, { mode: 0o755 });
+      mkdirSync(modules);
+      // The setgid parent hands its bit down; without it only the identity differs.
+      chmodSync(modules, 0o755);
     },
     (modules) => {
       rmdirSync(modules);

@@ -14,7 +14,10 @@ export type GitMaskTargetBefore = "absent" | "prepared";
 export interface PreparedGitMaskTarget {
   uid: number;
   gid: number;
-  /** Octal, with the setgid bit a shared repository's `.git` hands down. */
+  /**
+   * Octal. Maintenance sets exactly 0755 on a directory it creates (#4461), so
+   * one in a shared repository keeps the group of its `.git`, not the setgid bit.
+   */
   mode: string;
 }
 
