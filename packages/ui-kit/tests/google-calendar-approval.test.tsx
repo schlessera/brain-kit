@@ -38,7 +38,7 @@ test("every Calendar write asks once, names the account and separates guests fro
   ]) {
     for (const tainted of [false, true]) {
       const body = render({ ...card, tainted });
-      const actions = body.querySelectorAll("[data-kit-approval-actions] [role=button]");
+      const actions = body.querySelectorAll("[data-kit-approval-actions] button");
       expect(actions.length).toBe(2);
       expect(actions[0]!.textContent).toContain("irreversible");
       expect(body.querySelector("[data-kit-approval-always]")).toBeNull();
@@ -183,7 +183,7 @@ test("Calendar invitation cues agree when adding a first guest to a new or exist
       guests: [{ address: guest, change: "added" }],
     });
     const fresh = render({ ...invitation, notification, guests: [{ address: guest }] });
-    const action = "[data-kit-approval-actions] [role=button]";
+    const action = "[data-kit-approval-actions] button";
     expect(first.querySelector(action)?.textContent, "CALENDAR_FIRST_GUEST").toBe(
       fresh.querySelector(action)?.textContent,
     );

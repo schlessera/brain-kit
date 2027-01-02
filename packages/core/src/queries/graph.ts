@@ -14,6 +14,41 @@ import {
   VIRTUAL_ROOT_ID,
   parseGraphRootKey,
 } from "../lib/graph/reader.js";
+import { nullable, number, rowShape, text } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const nodeRow = rowShape<NodeRow>("node", {
+  id: number,
+  path: text,
+  title: text,
+  type: text,
+  in_degree: nullable(number),
+  out_degree: nullable(number),
+  community: nullable(number),
+  pagerank: nullable(number),
+  x: nullable(number),
+  y: nullable(number),
+});
+const countRow = rowShape("count", { c: number });
+const communityRow = rowShape("community", {
+  community: number,
+  size: number,
+  label: nullable(text),
+  top_terms: nullable(text),
+});
+const newestRow = rowShape("newest", { newest: nullable(text) });
+const staleNodeRow = rowShape<NodeRow & { updated: string }>("stale node", {
+  id: number,
+  path: text,
+  title: text,
+  type: text,
+  in_degree: nullable(number),
+  out_degree: nullable(number),
+  community: nullable(number),
+  pagerank: nullable(number),
+  x: nullable(number),
+  y: nullable(number),
+  updated: text,
+});
 /** Every supported graph read selects the UI profile here, and only here. */
 function reader(db: Database): GraphReader {
   return new GraphReader(db, UI_GRAPH_PROFILE);
@@ -80,11 +115,13 @@ function loadNodesByIds(db: Database, ids: number[], withGraphTables: boolean): 
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
     const placeholders = chunk.map(() => "?").join(", ");
-    const rows = db
-      .query<NodeRow, number[]>(
-        `${nodeSelect(withGraphTables)} WHERE ${MARKDOWN_ONLY} AND d.id IN (${placeholders})`,
-      )
-      .all(...chunk);
+    const rows = nodeRow.all(
+      db
+        .query<unknown, number[]>(
+          `${nodeSelect(withGraphTables)} WHERE ${MARKDOWN_ONLY} AND d.id IN (${placeholders})`,
+        )
+        .all(...chunk),
+    );
     out.push(...rows);
   }
   return out;
@@ -99,14 +136,9 @@ function countGraph(db: Database): {
   nodeCount: number;
   edgeCount: number;
 } {
-  const edges = db
-    .query<
-      {
-        c: number;
-      },
-      []
-    >(`SELECT COUNT(*) AS c FROM (${reader(db).edgeSql})`)
-    .get();
+  const edges = countRow.maybe(
+    db.query<unknown, []>(`SELECT COUNT(*) AS c FROM (${reader(db).edgeSql})`).get(),
+  );
   return { nodeCount: countMarkdownDocs(db), edgeCount: edges?.c ?? 0 };
 }
 /**
@@ -122,30 +154,19 @@ function hasResolvedRoot(meta: Map<string, string>): boolean {
 }
 function countMarkdownDocs(db: Database): number {
   return (
-    db
-      .query<
-        {
-          c: number;
-        },
-        []
-      >(`SELECT COUNT(*) AS c FROM documents d WHERE ${MARKDOWN_ONLY}`)
-      .get()?.c ?? 0
+    countRow.maybe(
+      db.query<unknown, []>(`SELECT COUNT(*) AS c FROM documents d WHERE ${MARKDOWN_ONLY}`).get(),
+    )?.c ?? 0
   );
 }
 function readCommunities(db: Database): Community[] {
-  const rows = db
-    .query<
-      {
-        community: number;
-        size: number;
-        label: string | null;
-        top_terms: string | null;
-      },
-      []
-    >(
-      "SELECT community, size, label, top_terms FROM graph_communities ORDER BY size DESC, community ASC",
-    )
-    .all();
+  const rows = communityRow.all(
+    db
+      .query<unknown, []>(
+        "SELECT community, size, label, top_terms FROM graph_communities ORDER BY size DESC, community ASC",
+      )
+      .all(),
+  );
   return rows.map((row) => {
     let topTerms: string[] = [];
     try {
@@ -164,14 +185,9 @@ function readCommunities(db: Database): Community[] {
  * structural check.
  */
 function isStale(db: Database, computedAt: string): boolean {
-  const row = db
-    .query<
-      {
-        newest: string | null;
-      },
-      []
-    >("SELECT MAX(indexed_at) AS newest FROM documents")
-    .get();
+  const row = newestRow.maybe(
+    db.query<unknown, []>("SELECT MAX(indexed_at) AS newest FROM documents").get(),
+  );
   if (!row?.newest) return false;
   const computed = Date.parse(computedAt);
   const indexed = Date.parse(row.newest);
@@ -240,11 +256,13 @@ export function graphClusters(
   if (!graph.includeIsolates(opts.includeIsolates)) {
     filters.push("(COALESCE(m.in_degree, 0) + COALESCE(m.out_degree, 0)) > 0");
   }
-  const rows = db
-    .query<NodeRow, number[]>(
-      `${nodeSelect(true)} WHERE ${filters.join(" AND ")} ORDER BY m.pagerank DESC, d.id ASC`,
-    )
-    .all(...params);
+  const rows = nodeRow.all(
+    db
+      .query<unknown, number[]>(
+        `${nodeSelect(true)} WHERE ${filters.join(" AND ")} ORDER BY m.pagerank DESC, d.id ASC`,
+      )
+      .all(...params),
+  );
   return graph.scene(
     rows.map((row) => toNode(row)),
     graph.links().edges,
@@ -343,14 +361,8 @@ export function graphDiscovery(
     // this needs no adjustment for the synthesized node. Counted over the
     // whole table, not the depth-limited scene above.
     const reachable =
-      db
-        .query<
-          {
-            c: number;
-          },
-          []
-        >("SELECT COUNT(*) AS c FROM graph_root_distances")
-        .get()?.c ?? 0;
+      countRow.maybe(db.query<unknown, []>("SELECT COUNT(*) AS c FROM graph_root_distances").get())
+        ?.c ?? 0;
     response.reachableCount = reachable;
     response.unreachableCount = Math.max(0, total - reachable);
   }
@@ -368,11 +380,14 @@ export function graphMaintenance(
   const staleDays = graph.staleDays(opts.staleDays);
   const limit = graph.profile.findingLimit;
   requireComputedGraph(meta);
-  const orphans = db
-    .query<NodeRow, [number]>(`${nodeSelect(true)} WHERE ${MARKDOWN_ONLY}
+  const orphans = nodeRow
+    .all(
+      db
+        .query<unknown, [number]>(`${nodeSelect(true)} WHERE ${MARKDOWN_ONLY}
      AND COALESCE(m.in_degree, 0) = 0 AND COALESCE(m.out_degree, 0) = 0
      ORDER BY d.updated DESC, d.id ASC LIMIT ?`)
-    .all(limit)
+        .all(limit),
+    )
     .map((row) => toNode(row));
   // Keyed on whether a root was RESOLVED, not on whether any note has a
   // distance: a named root that reached nothing leaves the distances empty,
@@ -380,12 +395,15 @@ export function graphMaintenance(
   // root makes the finding meaningless.
   const unreachable = !hasResolvedRoot(meta)
     ? []
-    : db
-        .query<NodeRow, [number]>(`${nodeSelect(true)}
+    : nodeRow
+        .all(
+          db
+            .query<unknown, [number]>(`${nodeSelect(true)}
          LEFT JOIN graph_root_distances rd ON rd.document_id = d.id
        WHERE ${MARKDOWN_ONLY} AND rd.document_id IS NULL
        ORDER BY m.pagerank DESC, d.id ASC LIMIT ?`)
-        .all(limit)
+            .all(limit),
+        )
         .map((row) => toNode(row));
   const brokenLinks = graph.brokenLinks();
   // `documents.updated` is a date, `indexed_at` a timestamp — compare on the
@@ -395,16 +413,14 @@ export function graphMaintenance(
   )
     .toISOString()
     .slice(0, 10);
-  const stale = db
-    .query<
-      NodeRow & {
-        updated: string;
-      },
-      [string, number]
-    >(`${nodeSelect(true, ", d.updated AS updated")}
+  const stale = staleNodeRow
+    .all(
+      db
+        .query<unknown, [string, number]>(`${nodeSelect(true, ", d.updated AS updated")}
      WHERE ${MARKDOWN_ONLY} AND substr(d.updated, 1, 10) < ?
      ORDER BY d.updated ASC, d.id ASC LIMIT ?`)
-    .all(cutoff, limit)
+        .all(cutoff, limit),
+    )
     .map((row) => ({ ...toNode(row), updated: row.updated }));
   return { orphans, unreachable, brokenLinks, stale, staleDays };
 }

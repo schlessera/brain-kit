@@ -142,7 +142,7 @@ export function buildKeyterms(settings: KeytermSettings): KeytermsCache {
       severityText: "WARN",
       body:
         `brain.db is not an index version the installed ${CORE_PACKAGE} reads; serving an ` +
-        "empty custom vocabulary until the repo is re-indexed",
+        "empty custom vocabulary until the repo is re-indexed or that package is updated",
       attributes: { "index.error": code },
     });
     return degraded(settings);

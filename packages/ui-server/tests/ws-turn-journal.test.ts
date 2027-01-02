@@ -3,6 +3,7 @@ import { until } from "../../../tests/helpers/until";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { createAppAttachmentRoot } from "./helpers/native-app-fixture.js";
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -83,6 +84,7 @@ test("host admission, tool completion and terminal observation produce scoped re
   const password = "the bow only Odysseus can string";
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -292,6 +294,7 @@ test("a real mid-turn journal capacity stop emits the named failure and an error
   const registry = createStaticBackendRegistry([backend], backend.id);
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: dbPath },
@@ -414,6 +417,7 @@ test("the host observes after a tool result unless the backend proved where that
   });
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -513,6 +517,7 @@ test("an automatically admitted conversation task keeps real effects, receipts a
   backend.brainApplicationPolicy = production.brainApplicationPolicy;
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },
@@ -618,6 +623,7 @@ test("an admission refusal retains its filesystem cause in the error and Activit
   const registry = createStaticBackendRegistry([backend], backend.id);
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: dbPath },
@@ -758,6 +764,7 @@ test("a new writable session contains checkout failure in both worker and hosted
   };
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  createAppAttachmentRoot(brain);
   const app = await createApp({
     config: testServerConfig(
       { brain, db: resolve(root, "ui.db") },

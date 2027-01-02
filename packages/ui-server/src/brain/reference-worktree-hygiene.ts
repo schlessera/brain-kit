@@ -8,7 +8,9 @@
  * into one queue. Only the worktree service removes a worktree, after
  * revalidating the reviewed premise immediately before the effect.
  */
+import type { Logger } from "@opentelemetry/api-logs";
 import type { Database } from "bun:sqlite";
+import { coreRefusalText, operations, resolveCore } from "../core-peer.js";
 import { referenceWrites } from "./reference-writes.js";
 import { createHash } from "node:crypto";
 import type {
@@ -76,7 +78,7 @@ interface Entry {
   copySha256: null;
   keptOn: null;
 }
-/** The loaded `@schlessera/brain/internal` module, as far as this module reads it. */
+/** The loaded `@schlessera/brain/host` module, as far as this module reads it. */
 export interface ReferenceWorktreeHygieneCore {
   canonicalFindings(candidates: Candidate[]): Map<string, Finding>;
   selectHygieneNext(
@@ -86,11 +88,23 @@ export interface ReferenceWorktreeHygieneCore {
     now: Date,
     findingId?: string,
   ): { finding: Finding | null; counts: Next["counts"]; media: Next["media"] };
-  REVIEW_SEVERITY: Record<string, number>;
-  REVIEW_URGENCY: Record<string, number>;
-  reviewUrgency(value: string | null): string;
+  hygieneReviewRank(severity: string | null, urgency: string | null): [number, number];
 }
 type Core = ReferenceWorktreeHygieneCore;
+/** Core's review rules, or undefined and one warning when the optional peer cannot supply them. */
+export function resolveWorktreeHygieneCore(log: Logger): Core | undefined {
+  const core = operations<Core>(resolveCore("host"), [
+    "canonicalFindings",
+    "selectHygieneNext",
+    "hygieneReviewRank",
+  ]);
+  if (core.ok) return core.value;
+  log.emit({
+    severityText: "WARN",
+    body: `managed worktree review unavailable: ${coreRefusalText("host", core)}`,
+  });
+  return undefined;
+}
 /** The CLI's `next` projection, as the review reads it. */
 type NextFinding = Record<string, unknown> & {
   id: string;
@@ -436,8 +450,7 @@ export function createReferenceWorktreeHygiene(options: {
     };
     const rank = (f: NextFinding) =>
       [
-        core.REVIEW_SEVERITY[f.severity ?? "unknown"] ?? core.REVIEW_SEVERITY.unknown!,
-        core.REVIEW_URGENCY[core.reviewUrgency(f.urgency ?? null)]!,
+        ...core.hygieneReviewRank(f.severity ?? null, f.urgency ?? null),
         f.firstSeen ? Date.parse(`${f.firstSeen}T00:00:00Z`) : Infinity,
       ] as const;
     const order = (a: NextFinding, b: NextFinding) => {

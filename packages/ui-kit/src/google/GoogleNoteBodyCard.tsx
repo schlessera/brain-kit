@@ -1,7 +1,7 @@
 import { useId, useState, type CSSProperties } from "react";
 
 import { guardApprovalActivation } from "../internal/approval-activation.js";
-import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
 import { accent, color, font } from "../var-tokens.js";
@@ -406,7 +406,7 @@ export function GoogleNoteBodyCard(p: GoogleNoteBodyCardProps) {
       />
       <div style={{ display: "flex", flexDirection: "column", gap: 9 }} data-google-note-choices="">
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-          <Button
+          <OptionalActionButton
             label="Write it once"
             ariaLabel={words.write}
             ariaDescribedBy={writeNote}
@@ -419,7 +419,7 @@ export function GoogleNoteBodyCard(p: GoogleNoteBodyCardProps) {
             Only this write, exactly as it is. A later write asks again.
           </p>
         </div>
-        <Button
+        <OptionalActionButton
           label="Don't write"
           ariaLabel="Don't write, nothing enters your brain"
           tone="danger"

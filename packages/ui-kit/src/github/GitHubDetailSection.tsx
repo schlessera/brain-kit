@@ -61,5 +61,5 @@ export interface GitHubDetailSectionProps {
 }
 
 export function GitHubDetailSection(p: GitHubDetailSectionProps) {
-  return <DetailSection {...p} source="GitHub" attribute="data-github-detail" />;
+  return <DetailSection {...p} source="GitHub" attribute="data-github-detail" reach />;
 }

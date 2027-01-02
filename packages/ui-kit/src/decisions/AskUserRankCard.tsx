@@ -10,6 +10,7 @@ import {
 import type { AskUserListItem } from "./AskUserListCard.js";
 import { DecisionRowText } from "./DecisionRow.js";
 import { Button } from "../primitives/Button.js";
+import { OptionalActionButton } from "../internal/optional-action-button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { moveRankItem, useRankDrag } from "../internal/rank-drag.js";
@@ -506,7 +507,7 @@ export function RankList(p: RankListProps) {
                   </span>
                   <div className="bk-rank-buttons">
                     {!embedded ? (
-                      <Button
+                      <OptionalActionButton
                         label="Dismiss"
                         tone="quiet"
                         size="sm"

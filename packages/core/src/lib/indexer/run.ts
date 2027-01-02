@@ -30,7 +30,8 @@ import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 import { restoreCheckpoint } from "../mtime-checkpoint.js";
 import { discardMalformedOperations, malformedOperations } from "../mtime-operations.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
-import { indexAssets, indexCoversAssets } from "./assets.js";
+import { repairMetadata } from "../db.js";
+import { indexAssets, indexCoversAssets, planDamaged } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";
 import { pruneSidecarCaches, saveAssetCache, saveContextCache } from "./caches.js";
 import { runEmbeddingPhase } from "./embeddings.js";
@@ -41,6 +42,7 @@ import {
   completeCorpusMaps,
   getAssetFiles,
   getMarkdownFiles,
+  loadDocsForRebuild,
   loadExistingDocs,
   targetedScan,
 } from "./scan.js";
@@ -53,6 +55,10 @@ import {
   dropOrphanedVectors,
   syncVectorFilters,
 } from "./vectors.js";
+import { number, rowShape } from "@schlessera/brain-common/internal/sqlite-rows";
+
+const busyTimeoutRow = rowShape("busy timeout", { timeout: number });
+const checkpointRow = rowShape("checkpoint", { busy: number });
 
 function emptyStats(): IndexStats {
   return {
@@ -171,11 +177,9 @@ function saveSidecarCaches(run: IndexRun): void {
 function checkpointWal(run: IndexRun): void {
   let timeout: number | undefined;
   try {
-    timeout = (run.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    timeout = busyTimeoutRow.one(run.db.prepare("PRAGMA busy_timeout").get()).timeout;
     run.db.run("PRAGMA busy_timeout=0");
-    const result = run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as {
-      busy: number;
-    } | null;
+    const result = checkpointRow.maybe(run.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get());
     if (result?.busy) {
       run.report(
         "WAL checkpoint busy: another connection holds a lock; the WAL is left for a later run",
@@ -232,7 +236,9 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
   } catch (error) {
     run.warn(`  Could not restore mechanical-edit acknowledgements: ${(error as Error).message}`);
   }
-  const existingDocs = loadExistingDocs(run.db);
+  if (run.force) repairMetadata(run.db);
+  const rebuild = run.force ? loadDocsForRebuild(run) : undefined;
+  const existingDocs = rebuild ?? loadExistingDocs(run.db);
   // The full-text table follows search.language; a rebuild has every
   // document written again below, in the persist transaction.
   planFtsTokenizer(run);
@@ -281,6 +287,7 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
     markdownOnDisk,
     assetsOnDisk,
     targeted ? new Set(options.paths) : undefined,
+    rebuild && planDamaged(run, assetFiles, existingDocs),
   );
   if (!persisted) {
     // Another connection changed the index after this targeted run read it.

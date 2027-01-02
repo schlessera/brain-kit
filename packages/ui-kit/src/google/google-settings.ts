@@ -432,6 +432,13 @@ const PURGE_WORDS: Record<string, string> = {
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
   google_write_receipts: "Google write receipts in chats you delete",
+  google_note_prints: "Marks that keep mail from entering notes unasked",
+  google_training_confirmations: "Your confirmations about model training",
+  google_inverses: "Undo records of Google changes",
+  google_session_allowances: "Google changes you allowed for a chat",
+  google_send_locks: "Holds on drafts waiting to be sent",
+  google_remembered_approvals: "Google approvals you asked Brain to remember",
+  google_sent_digests: "Marks of drafts already sent",
 };
 
 /** A store's words; one the kit has no words for is shown as itself. */

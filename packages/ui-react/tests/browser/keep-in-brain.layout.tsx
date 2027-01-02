@@ -215,7 +215,7 @@ function assertFits(width: number, label: string) {
     `${label}: page fits ${width}px`,
   ).toBeLessThanOrEqual(width);
   for (const element of document.querySelectorAll<HTMLElement>(
-    "[data-keep-in-brain] [role='button'], [data-scratch-notice] [role='button'], [data-keep-in-brain] input",
+    "[data-keep-in-brain] :is(button, [role='button']), [data-scratch-notice] :is(button, [role='button']), [data-keep-in-brain] input",
   )) {
     const rect = element.getBoundingClientRect();
     expect(
@@ -363,9 +363,7 @@ test("320: a refusal is shown in the host's words and the owner can change the p
   // Changing the path is a new question: the refusal goes and Keep is offered again.
   await userEvent.fill(dialog.getByLabelText("Folder"), "deliverables");
   await expect.element(dialog.getByRole("alert"), SETTLE).not.toBeInTheDocument();
-  await expect
-    .element(dialog.getByRole("button", { name: "Keep", exact: true }))
-    .not.toHaveAttribute("aria-disabled");
+  await expect.element(dialog.getByRole("button", { name: "Keep", exact: true })).toBeEnabled();
   assertFits(320, "refused");
 });
 

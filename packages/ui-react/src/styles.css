@@ -18,3 +18,10 @@
   min-height: 44px;
   overflow-wrap: anywhere;
 }
+
+/* Discovery rail Expand stays focusable via ariaDisabled while matching its dimmed disabled state (#1474). */
+[data-discovery-node-details][data-discovery-expand-disabled]
+  [data-bk-button][aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed !important;
+}
