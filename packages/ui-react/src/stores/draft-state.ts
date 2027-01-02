@@ -95,8 +95,8 @@ export interface ComposerSnapshot {
   snapshotId: string;
   requestId: string;
   text: string;
-  /** Its stored originals, in order. `file` is the host's record when this tab saw it; a restored one names only the id. */
-  files: { fileId: string; file?: AttachmentFile }[];
+  /** Older hosts return ids only. A record list can also tell us which originals are missing. */
+  files: { fileId: string; file?: AttachmentFile; missing?: true }[];
   state: DraftSnapshotState;
   /** The host's creation time, once known. */
   createdAt: number | null;
@@ -191,6 +191,30 @@ function savedSnapshot({
   return { snapshotId, requestId, text, fileIds: [...fileIds], state };
 }
 
+/** Match by id, never position: the host leaves unavailable originals out of files (#6626). */
+export function snapshotFiles(
+  host: DraftSnapshot,
+  local?: ComposerSnapshot,
+): ComposerSnapshot["files"] {
+  return host.fileIds.map((fileId) => {
+    if (!host.files) return local?.files.find((f) => f.fileId === fileId) ?? { fileId };
+    const file = host.files.find((f) => f.fileId === fileId);
+    return file ? { fileId, file } : { fileId, missing: true };
+  });
+}
+
+/** An acknowledgement or a re-read of our edit can reveal a missing file.
+ * Keep local changes, including uploads that joined after that save. */
+function refreshSnapshot(local: ComposerSnapshot, host?: DraftSnapshot): ComposerSnapshot {
+  if (!host) return local;
+  const records = snapshotFiles(host, local);
+  return {
+    ...local,
+    createdAt: local.createdAt ?? host.createdAt,
+    files: local.files.map((file) => records.find((r) => r.fileId === file.fileId) ?? file),
+  };
+}
+
 /** How far a message has gone: the host never takes one back to an earlier stage (#4566). */
 const SNAPSHOT_STAGE: Record<ComposerSnapshot["state"], number> = {
   held: 0,
@@ -206,12 +230,7 @@ function mergeSnapshots(
   const known = new Map((local ?? []).map((s) => [s.snapshotId, s]));
   const merged = (host ?? []).map((h): ComposerSnapshot => {
     const mine = known.get(h.snapshotId);
-    const files = h.fileIds.map((fileId) => ({
-      fileId,
-      ...(mine?.files.find((f) => f.fileId === fileId)?.file
-        ? { file: mine.files.find((f) => f.fileId === fileId)!.file }
-        : {}),
-    }));
+    const files = snapshotFiles(h, mine);
     if (!mine)
       return {
         snapshotId: h.snapshotId,
@@ -2368,7 +2387,7 @@ export function createDraftStore(
                 snapshotId: h.snapshotId,
                 requestId: h.requestId,
                 text: h.text,
-                files: h.fileIds.map((fileId) => ({ fileId })),
+                files: snapshotFiles(h),
                 state: "returned",
                 createdAt: h.createdAt,
                 why: { kind: "cancelled" },
@@ -2379,11 +2398,7 @@ export function createDraftStore(
           // A message neither this tab nor its last host copy knew (one a reload did not keep here) joins, paused.
           // Unless the host has moved it further (another device sent or returned it): that is never undone.
           if (options.sameEdit && local && SNAPSHOT_STAGE[h.state] <= SNAPSHOT_STAGE[local.state])
-            snapshots.push(
-              local.createdAt == null && h.createdAt != null
-                ? { ...local, createdAt: h.createdAt }
-                : local,
-            );
+            snapshots.push(refreshSnapshot(local, h));
           else snapshots.push(...mergeSnapshots(local ? [local] : undefined, [h]));
         }
         const onHost = new Set(host.map((h) => h.snapshotId));
@@ -2586,6 +2601,12 @@ export function createDraftStore(
           put({
             ...local,
             sessionId: local.sessionId ?? draft.sessionId,
+            snapshots: local.snapshots?.map((s) =>
+              refreshSnapshot(
+                s,
+                draft.snapshots?.find((h) => h.snapshotId === s.snapshotId),
+              ),
+            ),
             host: hostCopy(draft, local.edit),
             uploads: new Map(
               local.attachments.map((a, i) => [a, draft.attachments[i]!.attachmentId]),

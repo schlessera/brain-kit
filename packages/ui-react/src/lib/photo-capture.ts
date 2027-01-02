@@ -677,8 +677,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       return "settled";
     }
     if (body.error === "PHOTO_SET_CLOSED" && body.reason === "finished") {
-      // Another device was first with a photo, or it could not be finished: the draft lists it.
-      finished = bound = true;
+      // Another page bound the set. Reopen it for a live capture, but a discarded
+      // first upload did not bind it and must not remove it from the draft.
+      if (!discarded) finished = bound = true;
       return "settled";
     }
     if (body.error === "PHOTO_SET_FULL") photo.step = "set-full";
@@ -763,6 +764,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       deletedThere = [];
       if (!made.value.draft) return true;
       // The draft has this set already, from another device or tab: its photos stay, and these join them.
+      const { lastNumber } = made.value.file.photoSet!;
+      if (photos.some((p) => p.number <= lastNumber)) renumber(lastNumber);
       answered(made.value, "set");
       relist();
       return false;
@@ -1063,7 +1066,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         screen = false;
         camera.stop();
         clearSpoiled();
-        added = present().filter((p) => p.number >= openedAt).length || undefined;
+        // A set joined while the camera was open can also list photos taken elsewhere.
+        added = present().filter((p) => p.key !== "" && p.number >= openedAt).length || undefined;
       }
       if (reason === "leave") leavePreviews();
       work();

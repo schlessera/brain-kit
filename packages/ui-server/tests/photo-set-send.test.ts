@@ -11,7 +11,11 @@ import {
   type PhotoSetResponse,
   type ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { serverHelloSchema } from "@schlessera/brain-ui-sdk/schemas";
+import {
+  draftSchema,
+  serverHelloSchema,
+  serverSessionQueueSchema,
+} from "@schlessera/brain-ui-sdk/schemas";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 
 import { createStaticBackendRegistry } from "../src/agent/backend";
@@ -419,6 +423,34 @@ test("server_hello advertises photo sets with their own limit", async () => {
   expect(serverHelloSchema.safeParse(hello).success).toBe(true);
 });
 
+test("a draft reports each unsent message's own files, even after a return or dispatch (#6626)", async () => {
+  const h = await harness();
+  const set = await h.finishedSet(Array.from({ length: 29 }, (_, i) => i + 1));
+  const crew = await h.upload("crew.txt");
+  const snapshot = {
+    snapshotId: "hull",
+    requestId: "req-hull",
+    text: TEXT,
+    fileIds: [crew.fileId, set.fileId],
+  };
+  for (const [i, state] of (["held", "dispatched", "returned"] as const).entries()) {
+    const saved = await h.save(i + 1, {
+      text: "",
+      fileIds: [],
+      snapshots: [{ ...snapshot, state, files: [{ ...crew, name: "wrong.txt" }] }],
+    });
+    expect(saved.status).toBe(200);
+    const draft = await h.load();
+    expect(draft0460.safeParse(draft).success).toBe(true);
+    expect(draft.files).toBeUndefined();
+    expect(draftSchema.parse(draft).snapshots?.[0]).toMatchObject({
+      ...snapshot,
+      state,
+      files: [crew, set],
+    });
+  }
+});
+
 test("a draft of sixty photos and nine files is saved, reloaded and sent as ten attachments", async () => {
   const h = await harness();
   const numbers = Array.from({ length: 60 }, (_, i) => i + 1);
@@ -432,6 +464,7 @@ test("a draft of sixty photos and nine files is saved, reloaded and sent as ten 
   expect(reloaded.files![0]!.photoSet).toMatchObject({ state: "finished", count: 60 });
 
   expect((await h.hold(2, all)).status).toBe(200);
+  expect(draftSchema.parse(await h.load()).snapshots?.[0]?.files).toEqual(reloaded.files);
   expect(await h.send(3, all)).toMatchObject({ type: "result", isError: false });
   const block = attachmentBlock(h.starts[0]!.prompt);
   expect(block).toHaveLength(10);
@@ -534,6 +567,24 @@ test("a queued message sends the set it was checked with", async () => {
     { id: set.fileId, sha256: set.sha256 },
   ]);
   await h.expectRefs(set.fileId, ["message:voyage-1"]);
+  const reports = h.frames
+    .filter((frame) => frame.type === "session_queue")
+    .map((frame) => serverSessionQueueSchema.parse(frame));
+  expect(reports.flatMap((r) => r.followUps)).toContainEqual(
+    expect.objectContaining({
+      fileCount: 1,
+      attachmentFiles: [
+        expect.objectContaining({
+          fileId: set.fileId,
+          photoSet: expect.objectContaining({ count: 1 }),
+        }),
+      ],
+    }),
+  );
+  expect(reports.find((r) => r.started)?.started).toMatchObject({
+    fileCount: 1,
+    attachmentFiles: [{ fileId: set.fileId, photoSet: { count: 1 } }],
+  });
 });
 
 test("a set that changes after the agent started stops the turn, and nothing is recorded as sent", async () => {

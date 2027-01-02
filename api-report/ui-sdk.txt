@@ -19583,6 +19583,7 @@ signatures (every public export and the types it is made of)
         textTruncated?: boolean;
         attachmentCount?: number;
         fileCount?: number;
+        attachmentFiles?: AttachmentFile[];
         source?: MessageSource;
         queuedAt: number;
         label?: string;

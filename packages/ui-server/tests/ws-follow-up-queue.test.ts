@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend";
+import { detectKind } from "../src/attachments/detect";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream } from "../src/activity/stream";
 import { createUiDb } from "../src/db/client";
@@ -334,6 +335,89 @@ describe("session_queue", () => {
       expect(raw.followUps[0].text).toMatch(/\u2026\[\d+ chars elided\]$/);
     });
   }
+
+  test("a full queue keeps all 50 messages and the starting message's ten originals (#6626)", async () => {
+    const s = setup();
+    const client = await s.connect({ followUpQueue: true });
+    await s.busy(client);
+    client.send({
+      type: "chat_message",
+      text: "Count the oars.",
+      sessionId: SESSION,
+      requestId: "oars",
+    });
+    await until(() => client.frames("session_queue").length === 1);
+    const queue = s.host.coordinator.bySession.get(SESSION)!.queue;
+    const entry = queue.shift()!;
+    // Use the real slot and its admitted entry to exercise the frame budget at full depth.
+    const attachmentFiles = Array.from({ length: 10 }, (_, i) => {
+      const fileId = `00000000-0000-4000-8000-00000000000${i}`;
+      const name = `oar-${i}.txt`;
+      return {
+        fileId,
+        name,
+        path: `.brain-ui/attachments/${fileId}/${name}`,
+        bytes: 42,
+        mediaType: "text/plain",
+        sha256: "a".repeat(64),
+        kind: "text" as const,
+        reader: "text" as const,
+      };
+    });
+    for (let i = 0; i < 50; i++)
+      queue.push({
+        ...entry,
+        followUpId: `fu-${i}`,
+        requestId: `req-${i}`,
+        text: "Ithaca".repeat(1500),
+        attachmentFiles,
+      });
+    const started = { entry: { ...entry, attachmentFiles }, turnId: "turn-oars" };
+    const report = s.host.followUpQueueFrame(SESSION, { started });
+    const raw = JSON.stringify(report);
+    expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(512_000);
+    expect(parseServerMessage(raw).ok).toBe(true);
+    expect(report.started?.attachmentFiles).toEqual(attachmentFiles);
+    expect(report.followUps.map((view) => view.requestId)).toEqual(queue.map((e) => e.requestId));
+    expect(report.followUps.every((view) => view.fileCount === 10 && view.textTruncated)).toBe(
+      true,
+    );
+    expect(report.followUps[0]!.attachmentFiles).toEqual(attachmentFiles);
+    expect(report.followUps.at(-1)!.attachmentFiles).toBeUndefined();
+    expect(queue.at(-1)!.attachmentFiles).toEqual(attachmentFiles);
+
+    // Large track summaries can fill the frame even after the last pending record goes.
+    const tracks = attachmentFiles.map(({ fileId, sha256 }) => {
+      const name = "ithaca.geojson";
+      const path = `.brain-ui/attachments/${fileId}/${name}`;
+      const mediaType = "application/geo+json";
+      const data = Buffer.from('{"type":"LineString","coordinates":[[20.7,38.3],[20.71,38.31]]}');
+      const meta = detectKind(data, { name, path, mediaType }).track!.meta;
+      const summary = { ...meta.summary!, warnings: Array(20).fill("o".repeat(500)) };
+      const track = { name, path, bytes: data.length, mediaType, detected: meta.detected, summary };
+      return {
+        fileId,
+        name,
+        path,
+        bytes: data.length,
+        mediaType,
+        sha256,
+        kind: "track" as const,
+        reader: "track" as const,
+        track,
+      };
+    });
+    const bounded = s.host.followUpQueueFrame(SESSION, {
+      started: { ...started, entry: { ...entry, attachmentFiles: tracks } },
+    });
+    expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(512_000);
+    expect(parseServerMessage(JSON.stringify(bounded)).ok).toBe(true);
+    expect(bounded.started?.attachmentFiles?.map((f) => f.track?.name)).toEqual(
+      tracks.map((f) => f.name),
+    );
+    expect(bounded.started?.attachmentFiles?.[0]?.track?.summary).toBeUndefined();
+    expect(tracks[0]!.track.summary.warnings).toHaveLength(20);
+  });
 
   test("a long drop reason is shortened, so the SDK still accepts the report", async () => {
     const s = setup();

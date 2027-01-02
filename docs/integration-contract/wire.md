@@ -3571,15 +3571,17 @@ D52's tab-only track path.
   unconfirmed snapshot; the single-slot write still works. `DELETE` of a draft
   holding a held or unconfirmed snapshot is 409 `DRAFT_OUTGOING_PENDING`. The
   rules are in the [HTTP API](../http-api.md#outgoing-snapshot-list-additive-0450-3588).
-- **Files of a snapshot (additive, 0.47.0, #3987).** On reads,
+- **Files of a snapshot (additive, 0.47.0, #3987, #6626).** On reads,
   `DraftSnapshot.files?: AttachmentFile[]` lists the stored originals in
   `fileIds` order, at most 10. Match by `fileId`. A missing original keeps
-  its id and has no record. An absent field gives no information about
-  availability, as on an older host. `DraftSnapshotWrite` still names only
-  ids. When a restored snapshot is sent by an explicit Send or Send again, the
-  React client reads these records and makes its frames again from the stored
-  originals before the message goes. A read that fails stops that send and is
-  shown on the message; a reload alone sends nothing.
+  its id and has no record. An empty list means none remain. An absent
+  field gives no information about availability, as on an older host.
+  `DraftSnapshotWrite` still sends only ids for the files. A photo set's
+  `photoSet` gives its count and size without downloading a photo.
+  On an explicit Send or Send again of a restored snapshot, the React
+  client checks these records again and rebuilds the frames from the
+  stored originals. A failed read stops that send and is shown on the
+  message. A reload alone sends nothing.
 - **The React client writes the list (additive, #3155).** On a host that
   advertises `composerFiles`, `chatRequestAck` and
   `sessionDraftLimits.maxOutgoingSnapshots`, `@schlessera/brain-ui-react`
@@ -4012,7 +4014,7 @@ server → { type: "session_queue", sessionId,
            started?: QueuedFollowUpView & { turnId },
            dropped?: Array<{ id, requestId?, reason }> }
 QueuedFollowUpView = { id, requestId?, text, textTruncated?, attachmentCount?,
-                       fileCount?, source?, queuedAt }   // extended by #6571 below
+                       fileCount?, attachmentFiles?, source?, queuedAt }   // extended by #6571 below
 ```
 
 A message sent to a busy session waits in the host's in-memory queue and
@@ -4040,9 +4042,16 @@ not declare it receives exactly the frames it received before.
   out, the session stopped first, or its owner deleted it (`withdrawn`,
   [#6568](#changing-a-pending-follow-up-additive-0470-6568)). A refused message (`SESSION_QUEUE_FULL`)
   was never queued and is not listed; its `error` frame answers it, as before.
+- **File records (additive, 0.47.0, #6626).** Both pending entries and
+  `started` can carry `attachmentFiles?: AttachmentFile[]`, up to 10 composer
+  originals in message order. The records contain no attachment bytes.
+  `fileCount` still includes legacy shared files. Older hosts supply counts
+  alone and older clients ignore the new field. To fit the 512,000-byte
+  frame the host can omit records from the end of the pending list first,
+  keeping all entries and counts. The starting message keeps its records
+  even then, omitting detailed track summaries if necessary.
 - `id` is host-minted and stable while the entry waits; `requestId` is the
-  sender's `chat_message` correlation id. Attachment bytes are never repeated,
-  only counted. Each `text` carries at most 8,000 serialized bytes of the message;
+  sender's `chat_message` correlation id. Each `text` carries at most 8,000 serialized bytes of the message;
   a longer one ends with `…[N chars elided]` and carries
   `textTruncated: true`, and its turn's history holds the whole of it. That
   keeps a full queue (50 entries) inside one frame, so the list itself is

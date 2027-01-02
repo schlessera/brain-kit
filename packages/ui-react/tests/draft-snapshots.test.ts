@@ -149,6 +149,46 @@ const snap = (
 });
 
 describe("the snapshot list", () => {
+  test("a restored snapshot matches by id, keeps records out of saves and recognises its acknowledgement (#6626)", () => {
+    const store = createDraftStore();
+    const draftId = "draft-harbour";
+    const set = photoSetFile(29);
+    const write = {
+      snapshotId: "snap",
+      requestId: "req",
+      text: "Check the labels.",
+      fileIds: [SET_ID, permitImage.fileId],
+      state: "held" as const,
+    };
+    const read = {
+      draftId,
+      sessionId: SESSION,
+      updatedAt: 1,
+      revision: 1,
+      text: "",
+      attachments: [],
+      snapshots: [{ ...write, createdAt: 1, files: [permitImage, set] }],
+    };
+    store.getState().restore(read);
+    const draft = () => store.getState().drafts[draftId]!;
+    expect(draft().snapshots![0]!.files.map((f) => f.file)).toEqual([set, permitImage]);
+    expect(draft().host!.snapshots).toEqual([write]);
+    expect(snapshotSaveList(draft()).writes).toEqual([write]);
+    store.getState().edit(draftId, SESSION, { text: "And the oars?" });
+    store.getState().restore({
+      ...read,
+      revision: 2,
+      text: "And the oars?",
+      snapshots: [{ ...read.snapshots[0]!, files: [set] }],
+    });
+    expect(draft().conflict).toBeNull();
+    expect(draft().host?.edit).toBe(draft().edit);
+    expect(draft().snapshots![0]!.paused).toBe(true);
+    expect(draft().snapshots![0]!.files[1]?.missing).toBe(true);
+    store.getState().adoptHostSnapshots(draftId, { ...read, revision: 3 }, { sameEdit: true });
+    expect(draft().snapshots![0]!.files[1]?.file).toEqual(permitImage);
+  });
+
   test("Send again is two saves: the old one returns, then leaves as its successor is created", () => {
     const old = snap({
       snapshotId: "s-old",
@@ -551,6 +591,26 @@ describe("the draft client", () => {
       "the accepted one is never listed again",
     ).toEqual(["kept"]);
     expect(drafts().drafts["draft-ithaca"]!.conflict).toBeNull();
+  });
+
+  test("restored file names alone never send or start an image download (#6626)", async () => {
+    const host = snapshotHost();
+    const draftId = "draft-ithaca";
+    host.files.set(permitImage.fileId, { ...permitImage, draftId });
+    host.seed(draftId, [
+      {
+        snapshotId: "held",
+        requestId: "req-labels",
+        text: "Check the labels.",
+        state: "held",
+        fileIds: [permitImage.fileId],
+      },
+    ]);
+    const { drafts, socket } = boot(host);
+    await until(() => !!drafts().drafts[draftId]?.snapshots?.[0]?.paused, "paused after reload");
+    expect(drafts().drafts[draftId]!.snapshots![0]!.files[0]?.file).toEqual(permitImage);
+    expect(socket.messages()).toEqual([]);
+    expect(host.calls.filter((call) => call.includes(permitImage.fileId))).toEqual([]);
   });
 
   test("a dispatched snapshot restored after reload reads as unconfirmed and never sends by itself", async () => {
@@ -2031,8 +2091,8 @@ describe.each([
 });
 
 /**
- * A restored message names its originals by id alone. An explicit send reads
- * the host's records and makes the previews again; nothing else ever sends it
+ * A restored message can show its originals before Send. An explicit send
+ * checks the host's records and makes the previews again. Nothing else sends it
  * (#3987). A photo set stands for the images here: its contact sheets are sent
  * as the host stores them, so no browser is needed to make a frame.
  */
@@ -2111,6 +2171,7 @@ describe("sending a restored message with its previews", () => {
     page.ui.stores.connection.setState({ wsStatus: "connected" });
     await settle();
     expect(one(page)!.state, "NO_SEND_BEFORE_TAP").toBe("held");
+    expect(one(page)!.files.map((f) => f.file?.fileId)).toEqual([crew, SET_ID]);
     expect(page.socket.messages()).toHaveLength(0);
     expect(host.calls.filter((c) => c.includes("/attachments/"))).toEqual([]);
     page.ui.connection.drafts.sendPaused(DRAFT, "s1");
@@ -2122,6 +2183,10 @@ describe("sending a restored message with its previews", () => {
     expect(message).toMatchObject({ requestId: "r1", text: "Read the labels." });
     expect(message.attachmentRefs?.map((r) => r.fileId)).toEqual([crew, SET_ID]);
     expect(message.attachments as unknown, "RESTORED_FRAMES").toEqual([sheet(1), sheet(2)]);
+    expect(page.drafts().sends.r1?.attachmentFiles?.map((f) => f.file.fileId)).toEqual([
+      crew,
+      SET_ID,
+    ]);
     expect(page.drafts().drafts[DRAFT]!.text, "the composer is not part of it").toBe(
       "Written since.",
     );
@@ -2155,10 +2220,12 @@ describe("sending a restored message with its previews", () => {
       const fixture = restored("dispatched");
       const page = fixture.open();
       await until(() => page.drafts().sends.r1?.state === "unconfirmed", "the unconfirmed send");
+      expect(one(page)!.files.map((f) => f.file?.fileId)).toEqual([fixture.crew, SET_ID]);
       fixture.host.files.delete(fixture.crew);
       const { drafts } = page.ui.connection;
       const stop = async () => {
         expect(drafts.resendSnapshot("r1")).toBe(true);
+        expect(one(page)?.preparing, "RESEND_RECHECKS_ORIGINALS").toBe(true);
         await until(() => one(page)?.why !== undefined, "stopped, with the reason");
         await settle();
       };
@@ -2206,7 +2273,10 @@ describe("sending a restored message with its previews", () => {
         why: { kind: "failed", reason: WHY },
       });
       expect(page.drafts().sends.r1?.state).toBe("unconfirmed");
-      expect(one(page)!.files.map((f) => f.fileId)).toEqual([crew, SET_ID]);
+      expect(one(page)!.files, "RESEND_MISSING_RECORD").toEqual([
+        { fileId: crew, missing: true },
+        { fileId: SET_ID, file: set },
+      ]);
       expect(host.snapshotsOf(DRAFT)).toMatchObject([
         { snapshotId: "s1", requestId: "r1", state: "dispatched", fileIds: [crew, SET_ID] },
       ]);
@@ -2360,11 +2430,16 @@ describe("sending a restored message with its previews", () => {
     const { host, crew, open } = restored();
     const page = open();
     await paused(page);
+    expect(one(page)!.files.map((f) => f.file?.fileId)).toEqual([crew, SET_ID]);
     host.files.delete(crew);
     page.ui.connection.drafts.sendPaused(DRAFT, "s1");
     await until(() => one(page)!.why !== undefined, "stopped");
-    expect(one(page)).toMatchObject({
+    expect(one(page), "HELD_MISSING_RECORD").toMatchObject({
       paused: true,
+      files: [
+        { fileId: crew, missing: true },
+        { fileId: SET_ID, file: set },
+      ],
       why: { reason: expect.stringContaining("no longer stored") },
     });
     await settle();

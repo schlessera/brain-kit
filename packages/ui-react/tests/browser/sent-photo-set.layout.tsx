@@ -428,6 +428,115 @@ describe("the viewer", () => {
 });
 
 describe("a message that is not sent yet", () => {
+  const set = photoSetFile(29);
+  const pdf: AttachmentFile = {
+    ...permitImage,
+    name: "harbour-permit.pdf",
+    path: permitImage.path.replace(".png", ".pdf"),
+    mediaType: "application/pdf",
+    kind: "pdf",
+    reader: "pdf",
+  };
+  const lost = "00000000-0000-4000-8000-000000006626";
+  function restored(state: "held" | "returned" | "dispatched", files?: AttachmentFile[]) {
+    const { root, renderer } = client(() => photoList(set, range(1, 29)));
+    const drafts = root.stores.drafts.getState();
+    drafts.setSupport(true, undefined, ATTACHMENT_LIMITS, true);
+    const updatedAt = Date.parse("2026-07-12T06:14:00Z");
+    drafts.restore({
+      draftId: "draft-harbour",
+      sessionId: SESSION,
+      revision: 2,
+      updatedAt,
+      text: "",
+      attachments: [],
+      snapshots: [
+        {
+          snapshotId: "labels",
+          requestId: "req-labels",
+          state,
+          text: ASK,
+          createdAt: updatedAt,
+          fileIds: [SET_ID, lost, pdf.fileId],
+          ...(files && { files }),
+        },
+      ],
+    });
+    flushSync(() =>
+      renderer.render(
+        <BrainUiProvider root={root}>
+          <OutgoingSnapshots />
+        </BrainUiProvider>,
+      ),
+    );
+    return document.querySelector<HTMLElement>("[data-outgoing-snapshot]")!;
+  }
+
+  for (const [state, kind] of [
+    ["held", "paused"],
+    ["returned", "returned"],
+    ["dispatched", "unconfirmed"],
+  ] as const)
+    test(`a restored ${state} message opens its 29 photos beside a PDF and a missing file (#6626)`, async () => {
+      const bubble = restored(state, [set, pdf]);
+      expect(bubble.dataset.snapshotKind).toBe(kind);
+      expect(row().getAttribute("aria-label")).toBe("29 photos, 14.2 MB");
+      expect(bubble.textContent).toContain(pdf.name);
+      expect(bubble.textContent).toContain("No longer stored on this host");
+      await open();
+      await drawn(1).toBe(901);
+    });
+
+  test("deleting an unsent message counts photos separately from its other files (#6626)", async () => {
+    const bubble = restored("returned", [set, pdf]);
+    await userEvent.click(
+      [...bubble.querySelectorAll<HTMLElement>("[data-bk-button]")].find((b) =>
+        b.textContent?.includes("Delete"),
+      )!,
+    );
+    expect(document.querySelector("[data-snapshot-delete] p")?.textContent).toContain(
+      "Delete this unsent message and its 29 photos and 1 file?",
+    );
+  });
+
+  test("a host without snapshot records still gives the file count (#6626)", () => {
+    const bubble = restored("held");
+    expect(bubble.textContent).toContain("3 files");
+    expect(bubble.textContent).not.toContain("No longer stored");
+  });
+
+  test("a set queued on another device opens while its turn runs, without history (#6626)", async () => {
+    const { root, draw } = client(() => photoList(set, range(1, 29)));
+    const entry = {
+      id: "fu-labels",
+      requestId: "req-labels",
+      text: ASK,
+      queuedAt: 1,
+      fileCount: 2,
+      attachmentFiles: [pdf, set],
+    };
+    root.connection.handleServerMessage({
+      type: "session_queue",
+      sessionId: SESSION,
+      followUps: [entry],
+    });
+    root.connection.handleServerMessage({
+      type: "session_queue",
+      sessionId: SESSION,
+      followUps: [],
+      started: { ...entry, turnId: "turn-labels" },
+    });
+    draw();
+    expect(root.stores.chat.getState().buffers[SESSION]?.isStreaming).toBe(true);
+    expect(rows().map((r) => r.textContent)).toEqual([
+      expect.stringContaining(pdf.name),
+      "29 photos14.2 MB",
+    ]);
+    await userEvent.click(rows()[1]!);
+    await expect.poll(shown).toBe("Photo 1");
+    await drawn(1).toBe(901);
+  });
+
   test("a held, a returned and an unconfirmed one show the set as the same row, and open it", async () => {
     const file = photoSetFile(12, 5_242_880);
     const { root, renderer } = client(() => photoList(file, range(1, 12)));

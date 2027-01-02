@@ -433,6 +433,37 @@ test("accepted follow-up previews survive reconnect and are released when a fres
   }
 });
 
+test("a remote follow-up has its originals at turn start and still recovers unreported tracks (#6626)", () => {
+  const { root, socket } = busy();
+  const attachmentFiles = [photoSetFile(29)];
+  const entry = { ...winds, fileCount: 2, attachmentFiles };
+  socket.deliver({ type: "session_queue", sessionId: S, followUps: [entry] });
+  expect(pending(root)[0]?.attachmentFiles).toEqual(attachmentFiles);
+  socket.sent.length = 0;
+  socket.deliver({
+    type: "session_queue",
+    sessionId: S,
+    followUps: [],
+    started: { ...entry, turnId: "turn-2" },
+  });
+  expect(messages(root).findLast((m) => m.role === "user")?.attachmentFiles).toEqual(
+    attachmentFiles,
+  );
+  const resumes = () =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "session_resume");
+  expect(resumes()).toEqual([]);
+  socket.deliver({
+    type: "result",
+    sessionId: S,
+    turnId: "turn-2",
+    outcome: "success",
+    isError: false,
+    durationMs: 1,
+    numTurns: 1,
+  });
+  expect(resumes()).toEqual([{ type: "session_resume", sessionId: S }]);
+});
+
 test("another client's follow-up with files is read again from history once its turn ends", () => {
   const { root, socket } = busy();
   const resumes = () =>

@@ -11,7 +11,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 
-import { parseServerMessage } from "../src/schemas.js";
+import { draftSchema, parseServerMessage } from "../src/schemas.js";
 import { serverMessageSchema } from "../src/schemas-definitions.js";
 import { CONVERSATION_LIMITS, type ServerMessage } from "../src/protocol.js";
 import type { SafetyHistoryProjection } from "../src/safety.js";
@@ -783,6 +783,55 @@ describe("the additive contract", () => {
     // The caller's contract is "drop and report", so this must be an ordinary
     // value, never an exception.
     if (!result.ok) expect(typeof result.error).toBe("string");
+  });
+
+  test("bad or oversized file metadata costs neither the snapshot nor the queue report (#6626)", () => {
+    const fileId = "00000000-0000-4000-8000-000000006626";
+    const file = {
+      fileId,
+      name: "oars.txt",
+      path: `.brain-ui/attachments/${fileId}/oars.txt`,
+      bytes: 42,
+      mediaType: "text/plain",
+      sha256: "6".repeat(64),
+      kind: "text",
+      reader: "text",
+    };
+    for (const files of [[{ ...file, bytes: -1 }], Array(11).fill(file)]) {
+      const snapshot = draftSchema.parse({
+        draftId: "draft",
+        sessionId: "s1",
+        revision: 1,
+        updatedAt: 1,
+        text: "",
+        attachments: [],
+        snapshots: [
+          {
+            snapshotId: "snap",
+            requestId: "req",
+            text: "",
+            state: "held",
+            createdAt: 1,
+            fileIds: [fileId],
+            files,
+          },
+        ],
+      }).snapshots![0]!;
+      expect(snapshot.fileIds).toEqual([fileId]);
+      expect(snapshot.files).toBeUndefined();
+      const view = { id: "fu", text: "", queuedAt: 1, fileCount: 1, attachmentFiles: files };
+      const result = parse({
+        type: "session_queue",
+        sessionId: "s1",
+        followUps: [view],
+        started: { ...view, id: "started", turnId: "t1" },
+      });
+      if (!result.ok || result.message.type !== "session_queue") throw Error("missing queue");
+      for (const entry of [result.message.started!, result.message.followUps[0]!]) {
+        expect(entry.fileCount).toBe(1);
+        expect(entry.attachmentFiles).toBeUndefined();
+      }
+    }
   });
 
   test("a pill label that breaks its bounds is dropped, never the queue report (#1004)", () => {

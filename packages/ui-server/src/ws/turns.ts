@@ -159,9 +159,8 @@ export interface QueuedFollowUp {
  * Serialized bytes of one follow-up's text a report carries (#1002): its
  * JSON string on the wire, escapes included, since a control character
  * costs six bytes there. A full queue (`MAX_SESSION_QUEUE`, 50) then stays
- * near 400 KB, under the 512 KB frame bound, so the frame shrinker never
- * clips the list itself: every pending follow-up is always reported, and
- * only a very long prompt is shortened.
+ * near 400 KB before file records. WsHost.followUpQueueFrame fits the
+ * records around that list so the frame shrinker never clips the queue.
  */
 const FOLLOW_UP_VIEW_TEXT_BYTES = 8_000;
 
@@ -226,6 +225,9 @@ export function followUpView(entry: QueuedFollowUp, queued: boolean): QueuedFoll
     ...(pictures ? { attachmentCount: pictures } : {}),
     ...((entry.files?.length ?? 0) + (entry.attachmentFiles?.length ?? 0)
       ? { fileCount: (entry.files?.length ?? 0) + (entry.attachmentFiles?.length ?? 0) }
+      : {}),
+    ...(entry.attachmentFiles?.length
+      ? { attachmentFiles: entry.attachmentFiles.map(({ inline: _inline, ...file }) => file) }
       : {}),
     ...(entry.source ? { source: entry.source } : {}),
     queuedAt: entry.queuedAt ?? 0,

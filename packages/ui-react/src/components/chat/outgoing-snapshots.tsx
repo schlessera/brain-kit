@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import {
   Button,
   Overlay,
+  photoCount,
   StatusIndicator,
   type StatusIndicatorState,
 } from "@schlessera/brain-ui-kit";
@@ -73,6 +74,19 @@ const TONE: Record<BubbleKind, StatusIndicatorState> = {
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
+function deleteQuestion(snapshot: ComposerSnapshot): string {
+  const stored = snapshot.files.filter((f) => !f.missing);
+  if (!stored.length) return "Delete this unsent message?";
+  const set = stored.find((f) => f.file?.photoSet)?.file?.photoSet;
+  const files = stored.length - (set ? 1 : 0);
+  const items = [
+    ...(set ? [photoCount(set.count)] : []),
+    ...(files ? [`${files} ${plural(files, "file", "files")}`] : []),
+  ];
+  const count = (set?.count ?? 0) + files;
+  return `Delete this unsent message and its ${items.join(" and ")}? ${plural(count, "It stays", "They stay")} on this brain for 7 days, then ${plural(count, "is", "are")} removed.`;
+}
+
 function head(b: Bubble): string {
   switch (b.kind) {
     case "held": {
@@ -82,7 +96,9 @@ function head(b: Bubble): string {
         : "Held · sends when its files are stored";
     }
     case "paused":
-      return "Paused after reload · files stored";
+      return b.s.files.some((f) => f.missing)
+        ? "Paused after reload · missing files"
+        : "Paused after reload · files stored";
     case "cancelled":
       return "Not sent · cancelled";
     case "failed":
@@ -302,7 +318,6 @@ export function OutgoingSnapshots() {
     !viewHasContent && !reviewText.trim() && !queue.queue.files.some((item) => !item.snapshotId);
   const total = bubbles.length;
   const deletingBubble = deleting && bubbles.find((b) => b.s.snapshotId === deleting.snapshotId);
-  const fileCount = deletingBubble ? deletingBubble.s.files.length : 0;
 
   // Mounted before anything it says, so the first change is announced; never a column row.
   // The region keeps its place in the tree as bubbles come and go: a remount would not be spoken.
@@ -340,11 +355,7 @@ export function OutgoingSnapshots() {
               onClose={() => setDeleting(null)}
             >
               <div className="text-sm text-foreground">
-                <p>
-                  {fileCount > 0
-                    ? `Delete this unsent message and its ${fileCount} ${plural(fileCount, "file", "files")}? ${plural(fileCount, "It stays", "They stay")} on this brain for 7 days, then ${plural(fileCount, "is", "are")} removed.`
-                    : "Delete this unsent message?"}
-                </p>
+                <p>{deleteQuestion(deletingBubble.s)}</p>
                 <div className="mt-4 flex flex-wrap justify-end gap-4">
                   <Button
                     tone="ghost"
@@ -421,8 +432,11 @@ function SnapshotBubble({
       : send?.checked === "checking"
         ? "Checking…"
         : null;
-  const named = s.files.filter((f) => f.file && !f.file.photoSet);
-  const unnamed = s.files.filter((f) => !f.file).length;
+  const named = s.files.flatMap(({ fileId, file, missing }, index) => {
+    if (missing) return [{ fileId, label: `File ${index + 1} · No longer stored on this host` }];
+    return file && !file.photoSet ? [{ fileId, label: file.incomingName || file.name }] : [];
+  });
+  const unnamed = s.files.filter((f) => !f.file && !f.missing).length;
   const editWhy = composerEmpty ? undefined : "Edit opens when the composer is empty.";
 
   const cancel = () => {
@@ -495,7 +509,7 @@ function SnapshotBubble({
         {named.length > 0 && (
           <ul className="grid gap-1 text-xs text-muted-foreground" data-snapshot-files="">
             {named.map((f) => (
-              <li key={f.fileId}>{f.file!.incomingName || f.file!.name}</li>
+              <li key={f.fileId}>{f.label}</li>
             ))}
           </ul>
         )}

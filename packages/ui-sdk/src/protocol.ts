@@ -3773,7 +3773,7 @@ export interface ServerToolResolution extends SessionScoped {
  * One message the host accepted while its session was busy and has not yet
  * handed to the agent (additive, #1002). `id` is host-minted and stable while
  * the entry waits; `requestId` is the sender's `chat_message` correlation id,
- * when it sent one. Attachments are counted, never repeated.
+ * when it sent one. Attachment bytes are never repeated.
  */
 export interface QueuedFollowUpView {
   id: string;
@@ -3785,6 +3785,8 @@ export interface QueuedFollowUpView {
   attachmentCount?: number;
   /** Shared files the message carries. */
   fileCount?: number;
+  /** Composer originals among those files (#6626). A full pending list may carry only counts until turn start. */
+  attachmentFiles?: AttachmentFile[];
   source?: MessageSource;
   /** Host clock when the entry was queued. */
   queuedAt: number;

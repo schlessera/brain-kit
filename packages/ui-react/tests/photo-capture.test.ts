@@ -1558,6 +1558,29 @@ describe("deleting", () => {
     expect(liveUrls()).toBe(0);
   });
 
+  test.each(["open", "finished"])(
+    "discarding the first upload leaves another page's %s set alone (#6846)",
+    async (state) => {
+      const s = scene();
+      const first = gate();
+      s.host.hold.set("PUT 1", first);
+      s.capture.open();
+      await s.press();
+      s.capture.close();
+      const removed = s.capture.discard();
+      s.host.stored.set(1, { key: "other", takenAt: null });
+      s.host.lastNumber = 1;
+      s.host.finished = state === "finished";
+      first.open();
+      await removed;
+      expect(s.draft.left, "KEEP_THE_OTHER_PAGES_SET").toEqual([]);
+      expect(s.draft.answers).toEqual([]);
+      expect(s.host.calls).toEqual([`create ${DRAFT} null`, "PUT 1"]);
+      expect(s.state().photos).toEqual([]);
+      expect(liveUrls()).toBe(0);
+    },
+  );
+
   test("a set removed while it is reopened leaves the draft at once", async () => {
     const s = scene({ host: createHost({ stored: 5, finished: true }), found: true });
     await turn();
@@ -1596,6 +1619,31 @@ describe("deleting", () => {
 });
 
 describe("a set found in the draft", () => {
+  test("joining a set appends only the new shots, in order, even after a lost reply (#6846)", async () => {
+    const host = createHost({ stored: 3, finished: true });
+    host.drop(2);
+    const s = scene({ host });
+    s.connect(false);
+    s.capture.open();
+    await s.press(2);
+    host.lose.set("PUT 4", 0);
+    s.connect(true);
+    await turn();
+    const key = host.stored.get(4)?.key;
+    expect(puts(host), "APPEND_AFTER_THE_LAST_NUMBER").toEqual(["PUT 4", "PUT 5"]);
+    expect(key).toBeTruthy();
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    s.capture.close();
+    await turn();
+    expect(puts(host)).toEqual(["PUT 4", "PUT 5", "PUT 4"]);
+    expect(host.stored.get(4)?.key).toBe(key);
+    expect(host.copies).toEqual([["4: shot 1", "5: shot 2"]]);
+    expect(s.state().photos.map((p) => p.number)).toEqual([1, 3, 4, 5]);
+    expect(s.state().added, "COUNT_ONLY_NEW_SHOTS").toBe(2);
+    expect(s.state()).toMatchObject({ count: 4, send: "ready" });
+  });
+
   test("twelve stored photos stay unfinished until the camera continues at number 13 and Finish", async () => {
     const s = scene({ host: createHost({ stored: 12 }), found: true });
     await turn();

@@ -20,6 +20,7 @@ import {
   savedSnapshots,
   hasContent,
   holdsSnapshots,
+  snapshotFiles,
   snapshotSaveList,
   type ComposerDraft,
   type ComposerSnapshot,
@@ -1366,8 +1367,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   }
 
   /**
-   * A restored snapshot names its originals by id alone. Before an explicit
-   * send, take the host's records of exactly those originals and make their
+   * A restored snapshot can already show its files (#6626). On an explicit
+   * send, recheck the host's records of exactly those originals and make their
    * frames again, then call `send`, once (#3987). Nothing of the message
    * changes until then: a failure, a Cancel, a lost connection or another
    * account leaves it unsent. `unlisted` is called instead when the host no
@@ -1403,39 +1404,30 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     };
     preparing.set(snapshotId, tap);
     drafts.getState().patchSnapshot(draftId, snapshotId, { preparing: true, why: undefined }, true);
-    if (tapped.files.some((f) => !f.file)) {
-      const read = await api.get(draftId);
-      if (!current()) return void end();
-      // A chat that is being checked, or is deleted, gives no records (#3231).
-      if (
-        retiredResponse(draftId, read) ||
-        (read.ok && heldRead(draftId, read.value.sessionId)) ||
-        (!read.ok && read.status !== 404 && read.status !== 410)
-      )
-        return stopPreparing(snapshotId, FILES_NOT_READ);
-      const host = read.ok
-        ? read.value.snapshots?.find((x) => x.snapshotId === snapshotId)
-        : undefined;
-      const ids = find()!.files.map((f) => f.fileId);
-      if (host?.state !== state || host.fileIds.join() !== ids.join()) {
-        if (end()) unlisted("snapshot");
+    const read = await api.get(draftId);
+    if (!current()) return void end();
+    // A chat that is being checked, or is deleted, gives no records (#3231).
+    if (
+      retiredResponse(draftId, read) ||
+      (read.ok && heldRead(draftId, read.value.sessionId)) ||
+      (!read.ok && read.status !== 404 && read.status !== 410)
+    )
+      return stopPreparing(snapshotId, FILES_NOT_READ);
+    const host = read.ok
+      ? read.value.snapshots?.find((x) => x.snapshotId === snapshotId)
+      : undefined;
+    const ids = find()!.files.map((f) => f.fileId);
+    if (host?.state !== state || host.fileIds.join() !== ids.join()) {
+      if (end()) unlisted("snapshot");
+      return;
+    }
+    // An older host has no records to give: the originals go as they always have.
+    if (host.files) {
+      const records = snapshotFiles(host);
+      drafts.getState().patchSnapshot(draftId, snapshotId, { files: records }, true);
+      if (records.some((f) => f.missing)) {
+        if (end()) unlisted("file");
         return;
-      }
-      // An older host has no records to give: the originals go as they always have.
-      if (host.files) {
-        const records = new Map(host.files.map((file) => [file.fileId, file]));
-        if (ids.some((id) => !records.has(id))) {
-          if (end()) unlisted("file");
-          return;
-        }
-        drafts
-          .getState()
-          .patchSnapshot(
-            draftId,
-            snapshotId,
-            { files: ids.map((fileId) => ({ fileId, file: records.get(fileId)! })) },
-            true,
-          );
       }
     }
     const files = knownFiles(find()!);
@@ -1530,9 +1522,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     draftRef: DraftRef,
     correlation: string | undefined,
   ) {
-    const attachmentFiles = s.files.flatMap((f) =>
-      f.file ? [{ file: f.file, lineage: d.draftId }] : [],
-    );
+    const attachmentFiles = snapshotOriginals(d, s);
     drafts.getState().patchSnapshot(d.draftId, s.snapshotId, { dispatch: "sent" }, true);
     drafts.getState().beginSnapshotSend({
       requestId: s.requestId,
@@ -1978,12 +1968,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           !hostState(d, s)
         )
           continue;
+        const attachmentFiles = snapshotOriginals(d, s);
         drafts.getState().beginSnapshotSend({
           requestId: s.requestId,
           draftId: d.draftId,
           sessionId: d.sessionId,
           text: s.text,
           attachments: [],
+          ...(attachmentFiles.length ? { attachmentFiles } : {}),
           snapshotId: s.snapshotId,
           draftRef: null,
           message: s.message ?? frameFor(d, s),
@@ -1991,6 +1983,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         });
       }
     }
+  }
+
+  function snapshotOriginals(d: ComposerDraft, s: ComposerSnapshot): DraftFile[] {
+    return s.files.flatMap((f) => (f.file ? [{ file: f.file, lineage: d.draftId }] : []));
   }
 
   /** Every send still waiting is held for review: nothing will answer for it now. */
@@ -2522,8 +2518,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const draftId = store.sendDraftId(requestId) ?? send.draftId;
       const { snapshotId } = send;
       const lost = draftSnapshots(store.drafts[draftId]).find((s) => s.snapshotId === snapshotId);
-      // Restored: its images' previews are made again before the new request goes (#3987).
-      if (!prepared && lost && lost.gone === undefined && lost.files.some((f) => !f.file)) {
+      // This tab didn't dispatch a restored send. Even a full set of display records can be stale.
+      const needsRead = lost?.files.length && (!lost.dispatch || lost.files.some((f) => !f.file));
+      if (!prepared && lost && lost.gone === undefined && needsRead) {
         const again = () => void this.resendSnapshot(requestId, true);
         void prepare(draftId, snapshotId, again, (what) => {
           if (what === "snapshot") {
