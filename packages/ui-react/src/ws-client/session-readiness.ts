@@ -83,6 +83,10 @@ export function createSessionReadiness(
     return replays;
   };
 
+  /** Whether a resume still waits for its answer, `besides` the one given. */
+  const waits = (replays?: Replays, besides?: Asked): boolean =>
+    !!replays?.asked.some((one) => !one.superseded && one !== besides);
+
   function evidence(sessionId: string | null): SessionEvidence {
     if (!open || !sessionId || deps.voiceOwned(sessionId)) return "none";
     if (root.authLock.state.getState().phase !== "active") return "none";
@@ -92,7 +96,7 @@ export function createSessionReadiness(
     if (
       !heard ||
       restoration ||
-      replays?.asked.some((one) => !one.superseded) ||
+      waits(replays) ||
       replays?.snapshot ||
       replays?.drawn ||
       deps.healing().running(sessionId)
@@ -296,6 +300,13 @@ export function createSessionReadiness(
       replays.proven = false;
       replays.failed = true;
       publish();
+    },
+    /** A `session_resume` for the newest state has not been answered whole. */
+    reading: (sessionId: string): boolean => waits(sessions.get(sessionId)),
+    /** The same, besides the one whose history is drawn and waits for its status. */
+    readsAgain(sessionId: string): boolean {
+      const replays = sessions.get(sessionId);
+      return waits(replays, replays?.drawn?.answers);
     },
     /** A chat was closed (#3231): nothing it was asked for is answered any more. */
     forget(sessionId: string): void {

@@ -1029,16 +1029,23 @@ export function replaced(chat: SessionChat): ChatMessage[] {
   });
 }
 
+const isCancelled = (row: ChatMessage) => !!row.readAgain?.cancelled;
+
+/** Whether what the page drew of a cancelled turn still waits for the host's copy. */
+export const holdsCancelled = ({ messages, replay }: SessionChat): boolean =>
+  messages.some(isCancelled) || !!replay?.base.messages.some(isCancelled);
+
 /**
  * What a replay that never ended leaves for the next one to reconcile. The
  * failed turns it set aside are not in its messages, and what it had received
- * does not say yet what the history lacks.
+ * does not say yet what the history lacks. Nor does it say what the host has
+ * of a turn that it cancelled: the next one is compared with what was drawn.
  */
 export function beforeReplay(chat: SessionChat): ChatMessage[] {
   // Once its history is settled, they are back in their places.
   if (!chat.replay || chat.replay.requests) return chat.messages;
   const before = replaced(chat);
-  if (!before.some(failedHere)) return chat.messages;
+  if (!before.some((row) => failedHere(row) || isCancelled(row))) return chat.messages;
   const known = new Set(before.map((row) => row.id));
   const opened = chat.messages.filter(
     (row) => !known.has(row.id) && (row.isStreaming || !row.fromHistory),

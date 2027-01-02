@@ -240,7 +240,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 
   const deltas = createDeltaBuffer(root.stores.chat);
-  const healing = createReconnectHealing(root, send);
+  const healing = createReconnectHealing(root, send, readiness.reading);
   const bootstrap = createBootstrap(root, {
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     healing,

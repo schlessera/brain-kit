@@ -8,7 +8,7 @@ import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.j
 import { sentBelow } from "../../lib/send-order.js";
 import { ownImageCount } from "../../lib/photo-set.js";
 import { unfoldPrompts } from "../../stores/chat-slices/folded-prompts.js";
-import { beforeReplay } from "../../stores/chat-slices/unsaved-failures.js";
+import { beforeReplay, holdsCancelled } from "../../stores/chat-slices/unsaved-failures.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
@@ -647,13 +647,19 @@ export const chatFrameHandlers = {
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {
+      // A read that began before a turn was cancelled can lack what the next one has, so
+      // what the page drew of that turn is compared with the last read that is due (#1717).
+      const buffer = context.buffer();
+      const waits =
+        !!buffer && holdsCancelled(buffer) && context.readsAgain(context.frameSessionId);
       // The turn an end names is over, so only another status names the running one.
-      context.state.finishHistoryReplay(
-        context.key,
-        !ended || unheard,
-        ended ? undefined : context.frameTurnId,
-        unreceipted(context),
-      );
+      if (!waits)
+        context.state.finishHistoryReplay(
+          context.key,
+          !ended || unheard,
+          ended ? undefined : context.frameTurnId,
+          unreceipted(context),
+        );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     if (!ended && msg.status !== "queued" && context.frameTurnId)

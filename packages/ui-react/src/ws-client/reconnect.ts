@@ -1,4 +1,6 @@
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { failedHere } from "../stores/chat-slices/unsaved-failures.js";
+import { drawnTurnOf } from "../stores/chat-slices/turn-reply.js";
 import { activeChat, type ChatKey } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
 
@@ -18,6 +20,8 @@ import type { BrainUiServices } from "../root.js";
 export function createReconnectHealing(
   root: Pick<BrainUiServices, "stores">,
   send: (message: ClientMessage) => boolean,
+  /** Whether the host still owes an answer to a resume of this session. */
+  reading: (sessionId: string) => boolean = () => false,
 ) {
   let wasDisconnected = false;
   let resyncSessionId: string | null = null;
@@ -63,19 +67,30 @@ export function createReconnectHealing(
     return true;
   }
 
+  /**
+   * The turn in view was cancelled before a read of its session had ended, so no replay
+   * has named it. Its last reply does. Once: the host ends a turn with two frames.
+   */
+  function cutInRead(sessionId: string, turnId: string): boolean {
+    const buffer = root.stores.chat.getState().buffers[sessionId];
+    const reply = buffer?.messages.findLast((m) => m.role === "assistant");
+    if (!reply || reply.readAgain || failedHere(reply)) return false;
+    return drawnTurnOf(reply) === turnId && reading(sessionId);
+  }
+
   function resyncIfNeeded(sessionId: string | null, cancelled?: string): void {
     if (!sessionId) return;
     const cutShort = runningReplays.get(sessionId);
     runningReplays.delete(sessionId);
-    const turnId = cutShort?.turnId;
-    const stopped = !!turnId && turnId === cancelled;
+    const stopped =
+      !!cancelled && (cutShort ? cutShort.turnId === cancelled : cutInRead(sessionId, cancelled));
     // The host may never save the end of a cancelled turn, whatever asks for this read.
-    if (stopped) root.stores.chat.getState().noteReadAgain(sessionId, turnId, true);
+    if (stopped) root.stores.chat.getState().noteReadAgain(sessionId, cancelled, true);
     if (refreshFollowUpHistory(sessionId)) return;
     if (sessionId === resyncSessionId) resyncSessionId = null;
-    else if (!cutShort) return;
+    else if (!cutShort && !stopped) return;
     // The host may not have saved the turn yet, and nothing else asked for this read.
-    else if (!stopped) root.stores.chat.getState().noteReadAgain(sessionId, turnId);
+    else if (!stopped) root.stores.chat.getState().noteReadAgain(sessionId, cutShort?.turnId);
     send({ type: "session_resume", sessionId });
   }
 

@@ -55,6 +55,8 @@ export interface DispatchContext {
    */
   restoreIfNeeded: (frameSessionId: string | null) => void;
   markHistoryReplaced: (key: ChatKey) => void;
+  /** The host owes this session another history after the one it has just sent. */
+  readsAgain: (sessionId: string) => boolean;
   /** A failed turn's retry was received, refused or is unknown. */
   retryReceipt: (msg: Extract<ServerMessage, { type: "retry_receipt" }>) => void;
   /** The host's receipt for a queued answer (D52 §2). */

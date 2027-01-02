@@ -1234,6 +1234,7 @@ function keepDrawnMessages(
           askUserExchanges: whole.askUserExchanges,
           blocks: whole.blocks,
           files: whole.files,
+          readAgain: old.readAgain,
           id: old.id,
           timestamp: old.timestamp,
         };
@@ -2081,6 +2082,7 @@ function besideHistory(drawn: Drawn, history: CutMessage[]) {
 /**
  * A new socket drops a replay that never ended. The next one brings all of history
  * again, and the failed turns this one had taken out are on this page alone (#1717).
+ * So can be the end of a cancelled turn.
  */
 export function dropReplay(buffer: SessionChat): SessionChat {
   const dropped = { ...buffer, replay: undefined, carried: carryReplay(buffer) };
@@ -2427,7 +2429,13 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // request can still need its draft from the pre-replay transcript.
         const requests = keepRunning === "requests";
         if (replaying.replay.requests)
-          return requests ? {} : { replay: undefined, carried: undefined };
+          return requests
+            ? {}
+            : {
+                messages: withoutReadAgain(replaying.messages),
+                replay: undefined,
+                carried: undefined,
+              };
         const replay = requests ? { ...replaying.replay, requests: true as const } : undefined;
         const settled = requests ? { replay } : { replay, carried: undefined };
         const running = { turn: keepRunning ? turnId : undefined, sent };
@@ -2443,7 +2451,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const shown = next === messages ? messages : showNotices(next, received);
           const kept = putApart(shown, apart);
           revokeAttachmentUrls([...before, ...replaying.messages], withAsked(kept, replaying));
-          return withoutReadAgain(kept);
+          // The read ends with the status below the requests.
+          return requests ? kept : withoutReadAgain(kept);
         };
         // Running status cannot make a lagging replay authoritative over
         // the live answer and its already drawn prefix.

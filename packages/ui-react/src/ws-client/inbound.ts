@@ -44,7 +44,10 @@ interface InboundDeps {
   pages?: Pick<HistoryPages, "receive" | "discard">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded" | "onDiscard">;
-  readiness: Pick<ReturnType<typeof createSessionReadiness>, "arrived" | "frame" | "discarded">;
+  readiness: Pick<
+    ReturnType<typeof createSessionReadiness>,
+    "arrived" | "frame" | "discarded" | "readsAgain"
+  >;
   retries: Pick<TurnRetries, "receipt">;
   followUps: FollowUpPlacement;
   services: AccountServices;
@@ -199,6 +202,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       resyncIfNeeded: deps.healing.resyncIfNeeded,
       restoreIfNeeded: deps.restoration.restoreIfNeeded,
       markHistoryReplaced: deps.healing.markHistoryReplaced,
+      readsAgain: deps.readiness.readsAgain,
       retryReceipt: deps.retries.receipt,
       answerReceipt: (msg) => {
         // An answer to a question whose turn ended starts the next turn in
