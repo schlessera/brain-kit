@@ -4797,8 +4797,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
   const OWN = { turnId: TURN.turnId };
   const asRows = (texts: readonly string[]) => [PROMPT.content, ...texts];
 
-  /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled. */
-  function cancelledTurn(texts: readonly string[]) {
+  /** A page that opens the chat during its turn, draws `texts` and sees the turn cancelled.
+   * `seen` are the steps saved when it opened. `call` is where it draws a call, if at all. */
+  function cancelledTurn(
+    texts: readonly string[],
+    seen: readonly SessionHistoryMessage[] = [],
+    call?: "above" | "below",
+  ) {
     globalThis.WebSocket = Socket as unknown as typeof WebSocket;
     const root = createBrainUiRoot({
       storage: null,
@@ -4822,14 +4827,23 @@ describe("a page opened during a turn whose reply is saved late", () => {
       socket.deliver({ type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" });
     const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
     announce();
-    history([PROMPT]);
+    history([PROMPT, ...seen]);
     socket.deliver({
       type: "status",
       ...TURN,
       status: "thinking",
       detail: "Session in progress",
     });
+    const draws = (at: typeof call) => {
+      if (!at || at !== call) return;
+      const use = { ...TURN, toolUseId: CALL.id, toolName: CALL.name };
+      socket.deliver({ type: "tool_use_start", ...use });
+      socket.deliver({ type: "tool_use_complete", ...use, input: CALL.input });
+      socket.deliver({ type: "tool_result", ...use, output: "Two oars.", isError: false });
+    };
+    draws("above");
     for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
+    draws("below");
     const asked = resumes();
     socket.deliver({ type: "status", ...TURN, status: "cancelled" });
     socket.deliver({
@@ -4842,8 +4856,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
     });
     expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
     const contents = () => buffer(root).messages.map((m) => m.content);
-    expect(contents(), "the page drew the reply").toEqual(asRows([texts.join("")]));
-    return { root, announce, history, loaded, contents };
+    // A call that comes first is drawn on the saved step, and text in a row of its own.
+    const drawn = [...seen.map((m) => m.content), ...(texts.length ? [texts.join("")] : [])];
+    expect(contents(), "the page drew the reply").toEqual(asRows(drawn));
+    const calls = () =>
+      buffer(root).messages.flatMap((m) => m.toolCalls.map((t) => [t.id, t.output]));
+    if (call) expect(calls().at(-1), "and its call").toEqual([CALL.id, "Two oars."]);
+    return { root, announce, history, loaded, contents, calls };
   }
 
   // A cancelled worker can stop before its backend has the last step (Claude keeps
@@ -4926,5 +4945,105 @@ describe("a page opened during a turn whose reply is saved late", () => {
     expect(contents()).toEqual(asRows([HALL + BEACH]));
     read(HALL);
     expect(contents(), "a later read is the host's word").toEqual(asRows([HALL]));
+  });
+
+  const HALL_CALL = {
+    id: "hall-1",
+    name: "Bash",
+    input: { command: "count --hall" },
+    output: "Twenty oars.",
+    isError: false,
+  };
+  const SAVED_CALL = { ...CALL, output: "Two oars.", isError: false };
+  const IN_HALL = [HALL_CALL.id, HALL_CALL.output];
+  const ON_BEACH = [CALL.id, SAVED_CALL.output];
+
+  // The page opened below a saved step, so the reply it draws goes on from that step.
+  for (const [name, call, texts] of [
+    ["text", undefined, [BEACH]],
+    ["call and text", "above", [BEACH]],
+    ["text and call", "below", [BEACH]],
+    ["call", "above", []],
+  ] as const)
+    for (const held of [false, true])
+      test(`keeps an opening step${held ? " with a call" : ""} and the unsaved ${name} below it`, () => {
+        const step = reply(HALL, held ? { toolCalls: [HALL_CALL] } : {});
+        const page = cancelledTurn(texts, [step], call);
+        page.announce();
+        page.history([PROMPT, { ...step, ...OWN }]);
+        const expected = asRows([HALL + texts.join("")]);
+        const calls = [...(held ? [IN_HALL] : []), ...(call ? [ON_BEACH] : [])];
+        expect(page.contents(), "history alone takes neither").toEqual(expected);
+        expect(page.calls()).toEqual(calls);
+        page.loaded();
+        expect(page.contents(), "nor does the status that ends the read").toEqual(expected);
+        expect(page.calls()).toEqual(calls);
+        expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
+      });
+
+  for (const [name, chunks] of [
+    ["one chunk", [[PROMPT, reply(HALL), reply(BEACH, OWN)]]],
+    ["two chunks", [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]]],
+  ] as const)
+    test(`keeps two opening steps and the unsaved text below them, in ${name}`, () => {
+      const page = cancelledTurn([SHIP], [reply(HALL), reply(BEACH)]);
+      page.announce();
+      for (const [at, messages] of chunks.entries()) page.history(messages, at ? true : undefined);
+      page.loaded();
+      expect(page.contents()).toEqual(asRows([HALL, BEACH + SHIP]));
+    });
+
+  test("keeps the unsaved text when the saved step grew below what the page opened with", () => {
+    const page = cancelledTurn(["on the beach.", SHIP], [reply(HALL)]);
+    page.announce();
+    page.history([PROMPT, reply(HALL + BEACH, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL + BEACH + SHIP]));
+  });
+
+  for (const call of [undefined, "above", "below"] as const) {
+    const last = { ...OWN, toolCalls: call ? [SAVED_CALL] : [] };
+    for (const [name, chunks, expected] of [
+      ["one row", [[PROMPT, reply(HALL + BEACH, last)]], [HALL + BEACH]],
+      ["a longer row", [[PROMPT, reply(HALL + BEACH + SHIP, last)]], [HALL + BEACH + SHIP]],
+      ["two rows", [[PROMPT, reply(HALL), reply(BEACH, last)]], [HALL, BEACH]],
+      ["two rows in two chunks", [[PROMPT, reply(HALL)], [reply(BEACH, last)]], [HALL, BEACH]],
+    ] as const)
+      test(`draws text${call ? ` and a call ${call} it` : ""} once when saved as ${name}`, () => {
+        const page = cancelledTurn([BEACH], [reply(HALL)], call);
+        page.announce();
+        for (const [at, messages] of chunks.entries())
+          page.history(messages, at ? true : undefined);
+        page.loaded();
+        expect(page.contents()).toEqual(asRows(expected));
+        expect(page.calls()).toEqual(call ? [ON_BEACH] : []);
+      });
+  }
+
+  test("does not join the reply to a step that the host names as another turn's", () => {
+    const page = cancelledTurn([BEACH], [reply(HALL)]);
+    page.announce();
+    page.history([PROMPT, reply(HALL, { turnId: "other-turn" })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, BEACH]));
+    expect(buffer(page.root).messages[1]!.turnId).toBe("other-turn");
+  });
+
+  test("draws a call once when the host has saved it in a row of its own", () => {
+    const page = cancelledTurn([], [reply(HALL)], "above");
+    page.announce();
+    page.history([PROMPT, reply(HALL), reply("", { ...OWN, toolCalls: [SAVED_CALL] })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, ""]));
+    expect(page.calls()).toEqual([ON_BEACH]);
+  });
+
+  test("does not keep a call on a step that the host names as another turn's", () => {
+    const page = cancelledTurn([], [reply(HALL)], "above");
+    page.announce();
+    page.history([PROMPT, reply(HALL, { turnId: "other-turn" })]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL]));
+    expect(page.calls()).toEqual([]);
   });
 });
