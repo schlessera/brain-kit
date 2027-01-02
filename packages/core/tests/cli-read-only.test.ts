@@ -14,6 +14,8 @@ import { join, resolve } from "node:path";
 import { openDatabase } from "../src/internal.js";
 import { isReadOnlyBrainMount, readOnlyBrainError } from "../src/cli/read-only.js";
 import { turnTempRule } from "@schlessera/brain-common/internal/worker-areas";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
+import { hostFixtureDir } from "../../../tests/helpers/host-fixture-dir.js";
 let root: string | undefined;
 afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });
@@ -122,11 +124,16 @@ test("mount topology selects visible stacks and excludes hidden descendants inde
 });
 
 test("a real agent worker indexes a brain in its writable tmpfs over the readonly host tmp mount", async () => {
-  mkdirSync(resolve("tmp"), { recursive: true });
-  root = mkdtempSync(join(resolve("tmp"), "odysseus-worker-mount-"));
-  const corpus = resolve("packages/core/fixtures/corpus");
-  const cli = resolve("packages/core/src/cli/brain.ts");
-  const index = resolve("packages/core/src/index.ts");
+  root = hostFixtureDir("odysseus-worker-mount-");
+  // The worker's own /tmp covers a checkout that lies below /tmp, so it reads
+  // the checkout through a mount beside its brain.
+  const checkout = join(root, "checkout");
+  const workerBrain = join(root, "brain");
+  mkdirSync(checkout);
+  mkdirSync(workerBrain);
+  const corpus = join(checkout, "packages/core/fixtures/corpus");
+  const cli = join(checkout, "packages/core/src/cli/brain.ts");
+  const index = join(checkout, "packages/core/src/index.ts");
   const program = `const fs=require("node:fs"); const brain="/tmp/odysseus-corpus";
     fs.cpSync(${JSON.stringify(corpus)},brain,{recursive:true});
     const config=brain+"/brain.config.ts";
@@ -138,7 +145,7 @@ test("a real agent worker indexes a brain in its writable tmpfs over the readonl
       exit:result.exitCode,stdout:result.stdout.toString(),stderr:result.stderr.toString(),database:fs.existsSync(brain+"/.brain-index/brain.db"),
       mounts:fs.readFileSync("/proc/self/mountinfo","utf8").split("\\n").filter(line=>line.split(" ")[4]==="/tmp")}));`;
   const launch = `const {launchFixtureAgentWorker:launchAgentWorker}=await import(${JSON.stringify(resolve("packages/host-runtime/tests/helpers/worker-startup-view-fixture.ts"))});
-    const worker=launchAgentWorker({brainPath:${JSON.stringify(root)},env:{},command:${JSON.stringify([process.execPath, "--config=/dev/null", "--no-env-file", "-e", program])}});
+    const worker=launchAgentWorker({brainPath:${JSON.stringify(workerBrain)},env:{},command:${JSON.stringify([process.execPath, "--config=/dev/null", "--no-env-file", "-e", program])}});
     try {const [out,err,exit]=await Promise.all([new Response(worker.stdout).text(),new Response(worker.stderr).text(),worker.exited]);
       process.stdout.write(out);process.stderr.write(err);process.exitCode=exit;}finally{worker.turnTemp?.close();}`;
   // Supply a genuine host /tmp mount even on hosts where /tmp is ordinarily
@@ -155,6 +162,9 @@ test("a real agent worker indexes a brain in its writable tmpfs over the readonl
       "--bind",
       "/tmp",
       "/tmp",
+      "--ro-bind",
+      resolve("."),
+      checkout,
       "--proc",
       "/proc",
       "--dev",
@@ -272,8 +282,7 @@ test("read-only bind refuses capture visibly and leaves search usable", async ()
 
 test("a hosted scratch mount keeps render --scratch and scratch prune working; brain writes name the scratch route", async () => {
   // Outside /tmp, which the worker sees as its own fresh tmpfs.
-  mkdirSync(resolve("tmp"), { recursive: true });
-  root = mkdtempSync(join(resolve("tmp"), "brain-read-only-scratch-"));
+  root = hostFixtureDir("brain-read-only-scratch-");
   cpSync(resolve("packages/core/fixtures/corpus"), root, { recursive: true });
   const config = join(root, "brain.config.ts");
   writeFileSync(
@@ -301,6 +310,7 @@ test("a hosted scratch mount keeps render --scratch and scratch prune working; b
       "/dev",
       "--tmpfs",
       "/tmp",
+      ...checkoutOverPrivateTmp(),
       "--ro-bind",
       root!,
       root!,

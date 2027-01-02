@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sdkRequire } from "./fixtures/host-relay-sdk.js";
 import { readFileSync, readlinkSync } from "node:fs";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 
 test("installed native first-party relay preserves resumed history, per-turn model, current host login and native billing observations without worker credentials", async () => {
   const native = JSON.parse(
@@ -41,6 +42,7 @@ test("installed native first-party relay preserves resumed history, per-turn mod
       "/",
       "--tmpfs",
       "/tmp",
+      ...checkoutOverPrivateTmp(),
       "--tmpfs",
       "/etc",
       "--proc",

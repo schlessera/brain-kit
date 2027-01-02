@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sdkRequire } from "./fixtures/host-relay-sdk.js";
 import { readFileSync, readlinkSync } from "node:fs";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 
 test.concurrent.each(["strict", "governed"] as const)(
   "ordinary %s spawn preserves native history, current host OAuth, shared egress and cancellation without projecting credentials",
@@ -43,6 +44,7 @@ test.concurrent.each(["strict", "governed"] as const)(
         "/",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--tmpfs",
         "/etc",
         "--proc",

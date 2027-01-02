@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { availableParallelism } from "node:os";
 import { resolve } from "node:path";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 const root = resolve(import.meta.dir, "../../..");
 const maxConcurrency = Math.min(6, Math.max(2, availableParallelism()));
 let active = 0;
@@ -37,6 +38,7 @@ async function probe(fixture: string, mode?: string): Promise<Record<string, any
         "/",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--tmpfs",
         "/etc",
         "--tmpfs",

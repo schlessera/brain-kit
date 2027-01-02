@@ -8,6 +8,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { sdkRequire } from "./fixtures/host-relay-sdk.js";
 import { readFileSync, readlinkSync } from "node:fs";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 
 test.concurrent.each(["strict", "governed"] as const)(
   "prepared %s SDK turn preserves native history, MCP tools, system context, host OAuth and cancellation",
@@ -48,6 +49,7 @@ test.concurrent.each(["strict", "governed"] as const)(
         "/",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--tmpfs",
         "/etc",
         "--proc",
@@ -201,6 +203,7 @@ test.concurrent("prepared SDK native auto-allowed Bash still honors the existing
       "/",
       "--tmpfs",
       "/tmp",
+      ...checkoutOverPrivateTmp(),
       "--tmpfs",
       "/etc",
       "--proc",
@@ -259,6 +262,7 @@ test.concurrent.each(["managed", "project"] as const)(
         "/",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--tmpfs",
         "/etc",
         "--proc",
@@ -316,6 +320,7 @@ test.concurrent("prepared SDK initializes with no projected host credential stor
       "/",
       "--tmpfs",
       "/tmp",
+      ...checkoutOverPrivateTmp(),
       "--tmpfs",
       "/etc",
       "--proc",
