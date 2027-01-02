@@ -1,5 +1,5 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useId, useRef, type CSSProperties, type RefObject } from "react";
 
 import {
   Ghosted,
@@ -9,6 +9,7 @@ import {
   useLoadingValue,
   type GhostTextProps,
 } from "../internal/GhostText.js";
+import { useWholeButtonDiagnostic } from "../internal/native-button-dev.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { Placeholder } from "../states/Placeholder.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -74,7 +75,8 @@ export interface SearchResultCardProps {
 export function SearchResultCard(p: SearchResultCardProps) {
   const view = p.view || "ready";
   const loading = view === "loading";
-  const frame = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLElement>(null);
+  const ghostSnapshot = useRef<HTMLElement | null>(null);
   const arriving = useArrival(loading, frame);
   // The ghost's seed is this instance — kept per item key, not per list
   // position — so re-ranking a row never regenerates its glyphs.
@@ -97,6 +99,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
     snippet: ghostLength(last.snippet, p.snippetLength, 120),
   });
   const act = Boolean(p.onClick) && !loading;
+  useWholeButtonDiagnostic("SearchResultCard", act, frame);
 
   if (view !== "ready" && !loading) {
     return (
@@ -151,6 +154,7 @@ export function SearchResultCard(p: SearchResultCardProps) {
   };
   const scoreStyle: CSSProperties = { position: "relative", flex: "none", color: color.inkMute };
   const snippetStyle: CSSProperties = {
+    display: "block",
     position: "relative",
     marginTop: 6,
     font: `400 12px/1.6 ${font.body}`,
@@ -177,25 +181,9 @@ export function SearchResultCard(p: SearchResultCardProps) {
     padding: "0 2px",
   };
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
-  return (
-    <div
-      ref={frame}
-      style={{ ...box, position: "relative" }}
-      data-search-result-card=""
-      aria-busy={loading ? true : undefined}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={act ? p.onClick : undefined}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
-      <div style={head}>
+  const content = (
+    <>
+      <span style={head}>
         <Icon icon={p.icon || "file"} size={12} color={accent.teal.ink} />
         {/* The design's own defaults for this component name a real company and
             quote its rates. Replaced with this world's, which is the standing
@@ -223,10 +211,11 @@ export function SearchResultCard(p: SearchResultCardProps) {
             </Ghosted>
           </span>
         ) : null}
-      </div>
+      </span>
       {p.title || p.type ? (
-        <div
+        <span
           style={{
+            display: "block",
             marginTop: 6,
             color: color.ink,
             font: `500 12px/1.5 ${font.body}`,
@@ -245,9 +234,9 @@ export function SearchResultCard(p: SearchResultCardProps) {
               {p.type}
             </span>
           ) : null}
-        </div>
+        </span>
       ) : null}
-      <div style={snippetStyle}>
+      <span style={snippetStyle}>
         <Ghosted
           loading={loading}
           arriving={arriving}
@@ -271,8 +260,41 @@ export function SearchResultCard(p: SearchResultCardProps) {
             </>
           )}
         </Ghosted>
-      </div>
-      <GhostBand loading={loading} arriving={arriving} />
+      </span>
+      <GhostBand
+        loading={loading}
+        arriving={arriving}
+        onSnapshot={(layout) => {
+          ghostSnapshot.current = layout;
+        }}
+        readSnapshot={() => ghostSnapshot.current}
+      />
+    </>
+  );
+
+  if (act) {
+    return (
+      <button
+        ref={frame as RefObject<HTMLButtonElement>}
+        type="button"
+        style={{ ...box, display: "block", position: "relative" }}
+        data-search-result-card=""
+        className="bk-row"
+        onClick={p.onClick}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <div
+      ref={frame as RefObject<HTMLDivElement>}
+      style={{ ...box, position: "relative" }}
+      data-search-result-card=""
+      aria-busy={loading ? true : undefined}
+    >
+      {content}
     </div>
   );
 }

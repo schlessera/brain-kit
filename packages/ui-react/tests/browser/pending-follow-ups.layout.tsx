@@ -142,7 +142,7 @@ async function open(width: number, height: number, theme: string, capabilities: 
 const right = () => host!.querySelector<HTMLElement>('[data-row-half="right"]')!;
 const left = () => host!.querySelector<HTMLElement>('[data-row-half="left"]')!;
 const pills = () => [
-  ...host!.querySelectorAll<HTMLElement>('[data-pending-follow-ups] [data-pill][role="button"]'),
+  ...host!.querySelectorAll<HTMLElement>("[data-pending-follow-ups] button[data-pill]"),
 ];
 const transcript = () => host!.querySelector<HTMLElement>("[data-reading-column]") ?? host!;
 const composer = () => host!.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
@@ -470,7 +470,7 @@ for (const [width, height] of [
       0,
     );
     const before = document.activeElement;
-    await userEvent.click(notice()!.querySelector<HTMLElement>('button, [role="button"]')!);
+    await userEvent.click(notice()!.querySelector<HTMLElement>("button")!);
     await expect.poll(notice).toBeNull();
     expect(document.activeElement, "focus moved on, not lost").not.toBe(document.body);
     expect(document.activeElement, "and no soft keyboard").not.toBe(composer());

@@ -345,19 +345,18 @@ const rect = (el: Element) => el.getBoundingClientRect();
 const half = (s: Scene, side: "left" | "right") =>
   s.host.querySelector<HTMLElement>(`[data-row-half="${side}"]`);
 const stripItems = (s: Scene) => [
-  ...(half(s, "left")?.querySelectorAll<HTMLElement>(
-    '[data-pill][role="button"], [data-strip-summary]',
-  ) ?? []),
+  ...(half(s, "left")?.querySelectorAll<HTMLElement>("button[data-pill], [data-strip-summary]") ??
+    []),
 ];
 const pendingItems = (s: Scene) =>
   [
     ...(half(s, "right")?.querySelectorAll<HTMLElement>(
-      '[data-pill][role="button"], [data-pending-summary], button',
+      "button[data-pill], [data-pending-summary], button",
     ) ?? []),
   ].filter((el) => el.getClientRects().length > 0);
 const pane = (s: Scene) => s.host.querySelector<HTMLElement>("section[data-sessions-pane]");
 const workingRows = (root: Element | null) => [
-  ...(root?.querySelectorAll<HTMLElement>('[data-working-row] [role="button"]') ?? []),
+  ...(root?.querySelectorAll<HTMLElement>("[data-working-row] button.bk-row") ?? []),
 ];
 const composer = (s: Scene) =>
   s.host.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
@@ -472,9 +471,7 @@ for (const width of NARROW) {
       })
       .not.toBeNull();
     void sheet;
-    const rows = [
-      ...document.querySelectorAll<HTMLElement>('[data-working-sheet] [role="button"]'),
-    ];
+    const rows = [...document.querySelectorAll<HTMLElement>("[data-working-sheet] button.bk-row")];
     expect(named(rows)).toEqual([
       "Raft lashing plan, needs you, approval. Open session.",
       expect.stringMatching(/^Raft timber tally, running/),
@@ -562,9 +559,7 @@ for (const width of WIDE) {
     await userEvent.keyboard("{ArrowDown}");
     expect(document.activeElement).toBe(workingRows(pane(s))[1]);
     await userEvent.keyboard("{End}");
-    const items = [
-      ...pane(s)!.querySelectorAll<HTMLElement>('[data-session-item] [role="button"]'),
-    ];
+    const items = [...pane(s)!.querySelectorAll<HTMLElement>("[data-session-item] button.bk-row")];
     expect(document.activeElement, "End reaches the last date row").toBe(items.at(-1));
     expect(
       items.filter((el) => el.tabIndex === 0),
@@ -1167,7 +1162,7 @@ test("1440: a focused date row that becomes a Working row keeps focus", async (c
   const s = await mount(ctx, 1440, 720, "dark");
   const dateRow = () =>
     pane(s)?.querySelector<HTMLElement>(
-      `[data-session-row][data-session="${PENELOPE.id}"] [role="button"]`,
+      `[data-session-row][data-session="${PENELOPE.id}"] button.bk-row`,
     ) ?? null;
   await expect.poll(() => dateRow(), { message: "listed in its date group" }).not.toBeNull();
   dateRow()!.focus();

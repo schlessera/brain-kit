@@ -311,7 +311,7 @@ for (const theme of ["dark", "light"])
           h(SuggestionChips, { label: "Start with", items: chipItems(blocked, enabled) }),
         ),
       );
-      const chips = [...host!.querySelectorAll<HTMLElement>('[role="button"]')];
+      const chips = [...host!.querySelectorAll<HTMLElement>("button.bk-suggestion")];
       expect(chips).toHaveLength(3);
       for (const chip of chips) {
         const r = rect(chip);
@@ -320,7 +320,7 @@ for (const theme of ["dark", "light"])
         else expect(r.height, `44px coarse chip: ${chip.textContent}`).toBeGreaterThanOrEqual(44);
         for (const x of [r.left + 1, r.right - 1]) {
           expect(
-            document.elementFromPoint(x, r.top + r.height / 2)?.closest('[role="button"]'),
+            document.elementFromPoint(x, r.top + r.height / 2)?.closest("button.bk-suggestion"),
             `chip hit: ${chip.textContent}`,
           ).toBe(chip);
         }

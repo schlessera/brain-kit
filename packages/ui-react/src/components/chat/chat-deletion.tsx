@@ -120,7 +120,7 @@ export function useSessionDeletion(
   const find = (selector: string) =>
     container.current?.querySelector<HTMLElement>(selector) ?? null;
   const fallback = () =>
-    find('[data-session-item] [role="button"][tabindex="0"]') ??
+    find('[data-session-item] button.bk-row[tabindex="0"]') ??
     find("[data-new-conversation] [data-bk-button]");
   const back = () => destination.current.find((t) => t.isConnected) ?? fallback();
 
@@ -237,7 +237,7 @@ export function useSessionDeletion(
   function open(id: string, trigger: HTMLElement) {
     focusStatus.current = false;
     const items = [
-      ...container.current!.querySelectorAll<HTMLElement>('[data-session-item] [role="button"]'),
+      ...container.current!.querySelectorAll<HTMLElement>("[data-session-item] button.bk-row"),
     ];
     const index = items.findIndex(
       (el) => el.closest<HTMLElement>("[data-session-item]")?.dataset.session === id,

@@ -330,9 +330,7 @@ function pickFiles(s: Scene, files: File[]) {
 
 test("desktop offers one unrestricted Files action and paste-or-drop guidance, never Photo library, Camera or Track files", async () => {
   const s = await mount(1280);
-  s.host
-    .querySelector<HTMLElement>('[data-composer] [role="button"][aria-label^="Attach"]')!
-    .click();
+  s.host.querySelector<HTMLElement>('[data-composer] button[aria-label^="Attach"]')!.click();
   await expect
     .poll(() => s.host.querySelector('[role="menu"][aria-label="Attach"]'))
     .not.toBeNull();
@@ -351,9 +349,7 @@ test("desktop offers one unrestricted Files action and paste-or-drop guidance, n
 
 test("a phone keeps Photo library and Camera beside unrestricted Files", async () => {
   const s = await mount(320, 640);
-  s.host
-    .querySelector<HTMLElement>('[data-composer] [role="button"][aria-label^="Attach"]')!
-    .click();
+  s.host.querySelector<HTMLElement>('[data-composer] button[aria-label^="Attach"]')!.click();
   await expect
     .poll(() => document.querySelector('[data-overlay-site="attach"]')?.textContent ?? "")
     .toContain("Files");

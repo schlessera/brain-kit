@@ -152,8 +152,9 @@ export const Phone = meta.story({
     await expect(args.onSend).not.toHaveBeenCalled();
     await userEvent.keyboard("{Enter}");
     if (args.state === "offline") {
+      await expect(send.tagName).toBe("BUTTON");
       await expect(send).toHaveAttribute("aria-disabled", "true");
-      await expect(send).toHaveAttribute("tabindex", "-1");
+      await expect(send).not.toHaveAttribute("tabindex");
       await expect(getComputedStyle(send).pointerEvents).toBe("none");
       send.click(); // Even programmatic activation must remain inert.
       await expect(args.onSend).not.toHaveBeenCalled();

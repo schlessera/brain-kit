@@ -300,10 +300,8 @@ describe.skipIf(!executablePath)("mounted trackers", () => {
       }, run.theme);
       const page = await context.newPage();
       const prompt = `Bind the crew to the mast (${run.name})`;
-      const strip = page.locator(
-        '[data-row-half="left"] [data-session-strip] [data-pill][role="button"]',
-      );
-      const pane = page.locator('section[data-sessions-pane] [data-working-row] [role="button"]');
+      const strip = page.locator('[data-row-half="left"] [data-session-strip] button[data-pill]');
+      const pane = page.locator("section[data-sessions-pane] [data-working-row] button.bk-row");
       const tracker = wide(run) ? pane : strip;
       try {
         await page.goto(origin);
@@ -330,8 +328,8 @@ describe.skipIf(!executablePath)("mounted trackers", () => {
               "The voyage home, running",
             ),
           wide(run)
-            ? 'section[data-sessions-pane] [data-working-row] [role="button"]'
-            : '[data-row-half="left"] [data-pill][role="button"]',
+            ? "section[data-sessions-pane] [data-working-row] button.bk-row"
+            : '[data-row-half="left"] button[data-pill]',
           { timeout: 15_000 },
         );
         if (wide(run)) {

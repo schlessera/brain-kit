@@ -232,7 +232,11 @@ const PHONE_BAR = 'nav[aria-label="Primary"].tablet\\:hidden';
 function find(s: Scene, name: string | RegExp, role?: string): HTMLElement | null {
   const all = [
     ...s.host.querySelectorAll<HTMLElement>(
-      role ? `[role="${role}"]` : 'button, [role="button"], [role="tab"]',
+      role === "button"
+        ? 'button, [role="button"]'
+        : role
+          ? `[role="${role}"]`
+          : 'button, [role="button"], [role="tab"]',
     ),
   ];
   return (
@@ -629,7 +633,7 @@ for (const [width, height] of [
       await activate(s, moreTab, mode);
       const sheet = s.host.querySelector<HTMLElement>('[data-overlay-site="more"]')!;
       expect(sheet).not.toBeNull();
-      const first = sheet.querySelector<HTMLElement>('[role="button"]')!;
+      const first = sheet.querySelector<HTMLElement>("button.bk-row")!;
       expect(document.activeElement, "More focuses its first row").toBe(first);
       const text = sheet.textContent!;
       expect(text, "Sync the brain prints needs the host and keeps sync").toContain(
@@ -639,7 +643,7 @@ for (const [width, height] of [
       expect(text).toContain("Daily briefingneeds the host");
       expect(text).not.toContain("spends");
       expect(text).not.toContain("Sessions");
-      const rows = [...sheet.querySelectorAll<HTMLElement>('[role="button"]')];
+      const rows = [...sheet.querySelectorAll<HTMLElement>("button.bk-row")];
       expect(rows.map((r) => r.textContent)).toEqual([
         "Settings",
         "Graph",

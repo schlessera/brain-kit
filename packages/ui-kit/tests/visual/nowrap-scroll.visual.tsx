@@ -78,7 +78,7 @@ for (const theme of ["dark", "light"])
           items={labels.map((label, i) => ({ label, onClick: clicks[i] }))}
         />,
       );
-      const chips = [...host!.querySelectorAll<HTMLElement>('[role="button"]')];
+      const chips = [...host!.querySelectorAll<HTMLElement>("button.bk-suggestion")];
       expect(chips).toHaveLength(3);
       expect(chips.map((c) => c.textContent)).toEqual(labels);
       const row = chips[0]!.parentElement!;
@@ -162,7 +162,7 @@ for (const theme of ["light"]) {
         ]}
       />,
     );
-    const chip = host!.querySelector<HTMLElement>('[role="button"]')!;
+    const chip = host!.querySelector<HTMLElement>("button.bk-suggestion")!;
     expect(chip.textContent).toContain("spends 2 credits");
     expect(chip.textContent).toContain("needs the host");
     expect(chip.getBoundingClientRect().width).toBeLessThanOrEqual(320);

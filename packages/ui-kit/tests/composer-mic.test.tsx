@@ -50,9 +50,13 @@ describe("Composer microphone", () => {
       const html = renderToStaticMarkup(
         <Composer variant={variant} onMic={onMic} micUnavailable={reason} />,
       );
-      const mic = html.match(/<span[^>]*role="button"[^>]*aria-disabled="true"[^>]*>/)?.[0] ?? "";
-      expect(mic, `${variant}: an aria-disabled button`).not.toBe("");
-      expect(mic, `${variant}: still reachable by keyboard`).toContain('tabindex="0"');
+      const mic = html.match(/<button[^>]*type="button"[^>]*aria-disabled="true"[^>]*>/)?.[0] ?? "";
+      expect(mic, `${variant}: an aria-disabled native button`).not.toBe("");
+      expect(mic, `${variant}: still reachable by keyboard without tabIndex`).not.toContain(
+        "tabindex=",
+      );
+      expect(mic, `${variant}: not natively disabled`).not.toMatch(/\sdisabled(?:=|\s|>)/);
+      expect(mic, `${variant}: no redundant role="button"`).not.toContain('role="button"');
       const described = mic.match(/aria-describedby="([^"]+)"/)?.[1];
       expect(described, `${variant}: described by its reason`).toBeTruthy();
       expect(html, `${variant}: the reason is the description`).toMatch(

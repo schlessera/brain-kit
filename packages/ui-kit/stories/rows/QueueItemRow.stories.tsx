@@ -43,7 +43,7 @@ export const States = meta.story({
     </>
   ),
   play: async ({ canvas, canvasElement }) => {
-    const rows = Array.from(canvasElement.querySelectorAll<HTMLElement>('[role="button"]'));
+    const rows = Array.from(canvasElement.querySelectorAll<HTMLElement>("button.bk-row"));
     await expect(rows).toHaveLength(queueItems.length);
     for (const [index, item] of queueItems.entries()) {
       await expect(rows[index]).toHaveTextContent(item.subject);

@@ -750,16 +750,89 @@ describe("the five components", () => {
       let clicks = 0;
       const m = await mount((loading) => render(loading, () => (clicks += 1)));
       const root = m.host.firstElementChild as HTMLElement;
+      expect(root.tagName).toBe("DIV");
       expect(root.getAttribute("role")).toBeNull();
       expect(root.getAttribute("tabindex")).toBeNull();
       await act(async () => root.click());
       expect(clicks).toBe(0);
       await m.land();
       const ready = m.host.firstElementChild as HTMLElement;
-      expect(ready.getAttribute("tabindex")).toBe("0");
-      await act(async () => ready.click());
+      if (name === "QueueItemRow" || name === "SearchResultCard") {
+        expect(ready.tagName).toBe("BUTTON");
+        expect(ready.getAttribute("tabindex")).toBeNull();
+        await act(async () => ready.click());
+      } else if (name === "ActionCard") {
+        expect(ready.tagName).toBe("DIV");
+        expect(ready.getAttribute("role")).toBeNull();
+        expect(ready.getAttribute("tabindex")).toBeNull();
+        const trigger = ready.querySelector<HTMLButtonElement>("button.bk-stretched-trigger");
+        expect(trigger).not.toBeNull();
+        await act(async () => trigger!.click());
+      } else {
+        expect(ready.getAttribute("tabindex")).toBe("0");
+        await act(async () => ready.click());
+      }
       expect(clicks).toBe(1);
       await m.unmount();
+    });
+  }
+
+  for (const [name, render] of [
+    [
+      "QueueItemRow",
+      (l: boolean, onClick: () => void) => (
+        <QueueItemRow
+          view={l ? "loading" : "ready"}
+          state="blocked"
+          subject="index · omens/"
+          onClick={onClick}
+        />
+      ),
+    ],
+    [
+      "SearchResultCard",
+      (l: boolean, onClick: () => void) => (
+        <SearchResultCard
+          view={l ? "loading" : "ready"}
+          path="knowledge/scylla.md"
+          onClick={onClick}
+        />
+      ),
+    ],
+  ] as const) {
+    test(`${name} with onClick keeps GhostBand copies across div->button handoff`, async () => {
+      const warnings: unknown[][] = [];
+      const origWarn = console.warn;
+      console.warn = (...args: unknown[]) => {
+        warnings.push(args);
+      };
+      try {
+        const m = await mount((loading) => render(loading, () => {}));
+        expect((m.host.firstElementChild as HTMLElement).tagName).toBe("DIV");
+        const loadingCopies = [...m.host.querySelectorAll(".bk-ghost-copy")];
+        expect(loadingCopies).toHaveLength(3);
+        for (const copy of loadingCopies) {
+          expect(copy.querySelectorAll(".bk-ghost-copy-glyph").length).toBeGreaterThan(0);
+        }
+
+        await m.land();
+        const ready = m.host.firstElementChild as HTMLElement;
+        expect(ready.tagName).toBe("BUTTON");
+        expect(ready.querySelector(".bk-ghost-track.bk-ghost-out")).not.toBeNull();
+        const arrivingCopies = [...ready.querySelectorAll(".bk-ghost-copy")];
+        expect(arrivingCopies).toHaveLength(3);
+        for (const copy of arrivingCopies) {
+          expect(copy.childNodes.length).toBeGreaterThan(0);
+          expect(copy.querySelectorAll(".bk-ghost-copy-glyph").length).toBeGreaterThan(0);
+        }
+        expect(warnings).toHaveLength(0);
+
+        await m.settle();
+        expect(ready.querySelector(".bk-ghost-track")).toBeNull();
+        await m.unmount();
+      } finally {
+        console.warn = origWarn;
+      }
     });
   }
 

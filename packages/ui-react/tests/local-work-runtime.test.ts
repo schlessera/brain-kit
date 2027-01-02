@@ -1361,7 +1361,7 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       await page.goto(origin);
       await until(page, "f.connected() && f.accountKey() !== null");
       const row = page.locator('[data-session="odysseus-aeaea"]');
-      await row.locator("[data-session-main] [role=button]").click();
+      await row.locator("[data-session-main] button.bk-row").click();
       await until(page, 'f.activeSessionId() === "odysseus-aeaea" && f.messages() === 24');
       await field(page).fill(DRAFT);
       await committed(page);
@@ -1466,7 +1466,7 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       [id, DRAFT],
       [SECOND_SESSION, KEPT],
     ] as const) {
-      await page.locator(`[data-session="${chat}"] [data-session-main] [role=button]`).click();
+      await page.locator(`[data-session="${chat}"] [data-session-main] button.bk-row`).click();
       await until(page, `f.activeSessionId() === "${chat}" && f.messages() === 24`);
       await field(page).fill(text);
       await committed(page);

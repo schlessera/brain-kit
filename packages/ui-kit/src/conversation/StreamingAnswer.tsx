@@ -1,5 +1,5 @@
 import { GhostBand } from "../internal/GhostBand.js";
-import { useRef, type CSSProperties, type KeyboardEvent } from "react";
+import { useRef, type CSSProperties } from "react";
 
 import { GhostText, INCOMING, useArrival } from "../internal/GhostText.js";
 import { StatusDot } from "../primitives/StatusDot.js";
@@ -85,12 +85,6 @@ export function StreamingAnswer(p: StreamingAnswerProps) {
   const split = Math.max(0, chars.length - TAIL);
   const head = chars.slice(0, split).join("");
   const tail = chars.slice(split);
-
-  function onStopKeyDown(event: KeyboardEvent<HTMLSpanElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onStop?.();
-  }
 
   const statusRow: CSSProperties = {
     display: "flex",
@@ -203,29 +197,48 @@ export function StreamingAnswer(p: StreamingAnswerProps) {
       ) : null}
       {canStop ? (
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span
-            style={{
-              flex: "none",
-              border: `1px solid ${color.edge}`,
-              borderRadius: 8,
-              padding: "5px 11px",
-              font: `600 10.5px/1.3 ${font.mono}`,
-              color: color.inkDim,
-              cursor: act ? "pointer" : "default",
-              ...({
-                "--hv-bg": color.raised,
-                "--hv-bd": token("hover-border"),
-                "--hv-fg": color.ink,
-              } as CSSProperties),
-            }}
-            className={act ? "bk-control" : undefined}
-            role={act ? "button" : undefined}
-            tabIndex={act ? 0 : undefined}
-            onClick={p.onStop}
-            onKeyDown={act ? onStopKeyDown : undefined}
-          >
-            Stop
-          </span>
+          {act ? (
+            <button
+              type="button"
+              style={{
+                flex: "none",
+                border: `1px solid ${color.edge}`,
+                borderRadius: 8,
+                padding: "5px 11px",
+                font: `600 10.5px/1.3 ${font.mono}`,
+                color: color.inkDim,
+                cursor: "pointer",
+                ...({
+                  "--hv-bg": color.raised,
+                  "--hv-bd": token("hover-border"),
+                  "--hv-fg": color.ink,
+                } as CSSProperties),
+              }}
+              className="bk-control"
+              onClick={p.onStop}
+            >
+              Stop
+            </button>
+          ) : (
+            <span
+              style={{
+                flex: "none",
+                border: `1px solid ${color.edge}`,
+                borderRadius: 8,
+                padding: "5px 11px",
+                font: `600 10.5px/1.3 ${font.mono}`,
+                color: color.inkDim,
+                cursor: "default",
+                ...({
+                  "--hv-bg": color.raised,
+                  "--hv-bd": token("hover-border"),
+                  "--hv-fg": color.ink,
+                } as CSSProperties),
+              }}
+            >
+              Stop
+            </span>
+          )}
           <span
             style={{
               flex: 1,

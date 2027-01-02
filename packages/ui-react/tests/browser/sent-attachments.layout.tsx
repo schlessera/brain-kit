@@ -179,7 +179,12 @@ for (const width of [320, 1280]) {
     expect(image.getBoundingClientRect().width, "SENT_IMAGE_ZOOM_TARGET").toBe(80);
     expect(image.getBoundingClientRect().height).toBe(80);
     expect(host.querySelectorAll("[data-kit-attachment-row]")).toHaveLength(0);
-    image.focus();
+    const trigger = image.closest<HTMLButtonElement>('button[type="button"]')!;
+    expect(trigger, "SENT_IMAGE_NATIVE_TRIGGER").not.toBeNull();
+    expect(image.hasAttribute("role")).toBe(false);
+    expect(image.hasAttribute("tabindex")).toBe(false);
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => document.querySelectorAll('[role="dialog"]').length).toBe(1);
     await userEvent.keyboard("{Escape}");
@@ -526,7 +531,9 @@ describe("a sent image and its original", () => {
         const thumb = rows()[0]!.querySelector("img")!.getBoundingClientRect();
         expect(thumb.width).toBe(width < 768 ? 64 : 96);
         for (const row of [rows()[0]!, rows()[2]!, rows()[3]!]) {
-          expect(row.getAttribute("role")).toBe("button");
+          expect(row.tagName).toBe("BUTTON");
+          expect(row.getAttribute("type")).toBe("button");
+          expect(row.getAttribute("role")).toBeNull();
           expect(row.querySelectorAll("button,a,[role=button],[tabindex]")).toHaveLength(0);
           expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
           const icon = row.querySelector(
@@ -618,7 +625,7 @@ describe("a sent image and its original", () => {
       await expect.poll(dialog).toBeNull();
       expect(rows()[0]!.textContent).toContain(note);
       expect(pictures()[0]).not.toBeNull();
-      expect(rows()[0]!.getAttribute("role"), "the preview still opens").toBe("button");
+      expect(rows()[0]!.tagName, "the preview still opens").toBe("BUTTON");
     },
   );
 

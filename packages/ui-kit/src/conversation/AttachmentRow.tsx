@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import type { CSSProperties } from "react";
 
 import { PreviewThumb, type PreviewState } from "../internal/PreviewThumb.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
@@ -27,7 +27,7 @@ import type { AttachmentKind, AttachmentTone } from "../types.js";
  * which in this kit is every `Surface`.
  *
  * Opening an attachment is navigation, not an effect, so the whole card is one
- * `role="button"` and carries no effect chip. Gated on the handler like
+ * native `<button type="button">` and carries no effect chip. Gated on the handler like
  * everything else: no `onClick`, no class, no role, no tab stop, no ring.
  *
  * **`preview` shows the picture itself** in place of the hatched placeholder
@@ -170,31 +170,19 @@ export function AttachmentRow(p: AttachmentRowProps) {
         : undefined;
   const glyph = <Icon icon={k.icon} size={18} color={ink} />;
 
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onClick?.();
-  }
-
-  return (
-    <div
-      style={box}
-      data-kit-attachment-row={kind}
-      className={act ? "bk-row" : undefined}
-      role={act ? "button" : undefined}
-      aria-label={name}
-      tabIndex={act ? 0 : undefined}
-      onClick={p.onClick}
-      onKeyDown={act ? onKeyDown : undefined}
-    >
-      <div className={p.preview?.large ? "bk-attach-large" : undefined} style={HEAD}>
+  const content = (
+    <>
+      <span
+        className={p.preview?.large ? "bk-attach-large" : undefined}
+        style={{ ...HEAD, width: "100%" }}
+      >
         {p.preview ? (
           <PreviewThumb {...p.preview} size={size} placeholder={glyph} />
         ) : (
           <span style={thumb}>{glyph}</span>
         )}
-        <div className="bk-attach-text" style={TEXT}>
-          <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <span className="bk-attach-text" style={TEXT}>
+          <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
             <b
               style={{
                 flex: 1,
@@ -212,9 +200,9 @@ export function AttachmentRow(p: AttachmentRowProps) {
                 {duration}
               </span>
             ) : null}
-          </div>
+          </span>
           {kind === "audio" && typeof p.seconds === "number" && Number.isFinite(p.seconds) ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 2, height: 18 }}>
+            <span style={{ display: "flex", alignItems: "center", gap: 2, height: 18 }}>
               {Array.from({ length: bars }).map((_, i) => (
                 <span
                   key={i}
@@ -229,7 +217,7 @@ export function AttachmentRow(p: AttachmentRowProps) {
                   }}
                 />
               ))}
-            </div>
+            </span>
           ) : null}
           {meta.map((line, index) => (
             <span
@@ -243,12 +231,15 @@ export function AttachmentRow(p: AttachmentRowProps) {
               {line}
             </span>
           ))}
-        </div>
+        </span>
         {actionIcon ? <Icon icon={actionIcon} size={16} color={accent.neutral.ink} /> : null}
-      </div>
+      </span>
       {extract ? (
-        <div
+        <span
           style={{
+            display: "block",
+            width: "100%",
+            boxSizing: "border-box",
             background: token("inset-well-bg"),
             border: `1px solid ${color.line}`,
             borderRadius: 8,
@@ -258,12 +249,13 @@ export function AttachmentRow(p: AttachmentRowProps) {
           }}
         >
           {extract}
-        </div>
+        </span>
       ) : null}
       {p.trust ? (
-        <div
+        <span
           style={{
             display: "flex",
+            width: "100%",
             alignItems: "center",
             gap: 7,
             paddingTop: 9,
@@ -274,8 +266,25 @@ export function AttachmentRow(p: AttachmentRowProps) {
         >
           <Icon icon="trust" size={12} color={accent.purple.ink} />
           {p.trust}
-        </div>
+        </span>
       ) : null}
+    </>
+  );
+
+  return act ? (
+    <button
+      type="button"
+      style={box}
+      data-kit-attachment-row={kind}
+      className="bk-row"
+      aria-label={name}
+      onClick={p.onClick}
+    >
+      {content}
+    </button>
+  ) : (
+    <div style={box} data-kit-attachment-row={kind}>
+      {content}
     </div>
   );
 }

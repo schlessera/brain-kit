@@ -158,7 +158,7 @@ describe("a missed job's inbox card (#6408)", () => {
     const view = render(
       <IntentCard intent={intent} when="3h ago" onOpen={() => {}} onDismiss={() => {}} />,
     );
-    const label = view.container.querySelector('[role="button"] > div')!;
+    const label = view.container.querySelector(".bk-stretched-card > div")!;
     const dot = view
       .getByText("3h ago")
       .querySelector<HTMLElement>('span[style*="border-radius: 50%"]')!;
@@ -436,7 +436,11 @@ test("j, k, d and Enter act on a missed job's card as on a failed one's (#6408)"
   act(() => useActivityStore.setState({ inbox: [missed] }));
   const again = page.getByRole("button", { name: /raft-inspection missed/ });
   again.focus();
-  fireEvent.keyDown(again, { key: "Enter" });
+  // A native <button> turns Enter into a click; happy-dom does not synthesise
+  // that, so assert the native button and dispatch its click.
+  expect(again.tagName).toBe("BUTTON");
+  expect(again.getAttribute("type")).toBe("button");
+  fireEvent.click(again);
   await settle();
   expect(paneHeadings(page)).toEqual(["record of raft-newest"]);
   expect(useActivityStore.getState().inbox).toEqual([]);

@@ -2249,11 +2249,11 @@ describe("remaining media and lookup root ownership", () => {
     );
     const view = render(panel(a.root));
     try {
-      expect(view.getByRole("button", { name: "Note image" }).getAttribute("src")).toBe(
+      expect(view.getByRole("img", { name: "Note image" }).getAttribute("src")).toBe(
         "https://alpha.example/api/files/content?path=notes%2Fphoto.png&raw=1",
       );
       view.rerender(panel(b.root));
-      expect(view.getByRole("button", { name: "Note image" }).getAttribute("src")).toBe(
+      expect(view.getByRole("img", { name: "Note image" }).getAttribute("src")).toBe(
         "https://beta.example/api/files/content?path=notes%2Fphoto.png&raw=1",
       );
     } finally {

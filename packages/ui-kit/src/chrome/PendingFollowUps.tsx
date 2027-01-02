@@ -136,7 +136,7 @@ const clock = (seconds: number) => {
 };
 
 /** The group's roving items: each pill's ListRow and each summary button. */
-const ITEM = '[data-pill][role="button"], [data-pending-summary]';
+const ITEM = "button[data-pill], [data-pending-summary]";
 
 type Reveal = { id: string; via: "hover" | "focus" | "tap" } | null;
 

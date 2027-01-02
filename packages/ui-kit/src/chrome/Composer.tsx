@@ -350,6 +350,7 @@ const ComposerIconButton = memo(IconButton);
 
 const ComposerHintRow = memo(function ComposerHintRow({
   hintId,
+  blockedWhyId,
   propHint,
   st,
   provider,
@@ -362,6 +363,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
   blockedWhy,
 }: {
   hintId: string;
+  blockedWhyId: string;
   propHint: string | undefined;
   st: ComposerState;
   provider: string | undefined;
@@ -374,6 +376,25 @@ const ComposerHintRow = memo(function ComposerHintRow({
   blockedWhy: string | undefined;
 }) {
   const mono = (weight: number, size: number): string => `${weight} ${size}px/1.5 ${font.mono}`;
+  const providerStyle = {
+    flex: "0 1 auto",
+    minWidth: 0,
+    ...ONE_LINE_STYLE,
+    border: `1px solid ${color.edge}`,
+    borderRadius: 5,
+    padding: "2px 6px",
+    font: mono(500, 9.5),
+    color: color.inkDim,
+    cursor: onProvider ? "pointer" : "default",
+    "--hv-bd": token("hover-border"),
+    "--hv-fg": color.ink,
+  } as CSSProperties;
+  const providerContent = (
+    <>
+      {provider}
+      {providerDetail ? <span style={{ color: accent.amber.ink }}> · {providerDetail}</span> : null}
+    </>
+  );
   return (
     <div
       id={hintId}
@@ -386,42 +407,23 @@ const ComposerHintRow = memo(function ComposerHintRow({
       style={HINT_ROW_STYLE}
     >
       {provider ? (
-        <span
-          style={
-            {
-              flex: "0 1 auto",
-              minWidth: 0,
-              ...ONE_LINE_STYLE,
-              border: `1px solid ${color.edge}`,
-              borderRadius: 5,
-              padding: "2px 6px",
-              font: mono(500, 9.5),
-              color: color.inkDim,
-              cursor: onProvider ? "pointer" : "default",
-              "--hv-bd": token("hover-border"),
-              "--hv-fg": color.ink,
-            } as CSSProperties
-          }
-          className={onProvider ? "bk-control" : undefined}
-          role={onProvider ? "button" : undefined}
-          aria-label={
-            onProvider
-              ? `Model — ${provider}${providerDetail ? ` · effort ${providerDetail} for the next message${providerDetailExplanation ? ` (${providerDetailExplanation})` : ""}` : ""}`
-              : undefined
-          }
-          aria-haspopup={onProvider ? (providerControls ? "dialog" : "listbox") : undefined}
-          aria-expanded={onProvider ? providerExpanded : undefined}
-          aria-controls={onProvider ? providerControls : undefined}
-          data-model-trigger={onProvider ? "" : undefined}
-          tabIndex={onProvider ? 0 : undefined}
-          onClick={onProvider}
-          onKeyDown={onProvider ? pressable(() => onProvider?.()) : undefined}
-        >
-          {provider}
-          {providerDetail ? (
-            <span style={{ color: accent.amber.ink }}> · {providerDetail}</span>
-          ) : null}
-        </span>
+        onProvider ? (
+          <button
+            type="button"
+            style={providerStyle}
+            className="bk-native-btn bk-control"
+            aria-label={`Model — ${provider}${providerDetail ? ` · effort ${providerDetail} for the next message${providerDetailExplanation ? ` (${providerDetailExplanation})` : ""}` : ""}`}
+            aria-haspopup={providerControls ? "dialog" : "listbox"}
+            aria-expanded={providerExpanded}
+            aria-controls={providerControls}
+            data-model-trigger=""
+            onClick={onProvider}
+          >
+            {providerContent}
+          </button>
+        ) : (
+          <span style={providerStyle}>{providerContent}</span>
+        )
       ) : null}
       {hint ? (
         <span
@@ -445,6 +447,7 @@ const ComposerHintRow = memo(function ComposerHintRow({
       ) : null}
       {blockedWhy ? (
         <span
+          id={blockedWhyId}
           style={{
             flex: "0 1 auto",
             minWidth: 0,
@@ -487,6 +490,8 @@ export function Composer(p: ComposerProps) {
   const editable = Boolean(p.onChange) && !dictating;
   const hintRow = Boolean(p.provider || hint || blockedWhy);
   const hintId = useId();
+  const blockedWhyId = useId();
+  const sendReasonId = blockedWhy ? blockedWhyId : hint ? hintId : undefined;
 
   // `Math.max(1, …)` for the same reason `rows` has it below: `maxRows` is a
   // number off a prop. A negative one used to be harmless — the cap was a
@@ -596,65 +601,98 @@ export function Composer(p: ComposerProps) {
             />
           ) : null}
           {showStop ? (
-            <span
-              style={{
-                ...disc(28, accent.red.fill, false),
-                cursor: stopAct ? "pointer" : "default",
-                ...lastLine,
-              }}
-              className={stopAct ? "bk-control bk-hit" : undefined}
-              role={stopAct ? "button" : undefined}
-              aria-label={stopAct ? "Stop generating" : undefined}
-              tabIndex={stopAct ? 0 : undefined}
-              onClick={p.onStop}
-              onKeyDown={stopAct ? pressable(() => p.onStop?.()) : undefined}
-            >
-              <span style={STOP_SQUARE_STYLE} />
-            </span>
+            stopAct ? (
+              <button
+                type="button"
+                style={{
+                  ...disc(28, accent.red.fill, false),
+                  cursor: "pointer",
+                  ...lastLine,
+                }}
+                className="bk-native-btn bk-control bk-hit"
+                aria-label="Stop generating"
+                onClick={p.onStop}
+              >
+                <span style={STOP_SQUARE_STYLE} />
+              </button>
+            ) : (
+              <span
+                style={{
+                  ...disc(28, accent.red.fill, false),
+                  cursor: "default",
+                  ...lastLine,
+                }}
+              >
+                <span style={STOP_SQUARE_STYLE} />
+              </span>
+            )
           ) : showSend ? (
-            <span
-              style={{
-                ...disc(28, accent.amber.fill, false),
-                ...(sendDisabled
-                  ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
-                  : { cursor: sendAct ? "pointer" : "default" }),
-                ...lastLine,
-              }}
-              className={sendAct && !sendDisabled ? "bk-control bk-hit" : undefined}
-              role={sendAct ? "button" : undefined}
-              aria-label={sendAct ? (sendDisabled ? "Send — unavailable" : "Send") : undefined}
-              aria-disabled={sendAct && sendDisabled ? true : undefined}
-              tabIndex={sendAct ? (sendDisabled ? -1 : 0) : undefined}
-              onClick={sendAct && !sendDisabled ? send : undefined}
-              onKeyDown={sendAct && !sendDisabled ? pressable(send) : undefined}
-            >
-              <Icon icon="send" size={15} color={color.onFill} />
-            </span>
+            sendAct ? (
+              <button
+                type="button"
+                style={{
+                  ...disc(28, accent.amber.fill, false),
+                  ...(sendDisabled
+                    ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
+                    : { cursor: "pointer" }),
+                  ...lastLine,
+                }}
+                className={
+                  sendDisabled
+                    ? "bk-native-btn bk-disabled-control"
+                    : "bk-native-btn bk-control bk-hit"
+                }
+                aria-label={sendDisabled ? "Send — unavailable" : "Send"}
+                aria-disabled={sendDisabled ? true : undefined}
+                aria-describedby={sendDisabled ? sendReasonId : undefined}
+                onClick={sendDisabled ? undefined : send}
+              >
+                <Icon icon="send" size={15} color={color.onFill} />
+              </button>
+            ) : (
+              <span
+                style={{
+                  ...disc(28, accent.amber.fill, false),
+                  ...(sendDisabled
+                    ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
+                    : { cursor: "default" }),
+                  ...lastLine,
+                }}
+              >
+                <Icon icon="send" size={15} color={color.onFill} />
+              </span>
+            )
           ) : null}
         </div>
         {v === "voice" && p.mic !== false ? (
-          <span
-            style={{
-              ...disc(54, accent.amber.fill, true),
-              ...(voiceUnavailable ? { opacity: 0.45, cursor: "not-allowed" } : {}),
-            }}
-            className={voiceAct ? "bk-control" : undefined}
-            role={voiceAct ? "button" : undefined}
-            aria-label={voiceAct ? (p.micLabel ?? "Hold to talk") : undefined}
-            aria-disabled={voiceUnavailable ? true : undefined}
-            aria-describedby={voiceUnavailable ? voiceReasonId : undefined}
-            title={p.micUnavailable}
-            tabIndex={voiceAct ? 0 : undefined}
-            onClick={voiceUnavailable ? undefined : p.onMic}
-            onKeyDown={p.onMic && !voiceUnavailable ? pressable(() => p.onMic?.()) : undefined}
-          >
-            <Icon icon="mic" size={24} color={color.onFill} />
-            {voiceUnavailable ? (
-              <span id={voiceReasonId} hidden>
-                {p.micUnavailable}
-              </span>
-            ) : null}
-          </span>
+          voiceAct ? (
+            <button
+              type="button"
+              style={{
+                ...disc(54, accent.amber.fill, true),
+                ...(voiceUnavailable
+                  ? { opacity: 0.45, cursor: "not-allowed" }
+                  : { cursor: "pointer" }),
+              }}
+              className="bk-native-btn bk-control"
+              aria-label={p.micLabel ?? "Hold to talk"}
+              aria-disabled={voiceUnavailable ? true : undefined}
+              aria-describedby={voiceUnavailable ? voiceReasonId : undefined}
+              title={p.micUnavailable}
+              onClick={voiceUnavailable ? undefined : p.onMic}
+            >
+              <Icon icon="mic" size={24} color={color.onFill} />
+              {voiceUnavailable ? (
+                <span id={voiceReasonId} hidden>
+                  {p.micUnavailable}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <span style={disc(54, accent.amber.fill, true)}>
+              <Icon icon="mic" size={24} color={color.onFill} />
+            </span>
+          )
         ) : null}
       </div>
       {hintRow ? (
@@ -664,6 +702,7 @@ export function Composer(p: ComposerProps) {
         // in an ellipsis, and the hint gives way first.
         <ComposerHintRow
           hintId={hintId}
+          blockedWhyId={blockedWhyId}
           propHint={p.hint}
           st={st}
           provider={p.provider}
@@ -678,15 +717,6 @@ export function Composer(p: ComposerProps) {
       ) : null}
     </div>
   );
-}
-
-/** Enter and Space activate, like a native button. */
-function pressable(act: () => void) {
-  return (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "Enter" && e.key !== " ") return;
-    e.preventDefault();
-    act();
-  };
 }
 
 /**
@@ -773,50 +803,21 @@ function IconButton(props: {
     if (tip) dismissTip(target);
     if (unavailable === undefined) props.onClick?.();
   };
-  return (
-    <span
-      style={
-        {
-          width: props.targetSize ?? 28,
-          height: props.targetSize ?? 28,
-          borderRadius: 999,
-          flex: "none",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          cursor: unavailable !== undefined ? "not-allowed" : act ? "pointer" : "default",
-          opacity: unavailable !== undefined ? 0.45 : undefined,
-          "--hv-bg": token("hover-veil-strong"),
-          ...props.lift,
-        } as CSSProperties
-      }
-      className={act ? (tip ? "bk-control bk-tip-host" : "bk-control") : undefined}
-      role={act ? "button" : undefined}
-      // The same hook as the caller-supplied mic's wrapper: a host finds the
-      // mic by it, whichever is drawn, never by its accessible name.
-      data-composer-mic={props.icon === "mic" ? "" : undefined}
-      aria-label={act ? props.label : undefined}
-      aria-disabled={unavailable !== undefined ? true : undefined}
-      aria-describedby={unavailable !== undefined ? reasonId : undefined}
-      aria-haspopup={act ? props.haspopup : undefined}
-      tabIndex={act ? 0 : undefined}
-      onClick={act ? (event) => activate(event.currentTarget) : undefined}
-      onKeyDown={
-        act
-          ? (event) => {
-              if (tip && event.key === "Escape") {
-                dismissTip(event.currentTarget);
-                return;
-              }
-              const target = event.currentTarget;
-              pressable(() => activate(target))(event);
-            }
-          : undefined
-      }
-      onPointerEnter={tip ? (event) => armTip(event.currentTarget) : undefined}
-      onPointerLeave={tip ? (event) => resetTip(event.currentTarget, true) : undefined}
-      onBlur={tip ? (event) => resetTip(event.currentTarget, false) : undefined}
-    >
+  const iconStyle = {
+    width: props.targetSize ?? 28,
+    height: props.targetSize ?? 28,
+    borderRadius: 999,
+    flex: "none",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    cursor: unavailable !== undefined ? "not-allowed" : act ? "pointer" : "default",
+    opacity: unavailable !== undefined ? 0.45 : undefined,
+    "--hv-bg": token("hover-veil-strong"),
+    ...props.lift,
+  } as CSSProperties;
+  const content = (
+    <>
       <Icon icon={props.icon} size={17} color={color.inkMute} />
       {tip ? (
         <span
@@ -828,7 +829,41 @@ function IconButton(props: {
           {unavailable ?? props.label}
         </span>
       ) : null}
-    </span>
+    </>
+  );
+  if (!act) {
+    return (
+      <span style={iconStyle} data-composer-mic={props.icon === "mic" ? "" : undefined}>
+        {content}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      style={iconStyle}
+      className={tip ? "bk-native-btn bk-control bk-tip-host" : "bk-native-btn bk-control"}
+      // The same hook as the caller-supplied mic's wrapper: a host finds the
+      // mic by it, whichever is drawn, never by its accessible name.
+      data-composer-mic={props.icon === "mic" ? "" : undefined}
+      aria-label={props.label}
+      aria-disabled={unavailable !== undefined ? true : undefined}
+      aria-describedby={unavailable !== undefined ? reasonId : undefined}
+      aria-haspopup={props.haspopup}
+      onClick={(event) => activate(event.currentTarget)}
+      onKeyDown={
+        tip
+          ? (event) => {
+              if (event.key === "Escape") dismissTip(event.currentTarget);
+            }
+          : undefined
+      }
+      onPointerEnter={tip ? (event) => armTip(event.currentTarget) : undefined}
+      onPointerLeave={tip ? (event) => resetTip(event.currentTarget, true) : undefined}
+      onBlur={tip ? (event) => resetTip(event.currentTarget, false) : undefined}
+    >
+      {content}
+    </button>
   );
 }
 
@@ -842,6 +877,12 @@ function RecallChip(props: ComposerRecall & { onRemove?: () => void }) {
   const tone: Tone = props.tone && accent[props.tone] ? props.tone : "purple";
   const fg = accent[tone].ink;
   const act = Boolean(props.onRemove);
+  const removeStyle: CSSProperties = {
+    marginLeft: 1,
+    font: `600 12px/1 ${font.body}`,
+    color: fg,
+    cursor: act ? "pointer" : "default",
+  };
   return (
     <span
       style={{
@@ -861,22 +902,19 @@ function RecallChip(props: ComposerRecall & { onRemove?: () => void }) {
     >
       <Icon icon={props.icon ?? "thread"} size={12} color={fg} />
       <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{props.label}</span>
-      <span
-        style={{
-          marginLeft: 1,
-          font: `600 12px/1 ${font.body}`,
-          color: fg,
-          cursor: act ? "pointer" : "default",
-        }}
-        className={act ? "bk-control" : undefined}
-        role={act ? "button" : undefined}
-        aria-label={act ? `Remove ${props.label}` : undefined}
-        tabIndex={act ? 0 : undefined}
-        onClick={props.onRemove}
-        onKeyDown={act ? pressable(() => props.onRemove?.()) : undefined}
-      >
-        ×
-      </span>
+      {act ? (
+        <button
+          type="button"
+          style={removeStyle}
+          className="bk-native-btn bk-control"
+          aria-label={`Remove ${props.label}`}
+          onClick={props.onRemove}
+        >
+          ×
+        </button>
+      ) : (
+        <span style={removeStyle}>×</span>
+      )}
     </span>
   );
 }

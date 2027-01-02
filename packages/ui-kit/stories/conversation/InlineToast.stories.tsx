@@ -64,7 +64,10 @@ export const GoogleAnswerWithheld = meta.story({
     await expect(toast.textContent, "TOAST_WITHHELD_SAYS_SO").toBe(
       "Withheldbrain_google_gmail_readgoogle_read",
     );
-    await expect(toast.querySelector('[role="button"]'), "TOAST_WITHHELD_NO_UNDO").toBeNull();
+    await expect(
+      toast.querySelector('button, [role="button"]'),
+      "TOAST_WITHHELD_NO_UNDO",
+    ).toBeNull();
     // The card's red: the verb takes the same ink as the read card's "Withheld".
     const probe = document.createElement("span");
     probe.style.color = accent.red.ink;
@@ -182,7 +185,7 @@ export const UndoHitTarget = meta.story({
       ["bottom-right", box.right + SIDE - 1, box.bottom + DOWN - 1],
       ["top-centre", (box.left + box.right) / 2, box.top - UP + 1],
     ] as [string, number, number][]) {
-      const owner = document.elementFromPoint(x, y)?.closest('[role="button"]');
+      const owner = document.elementFromPoint(x, y)?.closest("button");
       await expect(`${name} -> ${owner === undo ? "self" : "MISSED"}`).toBe(`${name} -> self`);
     }
   },

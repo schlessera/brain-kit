@@ -534,7 +534,7 @@ defineScene({
   },
   async ordinarySend() {
     await settled();
-    const button = document.querySelector<HTMLElement>('[role="button"][aria-label^="Send"]');
+    const button = document.querySelector<HTMLElement>('button[aria-label^="Send"]');
     if (!button) throw new Error("the real composer has no Send control");
     button.click();
     await wait(0);

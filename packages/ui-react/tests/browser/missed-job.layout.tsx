@@ -107,7 +107,7 @@ async function openPage(
   await until(() => host.textContent.includes(TITLE), "the missed job's card");
   return {
     host,
-    card: [...host.querySelectorAll<HTMLElement>("[role=button]")].find((el) =>
+    card: [...host.querySelectorAll<HTMLElement>(".bk-stretched-card")].find((el) =>
       el.textContent.includes(TITLE),
     )!,
     list: host.querySelector<HTMLElement>('[aria-label="Actions queue"]')!,
@@ -160,7 +160,7 @@ for (const theme of ["light", "dark"] as const) {
         expect(card.textContent).toContain("Missed");
         expect(overflowing(list, width), "the card stays on screen").toEqual([]);
 
-        await userEvent.click(card);
+        await userEvent.click(card.querySelector<HTMLElement>("button.bk-stretched-trigger")!);
         const [selector, text] = heading;
         await until(() => detail.querySelector(selector)?.textContent === text, `heading ${text}`);
         expect(shown(detail.querySelector(selector)!)).toBe(true);

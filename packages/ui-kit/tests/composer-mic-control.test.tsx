@@ -107,7 +107,9 @@ describe("Composer micControl", () => {
 describe("the mic's data hook (#4828)", () => {
   test("the kit's own mic and the caller-supplied mic's slot both carry data-composer-mic", () => {
     const own = renderToStaticMarkup(<Composer onAttach={noop} onMic={noop} onSend={noop} />);
-    expect(own).toMatch(/role="button"[^>]*data-composer-mic=""[^>]*aria-label="Dictate"/);
+    expect(own).toMatch(
+      /<button[^>]*type="button"[^>]*data-composer-mic=""[^>]*aria-label="Dictate"/,
+    );
     const supplied = renderToStaticMarkup(
       <Composer
         micControl={<button type="button">Ithaca mic</button>}

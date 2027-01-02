@@ -228,9 +228,9 @@ async function scene(
   await import("../../src/components/settings/accounts-tab.js");
   if (width < 900) {
     await expect
-      .poll(() => document.querySelector('[data-google-drill] [role="button"]'))
+      .poll(() => document.querySelector("[data-google-drill] button.bk-row"))
       .toBeTruthy();
-    document.querySelector<HTMLElement>('[data-google-drill] [role="button"]')!.click();
+    document.querySelector<HTMLElement>("[data-google-drill] button.bk-row")!.click();
   }
   await expect
     .poll(() =>

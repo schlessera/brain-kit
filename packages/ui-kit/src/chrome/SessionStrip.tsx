@@ -21,7 +21,7 @@ import {
 export { WORKING_STATES, describeWorkingSession, workingAge, type WorkingSession };
 
 /** The strip's roving items: each pill's ListRow and each summary button. */
-const ITEM = '[data-pill][role="button"], [data-strip-summary]';
+const ITEM = "button[data-pill], [data-strip-summary]";
 
 const rank = (s: WorkingSession) => {
   const i = WORKING_STATES.indexOf(s.state);
@@ -363,7 +363,7 @@ function WorkingSheet(p: WorkingSheetProps) {
     <SheetDialog
       title="Working"
       subtitle="Sessions you left while they were busy."
-      stops='[role="button"]'
+      stops="button.bk-row"
       itemsKey={p.sessions.map((s) => s.id).join("\n")}
       onDismiss={p.onDismiss}
       scrimAttr="data-working-scrim"

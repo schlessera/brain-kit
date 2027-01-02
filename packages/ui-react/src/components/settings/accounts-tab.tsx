@@ -71,7 +71,7 @@ export function AccountsTab({ active }: { active: boolean }) {
     const row = returning.current;
     if (!row || drilled) return;
     returning.current = null;
-    tab.current?.querySelector<HTMLElement>(`[data-${row}-drill] [role="button"]`)?.focus();
+    tab.current?.querySelector<HTMLElement>(`[data-${row}-drill] button.bk-row`)?.focus();
   }, [drilled]);
 
   if (drilled === "google")

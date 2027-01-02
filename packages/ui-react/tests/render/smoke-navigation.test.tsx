@@ -143,7 +143,7 @@ describe("MobileTabBar on the kit TabBar", () => {
     // Disconnected, so the two that need the host are rows without a
     // handler, listed with the reason and their effect, never omitted.
     expect(sheet.textContent).not.toContain("Sessions");
-    const rows = [...sheet.querySelectorAll('[role="button"]')].map((r) => r.textContent);
+    const rows = [...sheet.querySelectorAll("button.bk-row")].map((r) => r.textContent);
     expect(rows).toEqual([
       "Settings",
       "Graph",
@@ -156,7 +156,7 @@ describe("MobileTabBar on the kit TabBar", () => {
     expect(sheet.textContent).not.toContain("spends");
     // While the sheet is open, More is the amber slot.
     expect(view.getByRole("tab", { name: "More" }).getAttribute("aria-selected")).toBe("true");
-    fireEvent.click(sheet.querySelector('[role="button"]')!);
+    fireEvent.click(sheet.querySelector("button.bk-row")!);
     await act(flushPromises);
     expect(useUIStore.getState().settingsPanelOpen).toBe(true);
     expect(view.queryByRole("dialog")).toBeNull();
@@ -240,7 +240,7 @@ describe("MobileTabBar on the kit TabBar", () => {
     const view = render(<MobileTabBar />);
     fireEvent.click(view.getByRole("tab", { name: "More" }));
     let rows = [
-      ...view.getByRole("dialog", { name: "More" }).querySelectorAll('[role="button"]'),
+      ...view.getByRole("dialog", { name: "More" }).querySelectorAll("button.bk-row"),
     ].map((r) => r.textContent);
     // Connected and quiet: every act runs, and the effects stay printed.
     expect(rows).toEqual([
@@ -260,7 +260,7 @@ describe("MobileTabBar on the kit TabBar", () => {
     });
     fireEvent.click(view.getByRole("tab", { name: "More" }));
     const sheet = view.getByRole("dialog", { name: "More" });
-    rows = [...sheet.querySelectorAll('[role="button"]')].map((r) => r.textContent);
+    rows = [...sheet.querySelectorAll("button.bk-row")].map((r) => r.textContent);
     // Streaming: Add still opens (REST), the agent acts say why they cannot.
     expect(rows).toEqual(["Settings", "Graph", "Add a noteWrite it down in the brain"]);
     expect(sheet.textContent).toContain("Daily briefinga turn is running");

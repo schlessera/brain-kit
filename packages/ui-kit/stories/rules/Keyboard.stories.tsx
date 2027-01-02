@@ -159,7 +159,7 @@ export const TheWholeTable = meta.story({
       "tab:All",
       "button:First light tomorrow05",
       "treeitem:omens86",
-      "button:ApprovalRename the eag",
+      "button:Rename the eagle note",
       "button:Why this answer",
       // SideRail: ONE stop, on the active destination, and ↑↓ from there.
       "tab:Actions",
@@ -222,6 +222,14 @@ export const TheWholeTable = meta.story({
         });
       } else if (classes.includes("bk-row")) {
         await expect({ el: shape(stop), ...ring(stop) }).toEqual({ el: shape(stop), ...ROW_RING });
+      } else if (classes.includes("bk-stretched-trigger")) {
+        const after = getComputedStyle(stop, "::after");
+        await expect({
+          el: shape(stop),
+          width: after.outlineWidth,
+          offset: after.outlineOffset,
+          style: after.outlineStyle,
+        }).toEqual({ el: shape(stop), ...ROW_RING });
       } else if (stop.tagName === "TEXTAREA") {
         const field = stop.closest(".bk-field")!;
         await expect(ring(field)).toEqual(CONTROL_RING);

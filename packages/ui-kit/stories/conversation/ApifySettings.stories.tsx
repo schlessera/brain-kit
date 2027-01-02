@@ -302,7 +302,7 @@ async function openApify(
   const screen = within(document.body);
   if (width < 900) {
     const row = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-apify-drill] [role="button"]');
+      const found = document.querySelector<HTMLElement>("[data-apify-drill] button.bk-row");
       if (!found) throw new Error("drill-in row");
       return found;
     });
@@ -526,7 +526,7 @@ export const PhoneBack320 = meta.story({
     await userEvent.click(within(document.body).getByRole("button", { name: "Back to accounts" }));
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        document.querySelector('[data-apify-drill] [role="button"]'),
+        document.querySelector("[data-apify-drill] button.bk-row"),
       ),
     );
     await expect(document.querySelector("[data-apify-drill]")!.textContent).toContain("Ready");

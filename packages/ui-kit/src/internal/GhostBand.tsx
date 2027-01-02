@@ -12,11 +12,35 @@ const STRIP_ATTR_RE =
  * three more times. Only ghost glyphs paint in the inert copies. Controls and
  * resource elements become empty boxes, so copies have no actions or requests.
  * The snapshots stay put through the 600ms handoff and disappear with the band.
+ * Callers whose root swaps element type on `loading -> ready` (for example a
+ * `div` loading shell becoming a native `<button>`) keep the committed layout
+ * in their own ref and wire `onSnapshot` / `readSnapshot` so the remounted
+ * arriving band restores it without mutating props.
  */
-export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: boolean }) {
+export function GhostBand(p: {
+  loading: boolean;
+  arriving?: boolean;
+  animate?: boolean;
+  onSnapshot?: (layout: HTMLElement | null) => void;
+  readSnapshot?: () => HTMLElement | null;
+}) {
   const track = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (!p.loading || !track.current) return;
+    if (!p.loading && !p.arriving) {
+      p.onSnapshot?.(null);
+      return;
+    }
+    if (!track.current) return;
+    if (!p.loading) {
+      const saved = p.readSnapshot?.();
+      if (!saved) return;
+      const targets = track.current.querySelectorAll(".bk-ghost-copy");
+      if (targets.length === 0 || targets[0]!.childNodes.length > 0) return;
+      for (const target of targets) {
+        target.replaceChildren(saved.cloneNode(true));
+      }
+      return;
+    }
     const frame = track.current.parentElement!.parentElement!;
     let scale: number | null = null;
     const getScale = () => {
@@ -65,6 +89,7 @@ export function GhostBand(p: { loading: boolean; arriving?: boolean; animate?: b
     layout.style.border = "none";
     layout.style.width = "100%";
     layout.style.margin = "0";
+    p.onSnapshot?.(layout.cloneNode(true) as HTMLElement);
     const targets = track.current.querySelectorAll(".bk-ghost-copy");
     for (let i = 0; i < targets.length; i++) {
       targets[i]!.replaceChildren(i === targets.length - 1 ? layout : layout.cloneNode(true));

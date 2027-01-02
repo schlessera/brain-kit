@@ -115,9 +115,7 @@ async function mount(
 }
 
 const dictate = (s: Scene) =>
-  s.host.querySelector<HTMLElement>(
-    '[data-composer] :is(button,[role="button"])[aria-label^="Dictate"]',
-  );
+  s.host.querySelector<HTMLElement>('[data-composer] button[aria-label^="Dictate"]');
 
 /** Taps Dictate and waits for the provider's client to be listening. */
 async function startDictating(s: Scene) {

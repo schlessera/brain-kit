@@ -253,9 +253,10 @@ async function scene(ctx: TestContext, width = 1280, gated = false) {
   const storage = () => Object.entries(localStorage).filter(([key]) => key.startsWith(prefix));
   return { ...first, tab, model, posts, reads, net, storage, prefix };
 }
+const sessionMenu = (id: string) => find(`[data-session="${id}"] button[aria-haspopup="menu"]`);
 async function review(id = target) {
-  await expect.poll(() => !!find(`[data-session="${id}"] button`)).toBe(true);
-  const button = find(`[data-session="${id}"] button`)!;
+  await expect.poll(() => !!sessionMenu(id)).toBe(true);
+  const button = sessionMenu(id)!;
   await userEvent.click(button);
   await press("Delete chat…");
   await expect.poll(() => !!byText("Delete chat")).toBe(true);
@@ -362,9 +363,9 @@ test("desktop exact review, keyboard cancel, stale review, then removal restores
   await expect.poll(current).toBe("Cancel");
   s.model.post = (op) => receipt(op.operationId, "removed");
   await press("Delete chat");
-  await expect
-    .poll(() => document.activeElement?.closest<HTMLElement>("[data-session]")?.dataset.session)
-    .toBe(control);
+  const controlRow = find(`[data-session="${control}"] button.bk-row`)!;
+  expect(controlRow).not.toBeNull();
+  await expect.poll(() => document.activeElement === controlRow).toBe(true);
   expect(s.posts).toHaveLength(1);
   expect(s.posts[0]).toMatchObject({
     target: { sessionId: target },
@@ -375,6 +376,7 @@ test("desktop exact review, keyboard cancel, stale review, then removal restores
   expect(document.body.textContent).toContain("Chat removed from this brain");
   await press("Done");
   expect(indicator()).toBeNull();
+  await expect.poll(() => document.activeElement === controlRow).toBe(true);
 });
 
 // The host's copy and this browser's fence are separate facts. The review may
@@ -2383,7 +2385,7 @@ for (const pending of [true, false])
         await press("Close");
       } else s.socket.deliver(gone);
       await expect.poll(() => !find("[data-composer]")).toBe(true);
-      const button = find('[data-draft-row] [role="button"]')!;
+      const button = find("[data-draft-row] button.bk-row")!;
       expect(button).not.toBeNull();
       await userEvent.click(button);
       expect(drafts.getState().fresh).toBe(draft);
@@ -2991,7 +2993,7 @@ test("validating an already restored composer does not steal focus or undo later
     s.model.list = () => gate.promise;
     const check = deletions.validate([target]);
     await expect.poll(() => document.activeElement !== field).toBe(true);
-    const other = find('[data-session="pylos"] button')!;
+    const other = sessionMenu("pylos")!;
     if (move) other.focus();
     gate.resolve(Response.json({ sessions: s.model.rows }));
     await check;
@@ -3375,8 +3377,8 @@ for (const sameLogin of [true, false])
       principalKey: sameLogin ? owner : "telemachus",
     });
     if (!sameLogin) {
-      await expect.poll(() => !!find('[data-session="dialogue:oar"] [role=button]')).toBe(true);
-      await userEvent.click(find('[data-session="dialogue:oar"] [role=button]')!);
+      await expect.poll(() => !!find('[data-session="dialogue:oar"] button.bk-row')).toBe(true);
+      await userEvent.click(find('[data-session="dialogue:oar"] button.bk-row')!);
     }
     await deletions.recheck();
     expect(deletions.getState().validating.has("dialogue:oar")).toBe(true);

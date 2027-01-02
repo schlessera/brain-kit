@@ -326,7 +326,7 @@ export function ApifySection({
     if (!active) return null;
     // The row exists while loading, so Back can return focus to it at once.
     return (
-      <div data-apify-drill className="[&_[role=button]]:min-h-11">
+      <div data-apify-drill className="[&_button.bk-row]:min-h-11">
         <ListRow
           variant="card"
           icon="wallet"

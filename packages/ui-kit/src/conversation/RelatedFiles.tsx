@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import type { CSSProperties } from "react";
 
 import { warnOnce } from "../internal/dev.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
@@ -108,6 +108,7 @@ export function RelatedFiles(p: RelatedFilesProps) {
           gap: 9,
           padding: "8px 10px",
           boxSizing: "border-box",
+          width: "100%",
           minHeight: act ? 44 : undefined,
           borderRadius: 10,
           background: color.surface,
@@ -118,25 +119,11 @@ export function RelatedFiles(p: RelatedFilesProps) {
           ...({ "--hv-bg": act ? color.raised : color.surface } as CSSProperties),
         };
 
-        function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          it.onClick?.();
-        }
-
-        return (
-          <div
-            key={i}
-            style={row}
-            className={act ? "bk-row" : undefined}
-            role={act ? "button" : undefined}
-            tabIndex={act ? 0 : undefined}
-            onClick={it.onClick}
-            onKeyDown={act ? onKeyDown : undefined}
-          >
+        const body = (
+          <>
             <Icon icon={it.icon || "file"} size={13} color={ink} />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+            <span style={{ display: "block", flex: 1, minWidth: 0 }}>
+              <span style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
                 <span
                   style={{
                     flex: 1,
@@ -161,10 +148,11 @@ export function RelatedFiles(p: RelatedFilesProps) {
                     {it.score}
                   </span>
                 ) : null}
-              </div>
+              </span>
               {it.reason ? (
-                <div
+                <span
                   style={{
+                    display: "block",
                     marginTop: 3,
                     overflowWrap: "anywhere",
                     font: `400 11px/1.5 ${font.body}`,
@@ -172,10 +160,20 @@ export function RelatedFiles(p: RelatedFilesProps) {
                   }}
                 >
                   {it.reason}
-                </div>
+                </span>
               ) : null}
-            </div>
+            </span>
             <Icon icon="next" size={13} color={accent.neutral.ink} />
+          </>
+        );
+
+        return act ? (
+          <button key={i} type="button" style={row} className="bk-row" onClick={it.onClick}>
+            {body}
+          </button>
+        ) : (
+          <div key={i} style={row}>
+            {body}
           </div>
         );
       })}

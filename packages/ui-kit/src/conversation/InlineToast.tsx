@@ -1,4 +1,4 @@
-import type { CSSProperties, KeyboardEvent } from "react";
+import type { CSSProperties } from "react";
 
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
@@ -102,12 +102,6 @@ export function InlineToast(p: InlineToastProps) {
     } as CSSProperties),
   };
 
-  function onKeyDown(event: KeyboardEvent<HTMLSpanElement>) {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
-    p.onUndo?.();
-  }
-
   return (
     <div style={box} aria-live={p.announce === false ? undefined : "polite"}>
       <Icon icon={p.icon || (pending ? "later" : "confirm")} size={14} color={ink} />
@@ -147,16 +141,13 @@ export function InlineToast(p: InlineToastProps) {
         </span>
       ) : null}
       {undoLabel ? (
-        <span
-          style={undoStyle}
-          className={act ? "bk-control bk-undo" : undefined}
-          role={act ? "button" : undefined}
-          tabIndex={act ? 0 : undefined}
-          onClick={p.onUndo}
-          onKeyDown={act ? onKeyDown : undefined}
-        >
-          {undoLabel}
-        </span>
+        act ? (
+          <button type="button" style={undoStyle} className="bk-control bk-undo" onClick={p.onUndo}>
+            {undoLabel}
+          </button>
+        ) : (
+          <span style={undoStyle}>{undoLabel}</span>
+        )
       ) : null}
     </div>
   );

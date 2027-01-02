@@ -104,7 +104,7 @@ export function QueueView({
   useEffect(() => {
     if (!focusId) return;
     const row = document.querySelector<HTMLElement>(
-      `[data-queue-row="${CSS.escape(focusId)}"] [role="button"]`,
+      `[data-queue-row="${CSS.escape(focusId)}"] button.bk-row`,
     );
     row?.scrollIntoView({ block: "nearest" });
     row?.focus();

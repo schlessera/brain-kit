@@ -1388,7 +1388,7 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         await field.fill(DRAFT);
         await page.evaluate<unknown>(`__wire.hold=true;__wire.legacy=${legacy};__wire.drop()`);
         await until(page, "f.opens()===2 && window.__wire.pending.length>0");
-        const send = page.locator('[role="button"][aria-label^="Send"]');
+        const send = page.locator('button[aria-label^="Send"]');
         expect(await send.getAttribute("aria-disabled")).toBe("true");
         expect(await page.getByText(/waiting for the host to be ready/).count()).toBe(1);
         await send.evaluate((e) => (e as HTMLElement).click());

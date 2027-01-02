@@ -88,7 +88,8 @@ export const WaveformIsDeterministic = meta.story({
 export const Operable = meta.story({
   play: async ({ canvas, canvasElement, userEvent, args }) => {
     const card = await canvas.findByRole("button");
-    await expect(card).toHaveAttribute("tabindex", "0");
+    await expect(card.tagName).toBe("BUTTON");
+    await expect(card).not.toHaveAttribute("tabindex");
     await expect(card.className).toBe("bk-row");
 
     await userEvent.tab();

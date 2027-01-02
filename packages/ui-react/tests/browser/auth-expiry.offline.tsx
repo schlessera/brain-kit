@@ -138,9 +138,7 @@ async function mount(
 }
 
 const dictate = (s: Scene) =>
-  s.host.querySelector<HTMLElement>(
-    '[data-composer] :is(button,[role="button"])[aria-label^="Dictate"]',
-  );
+  s.host.querySelector<HTMLElement>('[data-composer] button[aria-label^="Dictate"]');
 
 /** Taps Dictate and waits for the provider's client to be listening. */
 async function startDictating(s: Scene) {
@@ -244,7 +242,7 @@ test(
     await settle();
     const local = () =>
       s.host.querySelector<HTMLElement>(
-        '[data-composer] :is(button,[role="button"])[aria-label="Record on this device"]',
+        '[data-composer] button[aria-label="Record on this device"]',
       );
     await expect.poll(local).not.toBeNull();
     await userEvent.click(local()!);
