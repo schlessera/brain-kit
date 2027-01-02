@@ -4892,6 +4892,12 @@ describe("a page opened during a turn whose reply is saved late", () => {
       [HALL, BEACH + SHIP],
     ],
     [
+      "two of its three steps, the second of which the page saw in part",
+      ["on the beach.", SHIP],
+      [[PROMPT, reply(HALL), reply(BEACH, OWN)]],
+      [HALL, BEACH + SHIP],
+    ],
+    [
       "two of its three steps, in two chunks",
       [HALL, BEACH, SHIP],
       [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
@@ -5059,6 +5065,7 @@ describe("a page opened during a turn whose reply is saved late", () => {
   // cancelled turn shows the host's reply whole, and below it what the page drew (#1717).
   const OTHER = "No oars were counted.";
   const GROWN = `${HALL} Some are old.`;
+  const DRY = " All are dry.";
   const LAUNCH = { role: "user", content: "Launch the ship", toolCalls: [] };
   for (const [name, seen, drawn, chunks, expected] of [
     ["only the start", [], [BEACH], [[PROMPT, reply(HALL, OWN)]], [HALL, BEACH]],
@@ -5083,6 +5090,13 @@ describe("a page opened during a turn whose reply is saved late", () => {
       [SHIP],
       [[PROMPT, reply(HALL)], [reply(BEACH, OWN)]],
       [HALL, BEACH, SHIP],
+    ],
+    [
+      "two more steps below the opening step",
+      [reply(HALL)],
+      [DRY],
+      [[PROMPT, reply(HALL), reply(BEACH), reply(SHIP, OWN)]],
+      [HALL, BEACH, SHIP, DRY],
     ],
     [
       "other words for the opening step too",
@@ -5118,6 +5132,20 @@ describe("a page opened during a turn whose reply is saved late", () => {
       expect(buffer(page.root).isStreaming, "the reply stays ended").toBe(false);
       expect(rows.some((m) => m.isStreaming)).toBe(false);
     });
+
+  test("keeps an unsaved call with its text below two saved steps", () => {
+    const page = cancelledTurn([SHIP], [], "below");
+    page.announce();
+    page.history([PROMPT, reply(HALL), reply(BEACH, OWN)]);
+    page.loaded();
+    expect(page.contents()).toEqual(asRows([HALL, BEACH, SHIP]));
+    expect(buffer(page.root).messages.map((m) => m.toolCalls.map((t) => t.id))).toEqual([
+      [],
+      [],
+      [],
+      [CALL.id],
+    ]);
+  });
 
   // The host's other words replace what was drawn wherever that is not proven.
   for (const [name, more, end] of [
