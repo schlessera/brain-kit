@@ -1931,13 +1931,18 @@ function markRestoredNetworkApprovals(
 /**
  * Whether history ends just before a turn whose end asked for it (`noteReadAgain`):
  * all that it lacks of `rows` is that turn's, and it has none of the turn's reply.
+ * The row above can be the reply of another such turn.
  */
 const lacksReadAgain = (rows: ChatMessage[], received: number): boolean => {
   const above = rows[received - 1];
   return (
     received < rows.length &&
     rows.slice(received).every((row) => row.readAgain) &&
-    !(above?.readAgain && above.role === "assistant")
+    !(
+      above?.readAgain &&
+      above.role === "assistant" &&
+      above.readAgain.turnId === rows[received]!.readAgain?.turnId
+    )
   );
 };
 
@@ -2089,13 +2094,47 @@ const placedRest = (
     : placeShells({ messages: rest, isStreaming }, history, { running: running?.turn });
 
 /**
+ * A page that opens a chat during a turn can draw the turn's reply before it has what
+ * stands above it. Once the turn is cancelled, give that reply the host's rows above it
+ * (#1717), so that the two line up. Its place is where the host names the turn. If it
+ * does not name it yet, that is below the last message, when nothing there is another's.
+ * A row above that is not from history is the page's own, and already has its place.
+ */
+function belowEarlier(drawn: Drawn, history: CutMessage[]): Drawn {
+  const rows = drawn.messages;
+  const at = rows.findIndex((m) => m.role === "assistant" && !!m.readAgain?.cancelled);
+  const turn = rows[at]?.readAgain?.turnId;
+  if (!turn || drawnTurnOf(rows[at]!) !== turn) return drawn;
+  const above = rows.slice(0, at);
+  if (!above.every((m) => m.fromHistory)) return drawn;
+  const end = history.findLastIndex((m) => m.role === "assistant" && m.turnId === turn);
+  const first =
+    1 +
+    history
+      .slice(0, end < 0 ? undefined : end)
+      .findLastIndex((m) => m.role === "user" || ![undefined, turn].includes(drawnTurnOf(m)));
+  if (first <= above.length) return drawn;
+  if (end < 0) {
+    if (history[first - 1]!.role !== "user") return drawn;
+    // An earlier chunk can have ended on a message that has another turn's answer.
+    if (above.length && !replyTurnAt(history, above.length)) return drawn;
+  }
+  const earlier = history.slice(0, first).map((m, i) => {
+    const own = above[i];
+    return own?.role === m.role && own.content === m.content ? own : m;
+  });
+  return { ...drawn, messages: [...earlier, ...rows.slice(at)] };
+}
+
+/**
  * What a chunk of `history` is reconciled with: the drawn rows, each in its place.
  * The failed turns that only this page has have no place in history, and are taken
  * out. Until all of history is here, a part of it can look like their own. So with
  * such a turn the rows are `cut` where the host has them as several, and get their
  * places once, in `settleReplay`. `base` still has every row, for the next chunk.
  */
-function besideHistory(drawn: Drawn, history: CutMessage[]) {
+function besideHistory(shown: Drawn, history: CutMessage[]) {
+  const drawn = belowEarlier(shown, history);
   const { own, apart } = setApart(drawn, history);
   const split = withoutUnsaved(own.messages, history, false);
   const cut = split.rest !== own.messages;
