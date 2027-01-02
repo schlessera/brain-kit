@@ -5358,11 +5358,16 @@ describe("a page opened during a turn whose reply is saved late", () => {
     });
 
   /** A page whose turn is cancelled while the host still reads history for it. `way` is why
-   * it reads: it lost its socket in the turn, it opens the chat, or it asks for it again. */
+   * it reads: it lost its socket in the turn, it opens the chat, or it asks for it again.
+   * `failed`: an earlier message of the page failed before the host had it. */
   function cancelledInRead(
     way: "reconnects" | "opens the chat" | "reads the chat again",
     texts: readonly string[],
-    { begun, outcome = "cancelled" }: { begun?: readonly unknown[]; outcome?: string } = {},
+    {
+      begun,
+      outcome = "cancelled",
+      failed = false,
+    }: { begun?: readonly unknown[]; outcome?: string; failed?: boolean } = {},
   ) {
     globalThis.WebSocket = Socket as unknown as typeof WebSocket;
     const root = createBrainUiRoot({
@@ -5383,8 +5388,21 @@ describe("a page opened during a turn whose reply is saved late", () => {
     const draws = () => {
       for (const text of texts) socket.deliver({ type: "text_delta", ...TURN, text });
     };
+    /** The reader sends a message, and its reply opens. */
+    const sends = (text: string) => {
+      root.stores.chat.getState().addUserMessage("s1", text);
+      root.stores.chat.getState().startAssistantMessage("s1");
+    };
+    const fails = (more = {}) =>
+      socket.deliver({ type: "error", sessionId: "s1", message: "No crew", ...more });
     announce();
-    if (way !== "opens the chat") history([PROMPT]);
+    if (failed) {
+      history([]);
+      loaded();
+      sends(LAUNCH.content);
+      fails({ code: "WORKER_HOST_UNAVAILABLE", turnId: "launch-turn" });
+      sends(PROMPT.content);
+    } else if (way !== "opens the chat") history([PROMPT]);
     if (way === "reconnects") {
       socket.deliver({
         type: "status",
@@ -5406,20 +5424,32 @@ describe("a page opened during a turn whose reply is saved late", () => {
     if (begun) history(begun);
     const resumes = () => socket.frames().filter((f) => f.type === "session_resume").length;
     const asked = resumes();
-    if (outcome === "cancelled") socket.deliver({ type: "status", ...TURN, status: "cancelled" });
-    socket.deliver({
-      type: "result",
-      ...TURN,
-      outcome,
-      isError: false,
-      durationMs: 1,
-      numTurns: 1,
-    });
+    const ends = (turn = TURN) => {
+      if (outcome === "cancelled") socket.deliver({ type: "status", ...turn, status: "cancelled" });
+      socket.deliver({
+        type: "result",
+        ...turn,
+        outcome,
+        isError: false,
+        durationMs: 1,
+        numTurns: 1,
+      });
+    };
+    ends();
     expect(resumes() - asked, "the turn's end reads history once more").toBe(1);
+    /** The next message, whose turn says `text` and is cancelled too. */
+    const cancelsNext = (message: string, text: string, turnId: string) => {
+      const turn = { ...TURN, turnId };
+      sends(message);
+      socket.deliver({ type: "text_delta", ...turn, text });
+      ends(turn);
+      expect(resumes() - asked, "and so does the next one's").toBe(2);
+    };
+    const unread = () => fails({ code: "SESSION_LOAD_ERROR" });
     const contents = () => buffer(root).messages.map((m) => m.content);
     const asks = () =>
       socket.deliver({ ...requestFrame("ask_user", "mast", "mast-turn"), awaiting: true });
-    return { root, announce, history, loaded, contents, asks };
+    return { root, announce, history, loaded, contents, asks, unread, cancelsNext };
   }
 
   // The host answers the read it had begun, and then the one that the turn's end asked for.
@@ -5486,6 +5516,60 @@ describe("a page opened during a turn whose reply is saved late", () => {
     }
     expect(page.contents().filter(Boolean)).toEqual(asRows([HALL + BEACH]));
   });
+
+  test("keeps the end of a reply cancelled in a read that has a question and does not name it", () => {
+    const page = cancelledInRead("reconnects", [BEACH]);
+    for (const [again, start] of [reply(HALL), reply(HALL, OWN)].entries()) {
+      if (again) page.announce();
+      page.history([PROMPT, start]);
+      page.asks();
+      page.loaded();
+    }
+    expect(page.contents().filter(Boolean)).toEqual(asRows([HALL, BEACH]));
+    expect(questions(page.root), "the question is drawn once").toHaveLength(1);
+  });
+
+  for (const answered of [true, false])
+    test(`keeps an earlier failed message in a cancelled turn's two reads when the last ${answered ? "ends" : "fails"}`, () => {
+      const page = cancelledInRead("reconnects", [HALL, BEACH], { failed: true });
+      const shown = () => buffer(page.root).messages.map((m) => [m.content, m.failure?.message]);
+      const expected = [
+        [LAUNCH.content, undefined],
+        ["", "No crew"],
+        [PROMPT.content, undefined],
+        [HALL + BEACH, undefined],
+      ];
+      expect(shown(), "before the reads").toEqual(expected);
+      page.history([PROMPT, reply(HALL, OWN)]);
+      page.loaded();
+      expect(shown(), "between the reads").toEqual(expected);
+      page.announce();
+      if (answered) {
+        page.history([PROMPT, reply(HALL, OWN)]);
+        page.loaded();
+      } else page.unread();
+      expect(shown(), "after the reads").toEqual(expected);
+    });
+
+  for (const lagging of [true, false])
+    for (const [name, last, expected] of [
+      ["the second whole", SHIP, [HALL, BEACH, LAUNCH.content, SHIP]],
+      ["other words for the second", OTHER, [HALL, BEACH, LAUNCH.content, OTHER, SHIP]],
+    ] as const)
+      test(`keeps the ends of two turns cancelled in one read when the host has ${name} and its earlier reads ${lagging ? "lack it" : "fail"}`, () => {
+        const page = cancelledInRead("reconnects", [BEACH]);
+        page.cancelsNext(LAUNCH.content, SHIP, "launch-turn");
+        for (const saved of [[], [reply(HALL, OWN)]]) {
+          if (lagging) {
+            page.history([PROMPT, ...saved]);
+            page.loaded();
+          } else page.unread();
+          page.announce();
+        }
+        page.history([PROMPT, reply(HALL, OWN), LAUNCH, reply(last, { turnId: "launch-turn" })]);
+        page.loaded();
+        expect(page.contents()).toEqual(asRows(expected));
+      });
 
   test("takes the host's other words for a turn that ended in a read and was not cancelled", () => {
     const page = cancelledInRead("reconnects", [HALL, BEACH], { outcome: "success" });
